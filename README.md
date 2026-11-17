@@ -98,3 +98,20 @@ cuda="$runtime/site-packages/nvidia/cu13"
 "$py" -m tools.mps --plans "$base/plans" -- "$py" -m tools.fixed_search "$base/round501" "$base/kernels-ab2d99b" "$base/materials" --rank "$RANK"
 "$py" -m tools.check_resume "$base/my-run/round-503" --rank "$RANK"
 ```
+
+在本地也可以一条命令启动四台。先确认四个 SSH 别名可以免交互登录。安装时保存在本机 runs/local/ssh_config 的配置可供下例使用；机器重启或 SSH 会话失效后，先用各机现有的登录方式重新建立连接。
+
+```sh
+python3 -m tools.run_cluster /root/autodl-tmp/sts-rl-2/round501 my-run \
+  rank0 rank1 rank2 rank3 --ssh-config runs/local/ssh_config --rounds 2
+```
+
+命令等待四台结束，各机日志在本地 runs/local/cluster/my-run。四机各保存一份 /root/autodl-tmp/sts-rl-2/my-run/round-503。恢复时用这个路径作为第一个参数并换一个运行名。固定回放录制文件也可以单独取回，例如 python -m tools.fetch_inputs fixed runs/local/replay-rank0 rank0 --rank 0。
+
+普通推送会在 Linux 空检出中编译 C++ 游戏并运行战斗回放。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
+
+```sh
+ctest --test-dir build --output-on-failure --no-tests=error
+PYTHONPATH=.:build .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+PYTHONPATH=.:build .venv/bin/python tests/context_replay.py runs/local/round501
+```
