@@ -2,7 +2,6 @@
 import argparse
 import base64
 from collections import deque
-from contextlib import ExitStack
 from dataclasses import dataclass, asdict
 import hashlib
 import io

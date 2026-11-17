@@ -35,10 +35,19 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("usage: sts-replay FIXTURE.json");
         std::ifstream file(argv[1]);
         const auto spec = json::parse(file);
-        GameContext game(CharacterClass::IRONCLAD, spec.at("seed").get<uint64_t>(), spec.at("ascension").get<int>());
+        const int ascension = spec.at("ascension").get<int>();
+        const int encounter = spec.at("encounter").get<int>();
+        if (ascension < 0 || ascension > 20 || encounter <= 0 ||
+            static_cast<size_t>(encounter) >= std::size(monsterEncounterEnumNames))
+            throw std::runtime_error("invalid ascension or encounter");
+        GameContext game(CharacterClass::IRONCLAD, spec.at("seed").get<uint64_t>(), ascension);
         game.floorNum = 1;
-        for (const auto& entry : spec.value("extra_cards", json::array()))
-            game.deck.obtainRaw(Card(entry.at(0).get<CardId>(), entry.at(1).get<bool>()));
+        for (const auto& entry : spec.value("extra_cards", json::array())) {
+            const int id = entry.at(0).get<int>();
+            if (id <= 0 || static_cast<size_t>(id) >= std::size(cardEnumStrings) || game.deck.size() >= Deck::MAX_SIZE)
+                throw std::runtime_error("invalid deck entry");
+            game.deck.obtainRaw(Card(static_cast<CardId>(id), entry.at(1).get<bool>()));
+        }
         BattleContext battle;
         battle.init(game, spec.at("encounter").get<MonsterEncounter>());
         json trace = json::array({snapshot(battle)});

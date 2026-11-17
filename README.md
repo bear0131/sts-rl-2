@@ -27,3 +27,24 @@ uv run python -m tools.convert501 INPUT OUTPUT
 ## 来源
 
 CPU 游戏核心和动作编码取自 sts-rl 的 1deabe92，保留原 MIT 声明。回放器仅使用游戏规则和战斗动作枚举。移除了十处诊断里对退役搜索器的栈打印，并修正了一个头文件保护宏。JSON 头文件保留 nlohmann 的 MIT 声明。
+
+## 恢复游戏与冻结评估
+
+```sh
+uv sync --frozen --extra build --extra migration
+.venv/bin/cmake -S . -B build -DSTS_PYTHON=ON -DCMAKE_BUILD_TYPE=Release \
+  -DPython_EXECUTABLE="$PWD/.venv/bin/python" -Dpybind11_DIR="$(.venv/bin/python -m pybind11 --cmakedir)"
+.venv/bin/cmake --build build --parallel
+PYTHONPATH=.:build .venv/bin/python -m tools.check501 OUTPUT
+PYTHONPATH=.:build .venv/bin/python -m sts2.evaluate OUTPUT --seed 27182818 --max-actions 6000
+```
+
+check501 对每个环境重放原动作历史，核对实际状态产生的观察、合法掩码和第一次策略选择，同时加载 Adam。参照数据是四台旧运行器对同一批环境的结果。evaluate 从新种子开始，用冻结策略在合法动作中选择概率最大的动作，记录自然终局和预算截断。
+
+## GPU 战斗回放
+
+四台 SM120 机器上的原参照内核是 rule-0.cubin，SHA-256 为 b56b79a81260af08b32579d65e316ae399441cd9a8dc5afc8a037f1666d4f32b。以下命令比对全部状态字、每步的合法动作及余下效果的队列长度。
+
+```sh
+python -m sts2.gpu_replay /path/to/rule-0.cubin tests/warcry_gpu.json
+```
