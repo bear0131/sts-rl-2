@@ -1,0 +1,150 @@
+{
+  "interpreter": "c0b74b270ea823c760917e64fbde1945e67ba739d97fa716a48a5b69e6505d62",
+  "packages": {
+    "cloudpickle": {
+      "record": "a24820e3d3ea3f0fb210f58b84abb5450a94cc649e573a9a0a69354afc6fa1de",
+      "version": "3.1.2"
+    },
+    "cmake": {
+      "record": "00adcfd21a18f3fbea93a76f9299df84b6620e69a16bb54e681a8e439046f665",
+      "version": "3.31.10"
+    },
+    "cuda-bindings": {
+      "record": "26085c3ecf7ecb36bab3144db4f5165c7443a090b4e99954b73935ee3fdb777f",
+      "version": "13.3.1"
+    },
+    "cuda-pathfinder": {
+      "record": "f87ea846f676111c6f3d301d7d7e5c48a332fec16e76843b8867018e830b0ad6",
+      "version": "1.5.5"
+    },
+    "cuda-toolkit": {
+      "record": "60581647fec82f1f4ae1fb4aabe5ec086d3de1c88a096da7f472b75a9dc8f4d2",
+      "version": "13.2.1"
+    },
+    "farama-notifications": {
+      "record": "1f263ba114522a87305f3c3036e1ee1e3df172d72fc05a08850464f5bfb4a9f3",
+      "version": "0.0.6"
+    },
+    "filelock": {
+      "record": "1b5c00d7c2bd762401bc8160b1803b53ea4f7bbe07ce978156a1580532b3b5f0",
+      "version": "3.29.4"
+    },
+    "fsspec": {
+      "record": "49d74c7ad21b7267b1843b7e95c11bc559cf91a9790f14eaa62071304e137e9a",
+      "version": "2026.6.0"
+    },
+    "gymnasium": {
+      "record": "6795a194e6221aed023df2e96feafcae256b6c77a1f6aae9e139d322a53c28a2",
+      "version": "1.0.0"
+    },
+    "jinja2": {
+      "record": "4551b3fb657b85a9f01e961c0f8a235da65d758149b619400211964b3ac02bdc",
+      "version": "3.1.6"
+    },
+    "markupsafe": {
+      "record": "d3805a9d6d2c5f9db0a04fc757be42edcd5412016aaf9c47a524542aa962f884",
+      "version": "3.0.3"
+    },
+    "mpmath": {
+      "record": "09cbd04e87d0c5ab64aab08291b31883e4ea27e8d2c640710e0beb1995e86b9b",
+      "version": "1.3.0"
+    },
+    "networkx": {
+      "record": "f6833bb525b720a7809dd6280817601af3dbd78efef02d9e55d4b887ec1f52da",
+      "version": "3.6.1"
+    },
+    "numpy": {
+      "record": "cb40e9d244288fbc92da82c77f4b0b1c5d4b629a76a5fa3832af6af1c765b08b",
+      "version": "2.4.6"
+    },
+    "nvidia-cublas": {
+      "record": "0857f95730a742514f2e1cc5c808e79575633d13b9d43416fb7d1904152d0f4f",
+      "version": "13.4.0.1"
+    },
+    "nvidia-cuda-cupti": {
+      "record": "ef124a3f6be339ae796d265cbd65afcbdb18d252b60bc82e6a605c884034ca46",
+      "version": "13.2.75"
+    },
+    "nvidia-cuda-nvrtc": {
+      "record": "9fc9f9a953771f20b833cab17c42d8b6be2283c5a00107412040cbfba9b603b4",
+      "version": "13.2.78"
+    },
+    "nvidia-cuda-runtime": {
+      "record": "9df26b3acebbcca46dac22c04cec7ba45511c0b78462103571d05b5a8e55b429",
+      "version": "13.2.75"
+    },
+    "nvidia-cudnn-cu13": {
+      "record": "5ac0e57f917114b5f445856021a5becf875eab9fd368751d967fa6d5f25e99d0",
+      "version": "9.20.0.48"
+    },
+    "nvidia-cufft": {
+      "record": "07709fa72d3377aa4e44225e56ce778a8f7187dbd2403bccde9dbef329bfcb8f",
+      "version": "12.2.0.46"
+    },
+    "nvidia-cufile": {
+      "record": "17fd2b42d741ec46cbf8c7cf4d8cad4dc082d4e17cd385020b1f4b2c98e39ebd",
+      "version": "1.17.1.22"
+    },
+    "nvidia-curand": {
+      "record": "09410a17a0d9f43da208977cb79c89d06bdc74872e6ace084bf5ec5c2228e35f",
+      "version": "10.4.2.55"
+    },
+    "nvidia-cusolver": {
+      "record": "f25f34573bade8f7a7817f332eefcf49e873e4c495e6e44c21b689c4a7899b04",
+      "version": "12.2.0.1"
+    },
+    "nvidia-cusparse": {
+      "record": "7ae4e1cc7d052f02c20eefce7fe3361a21631ebf6beabfd89ada11ddd37c8937",
+      "version": "12.7.10.1"
+    },
+    "nvidia-cusparselt-cu13": {
+      "record": "480e3b603f50baf809cc15509bd6e13283e6bd78836f43342c76a94da82aecf4",
+      "version": "0.8.1"
+    },
+    "nvidia-nccl-cu13": {
+      "record": "6e811d6b84d300ad2fa42f59f607602a138e45d2b67b7d3b4b77ccbb1600a95d",
+      "version": "2.29.7"
+    },
+    "nvidia-nvjitlink": {
+      "record": "d4724aceb9875d72f38a5de56c5ae6d2ab767fccba0c8c9530f8ae1622929824",
+      "version": "13.3.33"
+    },
+    "nvidia-nvshmem-cu13": {
+      "record": "705796134389c62bd3ae5751752144d7e6d6b16fe44e23bdcc2ee5559cedf489",
+      "version": "3.4.5"
+    },
+    "nvidia-nvtx": {
+      "record": "68414ff3c439f79b5e577566c4d9c10f86c84cfc4079850e7009bc23d4a90439",
+      "version": "13.2.75"
+    },
+    "packaging": {
+      "record": "1b8655965b0d83e9a067fd7f84b977bd1e117e0fb9f2874b2572781bdc9e2147",
+      "version": "26.3"
+    },
+    "setuptools": {
+      "record": "4e3509e7d32802228e4217bac52f22eb1b4b361c9eaba63f7ab04e110dda09b5",
+      "version": "81.0.0"
+    },
+    "stable-baselines3": {
+      "record": "b66faddf442fabb28b4ec5e35822daf0fd1459ff5e7f14dbe335298bdb1ec32f",
+      "version": "2.9.0"
+    },
+    "sympy": {
+      "record": "641797e8c7a4daced6e072fc16e7f7ca4b3030b27a7501cb4944ffa3585f641e",
+      "version": "1.14.0"
+    },
+    "torch": {
+      "record": "e85a952f8e3a25cd0cc0c365488341c86799b6b0c7dbd48ca35276b8943b51a0",
+      "version": "2.12.0+cu132"
+    },
+    "triton": {
+      "record": "469c1c5f9889eed48cf33e458bc27718fce0941d4a210d6a0923634e55376f5a",
+      "version": "3.7.0"
+    },
+    "typing-extensions": {
+      "record": "c42db5851c3a20efb41dbe1a0d03c18db577a5449c7e685f6b139df34b98e62f",
+      "version": "4.15.0"
+    }
+  },
+  "python": "3.11.15"
+}

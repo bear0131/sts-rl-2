@@ -425,7 +425,7 @@ migration = [
 [package.metadata]
 requires-dist = [
     { name = "cmake", marker = "extra == 'build'", specifier = ">=3.19" },
-    { name = "gymnasium", specifier = ">=1.2,<2" },
+    { name = "gymnasium", specifier = ">=1.0,<2" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "pybind11", marker = "extra == 'build'", specifier = ">=3,<4" },
     { name = "stable-baselines3", marker = "extra == 'migration'", specifier = "==2.9.0" },

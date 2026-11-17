@@ -73,7 +73,8 @@ def build(inputs, output, nvrtc, nvcc):
         files = {f.name: sha(f) for f in sorted(stage.glob("*.cubin"))}
         (stage/"build.json").write_text(json.dumps(dict(format="sts2.cuda/1", files=files,
             inputs=sha(ROOT/"inputs.json"), nvrtc=sha(nvrtc),
-            sources={str(p.relative_to(ROOT)): sha(p) for p in sorted(ROOT.rglob("*")) if p.is_file()},
+            sources={name: sha(ROOT/name) for name in ("rules_entry.cu","observer_entry.cu","token_builder.cu",
+                "native/include/state_codec.h","public_action.h","deck_inputs.cuh")},
             nvcc_version=subprocess.check_output([str(nvcc), "--version"], text=True).strip()), indent=2)+"\n")
         stage.rename(output)
     print(json.dumps(files))

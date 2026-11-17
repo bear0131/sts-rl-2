@@ -197,6 +197,8 @@ def train(
                 microbatch=microbatch,
                 exchange=exchange,
             )
+            torch.cuda.synchronize()
+            updated = time.monotonic()
             step += slots * horizon * world
             for t in range(horizon):
                 sums += batch.env_rewards[t]
@@ -252,6 +254,10 @@ def train(
                 episodes=len(episodes),
                 losses=losses,
                 collection_seconds=collected - started,
+                update_seconds=updated - collected,
+                save_seconds=time.monotonic() - updated,
+                peak_torch_allocated_bytes=torch.cuda.max_memory_allocated(),
+                peak_torch_reserved_bytes=torch.cuda.max_memory_reserved(),
                 round_seconds=time.monotonic() - started,
             )
             log(report)

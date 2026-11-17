@@ -72,3 +72,29 @@ PYTHONPATH=.:build python -m tools.check_search runs/local/round501 runs/local/k
 ```
 
 check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机世界，每个动作的访问次数和返回值都和旧运行器单独恢复原档后的结果逐项比对。四卡正式训练的验收条件在 [TODO.md](TODO.md)。
+
+## 四机训练和普通恢复
+
+正式配置为四张 RTX 5090，每台 128 个游戏，每个游戏走 768 步。一次更新用每台 12,288 行，累计八次更新才发布下一代。环境和策略由 sts2.train 恢复，采样和 PPO 在 sts2/learning，战斗请求走 sts2/search。四机交换梯度后各自保存完整一代，任意一台都能提供恢复所需的全部文件。
+
+四台已配置的机器使用 /root/autodl-tmp/sts-rl-2。下例在每台各执行一次，使用相同的运行名和空输出目录。仓库外的 cluster.json 是本机的 SSH 环形连接配置，包含 rank、下一台的 SSH user/host/port、key 文件路径、监听起始 port 和 streams。Python 和依赖的精确版本见 cuda/runtime-linux.json。四机的 runtime311、plans 和 kernels-ab2d99b 都在 STS2_HOME 下。可用环境变量 STS2_HOME 指定其他安装位置。
+
+```sh
+base=/root/autodl-tmp/sts-rl-2
+cd "$base/current"
+tools/run_rank.sh "$base/round501" "$base/my-run" my-run --rounds 2 --seconds 1600
+tools/run_rank.sh "$base/my-run/round-503" "$base/my-next" my-next --rounds 1 --seconds 900
+```
+
+从干净检出安装机器时，使用前文的 CMake 命令构建两个 Python 模块，打开 STS_FULL480。CUDA 编译材料保存在 materials/cuda-input.tgz，构建结果放到 kernels-ab2d99b。每台的校准库可以用仓内源代码和该卡的实测计划重建。固定回放用同一台的私有录制文件。以下命令在仓库根目录执行，RANK 为该机的 0 到 3 编号。
+
+```sh
+base=/root/autodl-tmp/sts-rl-2
+runtime="$base/runtime311"
+py="$runtime/cpython-3.11.15-linux-x86_64-gnu/bin/python3.11"
+export PYTHONPATH="$PWD:$PWD/build:$runtime/site-packages"
+cuda="$runtime/site-packages/nvidia/cu13"
+"$py" -m tools.build_calibration --rank "$RANK" --include "$cuda/include" --lib "$cuda/lib" "$base/plans"
+"$py" -m tools.mps --plans "$base/plans" -- "$py" -m tools.fixed_search "$base/round501" "$base/kernels-ab2d99b" "$base/materials" --rank "$RANK"
+"$py" -m tools.check_resume "$base/my-run/round-503" --rank "$RANK"
+```
