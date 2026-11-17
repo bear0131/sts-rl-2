@@ -6,6 +6,21 @@ import torch
 from .objective import rollout_advantage_moments, loss
 
 
+def context_ids(observations, keys):
+    """Number consecutive rows in each game with identical strategic inputs."""
+    horizon, slots = observations["phase"].shape[:2]
+    changes = np.ones((horizon, slots), dtype=bool)
+    changes[1:] = False
+    for key in keys:
+        data = observations[key].reshape(horizon, slots, -1)
+        for start in range(1, horizon, 32):
+            end = min(horizon, start + 32)
+            changes[start:end] |= np.any(
+                data[start:end] != data[start - 1 : end - 1], axis=2
+            )
+    return changes.T.flatten().cumsum().reshape(slots, horizon).T
+
+
 def update(core, adam, batch, state, *, group, microbatch, exchange=None):
     horizon, slots = batch.values.shape
     total = horizon * slots
@@ -17,6 +32,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
         world_size=1 if exchange is None else exchange.world_size,
     )
     advantages = (batch.advantages - moments["mean"]) / (moments["std"] + 1e-8)
+    contexts = context_ids(batch.obs, core.context.keys)
     permutation = np.random.permutation(total)
     device = next(core.parameters()).device
     core.train()
@@ -26,7 +42,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
         # SB3 flattens environment-major when it shuffles the rollout.
         indices = (group_indices % horizon, group_indices // horizon)
         # Both optimizer group membership and its denominator survive phase packing.
-        order = np.argsort(batch.obs["phase"][indices][:, 0], kind="stable")
+        order = np.lexsort((contexts[indices], batch.obs["phase"][indices][:, 0]))
         group_indices = group_indices[order]
         count = float(batch.searched[indices].sum())
         if exchange:
@@ -42,6 +58,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
                 return torch.as_tensor(array[rows], device=device)
 
             obs = {key: tensor(array) for key, array in batch.obs.items()}
+            obs["_deck_context_index"] = tensor(contexts)
             value = loss(
                 core,
                 obs,

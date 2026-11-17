@@ -17,10 +17,15 @@ def fetch(host, remote, output):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("kind", choices=["round501", "generation", "cuda"])
+    p.add_argument("kind", choices=["round501", "generation", "cuda", "fixed"])
     p.add_argument("destination", type=Path)
+    p.add_argument(
+        "--rank", type=int, choices=range(4), help="rank of the fixed replay tapes"
+    )
     p.add_argument("hosts", nargs="+", help="SSH alias(es), in rank order")
     args = p.parse_args()
+    if (args.kind == "fixed") != (args.rank is not None):
+        p.error("--rank is required only for fixed recordings")
     out = args.destination
     needed = 4 if args.kind == "round501" else 1
     if (
@@ -51,6 +56,27 @@ def main():
                     fetch(host, prefix + file, part / file)
                     if sha256(part / file) != files[file]:
                         raise ValueError(f"corrupt rank {rank}/{file}")
+        elif args.kind == "fixed":
+            import hashlib
+
+            known = json.loads(
+                (root / "tests/round501/replay-inputs.json").read_text()
+            )[args.rank]
+            (stage / "fixed").mkdir()
+            for relative, expected in known.items():
+                if relative.startswith("fixed/"):
+                    target = stage / relative
+                    fetch(
+                        args.hosts[0],
+                        "/root/autodl-tmp/sts-rl-2/materials/" + relative,
+                        target,
+                    )
+                    with target.open("rb") as stream:
+                        if (
+                            hashlib.file_digest(stream, "sha256").hexdigest()
+                            != expected
+                        ):
+                            raise ValueError(f"corrupt replay: {relative}")
         elif args.kind == "generation":
             from sts2.checkpoint import read_generation, sha256
 

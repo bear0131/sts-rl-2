@@ -1,6 +1,8 @@
 """Continue fixed-horizon whole-run PPO from a verified generation."""
 
 import argparse
+import hashlib
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,27 @@ from .learning.update import update
 from .policy import restore_policy
 from .search.randoms import GameRandomStreams
 from .session import Session
+
+
+def runtime_identity(kernels):
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for folder in ("sts2", "tools"):
+        for path in sorted((root / folder).rglob("*.py")):
+            digest.update(str(path.relative_to(root)).encode() + b"\0")
+            digest.update(bytes.fromhex(sha256(path)))
+    result = dict(
+        python_source=digest.hexdigest(),
+        kernels=sha256(kernels / "build.json"),
+        native={
+            name: sha256(find_spec(name).origin)
+            for name in ("slaythespire", "gpu_search_bridge")
+        },
+    )
+    plans = os.environ.get("STS_FULL480_MPS_PLANS")
+    if plans:
+        result["calibration"] = sha256(Path(plans) / "calibration.json")
+    return result
 
 
 def log(event):
@@ -90,6 +113,8 @@ def train(
         microbatch=microbatch,
         world_size=world,
         search_config=dict(model["deck_search_config"]),
+        implementation=runtime_identity(kernels),
+        seed=model["seed"],
         torch=str(torch.__version__),
         cuda=torch.version.cuda,
         device=torch.cuda.get_device_name(),
