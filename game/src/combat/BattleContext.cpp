@@ -1,0 +1,3589 @@
+//
+// Created by gamerpuppy on 7/4/2021.
+//
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include "combat/BattleContext.h"
+#include "game/GameContext.h"
+#include "game/Game.h"
+
+using namespace sts;
+
+namespace sts {
+    thread_local BattleContext *g_debug_bc;
+}
+
+namespace {
+bool hasBossMonster(const MonsterGroup &monsters) {
+    // Both Smoke Bomb and Slaver's Collar inspect actual enemy types, not the
+    // room class. Dead Boss entities remain relevant (e.g. Slime Boss split).
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        switch (monsters.arr[i].id) {
+            case MonsterId::SLIME_BOSS:
+            case MonsterId::THE_GUARDIAN:
+            case MonsterId::HEXAGHOST:
+            case MonsterId::BRONZE_AUTOMATON:
+            case MonsterId::THE_CHAMP:
+            case MonsterId::THE_COLLECTOR:
+            case MonsterId::AWAKENED_ONE:
+            case MonsterId::DONU:
+            case MonsterId::DECA:
+            case MonsterId::TIME_EATER:
+            case MonsterId::CORRUPT_HEART:
+                return true;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+}
+
+
+// assume all bc fields have just been initialized by in class member initializers
+void BattleContext::init(const GameContext &gc) {
+    init(gc, gc.info.encounter);
+}
+
+void BattleContext::init(const GameContext &gc, MonsterEncounter encounterToInit) {
+    pocketwatchCardsAtBoundary = 0;
+    undefinedBehaviorEvoked = false;
+    haveUsedDiscoveryAction = false;
+    seed = gc.seed;
+    floorNum = gc.floorNum;
+    encounter = encounterToInit;
+
+    auto startRandom = Random(gc.seed+gc.floorNum);
+    aiRng = startRandom;
+    monsterHpRng = startRandom;
+    shuffleRng = startRandom;
+    cardRandomRng = startRandom;
+    miscRng = gc.miscRng;
+    potionRng = gc.potionRng;
+
+    ascension = gc.ascension;
+    outcome = Outcome::UNDECIDED;
+    inputState = InputState::EXECUTING_ACTIONS;
+    miscBits.reset();
+
+    monsterTurnIdx = 6;
+    skipMonsterTurn = false;
+    turnHasEnded = false;
+    isBattleOver = false;
+    stopAfterEnemyTurn = false;
+    postEnemyTurnBoundary = false;
+
+    actionQueue.clear();
+    cardQueue.clear();
+
+    potionCount = gc.potionCount;
+    potionCapacity = gc.potionCapacity;
+    potions = gc.potions;
+
+    player.curHp = gc.curHp;
+    player.maxHp = gc.maxHp;
+    player.gold = gc.gold;
+    // AbstractPlayer.preBattlePrep initializes the bloodied latch for a fresh
+    // battle; strict real roots subsequently restore both actual latch values.
+    player.bloodied = gc.curHp <= gc.maxHp / 2;
+    player.redSkullActive = false;
+
+    monsters.init(*this, encounterToInit);
+    if (gc.curRoom == Room::ELITE && gc.map->burningEliteX == gc.curMapNodeX &&
+            gc.map->burningEliteY == gc.curMapNodeY) {
+        monsters.applyEmeraldEliteBuff(*this, gc.map->burningEliteBuff, gc.act);
+    }
+
+    player.cardDrawPerTurn = 5;
+    if (gc.hasRelic(R::SNECKO_EYE)) {
+        player.cardDrawPerTurn += 2;
+    }
+    if (gc.relics.has(R::RING_OF_THE_SERPENT)) {
+        player.cardDrawPerTurn += 1;
+    }
+    //addToBot(Actions::DrawCards(player.cardDrawPerTurn));
+
+    cards.init(gc, *this);
+
+    initRelics(gc);
+    player.energy += player.energyPerTurn;
+
+    executeActions();
+}
+
+// this doesnt apply powers in order, so if that matters in the future all relics will have to be sorted
+void BattleContext::initRelics(const GameContext &gc) {
+    onUseRelicOrder.clear();
+    onEndTurnRelicOrder.clear();
+    onPostDrawRelicOrder.clear();
+    for (const auto &relic : gc.relics.relics) {
+        if (hasOnUseCardHook(relic.id)) onUseRelicOrder.push_back(relic.id);
+        if (hasOnPlayerEndTurnHook(relic.id)) onEndTurnRelicOrder.push_back(relic.id);
+        if (hasOnPostDrawHook(relic.id)) onPostDrawRelicOrder.push_back(relic.id);
+    }
+    player.relicBits0 = gc.relics.relicBits0;
+    player.relicBits1 = gc.relics.relicBits1;
+
+    fixed_list<RelicId, 4> atBattleStartPreDraw;
+    fixed_list<RelicId, 12> atBattleStart;
+    fixed_list<RelicId, 3> atTurnStart;
+    fixed_list<RelicId, 2> atTurnStartPostDraw;
+
+    auto room = gc.curRoom;
+    const bool eliteTrigger = room == Room::ELITE ||
+        (room == Room::EVENT && (gc.curEvent == Event::DEAD_ADVENTURER ||
+            (gc.curEvent == Event::COLOSSEUM &&
+             encounter == MonsterEncounter::COLOSSEUM_EVENT_NOBS)));
+
+    auto &p = player;
+    p.neowLamentRemaining = 0;
+
+    for (const auto &r : gc.relics.relics) {
+        switch (r.id) {
+
+            case R::HOLY_WATER:
+            case R::NINJA_SCROLL:
+            case R::PURE_WATER:
+            case R::TOOLBOX:
+                atBattleStartPreDraw.push_back(r.id);
+                break;
+
+            case R::ANCHOR:
+            case R::BAG_OF_MARBLES:
+            case R::BAG_OF_PREPARATION:
+            case R::CLOCKWORK_SOUVENIR:
+            case R::FOSSILIZED_HELIX:
+            case R::GREMLIN_VISAGE:
+            case R::MUTAGENIC_STRENGTH:
+            case R::RED_MASK:
+            case R::RED_SKULL:
+            case R::RING_OF_THE_SNAKE:
+            case R::TWISTED_FUNNEL:
+                atBattleStart.push_back(r.id);
+                break;
+
+            case R::MARK_OF_PAIN:
+                ++p.energyPerTurn;
+                atBattleStart.push_back(r.id);
+                break;
+
+            case R::GAMBLING_CHIP:
+            case R::WARPED_TONGS:
+                atTurnStartPostDraw.push_back(r.id);
+                break;
+
+            case R::AKABEKO:
+                p.buff<PS::VIGOR>(8);
+                break;
+
+            case R::BRIMSTONE:
+                p.buff<PS::STRENGTH>(2);
+                for (int i = 0; i < monsters.monsterCount; ++i) {
+                    Monster &m = monsters.arr[i];
+                    if (m.isTargetable()) {
+                        m.buff<MS::STRENGTH>(1);
+                    }
+                }
+                break;
+
+            case R::ECTOPLASM:
+                p.energyPerTurn++;
+                break;
+
+            case R::ENCHIRIDION: {
+                const auto cardId = getTrulyRandomCardInCombat(cardRandomRng, p.cc, CardType::POWER);
+                auto c = makeCardCopy(cardId);
+                c.setCostForTurn(0);
+                addToBot( Actions::MakeTempCardInHand(c) );
+                break;
+            }
+
+            case R::HAPPY_FLOWER:
+                player.happyFlowerCounter = r.data + 1;
+                if (player.happyFlowerCounter == 3) {
+                    player.happyFlowerCounter = 0;
+                    atTurnStart.push_back(r.id);
+                }
+                break;
+
+            case R::INCENSE_BURNER:
+                p.incenseBurnerCounter = r.data;
+                if (++p.incenseBurnerCounter == 6) {
+                    p.incenseBurnerCounter = 0;
+                    atTurnStart.push_back(r.id);
+                }
+                break;
+
+            case R::MERCURY_HOURGLASS:
+                atTurnStart.push_back(r.id);
+                break;
+
+            case R::INK_BOTTLE:
+                p.inkBottleCounter = r.data;
+                break;
+
+            case R::INSERTER:
+                if (r.data) {
+                    p.inserterCounter = 0;
+                    p.increaseOrbSlots(1);
+                } else {
+                    p.inserterCounter = 1;
+                }
+                break;
+
+            case R::LIZARD_TAIL:
+                p.setHasRelic<R::LIZARD_TAIL>(r.data);
+                break;
+
+            case R::NUNCHAKU:
+                p.nunchakuCounter = r.data;
+                break;
+
+            case R::OMAMORI:
+                p.setHasRelic<R::OMAMORI>(r.data);
+                break;
+
+            case R::PEN_NIB:
+                if (r.data == 9) {
+                    p.buff<PS::PEN_NIB>(1);
+                    p.penNibCounter = -1;
+                } else {
+                    p.penNibCounter = r.data;
+                }
+                break;
+
+            case R::PHILOSOPHERS_STONE:
+                for (int i = 0; i < monsters.monsterCount; ++i) {
+                    auto &m = monsters.arr[i];
+                    // Native summon reserves are not Java monster objects.
+                    if (m.id == MonsterId::INVALID) continue;
+                    m.buff<MS::STRENGTH>(1);
+                }
+                p.energyPerTurn++;
+                break;
+
+            case R::RUNIC_DOME:
+                p.energyPerTurn++;
+                break;
+
+            case R::SNECKO_EYE:
+                p.debuff<PS::CONFUSED>(1);
+                break;
+
+            case R::SOZU:
+                p.energyPerTurn++;
+                break;
+
+            case R::SUNDIAL:
+                p.sundialCounter = r.data;
+                break;
+
+            case R::VELVET_CHOKER:
+                p.energyPerTurn++;
+                break;
+
+            case R::ANCIENT_TEA_SET:
+                if (r.data != 0) {
+                    p.gainEnergy(2);
+                }
+                break;
+
+            case R::BLOOD_VIAL:
+                p.heal(2); // todo not correct
+                break;
+
+            case R::BRONZE_SCALES:
+                p.buff<PS::THORNS>(3);
+                break;
+
+            case R::BUSTED_CROWN:
+                p.energyPerTurn++;
+                break;
+
+            case R::COFFEE_DRIPPER:
+                p.energyPerTurn++;
+                break;
+
+            case R::CRACKED_CORE:
+                p.channelOrb(Orb::LIGHTNING);
+                break;
+
+            case R::CURSED_KEY:
+                p.energyPerTurn++;
+                break;
+
+            case R::DAMARU:
+                p.buff<PS::MANTRA>(1);
+                break;
+
+            case R::DATA_DISK:
+                p.buff<PS::FOCUS>(1);
+                break;
+
+            case R::DU_VU_DOLL:
+                p.buff<PS::STRENGTH>(r.data);
+                break;
+
+            case R::FUSION_HAMMER:
+                p.energyPerTurn++;
+                break;
+
+            case R::GIRYA:
+                p.buff<PS::STRENGTH>(r.data);
+                break;
+
+            case R::LANTERN:
+                p.gainEnergy(1);
+                break;
+
+            case R::NEOWS_LAMENT:
+                p.neowLamentRemaining = std::max(0, r.data - 1);
+                if (r.data > 0) {
+                    for (int i = 0; i < monsters.monsterCount; ++i) {
+                        Monster &m = monsters.arr[i];
+                        if (m.id == MonsterId::INVALID) continue;
+                        m.curHp = 1;
+                    }
+                }
+                break;
+
+            case R::NUCLEAR_BATTERY:
+                p.channelOrb(Orb::FUSION);
+                break;
+
+            case R::ODDLY_SMOOTH_STONE:
+                p.buff<PS::DEXTERITY>(1);
+                break;
+
+            case R::PANTOGRAPH:
+                if (hasBossMonster(monsters)) {
+                    p.heal(25);
+                }
+                break;
+
+            case R::PRESERVED_INSECT:
+                if (eliteTrigger) {
+                    for (int i = 0; i < monsters.monsterCount; ++i) {
+                        Monster &m = monsters.arr[i];
+                        if (m.id == MonsterId::INVALID) continue;
+                        m.curHp = std::min(m.curHp, static_cast<int>(m.maxHp * .75f));
+                    }
+                }
+                break;
+
+            case R::RING_OF_THE_SERPENT:
+                // now handled in battlecontext init
+//                p.cardDrawPerTurn++;
+                break;
+
+            case R::RUNIC_CAPACITOR:
+                p.increaseOrbSlots(3);
+                break;
+
+            case R::SLAVERS_COLLAR:
+                if (eliteTrigger || hasBossMonster(monsters)) {
+                    p.energyPerTurn++;
+                }
+                break;
+
+            case R::SLING_OF_COURAGE:
+                if (eliteTrigger) {
+                    p.buff<PS::STRENGTH>(2);
+                }
+                break;
+
+            case R::SYMBIOTIC_VIRUS:
+                p.channelOrb(Orb::DARK);
+                break;
+
+            case R::TEARDROP_LOCKET:
+                p.changeStance<Stance::CALM>();
+                break;
+
+            case R::THREAD_AND_NEEDLE:
+                p.buff<PS::PLATED_ARMOR>(4);
+                break;
+
+            case R::VAJRA:
+                p.buff<PS::STRENGTH>(1);
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // todo maybe move this to proper place -nvm drawCards is added below this
+    for (auto r : atBattleStartPreDraw) {
+        switch (r) {
+            case R::HOLY_WATER:
+                addToBot(OpeningAction::create(OpeningAction::TempHand, int(CardId::MIRACLE), false, 3));
+                break;
+
+            case R::NINJA_SCROLL:
+                addToBot(OpeningAction::create(OpeningAction::TempHand, int(CardId::SHIV), false, 3) );
+                break;
+
+            case R::PURE_WATER:
+                addToBot(OpeningAction::create(OpeningAction::TempHand, int(CardId::MIRACLE), false, 1));
+                break;
+
+            case R::TOOLBOX:
+                addToBot( OpeningAction::create(OpeningAction::Toolbox) );
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    addToBot( OpeningAction::create(OpeningAction::Draw, p.cardDrawPerTurn) );
+
+    for (auto r : atBattleStart) {
+        switch (r) {
+            case R::ANCHOR:
+                addToBot(OpeningAction::create(OpeningAction::Block, 10));
+                break;
+
+            case R::BAG_OF_MARBLES:
+                addToBot( OpeningAction::create(OpeningAction::EnemyDebuff, int(MS::VULNERABLE), 1, false) );
+                break;
+
+            case R::BAG_OF_PREPARATION:
+                addToBot( OpeningAction::create(OpeningAction::Draw, 2) );
+                break;
+
+            case R::CLOCKWORK_SOUVENIR:
+                // Both this and Mutagenic Strength prepend their actions.
+                // The later relic's TOP actions therefore resolve first.
+                addToTop( OpeningAction::create(OpeningAction::PlayerBuff, int(PS::ARTIFACT), 1) );
+                break;
+
+            case R::FOSSILIZED_HELIX:
+                addToBot(OpeningAction::create(OpeningAction::PlayerBuff, int(PS::BUFFER), 1));
+                break;
+
+            case R::GREMLIN_VISAGE:
+                addToBot( OpeningAction::create(OpeningAction::PlayerDebuff, int(PS::WEAK), 1, false) );
+                break;
+
+            case R::MARK_OF_PAIN:
+                addToBot( OpeningAction::create(OpeningAction::TempDraw, int(CardId::WOUND), 2, true) );
+                break;
+
+            case R::MUTAGENIC_STRENGTH:
+                addToTop( OpeningAction::create(OpeningAction::PlayerBuff, int(PS::STRENGTH), 3) );
+                addToTop( OpeningAction::create(OpeningAction::PlayerDebuff, int(PS::LOSE_STRENGTH), 3, false) );
+                break;
+
+            case R::RED_MASK:
+                addToBot( OpeningAction::create(OpeningAction::EnemyDebuff, int(MS::WEAK), 1, false) );
+                break;
+
+            case R::RED_SKULL:
+                // The real start action runs after a possible Toolbox choice.
+                // Keep it pending when that actual root replaces public state;
+                // an eager grant would be overwritten and never applied again.
+                addToBot(OpeningAction::create(OpeningAction::RedSkull));
+                break;
+
+            case R::RING_OF_THE_SNAKE:
+                addToBot( OpeningAction::create(OpeningAction::Draw, 2) );
+                break;
+
+            case R::TWISTED_FUNNEL:
+                addToBot( OpeningAction::create(OpeningAction::EnemyDebuff, int(MS::POISON), 4, true) );
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // Their counters advance synchronously, but their effects are BOTTOM
+    // actions after atBattleStart, and remain pending at an opening Toolbox.
+    for (auto r : atTurnStart) {
+        switch (r) {
+            case R::HAPPY_FLOWER:
+                addToBot(OpeningAction::create(OpeningAction::Energy, 1));
+                break;
+            case R::INCENSE_BURNER:
+                addToBot(OpeningAction::create(OpeningAction::PlayerBuff, int(PS::INTANGIBLE), 1));
+                break;
+            case R::MERCURY_HOURGLASS:
+                addToBot(OpeningAction::create(OpeningAction::DamageAll, 3));
+                break;
+            default:
+                break;
+        }
+    }
+
+    for (auto r : atTurnStartPostDraw) {
+        switch (r) {
+            case R::GAMBLING_CHIP:
+                addToBot( OpeningAction::create(OpeningAction::Gamble, int(SelectOrigin::Relic), int(R::GAMBLING_CHIP)) );
+                break;
+
+            case R::WARPED_TONGS:
+                addToBot( OpeningAction::create(OpeningAction::Upgrade) );
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // ** OnStartOfTurn ** ORBS todo
+    //RelicCables -> OnStartOfTurn again for orb 0
+}
+
+void BattleContext::exitBattle(GameContext &g) const {
+    // do this first so that darkstone periapt is overridden by curHp and maxHp are set afterwards
+    const auto &m = monsters.arr[0];
+    if (m.id == MonsterId::WRITHING_MASS && m.miscInfo == Monster::IMPLANT_PENDING) {
+        if (player.hasRelic<R::OMAMORI>()) {
+            --g.relics.getRelicValueRef(RelicId::OMAMORI);
+        } else {
+            g.deck.obtain(g, CardId::PARASITE);
+
+        }
+    }
+
+    g.potionCount = potionCount;
+    g.potions = potions;
+
+    // not sure its really necessary to sync these every time, (i believe colosseum is the only time two battles occur on the same floor)
+    g.aiRng = aiRng;
+    g.cardRandomRng = cardRandomRng;
+    if (!g.fixedRewardWorldline) g.miscRng = miscRng;
+    g.monsterHpRng = monsterHpRng;
+    if (!g.fixedRewardWorldline) g.potionRng = potionRng;
+    g.shuffleRng = shuffleRng;
+
+    g.curHp = player.curHp;
+    g.maxHp = player.maxHp;
+    g.gold = player.gold;
+
+
+    // todo lesson learned bitset
+
+    // relic counters
+    updateRelicsOnExit(g);
+
+    // cards
+    updateCardsOnExit(g.deck);
+
+    g.info.stolenGold = 0;
+    if (outcome != Outcome::PLAYER_ESCAPE && requiresStolenGoldCheck()) {
+        for (int i = 0; i < monsters.monsterCount; ++i) {
+            const auto &m = monsters.arr[i];
+
+            const bool canHaveStolenGold = m.id == MonsterId::LOOTER || m.id == MonsterId::MUGGER;
+            const bool escaped = m.curHp > 0 && (m.moveHistory[0] == MMID::LOOTER_ESCAPE ||
+                                                 m.moveHistory[0] == MMID::MUGGER_ESCAPE);
+
+            if (canHaveStolenGold && !escaped) {
+                g.info.stolenGold += m.miscInfo;
+            }
+        }
+    }
+
+    if (outcome == Outcome::PLAYER_LOSS) {
+        g.outcome = GameOutcome::PLAYER_LOSS;
+    } else if (outcome == Outcome::PLAYER_ESCAPE) {
+        g.afterEscape();
+    } else {
+        // player victory
+        g.regainControl();
+    }
+
+    BattleContext::sum.fetch_add(g.curHp + g.maxHp + g.gold + g.act
+            + g.ascension + g.floorNum + potionRng.counter + cardRandomRng.counter,
+            std::memory_order_relaxed);
+}
+
+void BattleContext::updateRelicsOnExit(GameContext &g) const {
+    const bool survived = player.curHp > 0 &&
+        (outcome == Outcome::PLAYER_VICTORY || outcome == Outcome::PLAYER_ESCAPE);
+    // endBattle runs before the room leaves COMBAT, so Magic Flower applies.
+    const auto heal = [&g](int amount) {
+        if (g.hasRelic(RelicId::MAGIC_FLOWER)) {
+            amount = static_cast<int>(std::round(static_cast<float>(amount) * 1.5f));
+        }
+        g.playerHeal(amount);  // Still respects Mark of the Bloom.
+    };
+    // AbstractRoom triggers Meat before player.onVictory iterates the relics.
+    if (survived && g.hasRelic(RelicId::MEAT_ON_THE_BONE) && g.curHp <= g.maxHp / 2) {
+        heal(12);
+    }
+    for (auto &r : g.relics.relics) {
+        switch (r.id) {
+            case RelicId::ANCIENT_TEA_SET:
+                r.data = 0;
+                break;
+            case RelicId::HAPPY_FLOWER:
+                r.data = player.happyFlowerCounter;
+                break;
+
+            case RelicId::INCENSE_BURNER:
+                r.data = player.incenseBurnerCounter;
+                break;
+
+            case RelicId::INK_BOTTLE:
+                r.data = player.inkBottleCounter;
+                break;
+
+            case RelicId::INSERTER:
+                r.data = player.inserterCounter;
+                break;
+
+            case RelicId::NEOWS_LAMENT:
+                r.data = player.neowLamentRemaining;
+                break;
+
+            case RelicId::NUNCHAKU:
+                r.data = player.nunchakuCounter;
+                break;
+
+            case RelicId::PEN_NIB:
+                // possible bug
+                if (player.penNibCounter == -1) {
+                    r.data = 9;
+                } else {
+                    r.data = player.penNibCounter;
+                }
+                break;
+
+            case RelicId::SUNDIAL:
+                r.data = player.sundialCounter;
+                break;
+
+            case RelicId::LIZARD_TAIL:
+                if (!player.hasRelic<R::LIZARD_TAIL>()) {
+                    r.data = 0;
+                }
+                break;
+
+            case RelicId::BURNING_BLOOD:
+                if (survived) {
+                    heal(6);
+                }
+                break;
+
+            case RelicId::BLACK_BLOOD:
+                if (survived) {
+                    heal(12);
+                }
+                break;
+
+            case RelicId::FACE_OF_CLERIC:
+                if (survived) {
+                    ++g.maxHp;
+                    heal(1);
+                }
+                break;
+
+            default:
+                break;
+        }
+
+    }
+}
+
+void cardOnExit(const CardInstance &c, Deck &deck) {
+    const auto isDeckCard = c.uniqueId < deck.size();
+    if (!isDeckCard) {
+        return;
+    }
+
+    const auto deckIdx = c.uniqueId;
+    auto &deckCard = deck.cards[deckIdx];
+
+    if (c.getId() == CardId::RITUAL_DAGGER) {
+        deckCard.misc = c.specialData;
+    }
+
+    // todo
+//    if (c.getId() == CardId::GENETIC_ALGORITHM) {
+//        deckCard.misc = c.specialData;
+//    }
+}
+
+void BattleContext::updateCardsOnExit(Deck &deck) const {
+    for (const auto &c : cards.drawPile) {
+        cardOnExit(c, deck);
+    }
+
+    for (const auto &c : cards.discardPile) {
+        cardOnExit(c, deck);
+    }
+
+    for (const auto &c : cards.exhaustPile) {
+        cardOnExit(c, deck);
+    }
+
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        cardOnExit(cards.hand[i], deck);
+    }
+
+//    if (curCardQueueItem)
+
+}
+
+
+void BattleContext::setRequiresStolenGoldCheck(bool value) {
+    miscBits.set(0, value);
+}
+
+bool BattleContext::requiresStolenGoldCheck() const {
+    return miscBits.test(0);
+}
+
+int BattleContext::getMonsterTurnNumber() const {
+    return turn+1; // todo;
+}
+
+void BattleContext::setState(InputState s) {
+    inputState = s;
+}
+
+void BattleContext::addToTop(const Action &a) {
+    actionQueue.pushFront(a);
+}
+
+void BattleContext::addToBot(const Action &a) {
+    actionQueue.pushBack(a);
+}
+
+// todo remove or replace other method that does this
+void BattleContext::addToTopCard(CardQueueItem item) {
+    cardQueue.pushFront(item);
+}
+
+void BattleContext::addToBotCard(CardQueueItem item) {
+    cardQueue.pushBack(item);
+}
+
+void BattleContext::checkCombat() {
+    if (outcome == Outcome::PLAYER_VICTORY) {
+        clearPostCombatActions();
+    }
+}
+
+void BattleContext::clearPostCombatActions() {
+    cleanCardQueue(); // this is actually done when monsters are damaged but we can do here?
+    actionQueue.clearOnCombatVictory();
+}
+
+void BattleContext::cleanCardQueue() {
+    // todo
+    // not sure where this matters, as we don't queue more than 1 item at a time in the hand
+}
+
+bool BattleContext::isCardPlayAllowed() const {
+    if (player.hasRelic<R::VELVET_CHOKER>() && player.cardsPlayedThisTurn >= 6) {
+        return false;
+    }
+
+    if (cards.handNormalityCount && player.cardsPlayedThisTurn >= 3) {
+        return false;
+    }
+
+    return true;
+}
+
+void BattleContext::executeActions() {
+    // todo find a place for checking where card queue is empty and player doesn't have control for calling onEndingTurn
+    sum.fetch_add(1, std::memory_order_relaxed);
+    g_debug_bc = this;
+
+    while (true)
+    {
+        if (++loopCount > 1000000 || monsters.monstersAlive < 0 || turn > 500) {
+            // something went wrong
+            if (turn > 500) {
+                outcome = Outcome::PLAYER_LOSS;
+                break;
+            }
+
+            // Dump the broken state for diagnosis (this is how the slime-split
+            // bug was tracked down). The old code then assert(false)'d, which is
+            // a no-op under NDEBUG and — crucially — did NOT break, so the loop
+            // re-entered this branch every iteration and dumped the whole
+            // BattleContext a million times (the log spam). Keep the dump, but
+            // fail closed: record the loss and break so it prints exactly once.
+            std::cerr << seed << std::endl;
+            std::cout << *this << '\n';
+            assert(false);
+            outcome = Outcome::PLAYER_LOSS;
+            break;
+        }
+
+        if (inputState != InputState::EXECUTING_ACTIONS) {
+            break;
+        }
+
+        if (outcome == Outcome::PLAYER_LOSS || outcome == Outcome::PLAYER_ESCAPE) {
+            break;
+        }
+
+        if (!actionQueue.isEmpty()) {
+            // do a action
+            auto a = std::move(actionQueue.popFront());
+            a(*this);
+#ifdef STS_ENABLE_RULE_TRACE
+            if (atomicStepObserver) {
+                atomicStepObserver(*this);
+            }
+#endif
+            continue;
+        }
+
+        if (outcome != Outcome::UNDECIDED) {
+            break;
+        }
+
+        if (!cardQueue.isEmpty()) {
+            // play a card queue item
+            auto item = cardQueue.popFront();
+            playCardQueueItem(item);
+#ifdef STS_ENABLE_RULE_TRACE
+            if (atomicStepObserver) {
+                atomicStepObserver(*this);
+            }
+#endif
+            continue;
+        }
+
+        // Empty card piles are not a terminal condition. Potions, generated
+        // cards and passive effects may still win; return normal control and
+        // let actual death/escape/victory or the existing budget settle it.
+
+        // Use the same explicit death/escape/rebirth predicate as damage and
+        // target selection; do not silently rewrite a cached count to win.
+        if (monsters.areMonstersBasicallyDead()) {
+            outcome = Outcome::PLAYER_VICTORY;
+            break;
+        }
+
+        if (monsterTurnIdx < monsters.monsterCount) {
+            // do a monster turn
+            monsters.doMonsterTurn(*this);
+#ifdef STS_ENABLE_RULE_TRACE
+            if (atomicStepObserver) {
+                atomicStepObserver(*this);
+            }
+#endif
+            continue;
+        }
+        monsters.skipTurn.reset();
+
+        if (outcome != Outcome::UNDECIDED) {
+            break;
+        }
+
+        if (turnHasEnded) {
+            // after all monster turns
+            if (stopAfterEnemyTurn) {
+                // All queued effects from every enemy have completed.  Settle
+                // the deterministic end-of-round state, but do not run the
+                // next player turn's start effects, draw, or energy recharge.
+                enterPostEnemyTurnBoundary();
+                break;
+            }
+            afterMonsterTurns();
+#ifdef STS_ENABLE_RULE_TRACE
+            if (atomicStepObserver) {
+                atomicStepObserver(*this);
+            }
+#endif
+            continue;
+
+        }
+
+        if (endTurnQueued) {
+            endTurnQueued = false;
+            onTurnEnding();
+#ifdef STS_ENABLE_RULE_TRACE
+            if (atomicStepObserver) {
+                atomicStepObserver(*this);
+            }
+#endif
+            continue;
+
+        }
+
+        if (player.hasRelic<R::UNCEASING_TOP>()) {
+            // turn cannot have ended here
+#ifdef sts_asserts
+            assert(!endTurnQueued);
+            assert(actionQueue.isEmpty());
+            assert(cardQueue.isEmpty());
+#endif
+
+            if (cards.cardsInHand == 0) {
+                drawCards(1);
+#ifdef STS_ENABLE_RULE_TRACE
+                if (atomicStepObserver) {
+                    atomicStepObserver(*this);
+                }
+#endif
+                // A shuffle or on-draw effect is still part of this draw,
+                // not a future player decision. Blocked/empty draws enqueue
+                // nothing and must not spin here waiting for a card.
+                if (!actionQueue.isEmpty()) continue;
+            }
+        }
+
+        setState(InputState::PLAYER_NORMAL);
+#ifdef STS_ENABLE_RULE_TRACE
+        if (atomicStepObserver) {
+            atomicStepObserver(*this);
+        }
+#endif
+        break;
+    }
+}
+
+void BattleContext::playCardQueueItem(CardQueueItem playItem) {
+    // if c is null callEndOfTurnActions()
+    // if cardQueueSize is 1 and carditem is endTurnAutoplay diable unceasing top
+
+    curCardQueueItem = playItem;
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    if (item.isEndTurn) {
+        // the game removes this card from limbo - don't think necessary
+        callEndOfTurnActions();
+        return;
+    }
+
+
+    // if cardQueueItem random target, assign a target
+    if (item.randomTarget) {
+        item.target = monsters.getRandomMonsterIdx(cardRandomRng);
+    }
+
+    const bool canUseCard = item.triggerOnUse && c.canUse(*this, item.target, item.autoplay);
+    if (canUseCard) {
+
+        if (c.isFreeToPlay(*this)) {
+            c.freeToPlayOnce = true;
+        }
+
+        // GameActionManager counts onPlay before checking isDeadOrEscaped.
+        // A half-dead Darkling can invalidate a queued copy without rejecting
+        // its admission (and without running UseCardAction/onUse callbacks).
+        ++player.cardsPlayedThisTurn;
+        if (player.cardsPlayedThisTurn > 100 && applyHeavenlyPunishment()) return;
+
+        const bool canUseTarget = !c.requiresTarget() ||
+                (item.target >= 0 && item.target < monsters.monsterCount &&
+                 monsters.arr[item.target].isTargetable());
+        if (canUseTarget) {
+            if (c.requiresTarget()) player.lastTargetedMonster = item.target;
+            useCard();
+        } else if (item.autoplay && !item.purgeOnUse) {
+            // PlayTop already removed this physical card from draw. Java drops
+            // it, not into exhaust/discard; purge copies never own that cache.
+            cards.notifyRemoveFromCombat(c);
+        }
+
+    }
+
+    if (!item.triggerOnUse) {
+        useNoTriggerCard(); // for burn, decay, doubt, regret and shame,
+    } else if (!canUseCard && item.autoplay) {
+        // GameActionManager still queues UseCardAction for a failed autoplay.
+        // It does not play the card or fire its end-of-turn curse/status effect.
+        addToBot(Actions::ResolveUnplayedCard(item));
+    }
+}
+
+void BattleContext::useCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    // AbstractPlayer.useCard makes every autoplayed X card free, including
+    // same-UUID Double Tap/Duplication copies, not just PlayTopCard actions.
+    // Ordinary autoplay does not itself set a fixed-cost card's free-once flag.
+    if (c.cost == -1 && item.autoplay) c.freeToPlayOnce = true;
+
+    item.exhaustOnUse |= c.doesExhaust();
+
+    switch (c.getType()) {
+        case CardType::ATTACK:
+            useAttackCard();
+            onUseAttackCard();
+            break;
+
+        case CardType::SKILL:
+            useSkillCard();
+            onUseSkillCard();
+            if (player.hasStatus<PS::CORRUPTION>()) {
+                item.exhaustOnUse = true;
+            }
+            break;
+
+        case CardType::POWER:
+            usePowerCard();
+            onUsePowerCard();
+            break;
+
+        case CardType::STATUS:
+        case CardType::CURSE:
+            onUseStatusOrCurseCard();
+            break;
+
+        default:
+            // unreachable
+            break;
+    }
+
+    addToBot(OpeningAction::create(OpeningAction::AfterCardUsed));
+    triggerOnOtherCardPlayed(c);
+
+    if (!item.purgeOnUse) { // todo change to checking the card queue item
+        cards.removeFromHandById(c.uniqueId);
+        if (c.costForTurn > 0 && !c.isFreeToPlay(*this) && !item.autoplay && !(player.hasStatus<PS::CORRUPTION>() && c.getType() == CardType::SKILL)) {
+            player.useEnergy(c.costForTurn);
+        }
+    }
+}
+
+void BattleContext::useNoTriggerCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    switch (c.id) {
+        case CardId::BURN:
+            addToTop( Actions::DamagePlayer(c.isUpgraded() ? 4 : 2, true));
+            break;
+
+        case CardId::DECAY:
+            addToTop( Actions::DamagePlayer(2, true));
+            break;
+
+        case CardId::DOUBT:
+            player.debuff<PS::WEAK>(1, true);
+            break;
+
+        case CardId::REGRET:
+            addToTop( Actions::PlayerLoseHp(item.regretCardCount, true));
+            break;
+
+        case CardId::SHAME:
+            // todo this is fixed just test -> this and doubt are bugged if you are already weak i think. because the apply power action does not create a new power and justapplied is not set to true
+            player.debuff<PS::FRAIL>(1, true);
+            break;
+
+
+        default:
+            // this can actually be called on any card now because of time warp power
+
+//#ifdef sts_asserts
+//            assert(false);
+//#endif // sts_asserts
+            break;
+    }
+
+    cards.removeFromHandById(c.uniqueId);
+    addToBot(Actions::DiscardNoTriggerCard()); // todo what if havoc plays one of these
+}
+
+void BattleContext::useAttackCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    const auto t = item.target;
+    const bool up = c.isUpgraded();
+
+    // todo test vigor with multi attacks and necro/double tap
+    switch (c.getId()) {
+        case CardId::STRIKE_RED:
+        case CardId::STRIKE_BLUE:
+        case CardId::STRIKE_GREEN:
+        case CardId::STRIKE_PURPLE: {
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 9 : 6)) );
+            break;
+        }
+
+        case CardId::ANGER:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 8 : 6)) );
+            addToBot( Actions::MakeTempCardInDiscard(c.makeStatEquivalentCopy(), 1) );
+            break;
+
+        case CardId::BASH:
+            // technically calculate attack damage is called first, keep note if we optimize addToBot later
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 8)) );
+            addToBot( Actions::DebuffEnemy<MS::VULNERABLE>(t, up ? 3 : 2, false) );
+            break;
+
+        case CardId::BITE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 8 : 7)) );
+            addToBot( Actions::HealPlayer(up ? 3 : 2) );
+            break;
+
+        case CardId::BODY_SLAM:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, player.block)) );
+            break;
+
+        case CardId::BLOOD_FOR_BLOOD:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 22 : 18)) );
+            break;
+
+        case CardId::BLUDGEON:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 42 : 32)) );
+            break;
+
+        case CardId::CARNAGE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 28 : 20)) );
+            break;
+
+        case CardId::CLASH:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 18 : 14)) );
+            break;
+
+        case CardId::CLEAVE:  {
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 11 : 8)));
+            break;
+        }
+
+        case CardId::CLOTHESLINE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 14 : 12)) );
+            addToBot( Actions::DebuffEnemy<MS::WEAK>(t, up ? 3 : 2, false) );
+            break;
+
+        case CardId::DRAMATIC_ENTRANCE: {
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 12 : 8)));
+            break;
+        }
+
+        case CardId::DROPKICK:
+            addToBot(Actions::DropkickAction(t, calculateCardDamage(c, t, up ? 8 : 5)));
+            break;
+
+        case CardId::FEED:
+            addToBot( Actions::FeedAction(t, calculateCardDamage(c, t, up ? 12 : 10), up) );
+            break;
+
+        case CardId::FIEND_FIRE:
+            addToBot( Actions::FiendFireAction(t, calculateCardDamage(c, t, up ? 10 : 7)) );
+            break;
+
+        case CardId::FLASH_OF_STEEL:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 6 : 3)) );
+            addToBot( Actions::DrawCards(1) );
+            break;
+
+        case CardId::HAND_OF_GREED:
+            addToBot( Actions::HandOfGreedAction(t, calculateCardDamage(c, t, up ? 25 : 20), up) );
+            break;
+
+        case CardId::HEADBUTT:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 12 : 9)) );
+            addToBot( Actions::HeadbuttAction() );
+            break;
+
+        case CardId::HEAVY_BLADE: {
+            const int dmg1 = 14 + ((up ? 4 : 2) * player.getStatus<PS::STRENGTH>());
+            const int dmg2 = calculateCardDamage(c, t, dmg1);
+            addToBot( Actions::AttackEnemy(t, dmg2) );
+            break;
+        }
+
+        case CardId::HEMOKINESIS:
+            //  attack enemy should recalculate damage, because we can lose hp and therefore gain strength before the dmg, need to test
+           // actually no i dont think that is true ^^
+            addToBot( Actions::PlayerLoseHp(2, true) );
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 20 : 15)) );
+            break;
+
+        case CardId::IMMOLATE: {
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 28 : 21)));
+            addToBot( Actions::MakeTempCardInDiscard({CardId::BURN}, 1) );
+            break;
+        }
+
+        case CardId::IRON_WAVE: {
+            addToBot( Actions::GainBlock(calculateCardBlock(up  ? 7 : 5)) );
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 7 : 5)) );
+            break;
+        }
+
+        case CardId::MIND_BLAST: {
+            const auto damage = calculateCardDamage(c, t, c.cachedBaseDamage);
+            addToBot( Actions::AttackEnemy(t, damage) );
+            break;
+        }
+
+        case CardId::PERFECTED_STRIKE: {
+            // PerfectedStrike.countCards visits these three actual piles only.
+            // PlayTopCard has already removed an autoplayed card from draw;
+            // the combat-wide cache can still include that transient card.
+            const auto isStrike = [](const CardInstance &card) { return card.isStrikeCard(); };
+            const int strikeCount = static_cast<int>(
+                std::count_if(cards.hand.begin(), cards.hand.begin() + cards.cardsInHand, isStrike)
+                + std::count_if(cards.drawPile.begin(), cards.drawPile.end(), isStrike)
+                + std::count_if(cards.discardPile.begin(), cards.discardPile.end(), isStrike));
+            const int strikeDmg = strikeCount * (up ? 3 : 2);
+            const int baseDamage = 6 + strikeDmg;
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, baseDamage)) );
+            break;
+        }
+
+        case CardId::POMMEL_STRIKE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 9)) );
+            addToBot( Actions::DrawCards(up  ? 2 : 1) );
+            break;
+
+        case CardId::PUMMEL: {
+            const auto attackCount = up ? 5 : 4;
+            const auto damage = calculateCardDamage(c, t, 2);
+            for (int i = 0; i < attackCount; ++i) {
+                addToBot( Actions::AttackEnemy(t, damage) );
+            }
+            break;
+        }
+
+        case CardId::RAMPAGE: {
+            const int damage = calculateCardDamage(c, t, 8+c.specialData);
+            addToBot( Actions::AttackEnemy(t, damage) );
+            // Java's ModifyDamageAction runs after damage, and can be removed
+            // by combat victory. It updates all same-UUID live/limbo objects.
+            addToBot(Actions::IncreaseCardSpecialData(c.uniqueId, up ? 8 : 5));
+            break;
+        }
+
+        case CardId::REAPER: {
+            addToBot(Actions::ReaperAction(calculateCardDamageMatrix(c, up ? 5 : 4)));
+            break;
+        }
+
+        case CardId::RECKLESS_CHARGE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 7)) );
+            addToBot( Actions::MakeTempCardInDrawPile({CardId::DAZED}, 1, true) );
+            break;
+
+        case CardId::RITUAL_DAGGER:
+            addToBot(Actions::RitualDaggerAction(t, calculateCardDamage(c, t, c.specialData),
+                                               c.uniqueId, up ? 5 : 3));
+            break;
+
+        case CardId::SEARING_BLOW: {
+            const int n = c.getUpgradeCount();
+            const int baseDmg = n * (n+7) / 2 + 12;
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, baseDmg)) );
+            break;
+        }
+
+        case CardId::SEVER_SOUL:
+            // Java captures damage at use(), before the queued exhausts.
+            addToBot( Actions::SeverSoulExhaustAction() );
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 22 : 16)) );
+            break;
+
+        case CardId::SWIFT_STRIKE:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 7)) );
+            break;
+
+        case CardId::SWORD_BOOMERANG:
+            for (int i = 0; i < (up ? 4 : 3); ++i) {
+                addToBot(Actions::SwordBoomerangAction(c));
+            }
+            break;
+
+        case CardId::THUNDERCLAP: {
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 7 : 4)));
+            addToBot( Actions::DebuffAllEnemy<MS::VULNERABLE>(1, false) );
+            break;
+        }
+
+        case CardId::TWIN_STRIKE: { // todo test with breaking block on first hit and drill relic
+            const int dmg = calculateCardDamage(c, t, up ? 7 : 5);
+            addToBot(Actions::AttackEnemy(t, dmg));
+            addToBot(Actions::AttackEnemy(t, dmg));
+            break;
+        }
+
+        case CardId::UPPERCUT:
+            addToBot( Actions::AttackEnemy(t, calculateCardDamage(c, t, 13)) );
+            addToBot( Actions::DebuffEnemy<MS::WEAK>(t, up ? 2 : 1, false) );
+            addToBot( Actions::DebuffEnemy<MS::VULNERABLE>(t, up ? 2 : 1, false) );
+            break;
+
+        case CardId::WHIRLWIND: {
+            if (!item.ignoreEnergyTotal && !item.autoplay && player.energy < item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+            // Java passes the card's current multiDamage into WhirlwindAction,
+            // before onUse/onAfterUse callbacks can change powers or piles.
+            const auto damageMatrix = calculateCardDamageMatrix(c, up ? 8 : 5);
+            addToBot(Actions::WhirlwindAction(damageMatrix, item.energyOnUse,
+                                             !(item.freeToPlay || c.freeToPlayOnce)));
+            break;
+        }
+
+        case CardId::WILD_STRIKE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 17 : 12)));
+            addToBot( Actions::MakeTempCardInDrawPile( CardInstance(CardId::WOUND), 1, true) );
+            break;
+
+
+        default:
+            throw std::logic_error(
+                std::string("attempted to use unimplemented attack card: ")
+                + c.getName());
+    }
+}
+
+// todo a lot of things can be done immediately
+void BattleContext::useSkillCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+    const auto t = item.target;
+    const bool up = c.isUpgraded();
+
+    switch (c.getId()) {
+        case CardId::DEFEND_RED:
+        case CardId::DEFEND_BLUE:
+        case CardId::DEFEND_GREEN:
+        case CardId::DEFEND_PURPLE:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 8 : 5)) );
+            break;
+
+        case CardId::ARMAMENTS:
+            addToBot(Actions::GainBlock(calculateCardBlock(5)) );
+            if (up) {
+                addToBot(Actions::UpgradeAllCardsInHand());
+            } else {
+                addToBot(Actions::ArmamentsAction());
+            }
+            break;
+
+        case CardId::APOTHEOSIS:
+            addToBot( Actions::ApotheosisAction() );
+            break;
+
+        case CardId::APPARITION:
+            addToBot( Actions::BuffPlayer<PS::INTANGIBLE>(1) );
+            break;
+
+        case CardId::BANDAGE_UP:
+            addToBot( Actions::HealPlayer(up ? 6 : 4) );
+            break;
+
+        case CardId::BATTLE_TRANCE:
+            addToBot( Actions::DrawCards(up ? 4 : 3) );
+            addToBot( Actions::DebuffPlayer<PS::NO_DRAW>() );
+            break;
+
+        case CardId::BLIND:
+            if (up) {
+                addToBot( Actions::DebuffAllEnemy<MS::WEAK>(2, false) );
+            } else {
+                addToBot( Actions::DebuffEnemy<MS::WEAK>(t, 2, false) );
+            }
+            break;
+
+        case CardId::BLOODLETTING:
+            addToBot( Actions::PlayerLoseHp(3, true) );
+            addToBot( Actions::GainEnergy(up ? 3 : 2) );
+            break;
+
+        case CardId::BURNING_PACT:
+            addToBot( Actions::ChooseExhaustOne() );
+            addToBot( OpeningAction::create(OpeningAction::Draw, up ? 3 : 2) );
+            break;
+
+        case CardId::CHRYSALIS:
+        case CardId::METAMORPHOSIS: {
+            // Java samples all identities in use(), then inserts each card
+            // through its queued action. X/unplayable costs are not reduced.
+            const auto type = c.getId() == CardId::CHRYSALIS ? CardType::SKILL : CardType::ATTACK;
+            for (int i = 0; i < (up ? 5 : 3); ++i) {
+                auto generated = makeCardCopy(getTrulyRandomCardInCombat(cardRandomRng, player.cc, type));
+                if (generated.cost > 0) {
+                    generated.cost = 0;
+                    generated.costForTurn = 0;
+                }
+                addToBot(Actions::MakeTempCardInDrawPile(generated, 1, true));
+            }
+            break;
+        }
+
+        case CardId::DARK_SHACKLES:
+            addToBot( Actions::DebuffEnemy<MS::STRENGTH>(t, up ? -15 : -9) );
+            if (!monsters.arr[t].hasStatus<MS::ARTIFACT>()) {
+                addToBot( Actions::BuffEnemy<MS::SHACKLED>(t, up ? 15 : 9) );
+            }
+            break;
+
+        case CardId::DEEP_BREATH:
+            if (!cards.discardPile.empty()) {
+                onShuffle();
+                addToBot( Actions::EmptyDeckShuffle() );
+                addToBot( Actions::ShuffleDrawPile() );
+            }
+            addToBot( Actions::DrawCards(up ? 2 : 1) );
+            break;
+
+        case CardId::DISARM:
+            addToBot( Actions::DebuffEnemy<MS::STRENGTH>(t, up ? -3 : -2, false) );
+            break;
+
+        case CardId::DISCOVERY:
+            undefinedBehaviorEvoked = true;
+            addToBot(Actions::DiscoveryAction(CardType::INVALID, 1));
+            break;
+
+        case CardId::DOUBLE_TAP:
+            addToBot(Actions::BuffPlayer<PS::DOUBLE_TAP>(up ? 2 : 1));
+            break;
+
+        case CardId::DUAL_WIELD:
+            addToBot( Actions::DualWieldAction(up ? 2 : 1) );
+            break;
+
+        case CardId::ENLIGHTENMENT:
+            addToBot( Actions::EnlightenmentAction(up) );
+            break;
+
+        case CardId::ENTRENCH:
+            addToBot(Actions::EntrenchAction());
+            break;
+
+        case CardId::EXHUME:
+            addToBot( Actions::ExhumeAction() );
+            break;
+
+        case CardId::FINESSE:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 4 : 2)) );
+            addToBot( Actions::DrawCards(1) );
+            break;
+
+        case CardId::FORETHOUGHT:
+            addToBot( Actions::ForethoughtAction(up) );
+            break;
+
+        case CardId::FLAME_BARRIER:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 16 : 12)) );
+            addToBot( Actions::BuffPlayer<PS::FLAME_BARRIER>(up ? 6 : 4) );
+            break;
+
+        case CardId::FLEX:
+            addToBot( Actions::BuffPlayer<PS::STRENGTH>(up ? 4 : 2) );
+            addToBot( Actions::DebuffPlayer<PS::LOSE_STRENGTH>(up ? 4 : 2) );
+            break;
+
+        case CardId::GHOSTLY_ARMOR:
+            addToBot( Actions::GainBlock(calculateCardBlock(up  ?  13 : 10)) );
+            break;
+
+        case CardId::GOOD_INSTINCTS:
+            addToBot( Actions::GainBlock(calculateCardBlock(up  ?  9 : 6)) );
+            break;
+
+        case CardId::HAVOC:
+            addToBot( Actions::PlayTopCard(monsters.getRandomMonsterIdx(cardRandomRng, true), true) );
+            break;
+
+        case CardId::IMPATIENCE:
+            addToBot(Actions::ConditionalDraw(up ? 3 : 2, CardType::ATTACK));
+            break;
+
+        case CardId::IMPERVIOUS:
+            addToBot( Actions::GainBlock(calculateCardBlock(up  ?  40 : 30)) );
+            break;
+
+        case CardId::INFERNAL_BLADE: {
+            // Java chooses the attack in use(), before any queued on-play
+            // reactions can draw/randomize another card.
+            const auto id = getTrulyRandomCardInCombat(cardRandomRng, player.cc, CardType::ATTACK);
+            auto generated = makeCardCopy(id);
+            generated.setCostForTurn(0);
+            addToBot(Actions::MakeTempCardInHand(generated));
+            break;
+        }
+
+        case CardId::INTIMIDATE:
+            addToBot( Actions::DebuffAllEnemy<MS::WEAK>(up ? 2 : 1, false) ); // game justs adds one for each enemy in order
+            break;
+
+        case CardId::JACK_OF_ALL_TRADES:
+            // Java samples in use(), before queued card/relic effects, and
+            // resolves generated cards in sample order (also when hand is full).
+            for (int i = 0; i < (up ? 2 : 1); ++i) {
+                const auto id = sts::getTrulyRandomColorlessCardInCombat(cardRandomRng);
+                addToBot(Actions::MakeTempCardInHand(makeCardCopy(id)));
+            }
+            break;
+
+        case CardId::JAX:
+            addToBot( Actions::PlayerLoseHp(3, true) );
+            addToBot( Actions::BuffPlayer<PS::STRENGTH>(up ? 3 : 2) );
+            break;
+
+        case CardId::LIMIT_BREAK:
+            addToBot( Actions::LimitBreakAction() );
+            break;
+
+        case CardId::MADNESS:
+            addToBot( Actions::MadnessAction() );
+            break;
+
+        case CardId::MASTER_OF_STRATEGY:
+            addToBot( Actions::DrawCards(up ? 4 : 3) );
+            break;
+
+        case CardId::OFFERING:
+            addToBot( Actions::PlayerLoseHp(6, true) );
+            addToBot( Actions::GainEnergy(2) );
+            addToBot( Actions::DrawCards(up ? 5 : 3) );
+            break;
+
+        case CardId::PANACEA:
+            addToBot( Actions::BuffPlayer<PS::ARTIFACT>(up ? 2 : 1) );
+            break;
+
+        case CardId::PANIC_BUTTON:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 40 : 30)) );
+            addToBot( Actions::DebuffPlayer<PS::NO_BLOCK>(2) );
+            break;
+
+        case CardId::POWER_THROUGH:
+            addToBot( Actions::MakeTempCardInHand(CardId::WOUND, false, 2) );
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 20 : 15)) );
+            break;
+
+        case CardId::PURITY:
+            addToBot( Actions::ExhaustMany(up ? 5 : 3) );
+            break;
+
+        case CardId::RAGE:
+            addToBot( Actions::BuffPlayer<PS::RAGE>(up ? 5 : 3) );
+            break;
+
+        case CardId::SECRET_TECHNIQUE:
+            addToBot( Actions::DrawToHandAction(CardSelectTask::SECRET_TECHNIQUE, CardType::SKILL) );
+            break;
+
+        case CardId::SECRET_WEAPON:
+            addToBot( Actions::DrawToHandAction(CardSelectTask::SECRET_WEAPON, CardType::ATTACK) );
+            break;
+
+        case CardId::SECOND_WIND:
+            addToBot( Actions::SecondWindAction(calculateCardBlock(up ? 7 : 5)) );
+            break;
+
+        case CardId::SEEING_RED:
+            addToBot( Actions::GainEnergy(2) );
+            break;
+
+        case CardId::SENTINEL:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 8 : 5)) );
+            break;
+
+        case CardId::SHOCKWAVE:
+            addToBot( Actions::DebuffAllEnemy<MS::WEAK>(up ? 5 : 3, false) );
+            addToBot( Actions::DebuffAllEnemy<MS::VULNERABLE>(up ? 5 : 3, false) );
+            break;
+
+        case CardId::SHRUG_IT_OFF:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 11 : 8)) );
+            addToBot( Actions::DrawCards(1) );
+            break;
+
+        case CardId::SPOT_WEAKNESS:
+            addToBot( Actions::SpotWeaknessAction(t, up ? 4 : 3) );
+            break;
+
+        case CardId::THE_BOMB:
+            addToBot( Actions::BuffPlayer<PS::THE_BOMB>(up ? 50 : 40) );
+            break;
+
+        case CardId::THINKING_AHEAD:
+            addToBot( Actions::DrawCards(2) );
+            // Java decides this in use(), before drawing or removing the
+            // played card from hand. An empty-hand autoplay draws only.
+            if (cards.cardsInHand > 0) {
+                addToBot( Actions::WarcryAction() );
+            }
+            break;
+
+        case CardId::TRANSMUTATION:
+            if (player.energy > item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+            if (!item.ignoreEnergyTotal && !item.autoplay && player.energy < item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+
+            addToBot( Actions::TransmutationAction(up, item.energyOnUse, !(item.freeToPlay || c.freeToPlayOnce)) );
+            break;
+
+        case CardId::TRIP: // maybe fixed --- todo this doesn't work properly because it only requires a target when not upgraded, also the trip card doesn't uses its own implementation of debuff all enemy
+            if (up) {
+                addToBot( Actions::DebuffAllEnemy<MS::VULNERABLE>(2, false) );
+            } else {
+                addToBot( Actions::DebuffEnemy<MS::VULNERABLE>(t, 2, false) );
+            }
+            break;
+
+        case CardId::TRUE_GRIT:
+            addToBot( Actions::GainBlock(calculateCardBlock(up ? 9 : 7)) );
+            if (up) {
+                addToBot( Actions::ChooseExhaustOne() );
+            } else {
+                addToBot( Actions::ExhaustRandomCardInHand(1) );
+            }
+            break;
+
+        case CardId::VIOLENCE:
+            addToBot( Actions::ViolenceAction(up ? 4 : 3) );
+            break;
+
+        case CardId::WARCRY:
+            addToBot( Actions::DrawCards(up ? 2 : 1) );
+            addToBot( Actions::WarcryAction() );
+            break;
+
+        default:
+            throw std::logic_error(
+                std::string("attempted to use unimplemented skill card: ")
+                + c.getName());
+    }
+}
+
+void BattleContext::usePowerCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    const auto t = item.target;
+    const bool up = c.isUpgraded();
+
+    switch (c.getId()) {
+
+        case CardId::BARRICADE:
+            player.setHasStatus<PS::BARRICADE>(true);
+            break;
+
+        case CardId::BERSERK:
+            ++player.energyPerTurn;
+            addToBot( Actions::DebuffPlayer<PS::VULNERABLE>(up ? 1 : 2, false) );
+            break;
+
+        case CardId::BRUTALITY:
+            addToBot( Actions::BuffPlayer<PS::BRUTALITY>(1) );
+            break;
+
+        case CardId::CORRUPTION:
+            if (!player.hasStatus<PS::CORRUPTION>()) {
+                // ApplyPowerAction's constructor changes costs during use(),
+                // before Mummified Hand selects an onUseCard target.
+                cards.onBuffCorruption();
+                addToBot( Actions::BuffPlayer<PS::CORRUPTION>() );
+            }
+            break;
+
+        case CardId::COMBUST:
+            addToBot( Actions::BuffPlayer<PS::COMBUST>(up ? 7 : 5) );
+            break;
+
+        case CardId::DEMON_FORM:
+            addToBot( Actions::BuffPlayer<PS::DEMON_FORM>(up ? 3 : 2) );
+            break;
+
+        case CardId::DARK_EMBRACE:
+            addToBot( Actions::BuffPlayer<PS::DARK_EMBRACE>(1) );
+            break;
+
+        case CardId::EVOLVE:
+            addToBot( Actions::BuffPlayer<PS::EVOLVE>(up ? 2 : 1) );
+            break;
+
+        case CardId::FEEL_NO_PAIN:
+            addToBot( Actions::BuffPlayer<PS::FEEL_NO_PAIN>(up ? 4 : 3) );
+            break;
+
+        case CardId::FIRE_BREATHING:
+            addToBot( Actions::BuffPlayer<PS::FIRE_BREATHING>(up ? 10 : 6) );
+            break;
+
+        case CardId::INFLAME:
+            addToBot( Actions::BuffPlayer<PS::STRENGTH>(up ? 3 : 2) );
+            break;
+
+        case CardId::JUGGERNAUT:
+            addToBot( Actions::BuffPlayer<PS::JUGGERNAUT>(up ? 7 : 5) );
+            break;
+
+        case CardId::MAGNETISM:
+            addToBot( Actions::BuffPlayer<PS::MAGNETISM>(1) );
+            break;
+
+        case CardId::MAYHEM:
+            addToBot( Actions::BuffPlayer<PS::MAYHEM>(1) );
+            break;
+
+        case CardId::METALLICIZE:
+            addToBot( Actions::BuffPlayer<PS::METALLICIZE>(up ? 4 : 3) );
+            break;
+
+        case CardId::PANACHE:
+            addToBot( Actions::BuffPlayer<PS::PANACHE>(up ? 14 : 10) );
+            break;
+
+        case CardId::RUPTURE:
+            addToBot(Actions::BuffPlayer<PS::RUPTURE>(up ? 2 : 1));
+            break;
+
+        case CardId::SADISTIC_NATURE:
+            addToBot( Actions::BuffPlayer<PS::SADISTIC>(up ? 7 : 5) );
+            break;
+
+        case CardId::WRAITH_FORM:
+            addToBot( Actions::BuffPlayer<PS::INTANGIBLE>(up ? 3 : 2) );
+            addToBot( Actions::DebuffPlayer<PS::WRAITH_FORM>(1) );
+            break;
+
+        default:
+            throw std::logic_error(
+                std::string("attempted to use unimplemented power card: ")
+                + c.getName());
+    }
+
+}
+
+
+bool BattleContext::hasOnUseCardHook(RelicId relic) {
+    switch (relic) {
+        case R::BIRD_FACED_URN: case R::BLUE_CANDLE: case R::DUALITY:
+        case R::INK_BOTTLE: case R::KUNAI: case R::LETTER_OPENER:
+        case R::MEDICAL_KIT: case R::MUMMIFIED_HAND: case R::NECRONOMICON:
+        case R::NUNCHAKU: case R::ORANGE_PELLETS: case R::ORNAMENTAL_FAN:
+        case R::PEN_NIB: case R::SHURIKEN:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void BattleContext::onUseCardRelics() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+    auto &p = player;
+    const auto type = c.getType();
+    for (const auto relic : onUseRelicOrder) {
+        switch (relic) {
+            case R::BIRD_FACED_URN:
+                if (type == CardType::POWER) p.heal(2);
+                break;
+            case R::BLUE_CANDLE:
+                if (type == CardType::CURSE) {
+                    addToBot(OpeningAction::create(OpeningAction::PlayerHpLoss, 1, true));
+                    c.exhaust = true;
+                    item.exhaustOnUse = true;
+                }
+                break;
+            case R::MEDICAL_KIT:
+                if (type == CardType::STATUS) {
+                    c.exhaust = true;
+                    item.exhaustOnUse = true;
+                }
+                break;
+            case R::INK_BOTTLE:
+                if (++p.inkBottleCounter == 10) {
+                    p.inkBottleCounter = 0;
+                    addToBot(OpeningAction::create(OpeningAction::Draw, 1));
+                }
+                break;
+            case R::ORANGE_PELLETS:
+                if (type == CardType::ATTACK || type == CardType::SKILL || type == CardType::POWER)
+                    p.orangePelletsCardTypesPlayed.set(static_cast<int>(type), true);
+                if (p.orangePelletsCardTypesPlayed.all()) {
+                    p.orangePelletsCardTypesPlayed.reset();
+                    addToBot(OpeningAction::create(OpeningAction::Cleanse));
+                }
+                break;
+            case R::KUNAI:
+                if (type == CardType::ATTACK && p.attacksPlayedThisTurn % 3 == 0)
+                    addToBot(OpeningAction::create(OpeningAction::PlayerBuff, int(PS::DEXTERITY), 1));
+                break;
+            case R::ORNAMENTAL_FAN:
+                if (type == CardType::ATTACK && p.attacksPlayedThisTurn % 3 == 0)
+                    addToBot(OpeningAction::create(OpeningAction::Block, 4));
+                break;
+            case R::SHURIKEN:
+                if (type == CardType::ATTACK && p.attacksPlayedThisTurn % 3 == 0)
+                    addToBot(OpeningAction::create(OpeningAction::PlayerBuff, int(PS::STRENGTH), 1));
+                break;
+            case R::NECRONOMICON:
+                if (type == CardType::ATTACK && !p.haveUsedNecronomiconThisTurn
+                        && ((c.costForTurn >= 2 && !c.freeToPlayOnce)
+                            || (c.cost == -1 && item.energyOnUse >= 2))) {
+                    queuePurgeCard(c, item.target, false);
+                    p.haveUsedNecronomiconThisTurn = true;
+                }
+                break;
+            case R::PEN_NIB:
+                if (type == CardType::ATTACK && ++p.penNibCounter == 9) {
+                    addToBot(OpeningAction::create(OpeningAction::PlayerBuff, int(PS::PEN_NIB), 1));
+                    p.penNibCounter = -1;
+                }
+                break;
+            case R::DUALITY:
+                if (type == CardType::ATTACK) addToBot(OpeningAction::create(OpeningAction::Duality));
+                break;
+            case R::NUNCHAKU:
+                if (type == CardType::ATTACK && ++p.nunchakuCounter >= 10) {
+                    p.nunchakuCounter = 0;
+                    addToBot(OpeningAction::create(OpeningAction::Energy, 1));
+                }
+                break;
+            case R::LETTER_OPENER:
+                if (type == CardType::SKILL && p.skillsPlayedThisTurn >= 3 && p.skillsPlayedThisTurn % 3 == 0)
+                    addToBot(OpeningAction::create(OpeningAction::DamageAll, 5));
+                break;
+            case R::MUMMIFIED_HAND:
+                if (type == CardType::POWER) mummifiedHandOnUsePower();
+                break;
+            default:
+                throw std::logic_error("unsupported relic in onUseCard callback order");
+        }
+    }
+}
+
+bool BattleContext::hasOnPostDrawHook(RelicId relic) {
+    return relic == R::POCKETWATCH || relic == R::WARPED_TONGS;
+}
+
+bool BattleContext::hasOnPlayerEndTurnHook(RelicId relic) {
+    switch (relic) {
+        case R::CLOAK_CLASP: case R::FROZEN_CORE: case R::NILRYS_CODEX:
+        case R::ORICHALCUM: case R::STONE_CALENDAR:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void BattleContext::onUseAttackCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    auto &p = player;
+    ++p.attacksPlayedThisTurn;
+
+    // ********* Powers onUseCard *********
+
+    if (p.hasStatus<PS::AFTER_IMAGE>()) {
+        addToBot(OpeningAction::create(OpeningAction::Block, p.getStatus<PS::AFTER_IMAGE>()));
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::DOUBLE_TAP>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::DOUBLE_TAP>();
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::DUPLICATION>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::DUPLICATION>();
+    }
+
+    const auto echoForm = p.getStatus<PS::ECHO_FORM>();
+    if (!item.purgeOnUse && echoForm) {
+        const bool echoFormActive = player.cardsPlayedThisTurn - player.echoFormCardsDoubled <= echoForm;
+        if (echoFormActive) {
+            ++player.echoFormCardsDoubled;
+            queuePurgeCard(c, item.target);
+        }
+    }
+
+    if (p.hasStatus<PS::PANACHE>() && --p.panacheCounter <= 0) {
+        p.panacheCounter = 5;
+        addToBot( OpeningAction::create(OpeningAction::DamageAll, p.getStatus<PS::PANACHE>()) );
+    }
+
+    if (p.hasStatus<PS::RAGE>()) {
+        addToBot( OpeningAction::create(OpeningAction::Block, p.getStatus<PS::RAGE>()) );
+    }
+
+    if (p.hasStatus<PS::VIGOR>()) {
+        addToBot(OpeningAction::create(OpeningAction::PlayerRemove, int(PS::VIGOR)));
+    }
+
+    if (p.hasStatus<PS::FREE_ATTACK_POWER>()) {
+        p.decrementStatus<PS::FREE_ATTACK_POWER>();
+    }
+
+    if (p.hasStatus<PS::PEN_NIB>()) {
+        // todo does this need to be added to bot?
+        addToBot( OpeningAction::create(OpeningAction::PlayerRemove, int(PS::PEN_NIB)) );
+    }
+
+    onUseCardRelics();
+
+    /*
+     *  for each card in hand : TriggerOnCardPlayed
+     *  for each card in discardPile : TriggerOnCardPlayed
+     *  for each card in drawPile : TriggerOnCardPlayed
+     */
+
+    // ********* Enemy Powers onUseCard *********
+
+    // todo Choke Power
+
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        const auto &m = monsters.arr[i];
+        if (m.id != MonsterId::INVALID && m.hasStatus<MS::SHARP_HIDE>()) {
+            addToBot(OpeningAction::create(OpeningAction::PlayerDamage, m.getStatus<MS::SHARP_HIDE>()));
+        }
+    }
+
+}
+
+void BattleContext::onUseSkillCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    auto &p = player;
+    ++p.skillsPlayedThisTurn;
+
+    // ********* Powers onUseCard *********
+
+    if (p.hasStatus<PS::AFTER_IMAGE>()) {
+        addToBot(OpeningAction::create(OpeningAction::Block, p.getStatus<PS::AFTER_IMAGE>()));
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::BURST>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::BURST>();
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::DUPLICATION>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::DUPLICATION>();
+    }
+
+    const auto echoForm = p.getStatus<PS::ECHO_FORM>();
+    if (!item.purgeOnUse && echoForm) {
+        const bool echoFormActive = player.cardsPlayedThisTurn - player.echoFormCardsDoubled <= echoForm;
+        if (echoFormActive) {
+            ++player.echoFormCardsDoubled;
+            queuePurgeCard(c, item.target);
+        }
+    }
+
+    if (p.hasStatus<PS::HEX>()) {
+        addToBot( OpeningAction::create(OpeningAction::TempDraw, int(CardId::DAZED), 1, true) );
+    }
+
+    if (p.hasStatus<PS::PANACHE>() && --p.panacheCounter <= 0) {
+        p.panacheCounter = 5;
+        addToBot( OpeningAction::create(OpeningAction::DamageAll, p.getStatus<PS::PANACHE>()) );
+    }
+
+    // todo Storm
+    // todo Heatsinks
+    // todo BirdFacedUrn
+
+    onUseCardRelics();
+
+    /*
+     *  for each card in hand : TriggerOnCardPlayed
+     *  for each card in discardPile : TriggerOnCardPlayed
+     *  for each card in drawPile : TriggerOnCardPlayed
+     */
+
+    // ********* Enemy Powers onUseCard *********
+    // todo Choke Power
+
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        const auto &m = monsters.arr[i];
+        if (m.id != MonsterId::INVALID && m.hasStatus<MS::ENRAGE>()) {
+            const int strength = m.getStatus<MS::ENRAGE>();
+            // AngerPower adds to TOP; Nob is slot 1 in Colosseum fight two.
+            addToTop({[i, strength](BattleContext &ctx) {
+                auto &target = ctx.monsters.arr[i];
+                if (!target.isDeadOrEscaped()) target.buff<MS::STRENGTH>(strength);
+            }});
+        }
+    }
+}
+
+void BattleContext::onUsePowerCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+    auto &p = player;
+
+    if (p.hasStatus<PS::AFTER_IMAGE>()) {
+        addToBot(OpeningAction::create(OpeningAction::Block, p.getStatus<PS::AFTER_IMAGE>()));
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::DUPLICATION>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::DUPLICATION>();
+    }
+
+    const auto echoForm = p.getStatus<PS::ECHO_FORM>();
+    if (!item.purgeOnUse && echoForm) {
+        const bool echoFormActive = player.cardsPlayedThisTurn - player.echoFormCardsDoubled <= echoForm;
+        if (echoFormActive) {
+            ++player.echoFormCardsDoubled;
+            queuePurgeCard(c, item.target);
+        }
+    }
+
+    if (p.hasStatus<PS::HEX>()) {
+        addToBot( OpeningAction::create(OpeningAction::TempDraw, int(CardId::DAZED), 1, true) );
+    }
+
+    if (p.hasStatus<PS::PANACHE>() && --p.panacheCounter <= 0) {
+        p.panacheCounter = 5;
+        addToBot( OpeningAction::create(OpeningAction::DamageAll, p.getStatus<PS::PANACHE>()) );
+    }
+
+    onUseCardRelics();
+
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        const auto &m = monsters.arr[i];
+        if (m.id != MonsterId::INVALID && m.hasStatus<MS::CURIOSITY>()) {
+            const int strength = m.getStatus<MS::CURIOSITY>();
+            // Curiosity adds to BOTTOM. If earlier Panache damage ends form
+            // one, ApplyPowerAction rejects the now half-dead owner instead
+            // of carrying this extra Strength into form two.
+            addToBot({[i, strength](BattleContext &ctx) {
+                auto &target = ctx.monsters.arr[i];
+                if (!target.isDeadOrEscaped()) target.buff<MS::STRENGTH>(strength);
+            }});
+        }
+    }
+}
+
+void BattleContext::onUseStatusOrCurseCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+    auto &p = player;
+
+    if (p.hasStatus<PS::AFTER_IMAGE>()) {
+        addToBot(OpeningAction::create(OpeningAction::Block, p.getStatus<PS::AFTER_IMAGE>()));
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::DUPLICATION>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::DUPLICATION>();
+    }
+
+    const auto echoForm = p.getStatus<PS::ECHO_FORM>();
+    if (!item.purgeOnUse && echoForm) {
+        const bool echoFormActive = player.cardsPlayedThisTurn - player.echoFormCardsDoubled <= echoForm;
+        if (echoFormActive) {
+            ++player.echoFormCardsDoubled;
+            queuePurgeCard(c, item.target);
+        }
+    }
+
+    if (p.hasStatus<PS::HEX>()) {
+        addToBot( OpeningAction::create(OpeningAction::TempDraw, int(CardId::DAZED), 1, true) );
+    }
+
+    if (p.hasStatus<PS::PANACHE>() && --p.panacheCounter <= 0) {
+        p.panacheCounter = 5;
+        addToBot( OpeningAction::create(OpeningAction::DamageAll, p.getStatus<PS::PANACHE>()) );
+    }
+
+    onUseCardRelics();
+
+}
+
+void BattleContext::onAfterUseCard() {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+
+    if (item.triggerOnUse) {
+        auto &m = monsters.arr[0];
+        if (m.hasStatus<MS::TIME_WARP>()) {
+            auto timeWarp = m.getStatus<MS::TIME_WARP>();
+            if (timeWarp == 11) {
+                m.setStatus<MS::TIME_WARP>(0);
+                m.buff<MS::STRENGTH>(2);
+                callEndTurnEarlySequence();
+
+            } else {
+                m.setStatus<MS::TIME_WARP>(timeWarp + 1);
+                ++timeWarp;
+            }
+        }
+        if (m.hasStatus<MS::SLOW>()) {
+            m.buff<MS::SLOW>(1);
+        }
+        if (m.hasStatus<MS::BEAT_OF_DEATH>()) {
+            addToBot( Actions::DamagePlayer(m.getStatus<MS::BEAT_OF_DEATH>()) );
+        }
+    }
+
+    // UseCardAction clears this even for copies that are purged on use.
+    c.freeToPlayOnce = false;
+    if (item.purgeOnUse) {
+        return;
+    }
+
+    bool rebound = false;
+
+    if (c.getType() == CardType::POWER) {
+        c.id = CardId::INVALID;
+        applyPowersToHand(); // UseCardAction's explicit hand.applyPowers.
+        return;
+    }
+
+    if (player.hasStatus<PS::REBOUND>()) {
+        if (player.getStatus<PS::REBOUND>() == 1) {
+            rebound = true;
+            player.setHasStatus<PS::REBOUND>(false);
+
+        } else {
+            player.setStatusValueNoChecks<PS::REBOUND>(1);
+        }
+    }
+
+    bool spoonProc = false;
+    if (item.exhaustOnUse && player.hasRelic<R::STRANGE_SPOON>()) {
+        spoonProc = cardRandomRng.randomBoolean();
+    }
+
+    if (item.exhaustOnUse && !spoonProc) {
+        triggerAndMoveToExhaustPile(c);
+
+    } else {
+        // targetCard.exhaustOnUseOnce = false;
+        // targetCard.dontTriggerOnUseCard = false;
+        // this.addToBot(new HandCheckAction());
+
+        if (rebound) { // these methods all call resetCardBeforeMoving but it looks unnecessary
+            cards.moveToDrawPileTop(c);
+
+        } else if (c.id == CardId::TANTRUM) {
+            cards.shuffleIntoDrawPile(cardRandomRng, c);
+
+        } else {
+            cards.moveToDiscardPile(c);
+            onCardDrawOrDiscard();
+        }
+    }
+    // TODO these must be done in the cards method itself
+    applyPowersToHand(); // The non-purge UseCardAction queues HandCheckAction.
+    // todo make Accuracy part of calculateBaseDamage
+
+    // this.targetCard.exhaustOnUseOnce = false;
+    //            this.targetCard.dontTriggerOnUseCard = false;
+    //            this.addToBot(new HandCheckAction());
+}
+
+// **********************
+
+void BattleContext::endTurn() {
+#ifdef sts_assert
+    assert(!endTurnQueued);
+#endif //sts_assert
+    // todo probably dont need a card queue item for this
+    energyWasted += player.energy;
+    cardQueue.pushBack(CardQueueItem::endTurnItem());
+    endTurnQueued = true;
+}
+
+void BattleContext::callEndOfTurnActions() {
+
+    // ********************* Player Relics OnPlayerEndTurn *********************
+
+    for (const auto relic : onEndTurnRelicOrder) {
+        switch (relic) {
+            case R::CLOAK_CLASP:
+                addToBot(OpeningAction::create(OpeningAction::Block, cards.cardsInHand));
+                break;
+            case R::FROZEN_CORE:
+                if (player.hasEmptyOrb()) player.channelOrb(Orb::FROST);
+                break;
+            case R::NILRYS_CODEX:
+                addToBot(Actions::CodexAction());
+                break;
+            case R::ORICHALCUM:
+                if (player.block <= 0) addToTop(OpeningAction::create(OpeningAction::Block, 6));
+                break;
+            case R::STONE_CALENDAR:
+                if (turn == 6) addToBot(OpeningAction::create(OpeningAction::DamageAll, 52));
+                break;
+            default:
+                throw std::logic_error("unsupported relic in onPlayerEndTurn callback order");
+        }
+    }
+
+    // ********************* Player Powers AtEndOfTurnPreEndTurnCards *********************
+
+    if (player.hasStatus<PS::METALLICIZE>()) {
+        addToBot( OpeningAction::create(OpeningAction::Block,  player.getStatus<PS::METALLICIZE>()) );
+    }
+
+    if (player.hasStatus<PS::PLATED_ARMOR>()) {
+        addToBot( OpeningAction::create(OpeningAction::Block, player.getStatus<PS::PLATED_ARMOR>()) );
+    }
+
+    if (player.hasStatus<PS::LIKE_WATER>() && player.stance == Stance::CALM) {
+        addToBot( OpeningAction::create(OpeningAction::Block, player.getStatus<PS::LIKE_WATER>()) );
+    }
+
+    if (player.orbSlots) {
+        addToBot(OpeningAction::create(OpeningAction::EndTurnOrbs));
+    }
+
+    // todo for cards in hand call triggerOnEndOfTurnForPlayingCard
+
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+
+        const auto &c = cards.hand[i];
+
+        switch (c.id) {
+            case CardId::BURN:
+            case CardId::DECAY:
+            case CardId::DOUBT:
+            case CardId::SHAME:
+            case CardId::REGRET: {
+                CardQueueItem item;
+                item.triggerOnUse = false;
+                item.regretCardCount = cards.cardsInHand;
+                item.card = c;
+                addToBotCard(item);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    // todo stance onEndOfTurn
+}
+
+void BattleContext::onTurnEnding() {
+    // AbstractRoom endTurn()
+
+    // ********************* Player Powers atEndOfTurn *********************
+    player.applyEndOfTurnPowers(*this);
+    addToBot(Actions::ClearCardQueue());
+    addToBot(Actions::DiscardAtEndOfTurn());
+
+    // todo reset card attributes here in draw, discard and hand
+    cards.resetAttributesAtEndOfTurn();
+
+    addToBot(Actions::UnnamedEndOfTurnAction());
+}
+
+void BattleContext::callEndTurnEarlySequence() {
+    while (!cardQueue.isEmpty()) {
+        auto item = cardQueue.popFront();
+        if (item.autoplay && !item.purgeOnUse) {
+            addToBot( Actions::ResolveUnplayedCard(item) );
+        }
+    }
+    addToTopCard(CardQueueItem::endTurnItem());
+    endTurnQueued = true;
+}
+
+void BattleContext::applyEndOfRoundPowers() {
+    for (int i = 0; i < monsters.monsterCount; i++) {
+        auto &m = monsters.arr[i];
+        if (m.isDying() || m.isEscaping()) {
+            continue;
+        }
+        m.applyEndOfTurnTriggers(*this);
+    }
+
+    player.applyAtEndOfRoundPowers();
+
+    for (int i = 0; i < monsters.monsterCount; i++) {
+        auto &m = monsters.arr[i];
+        if (m.isDying() || m.isEscaping()) {
+            continue;
+        }
+        m.applyEndOfRoundPowers(*this);
+    }
+}
+
+void BattleContext::enterPostEnemyTurnBoundary() {
+    // This state is used only as a value leaf.  It represents the completed
+    // enemy phase, not an in-flight action queue and not a partially initialized
+    // player turn.
+    if (!skipMonsterTurn) {
+        applyEndOfRoundPowers();
+    }
+
+    // Round-end powers can append actions (notably monster regeneration).
+    // The caller stopped the normal pump here, so settle them before exposing
+    // a value-only leaf. Never run the next turn's start/draw/recharge path.
+    while (inputState == InputState::EXECUTING_ACTIONS &&
+            outcome != Outcome::PLAYER_LOSS && outcome != Outcome::PLAYER_ESCAPE) {
+        if (actionQueue.isEmpty() &&
+                (outcome != Outcome::UNDECIDED || cardQueue.isEmpty())) break;
+        if (++loopCount > 1000000)
+            throw std::runtime_error("round-end settlement exceeded combat action budget");
+        if (!actionQueue.isEmpty()) {
+            auto action = std::move(actionQueue.popFront());
+            action(*this);
+        } else {
+            playCardQueueItem(cardQueue.popFront());
+        }
+#ifdef STS_ENABLE_RULE_TRACE
+        if (atomicStepObserver) atomicStepObserver(*this);
+#endif
+    }
+    if (outcome != Outcome::UNDECIDED || inputState != InputState::EXECUTING_ACTIONS)
+        return; // Preserve a real terminal or input, not a fictitious boundary.
+
+    ++turn;
+    skipMonsterTurn = false;
+    turnHasEnded = false;
+    endTurnQueued = false;
+
+    // Project deterministic start-of-turn cleanup so expired block and
+    // per-turn counters cannot make two otherwise equivalent value leaves look
+    // different.  Start-of-turn relic/power effects are deliberately excluded:
+    // they belong to the random continuation beyond this boundary.
+    if (player.hasStatus<PS::BARRICADE>()) {
+        // Barricade intentionally carries block across turns.
+    } else if (player.hasStatus<PS::BLUR>()) {
+        player.decrementStatus<PS::BLUR>();
+    } else if (player.hasRelic<R::CALIPERS>()) {
+        player.block = std::max(0, player.block - 15);
+    } else {
+        player.block = 0;
+    }
+    if (player.stance == Stance::DIVINITY) {
+        player.stance = Stance::NEUTRAL;
+    }
+    if (player.hasStatus<PS::FLAME_BARRIER>()) {
+        player.removeStatus<PS::FLAME_BARRIER>();
+    }
+    // Carryover is a future resource, not a turn-local counter.
+    if (!player.hasRelic<R::ICE_CREAM>()) {
+        player.energy = 0;
+    }
+    pocketwatchCardsAtBoundary = player.hasRelic<R::POCKETWATCH>() ? player.cardsPlayedThisTurn : 0;
+    player.cardsPlayedThisTurn = 0;
+    player.attacksPlayedThisTurn = 0;
+    player.skillsPlayedThisTurn = 0;
+    player.cardsDiscardedThisTurn = 0;
+    player.echoFormCardsDoubled = 0;
+    player.haveUsedNecronomiconThisTurn = false;
+    player.orangePelletsCardTypesPlayed.reset();
+
+    // Enemy moves rolled while finishing the enemy action queue describe the
+    // next player turn.  They are beyond this pre-draw boundary and, under
+    // NOSL, depend on the sampled future world line.  Do not expose them to the
+    // boundary value estimate.
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        if (!monsters.arr[i].isDeadOrEscaped()) {
+            monsters.arr[i].moveHistory[0] = MonsterMoveId::INVALID;
+        }
+    }
+
+    postEnemyTurnBoundary = true;
+}
+
+void BattleContext::afterMonsterTurns() {
+    postEnemyTurnBoundary = false;
+    // ********* Enemy powers atEndOfRound *********
+    if (!skipMonsterTurn) {
+        applyEndOfRoundPowers();
+    }
+
+    ++turn;
+    // Value-only post-enemy leaves exclude next-turn effects; actual turns pay here.
+    if (turn >= 20 && applyHeavenlyPunishment()) return; // native turn 0 is game turn 1
+    skipMonsterTurn = false;
+    turnHasEnded = false;
+
+    // player stance atStartOfTurn
+    if (player.stance == Stance::DIVINITY) {
+        addToBot(Actions::ChangeStance(Stance::NEUTRAL));
+    }
+
+    player.applyStartOfTurnRelics(*this);
+
+    // player applyStartOfTurnPreDrawCards() // no cards implement this
+    // player.applyStartOfTurnCards() // only Eviscerate implements this
+
+    player.applyStartOfTurnPowers(*(this));
+
+    // player.applyStartOfTurnOrbs()
+    //for each orb : OnStartOfTurn
+    //if have relic cables: apply orb[0].OnStartOfTurn again
+
+    if (player.hasStatus<PS::BARRICADE>()) {
+
+    } else if (player.hasStatus<PS::BLUR>()) {
+        player.decrementStatus<PS::BLUR>();
+
+    } else if (player.hasRelic<R::CALIPERS>()) {
+        player.block = std::max(0, player.block-15);
+
+    } else {
+        player.block = 0;
+    }
+
+    if (isBattleOver) {
+        return;
+    }
+
+    addToBot(Actions::DrawCards(player.cardDrawPerTurn)); // in this action, an effect queue item is added to rechard energy lol
+
+    if (player.hasStatus<PS::DRAW_REDUCTION>()) {
+        if (player.wasJustApplied<PS::DRAW_REDUCTION>()) {
+            player.setJustApplied<PS::DRAW_REDUCTION>(false);
+        } else {
+            // The already-created DrawCardAction keeps its captured amount.
+            // Only final removal restores hand size, not every duration tick.
+            player.decrementStatus<PS::DRAW_REDUCTION>();
+            if (!player.hasStatus<PS::DRAW_REDUCTION>()) ++player.cardDrawPerTurn;
+        }
+    }
+
+    player.applyStartOfTurnPostDrawRelics(*this);
+    player.applyStartOfTurnPostDrawPowers(*this);
+
+    // this has to be here because some relics check this info.
+    player.cardsPlayedThisTurn = 0;
+    player.attacksPlayedThisTurn = 0;
+    player.skillsPlayedThisTurn = 0;
+    player.cardsDiscardedThisTurn = 0;
+
+    player.rechargeEnergy(*this); // this is called by the PlayerTurnEffect in game, I think it can be done here
+}
+
+void BattleContext::obtainPotion(Potion p) {
+    if (potionCount == potionCapacity || player.hasRelic<R::SOZU>()) {
+        return; // no empty potion slots
+    }
+
+    for (int i = 0; i < potionCapacity; ++i) {
+        if (potions[i] == Potion::EMPTY_POTION_SLOT) {
+            ++potionCount;
+            potions[i] = p;
+            return;
+        }
+    }
+
+//  todo prevent this, do nothing for now
+//    assert(false); // unreachable
+}
+
+void BattleContext::discardPotion(int idx) {
+    potions[idx] = Potion::EMPTY_POTION_SLOT;
+    --potionCount;
+}
+
+bool BattleContext::canDrinkPotion(int idx) const {
+    if (outcome != Outcome::UNDECIDED || inputState != InputState::PLAYER_NORMAL ||
+            idx < 0 || idx >= potionCapacity || idx >= static_cast<int>(potions.size())) {
+        return false;
+    }
+    const auto p = potions[idx];
+    if (p == Potion::INVALID || p == Potion::EMPTY_POTION_SLOT || p == Potion::FAIRY_POTION)
+        return false;
+    if (p != Potion::SMOKE_BOMB) return true;
+
+    if (hasBossMonster(monsters)) return false;
+    // Act 4 / BackAttack restoration is explicitly outside the current bridge
+    // contract. Do not advertise escape for that unsupported encounter.
+    return encounter != MonsterEncounter::SHIELD_AND_SPEAR;
+}
+
+void BattleContext::drinkPotion(int idx, int target) {
+    if (!canDrinkPotion(idx) || (potionRequiresTarget(potions[idx]) &&
+            (target < 0 || target >= monsters.monsterCount || target >= 5 ||
+             !monsters.arr[target].isTargetable()))) {
+        throw std::invalid_argument("illegal combat potion use");
+    }
+    const bool hasBark = player.hasRelic<R::SACRED_BARK>();
+    const Potion p = potions[idx];
+    discardPotion(idx);
+
+    // todo - dont need to add to bot because always will have nothing in actionQueue?
+
+    switch (p) {
+        case Potion::AMBROSIA:
+            addToBot(Actions::ChangeStance(Stance::DIVINITY));
+            break;
+
+        case Potion::ANCIENT_POTION:
+            addToBot(Actions::BuffPlayer<PS::ARTIFACT>(hasBark ? 2 : 1));
+            break;
+
+        case Potion::ATTACK_POTION:
+            addToBot(Actions::DiscoveryAction(CardType::ATTACK, hasBark ? 2 : 1, p));
+            break;
+
+        case Potion::BLESSING_OF_THE_FORGE:
+            addToBot(Actions::UpgradeAllCardsInHand());
+            break;
+
+        case Potion::BLOCK_POTION:
+            addToBot(Actions::GainBlock(hasBark ? 24 : 12));
+            break;
+
+
+        case Potion::BLOOD_POTION: {
+            // BloodPotion.use multiplies maxHealth by the float potency ratio
+            // and truncates; Sacred Bark doubles 20% to 40%, not the reverse.
+            const int healAmt = static_cast<int>(
+                static_cast<float>(player.maxHp) * (hasBark ? 0.40f : 0.20f));
+            addToBot(Actions::HealPlayer(healAmt));
+            break;
+        }
+
+        case Potion::BOTTLED_MIRACLE:
+            addToBot(Actions::MakeTempCardInHand(CardId::MIRACLE, false, hasBark ? 4 : 2));
+            break;
+
+        case Potion::COLORLESS_POTION:
+            addToBot( Actions::DiscoveryAction(CardType::STATUS, hasBark ? 2 : 1, p) ); // status card type is being used to indicate colorless
+            break;
+
+        case Potion::CULTIST_POTION:
+            addToBot(Actions::BuffPlayer<PS::RITUAL>(hasBark ? 2 : 1));
+            break;
+
+        case Potion::CUNNING_POTION:
+            addToBot(Actions::MakeTempCardInHand(CardId::SHIV, true, hasBark ? 6 : 3));
+            break;
+
+        case Potion::DEXTERITY_POTION:
+            addToBot(Actions::BuffPlayer<PS::DEXTERITY>(hasBark ? 4 : 2));
+            break;
+
+        case Potion::DISTILLED_CHAOS: {
+            const auto cardsToPlay = hasBark ? 6 : 3;
+            for (int i = 0; i < cardsToPlay; ++i) {
+                addToBot( Actions::PlayTopCard(monsters.getRandomMonsterIdx(cardRandomRng), false) );
+            }
+            break;
+        }
+
+        case Potion::DUPLICATION_POTION:
+            addToBot(Actions::BuffPlayer<PS::DUPLICATION>(hasBark ? 2 : 1));
+            break;
+
+        case Potion::ELIXIR_POTION:
+            addToBot( Actions::ExhaustMany(10, p) );
+            break;
+
+        case Potion::ENERGY_POTION:
+            addToBot(Actions::GainEnergy(hasBark ? 4 : 2));
+            break;
+
+        case Potion::ENTROPIC_BREW: {
+            for (int i = 0; i < potionCapacity; ++i) {
+                Potion randomPotion = returnRandomPotion(potionRng, player.cc, true);
+                addToBot({[randomPotion](BattleContext &bc) {
+                    bc.obtainPotion(randomPotion);
+                }});
+            }
+            break;
+        }
+
+        case Potion::ESSENCE_OF_DARKNESS:
+            addToBot( Actions::EssenceOfDarkness(hasBark ? 2 : 1) );
+            break;
+
+        case Potion::ESSENCE_OF_STEEL:
+            addToBot( Actions::BuffPlayer<PS::PLATED_ARMOR>(hasBark ? 8 : 4) );
+            break;
+
+        case Potion::EXPLOSIVE_POTION: {
+            const auto damage = hasBark ? 20 : 10;
+            addToBot( Actions::DamageAllEnemy(damage) ); // todo does not having player be owner here matter?
+            break;
+        }
+
+        case Potion::FEAR_POTION:
+            addToBot( Actions::DebuffEnemy<MS::VULNERABLE>(target, hasBark ? 6 : 3, false) );
+            break;
+
+        case Potion::FIRE_POTION:
+            addToBot( Actions::DamageEnemy(target, hasBark ? 40 : 20) );
+            break;
+
+        case Potion::FLEX_POTION:
+            addToBot( Actions::BuffPlayer<PS::STRENGTH>(hasBark ? 10 : 5) );
+            addToBot( Actions::DebuffPlayer<PS::LOSE_STRENGTH>(hasBark ? 10 : 5) );
+            break;
+
+        case Potion::FOCUS_POTION:
+            addToBot(Actions::BuffPlayer<PS::FOCUS>(hasBark ? 4 : 2));
+            break;
+
+        case Potion::FRUIT_JUICE:
+            player.increaseMaxHp(hasBark ? 10 : 5);
+            break;
+
+        case Potion::GAMBLERS_BREW:
+            if (cards.cardsInHand > 0) addToBot(Actions::GambleAction(SelectOrigin::Potion,int(p)));
+            break;
+
+        case Potion::GHOST_IN_A_JAR:
+            addToBot(Actions::BuffPlayer<PS::INTANGIBLE>(hasBark ? 2 : 1));
+            break;
+
+        case Potion::HEART_OF_IRON:
+            addToBot(Actions::BuffPlayer<PS::METALLICIZE>(hasBark ? 12 : 6));
+            break;
+
+        case Potion::LIQUID_BRONZE:
+            addToBot(Actions::BuffPlayer<PS::THORNS>(hasBark ? 6 : 3));
+            break;
+
+        case Potion::LIQUID_MEMORIES:
+            addToBot( Actions::BetterDiscardPileToHandAction(hasBark ? 2 : 1, CardSelectTask::LIQUID_MEMORIES_POTION) );
+            break;
+
+        case Potion::POISON_POTION:
+            addToBot( Actions::DebuffEnemy<MS::POISON>(target, hasBark ? 12 : 6) );
+            break;
+
+        case Potion::POTION_OF_CAPACITY:
+            addToBot( Actions::IncreaseOrbSlots(hasBark ? 4 : 2) );
+            break;
+
+        case Potion::POWER_POTION:
+            haveUsedDiscoveryAction = true;
+            addToBot( Actions::DiscoveryAction(CardType::POWER, hasBark ? 2 : 1, p) );
+            break;
+
+        case Potion::REGEN_POTION:
+            addToBot(Actions::BuffPlayer<PS::REGEN>(hasBark ? 10 : 5));
+            break;
+
+        case Potion::SKILL_POTION:
+            addToBot(Actions::DiscoveryAction(CardType::SKILL, hasBark ? 2 : 1, p));
+            break;
+
+        case Potion::SMOKE_BOMB:
+            // Escape finishes below, after the onUsePotion healing action.
+            break;
+
+        case Potion::SNECKO_OIL:
+            addToBot(Actions::DrawCards(hasBark ? 10 : 5));
+            addToBot(Actions::RandomizeHandCost());
+            break;
+
+        case Potion::SPEED_POTION:
+            addToBot(Actions::BuffPlayer<PS::DEXTERITY>(hasBark ? 10 : 5));
+            addToBot(Actions::DebuffPlayer<PS::LOSE_DEXTERITY>(hasBark ? 10 : 5));
+            break;
+
+        case Potion::STANCE_POTION:
+            addToBot(Actions::SetState(InputState::CHOOSE_STANCE_ACTION));
+            break;
+
+        case Potion::STRENGTH_POTION:
+            addToBot(Actions::BuffPlayer<PS::STRENGTH>(hasBark ? 4 : 2));
+            break;
+
+        case Potion::SWIFT_POTION:
+            addToBot(Actions::DrawCards(hasBark ? 6 : 3));
+            break;
+
+        case Potion::WEAK_POTION:
+            addToBot(Actions::DebuffEnemy<MS::WEAK>(target, hasBark ? 6 : 3, false));
+            break;
+
+        case Potion::INVALID:
+        case Potion::EMPTY_POTION_SLOT:
+        case Potion::FAIRY_POTION:
+        default:
+            std::cerr << seed << "invalid drink potion: " << static_cast<int>(p) << std::endl;
+            assert(false);
+            break;
+    }
+
+    // PotionPopUp calls onUsePotion after potion.use. Automatic Fairy revival
+    // and discarding a potion never go through this callback.
+    if (player.hasRelic<R::TOY_ORNITHOPTER>()) {
+        addToBot(OpeningAction::create(OpeningAction::PlayerHeal, 5));
+    }
+    if (p == Potion::SMOKE_BOMB) {
+        addToBot({[](BattleContext &bc) {
+            bc.outcome = Outcome::PLAYER_ESCAPE;
+            bc.isBattleOver = true;
+            bc.actionQueue.clear();
+            bc.cardQueue.clear();
+        }});
+    }
+}
+
+void BattleContext::drawCards(int count) {
+    if (count <= 0 ||
+        player.hasStatus<PS::NO_DRAW>() ||
+         cards.drawPile.size() + cards.discardPile.size() == 0 ||
+         cards.cardsInHand == 10 ) {
+        return;
+    }
+
+    int amountToDraw = std::min(10-cards.cardsInHand, count);
+
+    if (cards.drawPile.size() < amountToDraw) {
+        const auto temp = amountToDraw-static_cast<int>(cards.drawPile.size());
+        addToTop( Actions::DrawCards(temp) );
+        onShuffle();
+        addToTop( Actions::EmptyDeckShuffle() );
+
+        if (!cards.drawPile.empty()) {
+            drawCards(static_cast<int>(cards.drawPile.size())); // the game adds this to top
+        }
+        return;
+    }
+
+    cardsDrawn += amountToDraw; // statistic for monte carlo search
+    cards.draw(*this, amountToDraw);
+}
+
+void BattleContext::discardAtEndOfTurn() {
+    int retainCount = 0;
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        auto c = cards.hand[i];
+        if (c.hasSelfRetain() || c.retain) {
+            cards.limbo[retainCount++] = c;
+        }
+    }
+    if (retainCount > 0) {
+        addToTop(Actions::RestoreRetainedCards(retainCount));
+
+        int placeIdx = 0;
+        for (int i = 0; i < cards.cardsInHand; ++i) {
+            auto c = cards.hand[i];
+            if (c.hasSelfRetain() || c.retain) {
+                continue;
+            } else {
+                cards.hand[placeIdx++] = cards.hand[i];
+            }
+        }
+        cards.cardsInHand -= retainCount;
+    }
+
+    if (!player.hasRelic<R::RUNIC_PYRAMID>() && !player.hasStatus<PS::EQUILIBRIUM>()) {
+        addToTop(Actions::DiscardAtEndOfTurnHelper());
+    }
+
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        const auto &c = cards.hand[i];
+        if (c.isEthereal()) {
+            addToTop(Actions::ExhaustSpecificCardInHand(i, c.uniqueId)); // c.triggerOnEndOfPlayerTurn
+        }
+    }
+
+}
+
+void BattleContext::discardAtEndOfTurnHelper() {
+    if (outcome != Outcome::UNDECIDED) {
+        return;
+    }
+
+    int temp = cards.cardsInHand;
+    if (temp > std::numeric_limits<std::int16_t>::max() - player.cardsDiscardedThisTurn)
+        throw std::overflow_error("discard count exceeds native storage");
+    for (int i = temp-1; i >= 0; --i) {
+        cards.notifyRemoveFromHand(cards.hand[i]);
+        --cards.cardsInHand;
+        cards.moveToDiscardPile(cards.hand[i]);
+        onCardDrawOrDiscard();
+        ++player.cardsDiscardedThisTurn;
+    }
+    cards.cardsInHand = 0;
+}
+
+void BattleContext::playTopCardInDrawPile(int monsterTargetIdx, bool exhausts) {
+    if (cards.drawPile.empty()) {
+        if (!cards.discardPile.empty()) {
+            addToTop( Actions::PlayTopCard(monsterTargetIdx, exhausts) );
+            // EmptyDeckShuffleAction triggers relics in its constructor.
+            onShuffle();
+            addToTop( Actions::EmptyDeckShuffle() );
+        }
+        return;
+    }
+
+    CardQueueItem item(cards.popFromDrawPile(), monsterTargetIdx, player.energy);
+    item.card.applyPowers(*this); // PlayTopCardAction applies after removing from draw.
+    item.exhaustOnUse = exhausts;
+    item.autoplay = true;
+    item.freeToPlay = true; // todo remove the autoplay boolean? added this instead
+    addToTopCard(item);
+}
+
+CardInstance BattleContext::makeCardCopy(CardId id) const {
+    CardInstance card(id);
+    // BloodForBlood.makeCopy discounts a NEW card for past hits. Copies of
+    // existing cards instead preserve their own (possibly overridden) cost.
+    if (id == CardId::BLOOD_FOR_BLOOD)
+        card.updateCost(-player.timesDamagedThisCombat);
+    return card;
+}
+
+void BattleContext::moveToHandHelper(CardInstance c) {
+    if (cards.cardsInHand < CardManager::MAX_HAND_SIZE) {
+        cards.moveToHand(c);
+    } else {
+        cards.moveToDiscardPile(c);
+    }
+    // CardGroup.moveToHand and deck/discard retrieval actions refresh the hand.
+    applyPowersToHand();
+}
+
+void BattleContext::moveGeneratedCardToHand(CardInstance c) {
+    if (cards.cardsInHand >= CardManager::MAX_HAND_SIZE) {
+        // ShowCardAndAddToDiscardEffect has no onCardDrawOrDiscard callback.
+        cards.moveToDiscardPile(c);
+        return;
+    }
+    cards.moveToHand(c);
+    // This must run before the generated skill's explicit turn-only discount:
+    // Corruption refreshes every nonzero-turn-cost skill currently in hand.
+    onCardDrawOrDiscard();
+    auto &added = cards.hand[cards.cardsInHand - 1];
+    if (player.hasStatus<PS::CORRUPTION>() && added.getType() == CardType::SKILL)
+        added.setCostForTurn(-9);
+}
+
+void BattleContext::exhaustSpecificCardInHand(int idx, std::int16_t uniqueId) {
+
+    int foundIdx = -1;
+
+    if (idx >= 0 && idx < cards.cardsInHand && cards.hand[idx].uniqueId == uniqueId) {
+        foundIdx = idx;
+    } else {
+        for (int i = 0; i < cards.cardsInHand; ++i) {
+            if (cards.hand[i].uniqueId == uniqueId) {
+               foundIdx = i;
+               break;
+            }
+        }
+    }
+
+    if (foundIdx == -1) {
+        std::cerr << "exhaustSpecificCardInHand: card not found in hand\n";
+        return;
+    }
+
+    cards.notifyRemoveFromHand(cards.hand[foundIdx]);
+    triggerAndMoveToExhaustPile(cards.hand[foundIdx]);
+    // ExhaustSpecificCardAction clears this after moveToExhaustPile and its
+    // callbacks. Generic ExhaustAction deliberately does not clear the flag.
+    cards.exhaustPile.back().freeToPlayOnce = false;
+    --cards.cardsInHand;
+
+    for (int i = foundIdx; i < cards.cardsInHand; ++i) {
+        cards.hand[i] = cards.hand[i+1];
+    } // todo fixed the cached variables in cardmanager
+}
+
+void BattleContext::restoreRetainedCards(int count) {
+    for (int i = 0; i < count; ++i) {
+        auto &c = cards.limbo[i];
+        // check that c retained or self retained?
+        c.retain = false;
+        cards.hand[cards.cardsInHand++] = c;
+    }
+}
+
+void BattleContext::exhaustTopCardInHand() {
+    if (cards.cardsInHand <= 0) {
+        std::cerr << "exhaustTopCardInHand: no cards in hand";
+        return;
+    }
+
+    auto &c = cards.hand[--cards.cardsInHand];
+    cards.notifyRemoveFromHand(c);
+    triggerAndMoveToExhaustPile(c);
+}
+
+//void BattleContext::incrementDiscard() { // not for end of turn
+//    player.cardsDiscardedThisTurn++;
+//    if (!turnHasEnded) {
+//        // todo
+//    }
+//
+////    ++totalDiscardedThisTurn;
+////    if (!AbstractDungeon.actionManager.turnHasEnded && !endOfTurn) {
+////        AbstractDungeon.player.updateCardsOnDiscard();
+////        Iterator var1 = AbstractDungeon.player.relics.iterator();
+////
+////        while(var1.hasNext()) {
+////            AbstractRelic r = (AbstractRelic)var1.next();
+////            r.onManualDiscard();
+////        }
+////    }
+//}
+
+void BattleContext::triggerOnEndOfTurnForPlayingCards() {
+//
+//    bool foundCurse;
+//    do {
+//        foundCurse = false;
+//
+//        for (int i = 0; i <= hand.size(); ++i) {
+//            switch (hand[i].id) {
+//                case CardId::DECAY:
+//                    addToTop(Actions::DamagePlayer(2));
+//                    foundCurse = true;
+//                    break;
+//
+//                case CardId::DOUBT:
+//                    addToTop( Actions::DebuffPlayer<PS::WEAK>(1) );
+//                    foundCurse = true;
+//                    break;
+//
+//                case CardId::SHAME:
+//                    addToTop( Actions::DebuffPlayer<PS::FRAIL>(1) );
+//                    foundCurse = true;
+//                    break;
+//
+//                case CardId::REGRET:
+//                    addToTop( Actions::PlayerLoseHp(hand.size(), true) );
+//                    foundCurse = true;
+//                    break;
+//
+//                case CardId::BURN:
+//                    addToTop( Actions::DamagePlayer(hand[i].upgraded ? 4 : 2) );
+//                    foundCurse = true;
+//                    break;
+//
+//                default:
+//                    break;
+//            }
+//
+//            if (foundCurse) {
+//                hand.removeCardAtIdx(i);
+//            }
+//
+//        }
+//
+//    } while (foundCurse);
+
+}
+
+void BattleContext::triggerOnOtherCardPlayed(const CardInstance &usedCard) {
+    int painCount = cards.handPainCount;
+    if (usedCard.getId() == CardId::PAIN) {
+        --painCount;
+    }
+    for (int i = 0; i < painCount; ++i) {
+        addToTop(OpeningAction::create(OpeningAction::PlayerHpLoss, 1, true));
+    }
+
+    const auto thousandCuts = player.getStatus<PS::THOUSAND_CUTS>();
+    if (thousandCuts) {
+        addToBot(OpeningAction::create(OpeningAction::DamageAll, thousandCuts));
+    }
+}
+
+int BattleContext::calculateCardDamage(const CardInstance &card, int targetIdx, int baseDamage) const {
+
+    auto damage = static_cast<float>(baseDamage);
+
+    // ****** Player Relics AtDamageModify ******
+
+    if (player.hasRelic<R::STRIKE_DUMMY>() && card.isStrikeCard()) {
+        damage += 3;
+    }
+
+    if (player.hasRelic<R::WRIST_BLADE>() &&
+        (card.costForTurn == 0 || (card.freeToPlayOnce && card.cost != -1))) {
+        damage += 4;
+    }
+
+
+    // ****** Player Powers AtDamageGive ******
+
+    damage += static_cast<float>(player.getStatus<PS::STRENGTH>());
+
+    if (player.hasStatus<PS::VIGOR>()) {
+        damage += static_cast<float>(player.getStatus<PS::VIGOR>());
+    }
+
+    if (player.hasStatus<PS::DOUBLE_DAMAGE>()) {
+        damage *= 2;
+    }
+
+    if (player.hasStatus<PS::PEN_NIB>()) {
+        damage *= 2;
+    }
+
+    if (player.hasStatus<PS::WEAK>()) {
+        damage *= .75f;
+    }
+
+    // ****** Stance AtDamageGive ******
+
+    if (player.stance == Stance::WRATH) {
+        damage *= 2;
+    } else if (player.stance == Stance::DIVINITY) {
+        damage *= 3;
+    }
+
+    // ****** Enemy Powers AtDamageReceive ******
+    const Monster &monster = monsters.arr[targetIdx];
+
+    if (monster.hasStatus<MS::SLOW>()) {
+        damage *= 1 + static_cast<float>(monster.getStatus<MS::SLOW>()) * 0.1f;
+    }
+
+    if (monster.hasStatus<MS::VULNERABLE>()) {
+        if (player.hasRelic<R::PAPER_PHROG>()) {
+            damage *= 1.75f;
+        } else {
+            damage *= 1.5f;
+        }
+    }
+
+
+    // ****** Player Powers AtDamageGiveFinal ****** (none ?)
+    // ****** Monster Powers AtDamageReceiveFinal ******
+
+    if (monster.hasStatus<MS::FLIGHT>()) {
+        damage *= .5;
+    }
+
+    if (monster.hasStatus<MS::INTANGIBLE>()) {
+        damage = std::min(damage, 1.0f);
+    }
+
+    return std::max(0, static_cast<int>(damage));
+}
+
+DamageMatrix BattleContext::calculateCardDamageMatrix(const CardInstance &card, int baseDamage) const {
+    DamageMatrix result{};
+    for (int i = 0; i < monsters.monsterCount; ++i) {
+        if (!monsters.arr[i].isDeadOrEscaped())
+            result[i] = calculateCardDamage(card, i, baseDamage);
+    }
+    return result;
+}
+
+int BattleContext::calculateCardBlock(int baseBlock) const {
+    if (player.hasStatus<PS::NO_BLOCK>()) {
+        return 0;
+    }
+
+    int block = baseBlock;
+    if (player.hasStatus<PS::DEXTERITY>()) {
+        block = std::max(0, block + player.getStatus<PS::DEXTERITY>());
+    }
+
+    if (player.hasStatus<PS::FRAIL>()) {
+        return block * 3 / 4;
+    }
+
+    return block;
+}
+
+void BattleContext::queuePurgeCard(const CardInstance &c, int target, bool inLimbo) {
+    CardQueueItem item;
+    // AbstractCard.makeSameInstanceOf is a stat-equivalent copy with the
+    // original UUID, not an unrestricted copy of all instance flags.
+    item.card = c.makeStatEquivalentCopy();
+    item.card.uniqueId = c.uniqueId;
+    // Necronomicon explicitly applies powers to its new copy. Power-created
+    // limbo copies only calculate damage and retain the copied baseDamage.
+    if (!inLimbo) item.card.applyPowers(*this);
+    item.purgeOnUse = true;
+    item.inLimbo = inLimbo;
+    item.target = target;
+    item.energyOnUse = curCardQueueItem.energyOnUse;
+    item.ignoreEnergyTotal = true;
+    item.autoplay = true;
+    // Java inserts at index 1 while the current card still occupies index 0.
+    // Native already popped the current card, so the equivalent index is 0.
+    cardQueue.pushFront(item);
+}
+
+void BattleContext::increaseCardSpecialData(std::int16_t uniqueId, int amount) {
+    if (uniqueId < 0 || amount <= 0)
+        throw std::invalid_argument("invalid combat card growth identity/amount");
+    std::vector<CardInstance *> instances;
+    auto include = [&](CardInstance &card) {
+        if (card.uniqueId == uniqueId) instances.push_back(&card);
+    };
+    if (!curCardQueueItem.isEndTurn) include(curCardQueueItem.card);
+    for (int i = 0; i < cards.cardsInHand; ++i) include(cards.hand[i]);
+    for (auto &card : cards.drawPile) include(card);
+    for (auto &card : cards.discardPile) include(card);
+    for (auto &card : cards.exhaustPile) include(card);
+    for (int i = 0; i < cardQueue.size; ++i) {
+        auto &queued = cardQueue.arr[(cardQueue.frontIdx + i) % CardQueue::capacity];
+        if (!queued.isEndTurn && queued.inLimbo) include(queued.card);
+    }
+    // Validate before mutating any instance. Do not silently wrap int16 growth.
+    if (instances.empty())
+        throw std::logic_error("combat card growth has no live instance");
+    for (const auto *card : instances) {
+        if ((card->id != CardId::RAMPAGE && card->id != CardId::RITUAL_DAGGER) ||
+            amount > 32767 - card->specialData)
+            throw std::overflow_error("unrepresentable combat card growth");
+    }
+    for (auto *card : instances)
+        card->specialData = static_cast<std::int16_t>(card->specialData + amount);
+}
+
+void BattleContext::noOpRollMove() {
+    aiRng.random(99);
+}
+
+void BattleContext::onManualDiscard(const CardInstance &c) {
+    if (c.getId() == CardId::TACTICIAN) {
+        player.gainEnergy(c.isUpgraded() ? 2 : 1);
+    } else if (c.getId() == CardId::REFLEX) {
+        addToBot( Actions::DrawCards(c.isUpgraded() ? 3 : 2) );
+    }
+}
+
+void BattleContext::onCardDrawOrDiscard() {
+    // Most damage is calculated on demand; MindBlast retains an instance cache.
+    // Corruption's cost mutation must occur only at actual draw/discard hooks.
+    if (player.hasStatus<PS::CORRUPTION>()) cards.onCorruptionDrawOrDiscard();
+    applyPowersToHand();
+}
+
+void BattleContext::applyPowersToHand() {
+    // Never refresh limbo/queued copies: the Java hook visits the hand only.
+    for (int i = 0; i < cards.cardsInHand; ++i) cards.hand[i].applyPowers(*this);
+}
+
+void BattleContext::onShuffle() {
+    if (player.hasRelic<R::THE_ABACUS>()) {
+        addToBot( OpeningAction::create(OpeningAction::Block, 6) );
+    }
+
+    if (player.hasRelic<R::MELANGE>()) {
+//        addToBot(Actions::SetState(InputState::SCRY, 3) ); // TODO SCRY Action
+    }
+
+    if (player.hasRelic<R::SUNDIAL>()) {
+        if (player.sundialCounter == 2) {
+            player.sundialCounter = 0;
+            addToBot( OpeningAction::create(OpeningAction::Energy, 2) );
+        } else {
+            ++player.sundialCounter;
+        }
+    }
+}
+
+void BattleContext::triggerAndMoveToExhaustPile(CardInstance c) {
+    // player relics onExhaust
+    // player powers onExhaust
+    // (the card).triggerOnExhaust
+
+    if (player.hasRelic<R::CHARONS_ASHES>()) {
+        addToTop(Actions::DamageAllEnemy(3));
+    }
+
+    // UseCardAction survives victory, but these two onExhaust hooks explicitly
+    // reject a finished fight before sampling/queuing anything.
+    if (player.hasRelic<R::DEAD_BRANCH>() && !monsters.areMonstersBasicallyDead()) {
+        CardId id = getTrulyRandomCardInCombat(cardRandomRng, player.cc);
+        addToBot(Actions::MakeTempCardInHand(makeCardCopy(id)));
+    }
+
+    const auto darkEmbrace = [&] {
+        if (player.hasStatus<PS::DARK_EMBRACE>() && !monsters.areMonstersBasicallyDead()) {
+            addToBot(Actions::DrawCards(player.getStatus<PS::DARK_EMBRACE>()));
+        }
+    };
+    const auto feelNoPain = [&] {
+        if (player.hasStatus<PS::FEEL_NO_PAIN>()) {
+            addToBot(Actions::GainBlock(player.getStatus<PS::FEEL_NO_PAIN>()));
+        }
+    };
+    if (player.feelNoPainBeforeDarkEmbrace) {
+        feelNoPain();
+        darkEmbrace();
+    } else {
+        darkEmbrace();
+        feelNoPain();
+    }
+
+    if (c.getId() == CardId::NECRONOMICURSE) {
+        addToBot(Actions::MakeTempCardInHand(CardId::NECRONOMICURSE));
+    }
+
+    if (c.getId() == CardId::SENTINEL) {
+        player.gainEnergy(c.isUpgraded() ? 3 : 2); // Sentinel's TOP gain precedes the other queued exhaust reactions.
+    }
+
+    cards.moveToExhaustPile(c);
+    onCardDrawOrDiscard();
+}
+
+void BattleContext::mummifiedHandOnUsePower() {
+    fixed_list<int,10> matchingIdxList;
+
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        const auto &c = cards.hand[i];
+        bool canPick = c.cost > 0 && c.costForTurn > 0 && !c.freeToPlayOnce;
+        if (canPick) {
+            matchingIdxList.push_back(i);
+        }
+    }
+
+    if (matchingIdxList.empty()) {
+        return;
+    }
+
+    for (int i = matchingIdxList.size()-1; i >= 0; --i) {
+        const auto uniqueId = cards.hand[matchingIdxList[i]].getUniqueId();
+        if ((!curCardQueueItem.purgeOnUse && curCardQueueItem.card.uniqueId == uniqueId) ||
+            cardQueue.containsPhysicalCardWithId(uniqueId)) {
+            matchingIdxList.remove(i);
+        }
+    }
+
+    if (matchingIdxList.empty()) {
+        return;
+    }
+
+    const int selectedListIdx = cardRandomRng.random(0,matchingIdxList.size()-1);
+    const int selectedHandIdx = matchingIdxList[selectedListIdx];
+    cards.hand[selectedHandIdx].setCostForTurn(0);
+}
+
+void BattleContext::openDiscoveryScreen(std::array<CardId, 3> discoveryCards, int copyCount) {
+    openSimpleCardSelectScreen(CardSelectTask::DISCOVERY, 1);
+    cardSelectInfo.cards = discoveryCards;
+    cardSelectInfo.discovery_CopyCount() = copyCount;
+    cardSelectInfo.discoveryFreeForTurn = true;
+}
+
+void BattleContext::openSimpleCardSelectScreen(CardSelectTask task, int count) {
+    cardSelectInfo = CardSelectInfo{};
+    inputState = InputState::CARD_SELECT;
+    cardSelectInfo.cardSelectTask = task;
+    if (curCardQueueItem.card.id != CardId::INVALID)
+        cardSelectInfo.setOrigin(SelectOrigin::Card,int(curCardQueueItem.card.id));
+    cardSelectInfo.pickCount = count;
+    cardSelectInfo.canPickAnyNumber = false;
+    cardSelectInfo.canPickZero = false;
+}
+
+
+
+void BattleContext::chooseArmamentsCard(int handIdx) {
+    // todo cleaner solution
+
+    fixed_list<CardInstance,10> validCards;
+    fixed_list<CardInstance,10> invalidCards;
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        const auto &c = cards.hand[i];
+        if (i == handIdx) {
+            continue;
+        }
+        if (c.canUpgrade()) {
+            validCards.push_back(c);
+        } else {
+            invalidCards.push_back(c);
+        }
+    }
+
+    CardInstance cardToUpgrade = cards.hand[handIdx];
+    cardToUpgrade.upgrade();
+
+    int i = 0;
+    for (auto c : validCards) {
+        cards.hand[i++] = c;
+    }
+    cards.hand[i++] = cardToUpgrade;
+    for (auto c : invalidCards) {
+        cards.hand[i++] = c;
+    }
+
+}
+
+void BattleContext::chooseCodexCard(CardId id) {
+    auto c = makeCardCopy(id);
+    c.uniqueId = static_cast<std::int16_t>(cards.nextUniqueCardId++);
+    cards.notifyAddCardToCombat(c);
+    cards.shuffleIntoDrawPile(cardRandomRng, c);
+    applyPowersToHand(); // Soul.onToDeck completion for the Codex card.
+}
+
+void BattleContext::chooseDualWieldCard(int handIdx) {
+
+    // dual wield is so fucking buggy
+    // if you dual wield a ritual dagger:
+    // when there is no choice on which card to pick, the first one will change the card in the deck
+    // when there **is** a choice on which card to pick, neither will change the card in the deck XDD
+
+    const int copyCount = cardSelectInfo.dualWield_CopyCount();
+    CardInstance dualWieldCard = cards.hand[handIdx].makeStatEquivalentCopy();
+
+    // todo cleaner solution
+
+    fixed_list<CardInstance,10> validCards;
+    fixed_list<CardInstance,10> invalidCards;
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        const auto &c = cards.hand[i];
+        if (i == handIdx) {
+            continue;
+        }
+        if (c.getType() == CardType::ATTACK || c.getType() == CardType::POWER) {
+            validCards.push_back(c);
+        } else {
+            invalidCards.push_back(c);
+        }
+    }
+
+
+    int i = 0;
+    for (auto c : validCards) {
+        cards.hand[i++] = c;
+    }
+    for (auto c : invalidCards) {
+        cards.hand[i++] = c;
+    }
+
+    dualWieldCard.uniqueId = static_cast<std::int16_t>(cards.nextUniqueCardId++); // dual wield buggy
+    cards.hand[i++] = dualWieldCard;
+
+    for (int x = 0; x < copyCount; ++x) {
+        cards.createTempCardInHand(*this, dualWieldCard);
+    }
+
+}
+
+void BattleContext::chooseDiscardToHandCard(int discardIdx, bool forZeroCost) {
+    // Java leaves the chosen card in its original discard slot when full.
+    // No cost mutation or remove-and-reappend is performed in that case.
+    if (cards.cardsInHand >= CardManager::MAX_HAND_SIZE) {
+        return;
+    }
+    CardInstance c = cards.discardPile[discardIdx];
+    cards.removeFromDiscard(discardIdx);
+    if (forZeroCost) {
+        c.setCostForTurn(0);
+    }
+    moveToHandHelper(c);
+}
+
+bool BattleContext::chooseLiquidMemoriesCard(int discardIdx) {
+    auto &info = cardSelectInfo;
+    if (info.cardSelectTask != CardSelectTask::LIQUID_MEMORIES_POTION ||
+        info.pickCount < 1 || info.pickCount > CardSelectInfo::GRID_PICK_CAPACITY ||
+        info.selectedCount < 0 || info.selectedCount >= info.pickCount ||
+        discardIdx < 0 || discardIdx >= cards.discardPile.size() ||
+        info.hasSelectedUid(cards.discardPile[discardIdx].uniqueId)) {
+        throw std::invalid_argument("invalid Liquid Memories selection progress");
+    }
+    auto selectedUids = info.selectedUids;
+    selectedUids[info.selectedCount] = cards.discardPile[discardIdx].uniqueId;
+    // Validate the entire prefix before changing progress or any source pile.
+    // A rejected/stale snapshot must not partially settle the earlier pick.
+    for (int i = 0; i <= info.selectedCount; ++i) {
+        const auto uid = selectedUids[i];
+        if (uid < 0 || std::count(selectedUids.begin(), selectedUids.begin() + i, uid) ||
+            std::count_if(cards.discardPile.begin(), cards.discardPile.end(),
+                [uid](const CardInstance &card) { return card.uniqueId == uid; }) != 1)
+            throw std::logic_error("Liquid Memories selected identity is missing or duplicated");
+    }
+    info.selectedUids = selectedUids;
+    ++info.selectedCount;
+    if (info.selectedCount < info.pickCount) return false;
+    for (int i = 0; i < info.selectedCount; ++i) {
+        const auto uid = info.selectedUids[i];
+        const auto it = std::find_if(cards.discardPile.begin(), cards.discardPile.end(),
+            [uid](const CardInstance &card) { return card.uniqueId == uid; });
+        if (it == cards.discardPile.end())
+            throw std::logic_error("Liquid Memories selected card left its source pile");
+        chooseDiscardToHandCard(static_cast<int>(it - cards.discardPile.begin()), true);
+    }
+    info.selectedCount = 0;
+    info.selectedUids.fill(0);
+    return true;
+}
+
+void BattleContext::chooseDiscoveryCard(CardId id) {
+    const auto discoveryAmount = cardSelectInfo.data0;
+    auto c = makeCardCopy(id);
+    if (cardSelectInfo.discoveryFreeForTurn) c.setCostForTurn(0);
+
+    for (int i = 0; i < discoveryAmount; ++i) {
+        cards.createTempCardInHand(*this, c);
+    }
+}
+
+void BattleContext::chooseExhaustOneCard(int handIdx) {
+    auto c = cards.hand[handIdx];
+    cards.removeFromHandAtIdx(handIdx);
+    triggerAndMoveToExhaustPile(c);
+}
+
+
+void BattleContext::chooseExhumeCard(int exhaustIdx) {
+    auto c = cards.exhaustPile[exhaustIdx];
+    cards.removeFromExhaustPile(exhaustIdx);
+    cards.notifyAddCardToCombat(c);
+
+    // Exhume explicitly discounts the retrieved skill; ordinary deck/discard
+    // transfers do not use ShowCardAndAddToHandEffect or this special case.
+    if (player.hasStatus<PS::CORRUPTION>() && c.getType() == CardType::SKILL)
+        c.setCostForTurn(-9);
+    moveToHandHelper(c);
+}
+
+void BattleContext::chooseForethoughtCard(int handIdx) {
+    if (cards.hand[handIdx].cost > 0) {
+        cards.hand[handIdx].freeToPlayOnce = true;
+    }
+
+    cards.insertToDrawPile(0, cards.hand[handIdx]);
+    cards.removeFromHandAtIdx(handIdx);
+    applyPowersToHand();
+}
+
+void BattleContext::chooseHeadbuttCard(int discardIdx) {
+#ifdef sts_asserts
+    assert(discardIdx >= 0 && discardIdx < cards.discardPile.size());
+#endif
+    cards.moveToDrawPileTop(cards.discardPile[discardIdx]);
+    cards.removeFromDiscard(discardIdx);
+    applyPowersToHand();
+}
+
+void BattleContext::chooseForethoughtCards(const fixed_list<int, 10> &idxs) {
+    // Subset actions have a canonical ascending source-slot order. Removing
+    // an earlier selected card shifts the remaining source indices by one.
+    auto ordered = idxs;
+    std::sort(ordered.begin(), ordered.end());
+    int removed = 0;
+    for (const int idx : ordered) {
+        chooseForethoughtCard(idx - removed);
+        ++removed;
+    }
+}
+
+void BattleContext::chooseRecycleCard(int handIdx) {
+    // todo
+}
+
+void BattleContext::chooseWarcryCard(int handIdx) {
+#ifdef sts_asserts
+    assert(handIdx >= 0 && handIdx < cards.cardsInHand);
+#endif
+    cards.moveToDrawPileTop(cards.hand[handIdx]);
+    cards.removeFromHandAtIdx(handIdx);
+    applyPowersToHand();
+}
+
+void BattleContext::chooseDrawToHandCards(const int *idxs, int cardCount) {
+    for (int i = 0; i < cardCount; ++i) {
+        const auto drawIdx = idxs[i];
+        auto c = cards.drawPile[drawIdx];
+        cards.removeFromDrawPileAtIdx(drawIdx);
+        const bool toDiscard = cards.cardsInHand == CardManager::MAX_HAND_SIZE;
+        moveToHandHelper(c);
+        if (toDiscard) onCardDrawOrDiscard();
+    }
+}
+
+void BattleContext::chooseExhaustCards(const fixed_list<int, 10> &idxs) {
+    if (idxs.empty()) {
+        return;
+    }
+    auto listCopy = idxs;
+    std::sort(listCopy.begin(), listCopy.end(), [](auto a, auto b) { return b < a; });
+
+    // Java HAND_SELECT already moved every selected card out of hand before
+    // any onExhaust/onDrawOrDiscard callback sees the remaining hand.
+    fixed_list<CardInstance, 10> selected;
+    for (const auto handIdx : listCopy) {
+        selected.push_back(cards.hand[handIdx]);
+        cards.removeFromHandAtIdx(handIdx);
+    }
+    for (const auto &c : selected) triggerAndMoveToExhaustPile(c);
+}
+
+void BattleContext::chooseGambleCards(const fixed_list<int, 10> &idxs) {
+    if (idxs.empty()) {
+        return;
+    }
+    if (idxs.size() > std::numeric_limits<std::int16_t>::max() - player.cardsDiscardedThisTurn)
+        throw std::overflow_error("discard count exceeds native storage");
+    auto listCopy = idxs;
+    std::sort(listCopy.begin(), listCopy.end(), [](auto a, auto b) { return b < a; });
+
+    // assume idxs is sorted in descending order
+    addToTop( Actions::DrawCards(listCopy.size()) );
+    fixed_list<CardInstance, 10> selected;
+    for (const auto handIdx : listCopy) {
+        selected.push_back(cards.hand[handIdx]);
+        cards.removeFromHandAtIdx(handIdx);
+    }
+    for (const auto &c : selected) {
+        cards.moveToDiscardPile(c);
+        onCardDrawOrDiscard();
+        ++player.cardsDiscardedThisTurn; // GameActionManager.incrementDiscard(false)
+        onManualDiscard(c);
+    }
+}
+
+
+namespace sts {
+
+
+    void printRngCounters(std::ostream &os, const BattleContext &bc) {
+        const std::string separator = " ";
+        os << '\t';
+
+        os << "aiRng: " << bc.aiRng.counter << separator;
+        os << "cardRandomRng: " << bc.cardRandomRng.counter << separator;
+        os << "shuffleRng: " << bc.shuffleRng.counter << separator;
+        os << "miscRng: " << bc.miscRng.counter << separator;
+        os << "monsterHpRng: " << bc.monsterHpRng.counter << separator;
+        os << "potionRng: " << bc.potionRng.counter << separator;
+
+        os << '\n';
+    }
+
+    void printPotions(std::ostream &os, const BattleContext &bc) {
+        const auto s = "\n\t";
+        os << "\t" << "potionCount: " << bc.potionCount;
+        os << s << "potionCapacity: " << bc.potionCapacity;
+
+        os << s << "{ ";
+        for (int i = 0; i < bc.potionCapacity; ++i) {
+            os << getPotionName(bc.potions[i]) << ", ";
+        }
+        os << "}\n";
+    }
+
+    std::ostream& operator<<(std::ostream &os, const BattleContext &bc) {
+        os << "BattleContext: {\n";
+        printPotions(os, bc);
+        printRngCounters(os, bc);
+
+        os << "\tactionQueueSize: " << bc.actionQueue.size
+            << ", cardQueueSize: " << bc.cardQueue.size
+            << ", turn: " << bc.turn
+            << ", ascension " << bc.ascension
+            << ", loopCount: " << bc.loopCount
+            << ", sum: " << bc.sum
+            << ", seed: " << bc.seed
+            << "\n";
+
+        os << bc.monsters;
+        os << bc.player;
+        os << bc.cards;
+        os << "}\n";
+        return os;
+    }
+
+
+}
