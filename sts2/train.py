@@ -302,7 +302,7 @@ if __name__ == "__main__":
         ("horizon", 768),
         ("slots", 128),
         ("group", 12288),
-        ("microbatch", 64),
+        ("microbatch", 256),
         ("seconds", 2400),
     ]:
         p.add_argument("--" + name, type=int, default=default)

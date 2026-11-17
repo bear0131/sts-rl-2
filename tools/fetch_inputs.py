@@ -8,17 +8,18 @@ import subprocess
 import tempfile
 
 
-def fetch(host, remote, output):
+def fetch(ssh, host, remote, output):
     if not host or host.startswith("-"):
         raise ValueError("expected an SSH hostname or alias")
     with output.open("xb") as sink:
-        subprocess.run(["ssh", host, "cat -- " + remote], stdout=sink, check=True)
+        subprocess.run([*ssh, host, "cat -- " + remote], stdout=sink, check=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("kind", choices=["round501", "generation", "cuda", "fixed"])
     p.add_argument("destination", type=Path)
+    p.add_argument("--ssh-config", type=Path, help="optional private OpenSSH config")
     p.add_argument(
         "--rank", type=int, choices=range(4), help="rank of the fixed replay tapes"
     )
@@ -26,6 +27,7 @@ def main():
     args = p.parse_args()
     if (args.kind == "fixed") != (args.rank is not None):
         p.error("--rank is required only for fixed recordings")
+    ssh = ["ssh"] if args.ssh_config is None else ["ssh", "-F", str(args.ssh_config)]
     out = args.destination
     needed = 4 if args.kind == "round501" else 1
     if (
@@ -48,12 +50,12 @@ def main():
                 part = stage / rel
                 part.mkdir(parents=True)
                 prefix = "/root/autodl-tmp/sts-rl-2/materials/source501/" + rel + "/"
-                fetch(host, prefix + "manifest.json", part / "manifest.json")
+                fetch(ssh, host, prefix + "manifest.json", part / "manifest.json")
                 if sha256(part / "manifest.json") != known[rank]["manifest"]:
                     raise ValueError(f"wrong source for rank {rank}")
                 files = json.loads((part / "manifest.json").read_text())["sha256"]
                 for file in ["environment.pt", "learner.pt", "model.zip"]:
-                    fetch(host, prefix + file, part / file)
+                    fetch(ssh, host, prefix + file, part / file)
                     if sha256(part / file) != files[file]:
                         raise ValueError(f"corrupt rank {rank}/{file}")
         elif args.kind == "fixed":
@@ -67,6 +69,7 @@ def main():
                 if relative.startswith("fixed/"):
                     target = stage / relative
                     fetch(
+                        ssh,
                         args.hosts[0],
                         "/root/autodl-tmp/sts-rl-2/materials/" + relative,
                         target,
@@ -81,14 +84,14 @@ def main():
             from sts2.checkpoint import read_generation, sha256
 
             prefix = "/root/autodl-tmp/sts-rl-2/round501/"
-            fetch(args.hosts[0], prefix + "manifest.json", stage / "manifest.json")
+            fetch(ssh, args.hosts[0], prefix + "manifest.json", stage / "manifest.json")
             if (
                 sha256(stage / "manifest.json")
                 != "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777"
             ):
                 raise ValueError("unexpected round-501 generation")
             for name in json.loads((stage / "manifest.json").read_text())["files"]:
-                fetch(args.hosts[0], prefix + name, stage / name)
+                fetch(ssh, args.hosts[0], prefix + name, stage / name)
             read_generation(stage)
         else:
             import hashlib
@@ -99,7 +102,7 @@ def main():
             with tempfile.TemporaryFile() as packet:
                 subprocess.run(
                     [
-                        "ssh",
+                        *ssh,
                         args.hosts[0],
                         "cat /root/autodl-tmp/sts-rl-2/materials/cuda-input.tgz",
                     ],

@@ -1,6 +1,15 @@
 # sts-rl-2
 
-Ironclad 整局训练的独立重建。首个可复现的起点是 COMBAT49 第 501 轮，每台 128 个环境，四个分片。
+用模拟器训练 Ironclad 打整局。可以回放战斗、从固定种子评估策略、从 COMBAT49 第 501 轮开始做四机 PPO，也可以从新仓自己保存的任一完整代续训。四机启动见[四机训练和普通恢复](#四机训练和普通恢复)。
+
+| 一轮训练中发生什么 | 实现 |
+|---|---|
+| 推进游戏、列出合法动作、恢复未打完的局 | game、sts2/game 和 sts2/session.py |
+| 上层决策用冻结策略，战斗动作在相同随机世界中比较 | sts2/decision 和 sts2/search |
+| 按房间回报和战斗退出价值算目标，更新策略及 Adam | sts2/learning 和 sts2/train.py |
+| 校验所有分片、保存一代，在四台间同步 | sts2/checkpoint.py、sts2/learning/save.py 和 cluster.py |
+
+旧仓保留历史实验、其他训练路线和真实游戏界面。两仓共用的外部材料按摘要辨认，私有机器参数放在本机。
 
 ## 战斗回放
 
@@ -71,7 +80,7 @@ python -m tools.fetch_inputs generation runs/local/round501 rank0
 PYTHONPATH=.:build python -m tools.check_search runs/local/round501 runs/local/kernels
 ```
 
-check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机世界，每个动作的访问次数和返回值都和旧运行器单独恢复原档后的结果逐项比对。四卡正式训练的验收条件在 [TODO.md](TODO.md)。
+check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机世界，每个动作的访问次数和返回值都和旧运行器单独恢复原档后的结果逐项比对。四机验收结果见 [worklog](worklog/2026-11-18.md)。
 
 ## 四机训练和普通恢复
 
@@ -106,7 +115,7 @@ python3 -m tools.run_cluster /root/autodl-tmp/sts-rl-2/round501 my-run \
   rank0 rank1 rank2 rank3 --ssh-config runs/local/ssh_config --rounds 2
 ```
 
-命令等待四台结束，各机日志在本地 runs/local/cluster/my-run。四机各保存一份 /root/autodl-tmp/sts-rl-2/my-run/round-503。恢复时用这个路径作为第一个参数并换一个运行名。固定回放录制文件也可以单独取回，例如 python -m tools.fetch_inputs fixed runs/local/replay-rank0 rank0 --rank 0。
+命令等待四台结束，各机日志在本地 runs/local/cluster/my-run。四机各保存一份 /root/autodl-tmp/sts-rl-2/my-run/round-503。恢复时用这个路径作为第一个参数并换一个运行名。固定回放录制文件也可以单独取回，例如 python -m tools.fetch_inputs fixed runs/local/replay-rank0 rank0 --rank 0 --ssh-config runs/local/ssh_config。
 
 普通推送会在 Linux 空检出中编译 C++ 游戏并运行战斗回放。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
 
