@@ -38,6 +38,7 @@ namespace sts {
             FlightDamage, TransferPoison, StasisReturn, MonsterEscape, VoidEnergy };
         Kind kind = Unknown;
         int a = 0, b = 0, c = 0;
+        static const OpeningAction *inspect(const ActionFunction &fn);
         Action materialize() const;
         void operator()(BattleContext &bc) const;
         static Action create(Kind kind, int a=0, int b=0, int c=0);

@@ -12,6 +12,10 @@
 using namespace sts;
 
 // BEGIN PORTABLE OPENING ACTION
+const OpeningAction *OpeningAction::inspect(const ActionFunction &fn) {
+    return fn.target<OpeningAction>();
+}
+
 Action OpeningAction::materialize() const {
     switch (kind) {
         case Draw: return Actions::DrawCards(a);

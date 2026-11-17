@@ -96,8 +96,10 @@ def convert(source, output):
         stage.mkdir()
         meta = dict(format="sts2.checkpoint/1", round=501, global_step=394002432,
                     ranks=list(range(4)), slots_per_rank=128, sources=[], files={})
+        known = json.loads((Path(__file__).resolve().parents[1] / "tests/round501/sources.json").read_text())
         for rank in meta["ranks"]:
             path = source / f"rank{rank}" / "step-000394002432"
+            check(sha256(path / "manifest.json") == known[rank]["manifest"], f"wrong round-501 projection for rank {rank}")
             manifest = json.loads((path / "manifest.json").read_text())
             check((manifest["rank"], manifest["world_size"], manifest["rollout_round"], manifest["global_step"],
                    manifest["config"]["n_envs"]) == (rank, 4, 501, 394002432, 128), "wrong source")

@@ -11,8 +11,17 @@ RULE_SHA256 = "b56b79a81260af08b32579d65e316ae399441cd9a8dc5afc8a037f1666d4f32b"
 
 
 def replay(cubin, fixture):
+    expected_sha = RULE_SHA256
+    if cubin.is_dir():
+        receipt = json.loads((cubin / "build.json").read_text())
+        manifest = Path(__file__).resolve().parents[1] / "cuda/inputs.json"
+        if (receipt["format"] != "sts2.cuda/1" or
+                receipt["inputs"] != hashlib.sha256(manifest.read_bytes()).hexdigest()):
+            raise ValueError("wrong CUDA build inputs")
+        expected_sha = receipt["files"]["rules.cubin"]
+        cubin = cubin / "rules.cubin"
     with cubin.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != RULE_SHA256:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha:
             raise ValueError("wrong rule cubin")
     spec = json.loads(fixture.read_text())
     states = spec["states"]
@@ -45,6 +54,7 @@ def replay(cubin, fixture):
         return torch.zeros(n, device=anchor.device, dtype=dtype)
 
     constructed, index = zeros(1), zeros(1)
+    arena = None
     try:
         layout = zeros(2, torch.int64)
         launch("rules_layout", layout)
@@ -69,9 +79,12 @@ def replay(cubin, fixture):
             if i < len(spec["actions"]):
                 bits = torch.tensor([spec["actions"][i]], device="cuda", dtype=torch.uint32)
                 launch("battle_step", arena, constructed, epoch, revision, index, epoch, revision.clone(), bits, 1)
-        launch("stream_destroy", arena, constructed, 1)
     finally:
-        check(lib.cuModuleUnload(handle), "unload")
+        try:
+            if arena is not None:
+                launch("stream_destroy", arena, constructed, 1)
+        finally:
+            check(lib.cuModuleUnload(handle), "unload")
     return {"decisions": len(states), "actions": len(spec["actions"]), "device": torch.cuda.get_device_name()}
 
 

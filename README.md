@@ -48,3 +48,16 @@ check501 对每个环境重放原动作历史，核对实际状态产生的观�
 ```sh
 python -m sts2.gpu_replay /path/to/rule-0.cubin tests/warcry_gpu.json
 ```
+
+## 重建 GPU 内核
+
+从空检出开始，先把本机 SSH 配置里的四个别名按 rank 排好。下面两条命令分别取回已核验的 501 原料和 CUDA 生成源码，每个文件都有 SHA-256 校验。存档可在 Mac 上转换。规则和观测内核在 Linux 上使用 NVRTC 13.2，输入打包内核使用 CUDA 12.8 的 nvcc，目标设备是 SM120。
+
+```sh
+.venv/bin/python -m tools.fetch_inputs round501 runs/local/source501 rank0 rank1 rank2 rank3
+.venv/bin/python -m tools.fetch_inputs cuda runs/local/cuda-input rank0
+python -m tools.build_cuda runs/local/cuda-input runs/local/kernels "$NVRTC_LIBRARY" "$CUDA_HOME/bin/nvcc"
+python -m sts2.gpu_replay runs/local/kernels tests/warcry_gpu.json
+```
+
+同一份动作编码供 CPU 和 GPU 使用。要在 CPU 上检查传给 GPU 的战斗状态，在上文 Python 构建命令加上 `-DSTS_FULL480=ON -DSTS_CUDA_INPUTS="$PWD/runs/local/cuda-input"`，编译后运行 `ctest --test-dir build --output-on-failure`。测试把游戏中的局面转成 GPU 输入，逐字比对参照，包括选牌途中剩下的效果。
