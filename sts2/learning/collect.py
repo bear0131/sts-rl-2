@@ -1,0 +1,231 @@
+"""Collect real, position-indexed transitions with a frozen paired-search service."""
+
+import time
+
+import numpy as np
+import torch
+
+from sts2.game import vocab, encode
+from sts2.decision.deck_latent import RunContextEncoder
+from sts2.search.decision import root_request, search_filtered_choice
+from .objective import teacher_logits
+from .returns import room_gae, combat_anchor_returns
+
+
+class Rollout:
+    def __init__(self, sample, horizon, slots, action_count):
+        shape = (horizon, slots)
+        self.obs = {k: np.empty((*shape, *v.shape), v.dtype) for k, v in sample.items()}
+        self.masks = np.empty((*shape, action_count), bool)
+        self.targets = np.zeros((*shape, action_count), np.float32)
+        self.searched = np.zeros(shape, bool)
+        self.actions = np.empty(shape, np.int64)
+        self.values = np.empty(shape, np.float32)
+        self.logp = np.empty(shape, np.float32)
+        self.rewards = np.empty(shape, np.float32)
+        self.env_rewards = np.empty(shape, np.float32)
+        self.starts = np.empty(shape, bool)
+
+    def finish(self, last, starts, last_values, room_lambda):
+        def ids(obs, key, scale):
+            return np.rint(obs[key][..., 0] * scale).astype(np.int64)
+
+        _, returns, _ = room_gae(
+            self.rewards,
+            self.values,
+            self.starts,
+            ids(self.obs, "act", encode.ACT_SCALE),
+            ids(self.obs, "floor", encode.FLOOR_SCALE),
+            last_values=last_values,
+            last_dones=starts,
+            last_acts=ids(last, "act", encode.ACT_SCALE),
+            last_floors=ids(last, "floor", encode.FLOOR_SCALE),
+            room_lambda=room_lambda,
+        )
+        a, r = combat_anchor_returns(
+            self.rewards,
+            self.values,
+            self.starts,
+            self.obs["phase"][..., 0],
+            self.obs["combat_exit_anchor"].any(-1),
+            returns,
+            last_values=last_values,
+            last_dones=starts,
+            last_phases=last["phase"][:, 0],
+            last_anchors=last["combat_exit_anchor"].any(-1),
+        )
+        self.advantages, self.returns = a.astype(np.float32), r.astype(np.float32)
+
+
+def stack(rows):
+    return {key: np.stack([r[key] for r in rows]) for key in rows[0]}
+
+
+def collect(
+    service,
+    games,
+    observations,
+    starts,
+    randoms,
+    horizon,
+    *,
+    config,
+    report,
+    deadline,
+    bootstrap,
+):
+    count = len(games)
+    buf = Rollout(observations[0], horizon, count, games[0].env.action_space.n)
+    pos = np.zeros(count, np.int32)
+    ready = set(range(count))
+    pending, queued, battle_ids = {}, {}, {}
+    queued_at = {}
+    rpc = None
+    total = 0
+    done_episodes = []
+    next_report = time.monotonic() + 15
+
+    def step(i, action, logp, value):
+        nonlocal total
+        t = pos[i]
+        buf.actions[t, i], buf.logp[t, i], buf.values[t, i] = action, logp, value
+        game = games[i]
+        obs, reward, terminated, truncated, info = game.step(action)
+        if i in battle_ids and info.get("simulator_transition") is not False:
+            ep, rev = service.arena.versions[i]
+            service.arena.step({i: (ep, rev, int(info["native_action"]))})
+        buf.env_rewards[t, i] = reward
+        if terminated or truncated:
+            if truncated and not terminated:
+                reward += bootstrap(obs)
+            done_episodes.append(
+                dict(
+                    slot=i,
+                    seed=game.env._episode_backend_seed,
+                    steps=game.steps,
+                    **game._position(),
+                )
+            )
+            obs = game.reset(None)
+        if i in battle_ids and (
+            game.env._phase() != "combat" or game.env.thick.bc is not battle_ids[i]
+        ):
+            service.arena.drop([i])
+            del battle_ids[i]
+        starts[i] = bool(terminated or truncated)
+        buf.rewards[t, i] = reward
+        observations[i] = obs
+        pos[i] += 1
+        total += 1
+        if pos[i] < horizon:
+            ready.add(i)
+
+    while total < count * horizon:
+        now = time.monotonic()
+        if now > deadline:
+            raise TimeoutError(f"collection timed out after {total} transitions")
+        if now > next_report:
+            report(dict(event="sampling", rows=total, target=horizon * count))
+            next_report = now + 15
+        roots, loads = {}, {}
+        for i in sorted(ready):
+            game = games[i].env
+            obs = observations[i]
+            mask = game.action_masks()
+            t = pos[i]
+            for key, array in buf.obs.items():
+                array[t, i] = obs[key]
+            buf.masks[t, i], buf.starts[t, i] = mask, starts[i]
+            combat = obs["phase"][0] == vocab.PHASE_VOCAB_INDEX["combat"]
+            if (
+                not combat
+                or mask.sum() == 1
+                or obs["combat_exit_anchor"].any()
+                or randoms.search[i].random() >= config["fraction"]
+                or any(r["id"] == "Runic Dome" for r in game.thick.gc.relic_state())
+            ):
+                queued_at[i] = time.monotonic()
+                queued[i] = mask
+                continue
+            boss = bool(obs["combat_is_boss"].any())
+            nonce = randoms.nonce(i)
+            request = root_request(
+                game,
+                obs,
+                nonce,
+                config["boss_budget"] if boss else config["normal_budget"],
+                boss=boss,
+            )
+            if i not in battle_ids:
+                loads[i] = request["snapshot"]
+                battle_ids[i] = game.thick.bc
+            if not request["eligible"]:
+                raise ValueError(f"unrepresentable live combat at slot {i}")
+            pending[i] = (np.flatnonzero(mask), nonce)
+            request["observation"] = {
+                k: obs[k] for k in (*RunContextEncoder.keys, "run_keys", "ascension")
+            }
+            roots[i] = request
+        ready.clear()
+        if loads:
+            service.arena.load(loads)
+        if roots:
+            for i, row in roots.items():
+                row["mirror"] = (i, *service.arena.versions[i])
+            service.submit(roots)
+        if (
+            rpc is None
+            and queued
+            and (
+                len(queued) >= 64
+                or not pending
+                or time.monotonic() - min(queued_at.values()) >= 0.002
+            )
+        ):
+            ids = sorted(queued)[:64]
+            ident = service.begin_call(
+                "upper",
+                (
+                    stack([observations[i] for i in ids]),
+                    np.stack([queued[i] for i in ids]),
+                ),
+            )
+            for i in ids:
+                del queued[i], queued_at[i]
+            rpc = (ident, ids)
+        if rpc is not None:
+            done, packet = service.take_reply(rpc[0])
+            if done:
+                for j, i in enumerate(rpc[1]):
+                    action = randoms.action(i, packet["probabilities"][j])
+                    step(i, action, packet["logprobs"][j, action], packet["values"][j])
+                rpc = None
+        for i, result in service.receive(0 if ready else 0.001).items():
+            choices, nonce = pending.pop(i)
+            q, prior, visits = result["values"], result["root_logits"], result["visits"]
+            if not (len(choices) == len(prior) and (visits == visits[0]).all()):
+                raise ValueError("paired root visits or legal action count changed")
+            selection, logp = search_filtered_choice(
+                prior,
+                q,
+                visits,
+                nonce,
+                value_tolerance=config["action_value_tolerance"],
+            )
+            t = pos[i]
+            buf.searched[t, i] = True
+            width = len(choices)
+            target = teacher_logits(
+                torch.as_tensor(prior).reshape(1, width),
+                torch.tensor(q, dtype=torch.float32).reshape(1, width),
+                torch.ones(1, width, dtype=torch.bool),
+                torch.tensor([visits[0]]),
+                config["target_std"],
+            )
+            buf.targets[t, i, choices] = target.numpy()[0]
+            step(i, int(choices[selection]), logp, result["root_value"])
+    if rpc is not None or pending or queued or not np.all(pos == horizon):
+        raise RuntimeError("incomplete rollout")
+    if battle_ids:
+        service.arena.drop(list(battle_ids))
+    return buf, done_episodes

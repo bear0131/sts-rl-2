@@ -1,7 +1,7 @@
 """The only CUDA-owning process. Importing this module is CPU safe."""
 
 
-def run_worker(commands, responses, settings):
+def run_worker(commands, responses, settings, replay=None):
     from pathlib import Path
     import os, sys, time, queue, pickle, traceback, collections, subprocess, json, hashlib, importlib.util
     import numpy as np
@@ -206,6 +206,8 @@ def run_worker(commands, responses, settings):
                     return
                 started = time.perf_counter()
                 engine.submit(submissions)
+                if replay is not None:
+                    replay.submitted(submissions)
                 counts["seconds_submit"] += time.perf_counter() - started
                 counts["submit_calls"] += 1
                 counts["submit_roots"] += len(submissions)
@@ -219,7 +221,10 @@ def run_worker(commands, responses, settings):
             loop_started = time.perf_counter()
             while not stop:
                 advanced = False
-                if not engine.pending:
+                if replay is not None:
+                    packets = iter(replay.batch())
+                    packet = next(packets, None)
+                elif not engine.pending:
                     packet = commands.get()
                 else:
                     try:
@@ -242,6 +247,14 @@ def run_worker(commands, responses, settings):
                         )
                     ):
                         flush_submissions()
+                    if replay is not None:
+                        required = replay.dependencies(kind, payload)
+                        if required.intersection(submissions):
+                            flush_submissions()
+                        while required.intersection(replay.pending):
+                            ready = engine.receive(steps=1)
+                            if ready:
+                                emit("roots", ready)
                     start = time.perf_counter()
                     if kind == "initial_context":
                         from .initial_joint_encoder import seed
@@ -275,6 +288,13 @@ def run_worker(commands, responses, settings):
                         answer = {}
                         while engine.pending:
                             answer.update(engine.receive())
+                    elif kind == "tick_only" and replay is not None:
+                        if engine.active_count and not advanced:
+                            finish = engine.frame_pipeline.tick(
+                                deferred=True, steps=engine.step_batch
+                            )
+                            finish()
+                            advanced = True
                     elif kind in ("upper", "upper_reference"):
                         finish_step = None
                         if (
@@ -372,10 +392,13 @@ def run_worker(commands, responses, settings):
                         emit("reply", answer, ident)
                     if stop or index == 63:
                         break
-                    try:
-                        packet = commands.get_nowait()
-                    except queue.Empty:
-                        packet = None
+                    if replay is not None:
+                        packet = next(packets, None)
+                    else:
+                        try:
+                            packet = commands.get_nowait()
+                        except queue.Empty:
+                            packet = None
                 flush_submissions()
                 if not stop and engine.pending:
                     active_before = engine.active_count

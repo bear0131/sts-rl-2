@@ -1,0 +1,170 @@
+[
+  {
+    "rank": 0,
+    "rounds": [
+      {
+        "round": 502,
+        "global_step": 394395648,
+        "adam_step": 8024,
+        "model": "9efffa045045294967c4bb05f0269b8fa7db159489a88a175da97ab4529142c7",
+        "adam": "ec6ec508e934472e64c6746eed3a54d42ce748138c9cd83445aa9bf82e0137ec",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      },
+      {
+        "round": 503,
+        "global_step": 394788864,
+        "adam_step": 8032,
+        "model": "58962a70629bdd0234fea2d959b01ca7d713846c7f1c64d4ce2e16f15fc2636b",
+        "adam": "2bdb54b1312c1b65c25bc5b222f1b4c20fcbfd87baf7aa29f0dcb09ea30f2a53",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      }
+    ],
+    "restore": {
+      "rank": 0,
+      "round": 503,
+      "step": 394788864,
+      "n_envs": 128,
+      "restored_observation": "f0ad73fbf3b952cf7ee88f575f5da85b793d93024be693fc2c4bf990a425e1e7",
+      "legal_predictions": 128,
+      "original501_verified": true
+    }
+  },
+  {
+    "rank": 1,
+    "rounds": [
+      {
+        "round": 502,
+        "global_step": 394395648,
+        "adam_step": 8024,
+        "model": "9efffa045045294967c4bb05f0269b8fa7db159489a88a175da97ab4529142c7",
+        "adam": "ec6ec508e934472e64c6746eed3a54d42ce748138c9cd83445aa9bf82e0137ec",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      },
+      {
+        "round": 503,
+        "global_step": 394788864,
+        "adam_step": 8032,
+        "model": "58962a70629bdd0234fea2d959b01ca7d713846c7f1c64d4ce2e16f15fc2636b",
+        "adam": "2bdb54b1312c1b65c25bc5b222f1b4c20fcbfd87baf7aa29f0dcb09ea30f2a53",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      }
+    ],
+    "restore": {
+      "rank": 1,
+      "round": 503,
+      "step": 394788864,
+      "n_envs": 128,
+      "restored_observation": "378e2348d77d3c251135bdd4842122886bcbca8fd8e77f9c508767a831010925",
+      "legal_predictions": 128,
+      "original501_verified": true
+    }
+  },
+  {
+    "rank": 2,
+    "rounds": [
+      {
+        "round": 502,
+        "global_step": 394395648,
+        "adam_step": 8024,
+        "model": "9efffa045045294967c4bb05f0269b8fa7db159489a88a175da97ab4529142c7",
+        "adam": "ec6ec508e934472e64c6746eed3a54d42ce748138c9cd83445aa9bf82e0137ec",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      },
+      {
+        "round": 503,
+        "global_step": 394788864,
+        "adam_step": 8032,
+        "model": "58962a70629bdd0234fea2d959b01ca7d713846c7f1c64d4ce2e16f15fc2636b",
+        "adam": "2bdb54b1312c1b65c25bc5b222f1b4c20fcbfd87baf7aa29f0dcb09ea30f2a53",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      }
+    ],
+    "restore": {
+      "rank": 2,
+      "round": 503,
+      "step": 394788864,
+      "n_envs": 128,
+      "restored_observation": "cd9d55ff585974f0766c1eaa5e786c9645751d1899437096b5283e88ff6d5012",
+      "legal_predictions": 128,
+      "original501_verified": true
+    }
+  },
+  {
+    "rank": 3,
+    "rounds": [
+      {
+        "round": 502,
+        "global_step": 394395648,
+        "adam_step": 8024,
+        "model": "9efffa045045294967c4bb05f0269b8fa7db159489a88a175da97ab4529142c7",
+        "adam": "ec6ec508e934472e64c6746eed3a54d42ce748138c9cd83445aa9bf82e0137ec",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": true,
+          "visible": true,
+          "rng": true
+        }
+      },
+      {
+        "round": 503,
+        "global_step": 394788864,
+        "adam_step": 8032,
+        "model": "58962a70629bdd0234fea2d959b01ca7d713846c7f1c64d4ce2e16f15fc2636b",
+        "adam": "2bdb54b1312c1b65c25bc5b222f1b4c20fcbfd87baf7aa29f0dcb09ea30f2a53",
+        "matching": {
+          "model": false,
+          "adam": false,
+          "env": false,
+          "visible": false,
+          "rng": false
+        }
+      }
+    ],
+    "restore": {
+      "rank": 3,
+      "round": 503,
+      "step": 394788864,
+      "n_envs": 128,
+      "restored_observation": "bda653cc899de20a13ebdd41b6b737faf8cab9dc80f7e96c4ba41b434d17fb1f",
+      "legal_predictions": 128,
+      "original501_verified": true
+    }
+  }
+]

@@ -1,0 +1,75 @@
+"""An interrupted save must leave its input readable and its destination absent."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from sts2.checkpoint import load_rank, observation_digest, read_generation
+from sts2.learning.save import publish
+
+
+class GenerationTest(unittest.TestCase):
+    def test_failed_write_leaves_previous_generation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = root / "source"
+            parent.mkdir()
+            (parent / "manifest.json").write_text("{}")
+            torch.save({}, parent / "variables.pt")
+            core = torch.nn.Linear(2, 1)
+            adam = torch.optim.Adam(core.parameters())
+            observation = {"phase": np.array([[1]], dtype=np.int64)}
+            state = dict(
+                model={"_last_obs": observation},
+                environment={
+                    "last_observation_sha256": observation_digest(observation)
+                },
+            )
+            first = root / "round-1"
+            publish(
+                parent,
+                first,
+                core,
+                adam,
+                state,
+                rank=0,
+                world=1,
+                slots=1,
+                round_number=1,
+                step=1,
+            )
+            original = read_generation(first)
+            save = torch.save
+
+            def fail(value, path, *args, **kw):
+                if isinstance(path, Path) and path.name == "adam.pt":
+                    raise OSError("injected interrupted write")
+                return save(value, path, *args, **kw)
+
+            next_gen = root / "round-2"
+            with patch("torch.save", side_effect=fail), self.assertRaises(OSError):
+                publish(
+                    first,
+                    next_gen,
+                    core,
+                    adam,
+                    state,
+                    rank=0,
+                    world=1,
+                    slots=1,
+                    round_number=2,
+                    step=2,
+                )
+            self.assertFalse(next_gen.exists())
+            self.assertEqual(original, read_generation(first))
+            np.testing.assert_array_equal(
+                load_rank(first, 0)["model"]["_last_obs"]["phase"], observation["phase"]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

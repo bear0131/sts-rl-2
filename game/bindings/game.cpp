@@ -2663,7 +2663,9 @@ std::vector<search::Action> completeRuleCombatActions(const BattleContext &bc) {
 }
 
 } // namespace
+void bind_anchor_cache(pybind11::module_ &module);
 PYBIND11_MODULE(slaythespire, m) {
+    bind_anchor_cache(m);
     m.def("card_instance_traits", [](const std::string &name, int upgrades) {
         const auto id = cardIdFromEnum(name);
         if (id == CardId::INVALID || upgrades < 0 || upgrades > 32767 ||

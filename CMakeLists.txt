@@ -20,8 +20,11 @@ if(STS_PYTHON)
     find_package(Python COMPONENTS Interpreter Development.Module REQUIRED)
     find_package(pybind11 CONFIG REQUIRED)
     set_property(TARGET sts_game PROPERTY POSITION_INDEPENDENT_CODE ON)
-    pybind11_add_module(slaythespire game/bindings/game.cpp game/src/sim/search/GameAction.cpp game/src/sim/SimHelpers.cpp)
+    pybind11_add_module(slaythespire game/bindings/game.cpp game/bindings/anchor_cache.cpp game/src/sim/search/GameAction.cpp game/src/sim/SimHelpers.cpp)
     target_link_libraries(slaythespire PRIVATE sts_game)
+    add_test(NAME anchor-cache COMMAND "${CMAKE_COMMAND}" -E env
+        "PYTHONPATH=$<TARGET_FILE_DIR:slaythespire>:$ENV{PYTHONPATH}" "${Python_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/anchor_cache.py")
 endif()
 
 option(STS_FULL480 "Build the full480 CPU state bridge" OFF)

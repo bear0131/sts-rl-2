@@ -30,3 +30,33 @@ def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200)
         value_target="pre-reward-anchor",
     )
     return plan
+
+
+def search_filtered_choice(logits, values, visits, nonce, *, value_tolerance=0.05):
+    """Q within the configured tolerance, then model score, seeded uniform ties.
+
+    Inputs retain their public legal-action order. Return an index into that
+    order and the actual tie probability, never the model sampling probability.
+    """
+    if not np.isfinite(value_tolerance) or value_tolerance < 0:
+        raise ValueError("search value tolerance must be finite and nonnegative")
+    logits, values, visits = map(np.asarray, (logits, values, visits))
+    if (
+        logits.ndim != 1
+        or logits.shape != values.shape
+        or values.shape != visits.shape
+        or not np.isfinite(logits).all()
+        or not np.isfinite(values).all()
+        or not (visits > 0).any()
+    ):
+        raise ValueError(
+            "search choice requires finite aligned scores and visited actions"
+        )
+    eligible = np.flatnonzero(
+        (visits > 0) & (values >= values[visits > 0].max() - value_tolerance)
+    )
+    tied = eligible[logits[eligible] == logits[eligible].max()]
+    if len(tied) == 1:
+        return int(tied[0]), -0.0
+    rng = np.random.default_rng(int(nonce) ^ 0x524F4F54544945)
+    return int(rng.choice(tied)), -float(np.log(len(tied)))
