@@ -61,3 +61,14 @@ python -m sts2.gpu_replay runs/local/kernels tests/warcry_gpu.json
 ```
 
 同一份动作编码供 CPU 和 GPU 使用。要在 CPU 上检查传给 GPU 的战斗状态，在上文 Python 构建命令加上 `-DSTS_FULL480=ON -DSTS_CUDA_INPUTS="$PWD/runs/local/cuda-input"`，编译后运行 `ctest --test-dir build --output-on-failure`。测试把游戏中的局面转成 GPU 输入，逐字比对参照，包括选牌途中剩下的效果。
+
+## 用 501 的真实局面检查整次搜索
+
+在 5090 上使用 Python 3.11、PyTorch 2.12.0+cu132 和 Triton 3.7.0，加载上文构建的原生模块及三个内核。也可以从任意一台保管机器取回完整的转换产物。
+
+```sh
+python -m tools.fetch_inputs generation runs/local/round501 rank0
+PYTHONPATH=.:build python -m tools.check_search runs/local/round501 runs/local/kernels
+```
+
+check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机世界，每个动作的访问次数和返回值都和旧运行器单独恢复原档后的结果逐项比对。四卡正式训练的验收条件在 [TODO.md](TODO.md)。

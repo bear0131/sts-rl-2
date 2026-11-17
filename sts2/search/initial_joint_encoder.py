@@ -1,0 +1,41 @@
+from pathlib import Path
+import numpy as np
+
+
+def joint_initial(owners, rows):
+    import torch
+    from .upper import UpperPolicyInference
+
+    policy = owners[0].frozen_policy
+    assert not policy.training and next(policy.parameters()).is_cuda
+    keys = policy.core.context.keys
+    obs = {k: np.stack([v["observation"][k] for v in rows.values()]) for k in keys}
+    dev = next(policy.parameters()).device
+    assert torch.cuda.get_device_properties(dev).multi_processor_count == 170
+    with (
+        torch.inference_mode(),
+        UpperPolicyInference(policy.core, dev, worker_snapshot=True) as upp,
+    ):
+        (run, combat, anchor) = upp.deck.context(obs)
+        latent = np.concatenate((run, combat, anchor), axis=1)
+    for owner in owners:
+        owner.send("initial_context", (obs, latent))
+
+
+def seed(upper, payload):
+    (obs, z) = payload
+    keys = sorted(obs)
+
+    def getkey(d, i):
+        return tuple((np.ascontiguousarray(d[k][i]).tobytes() for k in keys))
+
+    index = {getkey(obs, i): i for i in range(len(z))}
+
+    def values(missing):
+        ix = [
+            index[getkey(missing, i)] for i in range(len(next(iter(missing.values()))))
+        ]
+        return (z[ix], np.zeros(len(ix), dtype=np.float32))
+
+    (imported, _) = upper.deck.cache.forward(obs, values)
+    assert np.array_equal(imported, z)
