@@ -20,7 +20,15 @@ def main():
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--seconds", type=int, default=1600)
     p.add_argument("--microbatch", type=int, default=256)
+    p.add_argument(
+        "--keep-last",
+        type=int,
+        default=0,
+        help="retain this many generations from this run (zero keeps all)",
+    )
     args = p.parse_args()
+    if args.keep_last < 0:
+        p.error("--keep-last must be nonnegative")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
         p.error("invalid run name")
     if (
@@ -48,6 +56,8 @@ def main():
             str(args.seconds),
             "--microbatch",
             str(args.microbatch),
+            "--keep-last",
+            str(args.keep_last),
         ]
     )
     logs = Path("runs/local/cluster") / args.run_id

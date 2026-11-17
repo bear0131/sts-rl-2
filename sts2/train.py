@@ -14,7 +14,7 @@ import torch
 
 from .checkpoint import load_rank, observation_digest, read_generation, sha256
 from .learning.collect import collect, stack
-from .learning.save import publish
+from .learning.save import publish, retire_oldest
 from .learning.update import update
 from .policy import restore_policy
 from .search.randoms import GameRandomStreams
@@ -70,6 +70,7 @@ def train(
     group,
     microbatch,
     seconds,
+    keep_last=0,
     exchange=None,
 ):
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(kernels.resolve())
@@ -157,6 +158,7 @@ def train(
     random.setstate(learner["python_rng"])
     torch.set_rng_state(learner["torch_rng"])
     torch.cuda.set_rng_state_all(learner["cuda_rng"])
+    created = []
     step = meta["global_step"]
     try:
         for rnd in range(meta["round"] + 1, meta["round"] + rounds + 1):
@@ -270,6 +272,12 @@ def train(
                 step=step,
                 exchange=exchange,
             )
+            if keep_last:
+                created.append(destination)
+                if len(created) > keep_last:
+                    if exchange:
+                        exchange.scalars(dict(published=1.0))
+                    retire_oldest(created)
             report = dict(
                 round=rnd,
                 global_step=step,
@@ -309,8 +317,16 @@ if __name__ == "__main__":
     p.add_argument(
         "--cluster", type=Path, help="this rank's private SSH ring configuration"
     )
+    p.add_argument(
+        "--keep-last",
+        type=int,
+        default=0,
+        help="retain this many generations created in this invocation; zero keeps all",
+    )
     p.add_argument("--run-id", help="unique ID shared by the four ranks")
     args = p.parse_args()
+    if args.keep_last < 0:
+        p.error("--keep-last must be nonnegative")
     if any(
         x < 1
         for x in (

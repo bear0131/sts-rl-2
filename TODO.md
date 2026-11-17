@@ -1,13 +1,9 @@
-# 现役训练
+# 当前工作
 
-起点是第 501 轮、全局步数 394002432。v1 的原始分片每台有 256 槽，本次接手的是已验证的前 128 槽投影。每轮四台各走 128 环境 × 768 步，共 393216 行，再做 8 次 Adam 更新。
+四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
 
-| 工作 | 参照与验收 |
-|---|---|
-| 四机战斗决策 | 5090 的两个 MPS 搜索进程使用同一版冻结权重。普通、精英、Boss 分别给 256、256、1024 的目标预算，各候选分到相同数量的共享随机世界。保留搜索覆盖率 100%、Runic Dome 等原有例外和 Q 值容差 0.05。逐项核对固定输入的动作、Q、教师及随机状态。 |
-| PPO 更新及普通恢复 | 从转换后的 501 采样，沿原有房间回报、战斗退出价值和搜索监督完成 502、503。每轮四个 rank 的权重与 Adam 摘要一致。从 503 用正常入口继续采样，故意中断一次保存后还能打开上一代。 |
-| 性能与切换 | 与旧版同四台机器、同配置比较。历史最佳两轮墙钟 465.06 秒，已有复测 495.56 秒。分别记录启动、采样、更新和保存，确认差异来自哪里，再切换正式入口。 |
+| 待办 | 何时做 | 怎么验收 |
+|---|---|---|
+| PERF-1 重叠梯度传输和反向计算 | 下一次需要缩短四机训练耗时时。新仓每轮更新约 55–70 秒，原运行器同硬件约 37–53 秒。先计八次梯度同步各占多少，再决定是否引入后台通信。 | 同一份 501 和原搜索预算重跑两轮。比较全组时间、第二慢机器和更新分项，同时检查固定输入的梯度、每轮 8 次 Adam、四机存档和 503 恢复。旧版复测 495.56 秒，历史最好 465.06 秒。 |
 
-旧版实际运行包中，采样入口为 rl/algorithms/full480.py，战斗请求进 rl/search/full480/full_seeded.py，行为选择用 env/search/action_selection.py，搜索监督用 rl/algorithms/search_auxiliary.py。更新使用 rl/algorithms/packed_ppo.py 和 rl/training/ppo_overlap.py。接手时按各机 best-repo-final-sources.json 核对源文件；固定运行包位于 best-repo-runtime，与旧仓分支上的部分文件不同。
-
-新仓游戏在 game 和 sts2/game，策略在 sts2/decision，存档读取在 sts2/checkpoint.py。材料位置及实际运行命令见 README。旧学习目标、其他搜索算法、GUI、真实游戏客户端和旧实验记录保存在 sts-rl。
+当前训练的旧端参照来自已校验的 best-repo-runtime。采样在 rl/algorithms/full480.py，战斗请求在 rl/search/full480/full_seeded.py，行为选择在 env/search/action_selection.py，监督目标在 rl/algorithms/search_auxiliary.py，更新和梯度同步在 rl/algorithms/packed_ppo.py、rl/training/ppo_overlap.py。专用编译材料按 cuda/inputs.json 核对，501 各原档按 tests/round501/sources.json 核对。

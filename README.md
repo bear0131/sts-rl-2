@@ -124,3 +124,7 @@ ctest --test-dir build --output-on-failure --no-tests=error
 PYTHONPATH=.:build .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 PYTHONPATH=.:build .venv/bin/python tests/context_replay.py runs/local/round501
 ```
+
+本次已验证的现成材料位于四台机器的同一个安装目录。round501 是转换结果，context-full/round-503 是两轮训练的结果，verified-resume-504/round-504 是用上面的四机命令再续一轮得到的存档。
+
+四机每台每代约占 466 MiB。默认保留所有代。长跑可给启动命令加 `--keep-last 2`，留出至少三代的空间。每次先写完新代，等四台都确认发布，再清理本次命令写出的最早一代。起始存档和其他运行各自保留。

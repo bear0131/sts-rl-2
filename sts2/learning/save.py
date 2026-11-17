@@ -122,3 +122,14 @@ def publish(
             exchange.scalars(dict(staged=1.0))
         stage.rename(out)
     return meta
+
+
+def retire_oldest(created):
+    """Only retire directories published in this invocation, after a successor is committed."""
+    import shutil
+
+    oldest = created[0]
+    retired = oldest.with_name(".retiring-" + oldest.name)
+    oldest.rename(retired)
+    shutil.rmtree(retired)
+    created.pop(0)

@@ -9,10 +9,25 @@ import numpy as np
 import torch
 
 from sts2.checkpoint import load_rank, observation_digest, read_generation
-from sts2.learning.save import publish
+from sts2.learning.save import publish, retire_oldest
 
 
 class GenerationTest(unittest.TestCase):
+    def test_retention_keeps_the_input_other_runs_and_newest_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            existing = [
+                root / name
+                for name in ("input", "unrelated", "round-1", "round-2", "round-3")
+            ]
+            for path in existing:
+                path.mkdir()
+                (path / "manifest.json").write_text("{}")
+            created = existing[2:].copy()
+            retire_oldest(created)
+            self.assertEqual(created, existing[3:])
+            self.assertEqual(set(root.iterdir()), set(existing) - {existing[2]})
+
     def test_failed_write_leaves_previous_generation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
