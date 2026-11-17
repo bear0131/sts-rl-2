@@ -44,7 +44,11 @@ def check(path, rank):
     ):
         raise ValueError("rank counters disagree with manifest")
     steps = {int(v["step"]) for v in adam["state"].values()}
-    if len(steps) != 1 or not all(
+    # Single-rank Adam only advances parameters which received a gradient.
+    # The four-rank reducer supplies every parameter on each update.
+    if not steps or min(steps) < 0 or (len(meta["ranks"]) == 4 and len(steps) != 1):
+        raise ValueError("invalid Adam step counters")
+    if not all(
         torch.isfinite(v[key]).all()
         for v in adam["state"].values()
         for key in ("exp_avg", "exp_avg_sq")
@@ -56,7 +60,8 @@ def check(path, rank):
         step=meta["global_step"],
         legal_actions=len(actions),
         adam_states=len(adam["state"]),
-        adam_step=steps.pop(),
+        adam_step=next(iter(steps)) if len(steps) == 1 else None,
+        adam_step_values=sorted(steps),
         observation=observation_digest(model["_last_obs"]),
     )
 
