@@ -16,9 +16,9 @@ def restore_policy(directory, rank=0, device="cpu", *, optimizer=True):
     space = spaces.Dict({key: spaces.Box(item["low"], item["high"], dtype=np.dtype(item["dtype"]))
                          for key, item in bounds.items()})
     config = state["policy_kwargs"]
+    weights, adam = generation.parameters(optimizer=optimizer)
     core = DeckLatentCore(space, width=config["d_model"], layers=config["n_layers"],
                           heads=config["n_heads"], combat_encoder=config["deck_combat_encoder"]).to(device)
-    weights, adam = generation.parameters(optimizer=optimizer)
     core.load_state_dict({key.removeprefix("core."): value for key, value in weights.items()}, strict=True)
     return core, adam
 

@@ -87,6 +87,8 @@ class Generation:
         return torch.load(self.root / name, map_location="cpu", weights_only=True)
 
     def parameters(self, *, optimizer=True):
+        if optimizer and self.meta.get("derivation", {}).get("use") == "frozen-evaluation-only":
+            raise ValueError("this policy is for frozen evaluation only. Its Adam state belongs to its parent")
         return self._read("policy.pt"), self._read("adam.pt") if optimizer else None
 
 

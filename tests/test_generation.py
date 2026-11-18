@@ -1,6 +1,7 @@
 """An interrupted save must leave its input readable and its destination absent."""
 
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,22 @@ from sts2.learning.save import publish, retire_oldest
 
 
 class GenerationTest(unittest.TestCase):
+    def test_averaged_policy_can_be_evaluated_and_cannot_resume_parent_adam(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("policy.pt", "adam.pt", "rank0.pt", "variables.pt"):
+                torch.save({"weight": torch.tensor(1)}, root / name)
+            meta = dict(format="sts2.checkpoint/1", ranks=[0],
+                        files={p.name: sha256(p) for p in root.iterdir()},
+                        derivation={"use": "frozen-evaluation-only"})
+            (root / "manifest.json").write_text(json.dumps(meta))
+            generation = Generation(root)
+            policy, adam = generation.parameters(optimizer=False)
+            self.assertEqual(policy["weight"].item(), 1)
+            self.assertIsNone(adam)
+            with self.assertRaisesRegex(ValueError, "frozen evaluation only"):
+                generation.parameters()
+
     def test_retention_keeps_the_input_other_runs_and_newest_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

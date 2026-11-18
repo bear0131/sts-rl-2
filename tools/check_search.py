@@ -24,7 +24,7 @@ def check(generation, kernels):
         (Path(__file__).resolve().parents[1] / "tests/round501/search.json").read_text()
     )
     rank = load_rank(generation, 0)
-    core, _ = restore_policy(generation)
+    core, _ = restore_policy(generation, optimizer=False)
     policy = torch.nn.Module()
     policy.core = core
     session = Session(rank["model"])

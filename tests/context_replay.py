@@ -13,7 +13,7 @@ from sts2.session import Session
 
 
 def check(checkpoint, device="cpu"):
-    core, _ = restore_policy(checkpoint, device=device)
+    core, _ = restore_policy(checkpoint, device=device, optimizer=False)
     core.train()
     shard = load_rank(checkpoint, 0)
     population = shard["model"]["_last_obs"]

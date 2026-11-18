@@ -20,7 +20,7 @@ def evaluate(checkpoint, seed, max_actions, device):
     if max_actions < 1:
         raise ValueError("positive action budget required")
     state = load_rank(checkpoint, 0)
-    core, _ = restore_policy(checkpoint, device=device)
+    core, _ = restore_policy(checkpoint, device=device, optimizer=False)
     game = Session(state["model"])
     try:
         observation = game.reset(seed)
