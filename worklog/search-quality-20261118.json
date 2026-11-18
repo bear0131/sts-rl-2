@@ -6177,6 +6177,90 @@
       ]
     }
   },
+  "native_frozen_501": {
+    "arms": {
+      "base": {
+        "config": {
+          "model_digest": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "searched": 173650,
+        "gpu_hours": 0.23351252290174468
+      },
+      "cold": {
+        "config": {
+          "model_digest": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 0.5,
+          "anchor_target": "strategic-return"
+        },
+        "searched": 174912,
+        "gpu_hours": 0.2477037469527891
+      },
+      "504": {
+        "config": {
+          "model_digest": "a550cfb1a2eca40c97eaca8e1fb95c2b6e5b553e3f6fac8ad1bbe388eb8cd510",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "searched": 169935,
+        "gpu_hours": 0.2502529418754986
+      }
+    },
+    "paired": {
+      "games": 512,
+      "before_wins": 200,
+      "after_wins": 212,
+      "gained": 66,
+      "lost": 54,
+      "delta_percentage_points": 2.34375,
+      "paired_95pct_interval": [
+        -1.7578125,
+        6.4453125
+      ],
+      "mcnemar_p": 0.31530330083225383
+    },
+    "first_three_rounds": {
+      "games": 512,
+      "before_wins": 200,
+      "after_wins": 185,
+      "gained": 52,
+      "lost": 67,
+      "delta_percentage_points": -2.9296875,
+      "paired_95pct_interval": [
+        -7.03125,
+        1.171875
+      ],
+      "mcnemar_p": 0.19915839818565853
+    }
+  },
   "independent_worlds_expected_teacher": {
     "first_three": {
       "roots": 162,
