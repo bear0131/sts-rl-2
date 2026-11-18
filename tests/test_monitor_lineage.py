@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.monitor_lineage import completed_rows, initialise, native_row, original_continuation, read_controls
+from tools.monitor_lineage import add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls
 
 
 def report(number, *, games=12, wins=4):
@@ -16,6 +16,19 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_four_rank_stage_uses_the_second_slowest_independently_for_each_timer(self):
+        def rank(i, collect, save):
+            return dict(rank=i, original_times=[dict(global_timesteps=394788864, rollout_sec=collect,
+                        update_sec=1, checkpoint_sec=save, iteration_wall_sec=collect+save+1)])
+        row = dict(global_timesteps=394788864)
+        state = dict(rows=[row])
+        add_original_rank_times(state, [rank(0,5,15),rank(3,25,8)])
+        self.assertNotIn('monitor/second_slowest/rollout_sec',row)
+        add_original_rank_times(state, [rank(1,14,12),rank(2,40,2)])
+        self.assertEqual(row['monitor/second_slowest/rollout_sec'],25)
+        self.assertEqual(row['monitor/second_slowest/checkpoint_sec'],12)
+        self.assertEqual(row['monitor/second_slowest/iteration_wall_sec'],34)
+
     def test_original_fork_keeps_measured_fields_and_400_game_window(self):
         state = dict(rows=[dict(rollout_round=501)], history_through=501, target_round=563)
         config = dict(run_id='original-full', iteration_steps=786432)

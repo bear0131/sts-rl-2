@@ -197,6 +197,25 @@ def original_continuation(state, rows, config):
     return result
 
 
+def add_original_rank_times(state, ranks):
+    """Summarize only rounds for which all four original logs reported their own timers."""
+    waiting = state.setdefault('original_pending_times', {})
+    for machine in ranks:
+        for sample in machine.pop('original_times', []):
+            key = str(sample['global_timesteps'])
+            waiting.setdefault(key, {})[str(machine['rank'])] = sample
+    if not waiting:
+        return
+    rows = {str(r['global_timesteps']): r for r in state['rows']}
+    for key in list(waiting):
+        timers = waiting[key]
+        if set(timers) != {'0', '1', '2', '3'} or key not in rows:
+            continue
+        for field in ('rollout_sec','update_sec','checkpoint_sec','iteration_wall_sec'):
+            rows[key]['monitor/second_slowest/' + field] = sorted(v[field] for v in timers.values())[-2]
+        del waiting[key]
+
+
 def read_controls(root, segments, rank, cursor):
     """Read registered training controllers on one machine. Executed using the remote standard library."""
     import hashlib
@@ -363,7 +382,7 @@ def chart_snapshot(state, page, history_cache):
     prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
     def project(rows):
         return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
-    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'search_budget_records')}
+    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'search_budget_records')}
     result['rows'] = state['rows']
     result['training_win_windows'] = win_windows(state['rows'])
     result['ranks'] = [{k:v for k,v in r.items() if k != 'cursor'} for r in state['ranks']]

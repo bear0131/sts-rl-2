@@ -3,7 +3,7 @@
   "run_id": "combat49-original501-full-budget-to563-20261119",
   "legacy_history": "combat49-original-resume465-20261117",
   "history": "original-1-501-curves.json.gz",
-  "history_sha256": "56bb97680796c6a8fe768239a577b1ab60dd770582e5a415b2da637e07831be9",
+  "history_sha256": "94c0623f18e546ac61c932e0aad8d747042192d6ee52e1466d7c91380313a3d3",
   "history_through": 501,
   "iteration_steps": 786432,
   "target_round": 563,
@@ -40,9 +40,14 @@
     "reported_scalar_fields": 449,
     "monitor_fields_matched": 449,
     "sorted_scalar_json_sha256": "a3d48a660fde92d8521fe591e33708f2173b2b9c065f3ebe0fecd52a9832a528",
-    "monitor_panels_with_samples": 31,
-    "monitor_series_with_samples": 55,
-    "active_monitored_numeric_fields": 443,
-    "history_monitored_numeric_fields": 490
+    "monitor_panels_with_samples": 32,
+    "monitor_series_with_samples": 59,
+    "active_monitored_numeric_fields": 447,
+    "history_monitored_numeric_fields": 494
+  },
+  "historical_four_rank_timers": {
+    "rounds": 272,
+    "first": 230,
+    "last": 501
   }
 }
