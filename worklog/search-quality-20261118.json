@@ -4320,6 +4320,30 @@
       "roots": 728986,
       "budget_violations": 0,
       "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
+    },
+    "quality-panel4-anchor501": {
+      "chains": 318089768,
+      "roots": 716918,
+      "budget_violations": 0,
+      "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
+    },
+    "quality-panel4-expected515": {
+      "chains": 292741834,
+      "roots": 661852,
+      "budget_violations": 0,
+      "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
+    },
+    "quality-panel4-half-rate515": {
+      "chains": 309469370,
+      "roots": 697407,
+      "budget_violations": 0,
+      "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
+    },
+    "quality-panel4-training515": {
+      "chains": 317087585,
+      "roots": 716458,
+      "budget_violations": 0,
+      "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
     }
   },
   "lower_rate_training": {
@@ -8388,6 +8412,55 @@
           ],
           [
             8.711696681541214e-06
+          ]
+        ]
+      }
+    },
+    "expected515": {
+      "weights": "08bb7d56bda51c5dd01bed109755bed37eb914de479bee7d5e91e8ec120f2e01",
+      "roots": 8083,
+      "games": 127,
+      "columns": [
+        "delta_probability_of_narrow_search_action",
+        "delta_prior_expected_search_Q",
+        "delta_argmax_search_Q",
+        "total_variation"
+      ],
+      "paired_delta": {
+        "mean": [
+          0.030057501047849655,
+          6.973414565436542e-05,
+          4.8925790906650946e-05,
+          0.058666400611400604
+        ],
+        "ci": [
+          [
+            0.02707435781745447,
+            2.3048159638767476e-05,
+            -6.319056403336988e-06,
+            0.05513195526346088
+          ],
+          [
+            0.03312758031091078,
+            0.00012014867753522451,
+            0.00012465803024347392,
+            0.062265976091775414
+          ]
+        ]
+      },
+      "anchor_games": 256,
+      "anchor_rows": 4488,
+      "anchor_rmse": 0.485573794385077,
+      "anchor_delta_mse": {
+        "mean": [
+          0.024730689232229035
+        ],
+        "ci": [
+          [
+            0.008031587274447192
+          ],
+          [
+            0.04100483078094607
           ]
         ]
       }
