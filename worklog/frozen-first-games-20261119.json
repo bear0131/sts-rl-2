@@ -1,0 +1,70 @@
+{
+  "name": "quality-frozen-first-games-timing-539",
+  "seed": 2027540000,
+  "policy_seed": 2027547349,
+  "checkpoint": {
+    "manifest": "383b521764a8a2edd5340526a34545c7f6c4ad610c6cc316e59ab333a0d1649b",
+    "policy": "a3cf82b6a9679d3ac06378122eaee74cdea3941fc490c8369ffa6151a1e55274",
+    "temperature": 0.5
+  },
+  "builds": {
+    "control": "1b074e0e3334",
+    "candidate": "01f32973cc4c"
+  },
+  "order": [
+    [
+      "control",
+      0
+    ],
+    [
+      "candidate",
+      0
+    ],
+    [
+      "candidate",
+      1
+    ],
+    [
+      "control",
+      1
+    ]
+  ],
+  "require": "exact seed, win, act, floor, actions, truncation, outcome and first-game search roots",
+  "retain_if": "positive four-card end-to-end speedup on both blocks with equal first games",
+  "format": "sts2.frozen-first-games/1",
+  "games_per_rank_per_block": 128,
+  "gpu": "4 x RTX 5090",
+  "budget": [
+    256,
+    256,
+    1024
+  ],
+  "tolerance": 0.005,
+  "prior_receipts": [
+    {
+      "panel": "quality-native-527-heldout",
+      "first_game_actions": 2789097,
+      "total_environment_actions": 4825088
+    },
+    {
+      "panel": "quality-native-confirm-527-1",
+      "first_game_actions": 1702955,
+      "total_environment_actions": 2916352
+    },
+    {
+      "panel": "quality-native-confirm-527-2",
+      "first_game_actions": 1705731,
+      "total_environment_actions": 2891776
+    },
+    {
+      "panel": "quality-native-training-temperature-527",
+      "first_game_actions": 1106681,
+      "total_environment_actions": 1925120
+    },
+    {
+      "panel": "quality-native-training-temperature-527-eval-half",
+      "first_game_actions": 1116628,
+      "total_environment_actions": 1933312
+    }
+  ]
+}
