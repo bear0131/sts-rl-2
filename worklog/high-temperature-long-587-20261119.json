@@ -119,5 +119,284 @@
     },
     "promote_if": "Positive development and the lower end of the independent 95% paired interval is above zero."
   },
-  "evaluation_schedule": "Only round 587 is screened. No interim whole-game screening or model choice is scheduled."
+  "evaluation_schedule": "Only round 587 is screened. No interim whole-game screening or model choice is scheduled.",
+  "first_segment_result": {
+    "run": "quality-long-539-high-551",
+    "parent": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
+    "endpoint": "64db68c1ec9d78d9fe989160b2cc95f1df0b4cf2f7a301572ac8b1c14625cc53",
+    "policy_digest": "b2a8eff9554699abd84aaa669679054ced2c804ad3378a64085ca02e5e1ce8c5",
+    "serialized_policy_sha256": "aeb880caf6312d809f6f684be092c40a0b6153218aeec9bd0bc05a4d5359819c",
+    "adam_sha256": "a6e41374ac04114f8b3c675d640e0e342507bb4b5d57788b8badbdfd76ba98ad",
+    "start_round": 539,
+    "end_round": 551,
+    "verified_live_games": 512,
+    "adam_tensors_per_rank": 302,
+    "final_adam_step": 8416,
+    "final_environment_actions": 413663232,
+    "first_rank_started": 1795035655.4792101,
+    "last_rank_finished": 1795038317.3342383,
+    "wall_seconds": 2661.855028152466,
+    "gpu_hours": 2.9573991782797706,
+    "totals": {
+      "environment_actions": 4718592,
+      "search_roots": 2980595,
+      "search_leaves": 1348867389,
+      "simulator_transitions": 25663553918,
+      "synchronized_adam_updates": 96,
+      "natural_games": 8719,
+      "natural_wins": 3694,
+      "truncated_games": 0
+    },
+    "rounds": [
+      {
+        "round": 540,
+        "search_roots": 249727,
+        "search_leaves": 112535200,
+        "simulator_transitions": 2132213311,
+        "natural_games": 713,
+        "natural_wins": 307,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          223.5764730423689,
+          222.66191409993917,
+          218.16779500152916,
+          219.18923550844193
+        ]
+      },
+      {
+        "round": 541,
+        "search_roots": 248507,
+        "search_leaves": 112106500,
+        "simulator_transitions": 2101305563,
+        "natural_games": 714,
+        "natural_wins": 301,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          215.7646882669069,
+          215.76826075091958,
+          215.75789323821664,
+          215.76936257630587
+        ]
+      },
+      {
+        "round": 542,
+        "search_roots": 247866,
+        "search_leaves": 111995058,
+        "simulator_transitions": 2096054966,
+        "natural_games": 740,
+        "natural_wins": 304,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          213.4703970081173,
+          213.4716403388884,
+          213.45481702592224,
+          213.47317727468908
+        ]
+      },
+      {
+        "round": 543,
+        "search_roots": 248372,
+        "search_leaves": 112522038,
+        "simulator_transitions": 2160930019,
+        "natural_games": 734,
+        "natural_wins": 314,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          224.2539146039635,
+          224.25467445119284,
+          224.23473136406392,
+          224.2556859999895
+        ]
+      },
+      {
+        "round": 544,
+        "search_roots": 251276,
+        "search_leaves": 113623344,
+        "simulator_transitions": 2161376770,
+        "natural_games": 715,
+        "natural_wins": 289,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          217.2848577098921,
+          217.28997675701976,
+          217.27390578575432,
+          217.29036725871265
+        ]
+      },
+      {
+        "round": 545,
+        "search_roots": 249225,
+        "search_leaves": 113222315,
+        "simulator_transitions": 2163136792,
+        "natural_games": 718,
+        "natural_wins": 314,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          218.0052558099851,
+          218.01057416782714,
+          217.99603557866067,
+          218.01019358821213
+        ]
+      },
+      {
+        "round": 546,
+        "search_roots": 247759,
+        "search_leaves": 111841084,
+        "simulator_transitions": 2119645546,
+        "natural_games": 736,
+        "natural_wins": 324,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          216.15022156015038,
+          216.15471932291985,
+          216.14107316359878,
+          216.15484676510096
+        ]
+      },
+      {
+        "round": 547,
+        "search_roots": 247758,
+        "search_leaves": 112690127,
+        "simulator_transitions": 2167192542,
+        "natural_games": 713,
+        "natural_wins": 311,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          217.47592554008588,
+          217.47587347007357,
+          217.46504645887762,
+          217.47521067596972
+        ]
+      },
+      {
+        "round": 548,
+        "search_roots": 245494,
+        "search_leaves": 110826661,
+        "simulator_transitions": 2111820812,
+        "natural_games": 735,
+        "natural_wins": 297,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          218.95743343699723,
+          218.95484424591996,
+          218.9494938403368,
+          218.95664408430457
+        ]
+      },
+      {
+        "round": 549,
+        "search_roots": 249842,
+        "search_leaves": 113327478,
+        "simulator_transitions": 2173256332,
+        "natural_games": 731,
+        "natural_wins": 315,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          215.13594768103212,
+          215.1308323261328,
+          215.12735907826573,
+          215.1165595781058
+        ]
+      },
+      {
+        "round": 550,
+        "search_roots": 247444,
+        "search_leaves": 112045388,
+        "simulator_transitions": 2146150716,
+        "natural_games": 722,
+        "natural_wins": 311,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          229.53122827084735,
+          229.52761985105462,
+          229.5211052345112,
+          229.51455999910831
+        ]
+      },
+      {
+        "round": 551,
+        "search_roots": 247325,
+        "search_leaves": 112132196,
+        "simulator_transitions": 2130470549,
+        "natural_games": 748,
+        "natural_wins": 307,
+        "truncated_games": 0,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "rank_seconds": [
+          216.90885198302567,
+          216.90626287204213,
+          216.90492176357657,
+          216.89747097902
+        ]
+      }
+    ]
+  },
+  "midpoint_review": {
+    "planned_before_round": 563,
+    "trigger_through": 556,
+    "observed_windows": [
+      {
+        "rounds": [
+          528,
+          539
+        ],
+        "wins": 3697,
+        "natural_games": 8659
+      },
+      {
+        "rounds": [
+          540,
+          551
+        ],
+        "wins": 3694,
+        "natural_games": 8719
+      },
+      {
+        "rounds": [
+          552,
+          556
+        ],
+        "wins": 1545,
+        "natural_games": 3637
+      }
+    ],
+    "checkpoint": 563,
+    "baseline": 539,
+    "development_games": 1024,
+    "seed": 2027400000,
+    "policy_seed": 2027407109,
+    "upper_temperature": 0.5,
+    "budget": [
+      256,
+      256,
+      1024
+    ],
+    "action_value_tolerance": 0.005,
+    "evaluate_before_further_training": true,
+    "preserve_final_confirmation_seeds": true,
+    "promotion": "A development result alone cannot promote a checkpoint. The final reserved seeds are excluded from this midpoint check."
+  }
 }
