@@ -64,7 +64,7 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
     generation = Generation(checkpoint)
     model = generation.rank(rank)["model"]
     cfg = full_search_config(model["deck_search_config"], action_value_tolerance)
-    core, _ = restore_policy(generation, rank, optimizer=False)
+    core, _ = restore_policy(generation, rank, device="cuda", optimizer=False)
     policy = torch.nn.Module()
     policy.core = core
     policy.eval()
