@@ -1,0 +1,191 @@
+{
+  "format": "sts2.combat-exit-fixed-replay/1",
+  "selection_seed": 20261119,
+  "source": [
+    "quality-panel3-half-rate515",
+    "quality-panel4-half-rate515"
+  ],
+  "sampling": "One random recorded pre-reward battle exit per reached act per game, independent of values and outcomes. Each game has equal weight.",
+  "target": "Observed remaining whole-game training return under the original 515 behavior",
+  "control_max_abs_error": 0.00019168853759765625,
+  "reference_source_sha256": [
+    {
+      "rank": 0,
+      "files": {
+        "quality-panel3-half-rate515": "8b6128bf41f626fbd98bde281f420db176e7d1dbf32de1dba8714ebc1885eb82",
+        "quality-panel4-half-rate515": "52bd43e8411afc2c4071fbad925a52243916fb95371084dfa4f0325acb11e761"
+      }
+    },
+    {
+      "rank": 1,
+      "files": {
+        "quality-panel3-half-rate515": "311649f59de8017b1a9552e7fb8c9ba9fbb29a33fba9746541df55d0727c6d1c",
+        "quality-panel4-half-rate515": "2add0757ace32b7523ae9912cbe9b58f06707b485640167a4058e16b3ef5e912"
+      }
+    },
+    {
+      "rank": 2,
+      "files": {
+        "quality-panel3-half-rate515": "83d4ecaef823da5582e04158ed93fc0c910a579ccfa9dff0eac70448032ca6cb",
+        "quality-panel4-half-rate515": "fa27cfafd3f81662b49a4ed549e0fbb003f5a277e7c21a158f621a999f2376a8"
+      }
+    },
+    {
+      "rank": 3,
+      "files": {
+        "quality-panel3-half-rate515": "87a79264545fecf98761653fe139bbb3b35a079dcc29882c874c8b6779a11aba",
+        "quality-panel4-half-rate515": "c4c9a9070b98c95ceb7104e9c0e266ff97b77f287b5fbef39caf33b2b0737b0e"
+      }
+    }
+  ],
+  "policy_sha256": {
+    "515": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+    "527-low": "79fbdcd76cdc1f42dd1c8c2fcfcb9c7159aac5409b02b25177b75614c3359bb2",
+    "527-high": "a97c4a69a529ea19bdb4eb718bd4dfbb781a07e982152ad4d516aa62ee097a99",
+    "533-high": "7d50b01d2dd229026ade286f8caef1ac0e97563aac23056334da9c689f6e91e2",
+    "539-high": "5555fa986d8218d885d59acc784b19dfcd97ffdc86f6285dcc95390797546c4c"
+  },
+  "panels": [
+    {
+      "panel": "quality-panel3-half-rate515",
+      "games": 1024,
+      "exits": 2701,
+      "results": {
+        "515": {
+          "game_weighted_mse": 0.2363496058336867,
+          "game_weighted_bias": 0.07731709489060752,
+          "act_mse": {
+            "1": 0.2898786065041088,
+            "2": 0.224165877610957,
+            "3": 0.1605865860973596
+          }
+        },
+        "527-low": {
+          "game_weighted_mse": 0.24235799016180476,
+          "game_weighted_bias": 0.0965701376242881,
+          "act_mse": {
+            "1": 0.2925707386844232,
+            "2": 0.22728827754353967,
+            "3": 0.1617116698958676
+          }
+        },
+        "527-high": {
+          "game_weighted_mse": 0.2463241224612483,
+          "game_weighted_bias": 0.1250435255968417,
+          "act_mse": {
+            "1": 0.2946221577223007,
+            "2": 0.22614888566711397,
+            "3": 0.16157509580491208
+          }
+        },
+        "533-high": {
+          "game_weighted_mse": 0.24118216662585162,
+          "game_weighted_bias": 0.10628290257094856,
+          "act_mse": {
+            "1": 0.2907178616992339,
+            "2": 0.22579235193919872,
+            "3": 0.16276599625805774
+          }
+        },
+        "539-high": {
+          "game_weighted_mse": 0.24207987170586492,
+          "game_weighted_bias": 0.10452949321923671,
+          "act_mse": {
+            "1": 0.2906700531092994,
+            "2": 0.22846924522539688,
+            "3": 0.164612203104524
+          }
+        }
+      }
+    },
+    {
+      "panel": "quality-panel4-half-rate515",
+      "games": 1024,
+      "exits": 2749,
+      "results": {
+        "515": {
+          "game_weighted_mse": 0.2403009920243,
+          "game_weighted_bias": 0.029293725740482536,
+          "act_mse": {
+            "1": 0.2935214830159192,
+            "2": 0.23864344781706948,
+            "3": 0.16423953627130927
+          }
+        },
+        "527-low": {
+          "game_weighted_mse": 0.24070639902187915,
+          "game_weighted_bias": 0.048493816113970446,
+          "act_mse": {
+            "1": 0.28937162999346777,
+            "2": 0.23597114197231792,
+            "3": 0.16269191593452434
+          }
+        },
+        "527-high": {
+          "game_weighted_mse": 0.2451453711398253,
+          "game_weighted_bias": 0.07609220476073611,
+          "act_mse": {
+            "1": 0.28830191314561815,
+            "2": 0.2377153799989091,
+            "3": 0.16426666057962544
+          }
+        },
+        "533-high": {
+          "game_weighted_mse": 0.24085618732327574,
+          "game_weighted_bias": 0.05770480439544674,
+          "act_mse": {
+            "1": 0.28776258957587386,
+            "2": 0.2362563796235626,
+            "3": 0.16458241008295785
+          }
+        },
+        "539-high": {
+          "game_weighted_mse": 0.24119545320993954,
+          "game_weighted_bias": 0.05544767693667532,
+          "act_mse": {
+            "1": 0.29020303128391867,
+            "2": 0.23536577514652612,
+            "3": 0.16595878780752815
+          }
+        }
+      }
+    }
+  ],
+  "comparisons": {
+    "527-high minus 515": {
+      "delta_game_weighted_mse": 0.007409447871543462,
+      "paired_95pct": [
+        0.004488978932176714,
+        0.010375407344664007
+      ]
+    },
+    "527-high minus 527-low": {
+      "delta_game_weighted_mse": 0.004202552208694843,
+      "paired_95pct": [
+        0.0018814860420244494,
+        0.006496709002589064
+      ]
+    },
+    "533-high minus 527-high": {
+      "delta_game_weighted_mse": -0.004715569825973115,
+      "paired_95pct": [
+        -0.0065524384682779675,
+        -0.002876111117948307
+      ]
+    },
+    "539-high minus 527-high": {
+      "delta_game_weighted_mse": -0.004097084342634548,
+      "paired_95pct": [
+        -0.006302864347913109,
+        -0.0019225764982730878
+      ]
+    },
+    "539-high minus 515": {
+      "delta_game_weighted_mse": 0.0033123635289089132,
+      "paired_95pct": [
+        0.0012176591680886006,
+        0.005396257103656639
+      ]
+    }
+  }
+}
