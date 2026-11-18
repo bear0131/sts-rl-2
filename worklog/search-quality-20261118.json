@@ -5651,6 +5651,247 @@
       "after": "507c39981db1c8d5f99fba55ff0fbcb9b1ff98496065cecc88ac4c43fd12b948"
     }
   },
+  "final_panel": {
+    "arms": {
+      "anchor501": {
+        "config": {
+          "model_digest": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "wins": 395,
+        "games": 1024,
+        "deaths_by_act": {
+          "1": 54,
+          "2": 296,
+          "3": 279
+        },
+        "rank_seconds": [
+          686.5956716560759,
+          598.6642907708883,
+          571.5006422922015,
+          570.2804314401001
+        ],
+        "elapsed_gpu_hours": 0.6741780655997961,
+        "summary_sha256": [
+          "2d867e42b97e41b422b60355a43736efd120f3a19821e40ccd86e4fdaba3090e",
+          "4ece6b18e0c8577f143a6705bab45012d77416068884f438bc7fba33449b0286",
+          "684cc2e3cbaaf230feca8499450452fb4a171e82683d624f76397be409938c9c",
+          "0faec89d658c9f16709f988ab4082346661a140057cfd5efe2b733fe248f8b99"
+        ]
+      },
+      "training515": {
+        "config": {
+          "model_digest": "ba1d655f87409154e989845f37938c2e6ae6c0cfed1db0bc7b7b85e0e7180aaa",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "wins": 363,
+        "games": 1024,
+        "deaths_by_act": {
+          "1": 66,
+          "2": 307,
+          "3": 288
+        },
+        "rank_seconds": [
+          778.0706269722432,
+          612.1208746139891,
+          697.7701963512227,
+          566.9680049996823
+        ],
+        "elapsed_gpu_hours": 0.7374804730380937,
+        "summary_sha256": [
+          "974a8a99bde9ee3547c36fe0d349526baaab562dac8309528cc92ace9d60b469",
+          "f1aa05eda9c27b8f170665986dcc22885b3c46f8575daa4e74948cd8c14ef950",
+          "136ca62dc768e5adad51cc1f68b0c26899fa517c9bcaf1851158b6017bb8a754",
+          "9c04da5d94228c7e95cbf5c41db0aae202c653408f41114378b5b88bb625b7c3"
+        ]
+      },
+      "half-rate515": {
+        "config": {
+          "model_digest": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "wins": 422,
+        "games": 1024,
+        "deaths_by_act": {
+          "1": 43,
+          "2": 285,
+          "3": 274
+        },
+        "rank_seconds": [
+          727.5051063150167,
+          587.4609470721334,
+          705.2072725864127,
+          543.1917843278497
+        ],
+        "elapsed_gpu_hours": 0.7120458639726146,
+        "summary_sha256": [
+          "5442ee550f8992dacf93c552db668a260ffa4b02f148ed0a76766df501574265",
+          "356a22f539abe3aa1fb6d58e8e838700e2aebcb9a8081d10b9bd6ba85d25fa33",
+          "3654c4b52a4b4992a6369f47981748ebcb83f51eb31ed90f357dd88fbd549c44",
+          "2150fda437e5983171ef5612baf906892bafc7b5ed49bbfc2953e44615e1fee7"
+        ]
+      },
+      "calibrated515": {
+        "config": {
+          "model_digest": "507c39981db1c8d5f99fba55ff0fbcb9b1ff98496065cecc88ac4c43fd12b948",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 1.0,
+          "anchor_target": "strategic-return"
+        },
+        "wins": 367,
+        "games": 1024,
+        "deaths_by_act": {
+          "1": 66,
+          "2": 304,
+          "3": 287
+        },
+        "rank_seconds": [
+          767.4250223361887,
+          617.3914609032217,
+          704.0123688429594,
+          567.472623558715
+        ],
+        "elapsed_gpu_hours": 0.7378615210114124,
+        "summary_sha256": [
+          "1528d9f491a87b986f6dfe0377310f9e60bd66f5a2f449b536ec2094af69fe6e",
+          "e2b06db8b046fbdd005879810809047d25b68876e273194d2eab7a7115f0b5ff",
+          "3dc37b646e5bf3815308830faea51463c294a44e0ddd40815afd6db342cd4739",
+          "2a08e14db2c185e963e11b260168d2ce1441abfabb737db759a8c98319440281"
+        ]
+      }
+    },
+    "contrasts": {
+      "anchor501 -> training515": {
+        "games": 1024,
+        "before_wins": 395,
+        "after_wins": 363,
+        "gained": 103,
+        "lost": 135,
+        "delta_percentage_points": -3.125,
+        "paired_95pct_interval": [
+          -6.0546875,
+          -0.1953125
+        ],
+        "mcnemar_p": 0.04426431105090782
+      },
+      "anchor501 -> half-rate515": {
+        "games": 1024,
+        "before_wins": 395,
+        "after_wins": 422,
+        "gained": 146,
+        "lost": 119,
+        "delta_percentage_points": 2.63671875,
+        "paired_95pct_interval": [
+          -0.48828125,
+          5.76171875
+        ],
+        "mcnemar_p": 0.11005480539603049
+      },
+      "anchor501 -> calibrated515": {
+        "games": 1024,
+        "before_wins": 395,
+        "after_wins": 367,
+        "gained": 101,
+        "lost": 129,
+        "delta_percentage_points": -2.734375,
+        "paired_95pct_interval": [
+          -5.6640625,
+          0.1953125
+        ],
+        "mcnemar_p": 0.07479314539097515
+      },
+      "training515 -> half-rate515": {
+        "games": 1024,
+        "before_wins": 363,
+        "after_wins": 422,
+        "gained": 165,
+        "lost": 106,
+        "delta_percentage_points": 5.76171875,
+        "paired_95pct_interval": [
+          2.63671875,
+          8.88671875
+        ],
+        "mcnemar_p": 0.0004065075425066343
+      },
+      "training515 -> calibrated515": {
+        "games": 1024,
+        "before_wins": 363,
+        "after_wins": 367,
+        "gained": 20,
+        "lost": 16,
+        "delta_percentage_points": 0.390625,
+        "paired_95pct_interval": [
+          -0.78125,
+          1.5625
+        ],
+        "mcnemar_p": 0.6177193170296952
+      },
+      "half-rate515 -> calibrated515": {
+        "games": 1024,
+        "before_wins": 422,
+        "after_wins": 367,
+        "gained": 103,
+        "lost": 158,
+        "delta_percentage_points": -5.37109375,
+        "paired_95pct_interval": [
+          -8.49609375,
+          -2.34375
+        ],
+        "mcnemar_p": 0.0007978422417354923
+      }
+    }
+  },
+  "native_training_three_panels": {
+    "games": 3072,
+    "before_wins": 1222,
+    "after_wins": 1185,
+    "gained": 359,
+    "lost": 396,
+    "delta_percentage_points": -1.2044270833333333,
+    "paired_95pct_interval": [
+      -2.9622395833333335,
+      0.5533854166666666
+    ],
+    "mcnemar_p": 0.19010193580575618
+  },
   "policy_stream_sensitivity": {
     "old515 tolerance 0.05 to 0.005": {
       "games": 2048,
@@ -5719,6 +5960,34 @@
       "positive": 38,
       "negative": 9
     }
+  },
+  "teacher_gradient_magnitude": {
+    "roots": 31440,
+    "old": {
+      "mean": 0.0077236767934685015,
+      "rms": 0.035675805125655886,
+      "quantiles": [
+        0.00015330382592660007,
+        0.014397539232653188,
+        0.13811651173989567,
+        0.48770629714421726
+      ],
+      "squared_mass_top_one_percent": 0.8005902961839783
+    },
+    "expected_value": {
+      "mean": 0.07827727130437051,
+      "rms": 0.3907484631157956,
+      "quantiles": [
+        0.0015129711828566388,
+        0.14366579181959357,
+        1.3792148759258454,
+        5.059501398902231
+      ],
+      "squared_mass_top_one_percent": 0.8354981126412783
+    },
+    "best_single_multiplier": 10.610746827395383,
+    "cosine": 0.9687739601925174,
+    "relative_residual_norm": 0.24794558687927207
   },
   "trained_policy_fixed_roots": {
     "501": {
