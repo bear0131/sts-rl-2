@@ -284,7 +284,7 @@
       "loss": -0.4044577181339264
     }
   ],
-  "paired_outcomes_sha256": "fa316ec147f5c8cfa9fb6a2dbaf87fa2b330dabf9373c218b02ccd29d89e9567",
+  "paired_outcomes_sha256": "afb16d165c98390abaf29733b31073b01f3d85828fbf15581284752a0cee8b95",
   "planned_low_evaluation": {
     "evaluation_temperature": 0.5,
     "checkpoint_round": 527,
@@ -304,5 +304,130 @@
       "evaluation 0.5 minus 1.0 within train-half"
     ],
     "planned_after_common_high_results": true
+  },
+  "evaluation_temperature_interaction": {
+    "effect": "(eval-half minus eval-one for train-one) minus (eval-half minus eval-one for train-half)",
+    "games": 1024,
+    "delta_percentage_points": 0.0,
+    "paired_95pct_interval": [
+      -4.1015625,
+      4.1015625
+    ],
+    "unit": "whole game seed with all four outcomes",
+    "draws": 50000,
+    "numpy_pcg64_seed": 41117
+  },
+  "low_temperature_evaluation": {
+    "game_seed_start": 2027350000,
+    "policy_rng_seed": 2027357011,
+    "release": "a6cfbc4",
+    "ranks": 4,
+    "blocks_per_rank": 2,
+    "games_per_block": 128,
+    "arms": {
+      "train-one": {
+        "natural_games": 1024,
+        "wins": 457,
+        "first_game_actions": 560393,
+        "first_game_combat_search_roots": 357386,
+        "optimizer_updates": 0
+      },
+      "train-half": {
+        "natural_games": 1024,
+        "wins": 434,
+        "first_game_actions": 556235,
+        "first_game_combat_search_roots": 354692,
+        "optimizer_updates": 0
+      }
+    }
+  },
+  "paired_temperature_contrasts": {
+    "train-one-eval-one -> train-one-eval-half": {
+      "games": 1024,
+      "before_wins": 431,
+      "after_wins": 457,
+      "gained": 130,
+      "lost": 104,
+      "delta_percentage_points": 2.5390625,
+      "paired_95pct_interval": [
+        -0.390625,
+        5.46875
+      ],
+      "mcnemar_p": 0.1019914340327609
+    },
+    "train-one-eval-half -> train-half-eval-half": {
+      "games": 1024,
+      "before_wins": 457,
+      "after_wins": 434,
+      "gained": 104,
+      "lost": 127,
+      "delta_percentage_points": -2.24609375,
+      "paired_95pct_interval": [
+        -5.17578125,
+        0.68359375
+      ],
+      "mcnemar_p": 0.14759891210858733
+    },
+    "train-half-eval-one -> train-half-eval-half": {
+      "games": 1024,
+      "before_wins": 408,
+      "after_wins": 434,
+      "gained": 137,
+      "lost": 111,
+      "delta_percentage_points": 2.5390625,
+      "paired_95pct_interval": [
+        -0.48828125,
+        5.56640625
+      ],
+      "mcnemar_p": 0.11221556806416629
+    },
+    "train-one-eval-one -> train-half-eval-one": {
+      "games": 1024,
+      "before_wins": 431,
+      "after_wins": 408,
+      "gained": 121,
+      "lost": 144,
+      "delta_percentage_points": -2.24609375,
+      "paired_95pct_interval": [
+        -5.37109375,
+        0.87890625
+      ],
+      "mcnemar_p": 0.1764394931476452
+    },
+    "train-half-eval-one -> train-one-eval-half": {
+      "games": 1024,
+      "before_wins": 408,
+      "after_wins": 457,
+      "gained": 157,
+      "lost": 108,
+      "delta_percentage_points": 4.78515625,
+      "paired_95pct_interval": [
+        1.7578125,
+        7.91015625
+      ],
+      "mcnemar_p": 0.003118237790868167
+    }
+  },
+  "low_evaluation_raw_receipt_sha256": {
+    "train-one": [
+      "da6697ad74fcc1bd8b2378316999ab9ec08a7accc4e0c9768d19c6dfa52d7967",
+      "52d1614c784e4e361d7a9d5f97c92534c01a6586b194266975adb8b8797b86b3",
+      "790f20246dcd9443c7693b821628cb3bbc82d3928fa609049c81cb06388a1f70",
+      "70d6dabbcaad661e8459dcd9f4118be01610c5459112699b61d8866855a8b6cd",
+      "62880303bb839088ee9bd5e220efa1a96e23a0ab2e43f75ebf729b9e79f3264a",
+      "c11809f78e6c1006694858a7848672640e5f46b1d81fe99ce71bd8fc1db096eb",
+      "4e46d846dcae8e50b80cf839b5b8fc5adb91d750f97fe45560fd6a72fc24ee6e",
+      "c1919fc75cad507d333b0beea6283e9e7d75703a25b533d4347a826f039e387b"
+    ],
+    "train-half": [
+      "e78aa43f014e55c5b5edfe26faa2cef3753ee6be2be29b8c652fc2a45ea11a19",
+      "1cf6abf69bf8f31a9632c509b3c89451786728ba06f1d142e9d96ad99620d409",
+      "0a52854b56c04957a7946b4034249cb24f6cc3ffa7919511d41162e5a9b7e736",
+      "4477389f9a0ac8c99fdb6a2c4b3c9317c60d7bb9d7d097d5edfc13d1b490a762",
+      "0df0c5ec7bbf0d73d704a606f93a92f2daa13b815137a4d33503938e85412a3c",
+      "a06bf12009d40d97136920aef4240578b9dfea1c09499d7ff1056b5756a8605a",
+      "1593d97e629e2dbfc24aef4450a9184325c98a0b59e4eaf8bba84e53a8642c4f",
+      "196233111a256449dd1355176b2f0265475fbef7591b4aca9000e5457d4e92e8"
+    ]
   }
 }
