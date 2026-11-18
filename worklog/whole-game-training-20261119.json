@@ -1461,6 +1461,246 @@
       }
     ]
   },
+  "confirmation": {
+    "arms": {
+      "base": {
+        "wins": 926,
+        "games": 2048,
+        "roots": 713957,
+        "gpu_hours": 0.9848475803996877,
+        "config": {
+          "model_digest": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 0.5,
+          "anchor_target": "strategic-return"
+        },
+        "sha256": [
+          "d212bf27df21938b3d0fc8e98097c4b4a51b0e7dd7fcb5ac86d3112b0e3da505",
+          "b4f2cfa382bb489418a928faf30356cbf0ff199e8ac438810a5fba8af987497a",
+          "13ca609975026331b1cfa155c25486579c7aaa4617a3a38d99e84576a8755fb6",
+          "57a69fba0590bb3c5fe50301c2c1f1f98f197ca943d9ca6081673f19b4432d82",
+          "ed407fd91413b7d9646fec1051a7625440ed684f89e7b50f14ff0af487d58937",
+          "aa9d97369351331083b50361745334a6230ec0b6bab0f951c1590fa233a3942c",
+          "c8cf624713550026c86a4b1f9536fb86bdfcf0b3c18ffbd8d275f969514e2d1a",
+          "2853b9419559cd994f89b7c15edbca630d4ad993918820f4011a8032fcd74160",
+          "5c659075a83b848234b53368c70e6be384fe5e6c3ece441fce674f4c448123ec",
+          "72874b101f96d6e04e1e3e638f4c8cf29d6dc1f3027b059f9f86f001666f539a",
+          "e446cfd4784cef454e857e42912016686d4281de1444cad8e348d02e1eb783bf",
+          "55092109d4d2a260f2161258ced2e77c36123b5d6bf2c2b928039d45aaf07259",
+          "baa87d06bc9f7307cd18726438c7f82adfcf2716a60e699d2f76864f96af2d48",
+          "09f08b9e54c9dc9a795f2f3f8e93beb4756006a989a15b5e027dc35e52188453",
+          "2155f31250da51978b0f91edc09f8e81ebbfa8040244ecdac73bc6a6577bf1c5",
+          "5c44d802fb80b05fba82e44c867b6061a4c2e29d622196c26061fde2117ca237"
+        ]
+      },
+      "average-527": {
+        "wins": 935,
+        "games": 2048,
+        "roots": 717990,
+        "gpu_hours": 0.9855519031590343,
+        "config": {
+          "model_digest": "6aa1d552ee6b24fe23f40f4c1d2eb6f89de757141b0b8dfd4b9d5eb78d0937a6",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 0.5,
+          "anchor_target": "strategic-return"
+        },
+        "sha256": [
+          "9938407bff174889f8933cc1e36352b346abf55c0a1b56ecc65fff32402249c6",
+          "20e899823a728b8c23b0a18e29f59087843d2fcb4fe9f16852027252dcd7f5c0",
+          "1fd6860318db3609fcaeda3277ab7e61ff04725af5480b4ffd923a88fb69fb35",
+          "8b79fe79c5fcdf4f8ea7bef63c3bce23dc9fe3f5674d6867288204db935cb23e",
+          "64237b1b8a2b1c809279ce1ec32b4d8b68ceb3b01a70f248868cdcd90277ece2",
+          "9c079a96a5b5a7350a2e1fef22c43ce345f5f1382f357d2170fc67f71df53591",
+          "1d892ec2b960110377221dd749d82796bc6e7f29d6fbab92a1d80b56ff0589dd",
+          "473864275141834e4a9f684af92c56e97207e87c26746fedaf6f91fdbe58f119",
+          "505b20ac148f80d494e16b5df0dcb1286af37cf8a64c1cff2864fdfbbe8ee29c",
+          "bfc5a0a558170e5461f81f6d744e36f7a18221ec3e1f1c09ab5ca8fb80d03e5d",
+          "a25a46a1d41b9390ac0c200473d98d93a66eea4b1c93fe8792dfb45c113f4bb2",
+          "656607d02908532cfe261a65e098d89a7d761497d1f1504b7c827c79fe981858",
+          "60a0da4badc07563c6e4d0220cdc6684b3f80fea2b6baf3121c38b0083157f1d",
+          "1534c4ee7d39126ec09578201419985cb0c8423a16f58cee49cd51ec07c487d5",
+          "f992838383d7e2f8ca79b0129578493ccf8c805f4046ffc7a9a04eaa4a6e2a43",
+          "08413d77ddfd62171f6161bc162313c0b5e77b8e2f4469184ccd83de3051d853"
+        ]
+      },
+      "last": {
+        "wins": 966,
+        "games": 2048,
+        "roots": 722092,
+        "gpu_hours": 0.9992652232069263,
+        "config": {
+          "model_digest": "a3cf82b6a9679d3ac06378122eaee74cdea3941fc490c8369ffa6151a1e55274",
+          "tolerance": 0.005,
+          "search_budget": [
+            256,
+            256,
+            1024
+          ],
+          "action_selection": "search-filter-policy-rank-v1",
+          "value_mix": 0.0,
+          "boss_tolerance": 0.005,
+          "upper_temperature": 0.5,
+          "anchor_target": "strategic-return"
+        },
+        "sha256": [
+          "baba7b0a8bddecc7fe8991a611e28dd3ce9c54db3e4cfa81dd3a31e45de40612",
+          "6a96d18e1d5a30819f19447fd588eba4909b73bc120b6c2c01680245801d75dd",
+          "133375f353eaf89c2548a256b687caacba6e1c39eade15ac35bc380496437a35",
+          "21230d09127815583224e2f80beeb7b9ea1ed9ab8b8da1b8ea43d75a7884079b",
+          "b33bdd941fb7ee2d48ab27744ab3b7a822e23baf47446431239d8a371e7e81d1",
+          "35aa9950613e5a6d6314250460e090249395d6bf257af2d11150dae80c8d9c11",
+          "96fd58e1822ed369ef257523340e57dbdb4696e82b1ed308780db707c8d89964",
+          "55d2068b2f1e2c4c500c595f9fc91fd03d2017d77e610ab88d57e39ae0723a73",
+          "b5906ad15a1bd73204967174a9daeabeee0050347ae19a060cd136d333a26ee9",
+          "3c463066fd60d93373fd846ad14061e2c3c6971b78818a9df24c59e7b691a8bf",
+          "291668badab485aab7ae876e6ae9e014997870384a083bb5e19770b57ed81f8f",
+          "a69e4ac4fb78a87523ed919c8159ae36305f14055f80ebe785b92d26be1ff593",
+          "ea08d75629506a41519025421aef30c63196bf9157a6a65608e249b98d973126",
+          "48f382d7da8984f06c807a80ae7ea8d0e8ba6d1d1f9e229a28c7c21ded98b436",
+          "155907c23dd8edf797291ec65c22b66224945007e830aacea31a0904ef35f53f",
+          "fc97b87e33ee8310241ce66a7d424864bb9ca048a03b3c56076e12d010f3ecd0"
+        ]
+      }
+    },
+    "contrasts": {
+      "base -> average-527": {
+        "games": 2048,
+        "before_wins": 926,
+        "after_wins": 935,
+        "gained": 243,
+        "lost": 234,
+        "delta_percentage_points": 0.439453125,
+        "paired_95pct_interval": [
+          -1.66015625,
+          2.490234375
+        ],
+        "mcnemar_p": 0.7141865668280933
+      },
+      "base -> last": {
+        "games": 2048,
+        "before_wins": 926,
+        "after_wins": 966,
+        "gained": 289,
+        "lost": 249,
+        "delta_percentage_points": 1.953125,
+        "paired_95pct_interval": [
+          -0.244140625,
+          4.150390625
+        ],
+        "mcnemar_p": 0.09259101935148124
+      },
+      "average-527 -> last": {
+        "games": 2048,
+        "before_wins": 935,
+        "after_wins": 966,
+        "gained": 252,
+        "lost": 221,
+        "delta_percentage_points": 1.513671875,
+        "paired_95pct_interval": [
+          -0.5859375,
+          3.61328125
+        ],
+        "mcnemar_p": 0.1677035026603873
+      }
+    }
+  },
+  "selection": {
+    "challenger": "average-527",
+    "confirmations": [
+      "quality-native-confirm-527-1",
+      "quality-native-confirm-527-2"
+    ],
+    "screen": {
+      "games": 1024,
+      "before_wins": 443,
+      "after_wins": 473,
+      "gained": 130,
+      "lost": 100,
+      "delta_percentage_points": 2.9296875,
+      "paired_95pct_interval": [
+        0.0,
+        5.859375
+      ],
+      "mcnemar_p": 0.055613577781386404
+    },
+    "independent_confirmation": {
+      "games": 2048,
+      "before_wins": 926,
+      "after_wins": 935,
+      "delta_percentage_points": 0.439453125,
+      "paired_95pct_interval": [
+        -1.66015625,
+        2.5390625
+      ]
+    },
+    "comparators": {
+      "average-527": {
+        "games": 2048,
+        "before_wins": 926,
+        "after_wins": 935,
+        "delta_percentage_points": 0.439453125,
+        "paired_95pct_interval": [
+          -1.66015625,
+          2.5390625
+        ]
+      },
+      "last": {
+        "games": 2048,
+        "before_wins": 926,
+        "after_wins": 966,
+        "delta_percentage_points": 1.953125,
+        "paired_95pct_interval": [
+          -0.244140625,
+          4.150390625
+        ]
+      }
+    },
+    "passes_primary": false,
+    "challenger_vs_matched_control": {
+      "games": 2048,
+      "before_wins": 966,
+      "after_wins": 935,
+      "delta_percentage_points": -1.513671875,
+      "paired_95pct_interval": [
+        -3.61328125,
+        0.537109375
+      ]
+    },
+    "interval_method": {
+      "unit": "paired game seed",
+      "stratified_by": "confirmation panel",
+      "draws": 40000,
+      "numpy_pcg64_seed": 20261118,
+      "quantiles": [
+        0.025,
+        0.975
+      ]
+    }
+  },
+  "independent_game_counts": {
+    "heldout": 1024,
+    "confirmation_by_panel": [
+      1024,
+      1024
+    ],
+    "training_temperature": 1024
+  },
   "evaluation_panels": {
     "quality-native-527-heldout": {
       "game_seed_start": 2027200000,
@@ -1506,6 +1746,68 @@
           "optimizer_updates": 0
         }
       }
+    },
+    "quality-native-confirm-527-1": {
+      "game_seed_start": 2027250000,
+      "policy_rng_seed": 2027256803,
+      "release": "a6cfbc4",
+      "ranks": 4,
+      "blocks_per_rank": 2,
+      "games_per_block": 128,
+      "arms": {
+        "base": {
+          "natural_games": 1024,
+          "wins": 453,
+          "first_game_actions": 565045,
+          "first_game_combat_search_roots": 356516,
+          "optimizer_updates": 0
+        },
+        "average-527": {
+          "natural_games": 1024,
+          "wins": 452,
+          "first_game_actions": 567072,
+          "first_game_combat_search_roots": 357422,
+          "optimizer_updates": 0
+        },
+        "last": {
+          "natural_games": 1024,
+          "wins": 479,
+          "first_game_actions": 570838,
+          "first_game_combat_search_roots": 360248,
+          "optimizer_updates": 0
+        }
+      }
+    },
+    "quality-native-confirm-527-2": {
+      "game_seed_start": 2027300000,
+      "policy_rng_seed": 2027306907,
+      "release": "a6cfbc4",
+      "ranks": 4,
+      "blocks_per_rank": 2,
+      "games_per_block": 128,
+      "arms": {
+        "base": {
+          "natural_games": 1024,
+          "wins": 473,
+          "first_game_actions": 566065,
+          "first_game_combat_search_roots": 357441,
+          "optimizer_updates": 0
+        },
+        "average-527": {
+          "natural_games": 1024,
+          "wins": 483,
+          "first_game_actions": 569643,
+          "first_game_combat_search_roots": 360568,
+          "optimizer_updates": 0
+        },
+        "last": {
+          "natural_games": 1024,
+          "wins": 487,
+          "first_game_actions": 570023,
+          "first_game_combat_search_roots": 361844,
+          "optimizer_updates": 0
+        }
+      }
     }
   },
   "preregistered_confirmation": {
@@ -1527,6 +1829,32 @@
     ],
     "rule": "positive first independent screen and confirmation lower paired 95% bound above zero"
   },
+  "daily_profile": {
+    "qualified_challenger": false,
+    "selected_checkpoint": "/root/autodl-tmp/sts-rl-2/selected-20261118/round-515",
+    "resume_checkpoint": "/root/autodl-tmp/sts-rl-2/selected-20261118/round-515",
+    "profile_sha256": "90bc051a325b62ad8f982ae46cda359a5319e70e50a9127487ad47003957061d",
+    "profile": {
+      "round": 515,
+      "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+      "policy": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+      "upper_temperature": 0.5,
+      "action_value_tolerance": 0.005,
+      "search_budget": [
+        256,
+        256,
+        1024
+      ],
+      "learning_rate": 2.5e-05,
+      "teacher": "prior-advantage-kl-v1"
+    },
+    "verified_ranks": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
   "trajectory_derivation": {
     "method": "arithmetic-mean-fp64",
     "rounds": [
@@ -1542,5 +1870,5 @@
     "use": "frozen-evaluation-only",
     "optimizer_and_game_state": "unmodified round 527"
   },
-  "paired_outcomes_sha256": "0a023e01714e7e93b279141b869cf74a218f404b3b7d07e30236fc060fe14645"
+  "paired_outcomes_sha256": "c5ae1e5c92b84bcaf0db162c6e7a1861206a970197dedb69daaf3d286f37c3c9"
 }
