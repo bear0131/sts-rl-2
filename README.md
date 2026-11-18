@@ -132,3 +132,5 @@ PYTHONPATH=.:build .venv/bin/python tests/context_replay.py runs/local/round501
 本次已验证的现成材料位于四台机器的同一个安装目录。round501 是转换结果，context-full/round-503 是两轮训练的结果，verified-resume-504/round-504 是用上面的四机命令再续一轮得到的存档。
 
 四机每台每代约占 466 MiB。默认保留所有代。长跑可给启动命令加 `--keep-last 2`，留出至少三代的空间。每次先写完新代，等四台都确认发布，再清理本次命令写出的最早一代。起始存档和其他运行各自保留。
+
+四机训练可用 `--action-value-tolerance 0.005` 改变战斗出牌。搜索先保留与最高 Q 相差不超过该值的合法动作，策略再从中选分数最高的动作。恢复时默认继承存档中的容差。训练日志分别记录每轮自然结束、获胜和截断的局数。用同一批种子比较两个冻结模型时，可将四个 rank 的整局 summary.json 分别传给 `python -m tools.compare_cohorts --before ... --after ...`，查看逐种子的胜负变化和配对区间。
