@@ -238,6 +238,13 @@ def train(
                 raise
             else:
                 service.close()
+            search = service.status["pool"]["counts"]
+            search_rows = int(batch.searched.sum())
+            if search.get("roots", 0) != search_rows:
+                raise RuntimeError("rollout and search workers disagree on completed roots")
+            # An empty rollout of search roots has no native counter entries.
+            search_leaves = search["simulations"] if search_rows else 0
+            simulator_transitions = search["actual_transitions"] if search_rows else 0
             collected = time.monotonic()
             last = stack(obs)
             batch.finish(
@@ -318,7 +325,9 @@ def train(
                 global_step=step,
                 rows=slots * horizon * world,
                 adam_steps=len(losses),
-                search_rows=int(batch.searched.sum()),
+                search_rows=search_rows,
+                search_leaves=search_leaves,
+                simulator_transitions=simulator_transitions,
                 episodes=len(episodes),
                 natural_games=sum(not e["truncated"] for e in episodes),
                 natural_wins=sum(not e["truncated"] and e["won"] for e in episodes),

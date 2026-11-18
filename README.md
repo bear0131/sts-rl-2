@@ -121,7 +121,7 @@ python3 -m tools.run_cluster /root/autodl-tmp/sts-rl-2/round501 my-run \
 
 命令等待四台结束，各机日志在本地 runs/local/cluster/my-run。四机各保存一份 /root/autodl-tmp/sts-rl-2/my-run/round-503。恢复时用这个路径作为第一个参数并换一个运行名。固定回放录制文件也可以单独取回，例如 python -m tools.fetch_inputs fixed runs/local/replay-rank0 rank0 --rank 0 --ssh-config runs/local/ssh_config。
 
-同目录的 timing.json 保存从启动四条 SSH 命令到全部退出的总秒数、四卡配置，以及每轮采样、更新、保存与整轮各自第二慢的秒数。每个分项独立排序，整轮时间直接取自整轮计时。全组训练行数取一次，实际搜索根数累加四卡。四台退出码、轮次、来源或工作量有异常时，报告列出原因并将 complete 设为 false。
+同目录的 `timing.json` 保存从启动四条 SSH 命令到全部退出的总秒数、四卡配置，以及每轮采样、更新、保存与整轮各自第二慢的秒数。每个分项独立排序。每轮的 `global_rows` 是全组实际环境动作，`adam_steps` 是同步优化器更新，两者都取一次。`search_roots`、`search_leaves` 和 `simulator_transitions` 分别将四卡已完成的搜索根、叶和搜索模拟器 transition 相加。旧版日志只提供搜索根数。四台退出码、轮次、来源、学习率或工作量有异常时，报告列出原因并将 `complete` 设为 false。
 
 普通推送会在 Linux 空检出中编译 C++ 游戏并运行战斗回放。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
 

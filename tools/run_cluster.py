@@ -36,12 +36,12 @@ def timing_report(logs, codes, elapsed, expected_rounds):
         starts.append(start)
         ranks.append(rounds)
 
-    # Each rank already reports global rows. Only search_rows is a rank-local count.
+    # Environment rows and synchronized Adam steps are global. Search work is local to each rank.
     shared = set.intersection(*(set(rows) for rows in ranks))
     if len(shared) != expected_rounds:
         errors.append("ranks did not report the same rounds")
     def common_config(start):
-        fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size", "seed")
+        fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size", "seed", "adam_learning_rates")
         # Converted 501 shards carry distinct seeds for their own search RNG.
         search = {k: v for k, v in start.get("search_config", {}).items() if k != "seed"}
         return [*(start.get(k) for k in fields), start.get("training_upper_temperature", 1.0), search]
@@ -54,9 +54,16 @@ def timing_report(logs, codes, elapsed, expected_rounds):
         if any(len({r[k] for r in rows}) != 1 for k in ("rows", "global_step", "adam_steps")):
             errors.append(f"round {number} has inconsistent counters")
             continue
+        measured = {}
+        work_fields = ("search_leaves", "simulator_transitions")
+        if any(field in row for row in rows for field in work_fields):
+            if not all(field in row for row in rows for field in work_fields):
+                errors.append(f"round {number} is missing rank-local search work")
+                continue
+            measured = {field: sum(row[field] for row in rows) for field in work_fields}
         summary.append(dict(round=number, global_rows=rows[0]["rows"], global_step=rows[0]["global_step"],
                             adam_steps=rows[0]["adam_steps"], search_roots=sum(r["search_rows"] for r in rows),
-                            second_slowest={k: sorted(r[k] for r in rows)[-2] for k in stages}))
+                            second_slowest={k: sorted(r[k] for r in rows)[-2] for k in stages}, **measured))
     return dict(group_wall_seconds=elapsed, exit_codes=codes, complete=not errors, errors=errors,
                 starts=starts, rounds=summary)
 
