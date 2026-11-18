@@ -136,3 +136,16 @@ PYTHONPATH=.:build .venv/bin/python tests/context_replay.py runs/local/round501
 四机训练可用 `--action-value-tolerance 0.005` 改变战斗出牌。搜索先保留与最高 Q 相差不超过该值的合法动作，策略再从中选分数最高的动作。从原 501 开始满预算训练时默认用 0.005。普通恢复会继承存档已写明的值。从先前使用 0.05 的 504 或 515 切到窄容差，需要显式传这个参数。训练日志分别记录每轮自然结束、获胜和截断的局数。用同一批种子比较两个冻结模型时，可将四个 rank 的整局 summary.json 分别传给 `python -m tools.compare_cohorts --before ... --after ...`，查看逐种子的胜负变化和配对区间。
 
 要改变训练步长，可传 `--learning-rate 2.5e-5`。它会保留 Adam 的动量和步数，并把新学习率写进优化器和模型配置。后续恢复会继续使用该值。
+
+在已装好 CUDA 内核的机器，evaluate 也可以用训练时的完整战斗搜索打新种子。示例读取第 501 轮，在一张卡上评估 128 个游戏。四台分别传自己的 rank，起始 seed 错开 128，同时保留同一 policy-seed 即可比较两份模型。输出记录首局胜负、自然结束数、未完成数和实际搜索的战斗决策数。
+
+```sh
+base=/root/autodl-tmp/sts-rl-2
+rt=$base/runtime311
+py=$rt/cpython-3.11.15-linux-x86_64-gnu/bin/python3.11
+export PYTHONPATH="$PWD:$PWD/build:$rt/site-packages" LD_LIBRARY_PATH="$PWD/build"
+"$py" -m tools.mps --plans "$base/plans" -- "$py" -m sts2.evaluate "$base/round501" \
+  --kernels "$base/kernels-ab2d99b" --games 128 --rank 0 --seed 2027110000 \
+  --policy-seed 2027111234 --max-actions 2304 --action-value-tolerance 0.005 \
+  --upper-temperature 1 --output frozen-rank0.json
+```
