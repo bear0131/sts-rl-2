@@ -1,0 +1,1282 @@
+{
+  "previous_fastest_two_round_seconds": 465.06,
+  "qualified_512_two_round_seconds": 476.79,
+  "cpu_label_replay": [
+    {
+      "roots": 7801,
+      "old_seconds": 0.5547528620809317,
+      "batched_seconds": 0.04153476096689701,
+      "max_abs": 0.0,
+      "different": 0,
+      "finite": true,
+      "widths": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29
+      ]
+    },
+    {
+      "roots": 7737,
+      "old_seconds": 0.532922734040767,
+      "batched_seconds": 0.042445915983989835,
+      "max_abs": 0.0,
+      "different": 0,
+      "finite": true,
+      "widths": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ]
+    },
+    {
+      "roots": 7819,
+      "old_seconds": 0.6072406489402056,
+      "batched_seconds": 0.04571305587887764,
+      "max_abs": 0.0,
+      "different": 0,
+      "finite": true,
+      "widths": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ]
+    },
+    {
+      "roots": 8083,
+      "old_seconds": 0.6041676141321659,
+      "batched_seconds": 0.0434409212321043,
+      "max_abs": 0.0,
+      "different": 0,
+      "finite": true,
+      "widths": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        27,
+        28,
+        33
+      ]
+    }
+  ],
+  "scalar_group_replay": [
+    {
+      "state_matches": false,
+      "state_digests": {
+        "current": [
+          "3a07432eb4b156237769222f9259eb0915af0a1c74743af82566f75108d0f37f",
+          "1b14628c3b6e78ffb7e93c67e8f5af0d9aa7c7736de9d5a683297e474f511b7b"
+        ],
+        "grouped": [
+          "d5695e70e35333d605706f6e7e9ddca95907e6e07811a9d28c062d01a734cc73",
+          "92302a4b7c2d55f4af8ab096f63385ab26b17fd50bd67efa5a05bb1d7d2640a4"
+        ]
+      },
+      "rows": 12288,
+      "searched": 7721,
+      "cases": {
+        "current": [
+          {
+            "seconds": 3.5816908832639456,
+            "loss": 0.0965829404303804,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.2252065992355348,
+            "backward": 1.8475681610107422
+          },
+          {
+            "seconds": 3.226695251185447,
+            "loss": 0.0965829404303804,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.2008604373931884,
+            "backward": 1.7992648239135742
+          },
+          {
+            "seconds": 3.1803519539535046,
+            "loss": 0.0965829404303804,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.081997176170349,
+            "backward": 1.861106424331665
+          }
+        ],
+        "grouped": [
+          {
+            "seconds": 3.359334586188197,
+            "loss": 0.0965829404303804,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.2477710762023926,
+            "backward": 1.7870094738006592
+          },
+          {
+            "seconds": 3.2069083051756024,
+            "loss": 0.0965829404303804,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.112526071548462,
+            "backward": 1.8630457897186279
+          },
+          {
+            "seconds": 3.2446611039340496,
+            "loss": 0.0965829404303804,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.0820225105285644,
+            "backward": 1.851523468017578
+          }
+        ]
+      },
+      "gradients": 302,
+      "relative_gradient_l2": 9.185294470990111e-08,
+      "max_gradient_error": 1.862645149230957e-09
+    },
+    {
+      "state_matches": false,
+      "state_digests": {
+        "grouped": [
+          "bf204497c0b58b7710b7f1765c64c7015bf49cc2af85197b8f1a93f60ef8d299",
+          "a06225ff507caf39ef9a9388c04dca46bd5ebe148c5c75d1f58dc1e6d1c0fac9"
+        ],
+        "current": [
+          "aaf7455f5ad85f32a090cbffc21c11067cea8d877e681ce5a7abd362887ba2f8",
+          "f294c0cd996c553b71999e2fb03b43272228be472b663ec2c49d09b90f2d8a5d"
+        ]
+      },
+      "rows": 12288,
+      "searched": 7721,
+      "cases": {
+        "current": [
+          {
+            "seconds": 3.160217860015109,
+            "loss": 0.09658292497624643,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.0917422952651978,
+            "backward": 1.7738576374053956
+          },
+          {
+            "seconds": 3.0905589419417083,
+            "loss": 0.09658292497624643,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.08934202003479,
+            "backward": 1.7686531677246093
+          },
+          {
+            "seconds": 3.0885128939989954,
+            "loss": 0.09658292497624643,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.0859272928237915,
+            "backward": 1.7693720626831055
+          }
+        ],
+        "grouped": [
+          {
+            "seconds": 3.3940539818722755,
+            "loss": 0.09658292497624643,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.1428527688980104,
+            "backward": 1.8325631866455079
+          },
+          {
+            "seconds": 3.093001110944897,
+            "loss": 0.09658292497624643,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.0890940113067626,
+            "backward": 1.7744940509796143
+          },
+          {
+            "seconds": 2.992367625935003,
+            "loss": 0.09658292497624643,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.0173287172317504,
+            "backward": 1.7578088703155517
+          }
+        ]
+      },
+      "gradients": 302,
+      "relative_gradient_l2": 9.550999772780024e-08,
+      "max_gradient_error": 2.0081643015146255e-09
+    },
+    {
+      "state_matches": false,
+      "state_digests": {
+        "current": [
+          "ba1a1ea16410d1f74c86859066ae181f857b0d0838d2d07f35c886c720836265",
+          "6127d246b4aafc6a00277e840545b0571241775f41c67e3008e9144da2f1458f"
+        ],
+        "grouped": [
+          "4c6f795e0db5d78cb3e4758fd6bb8de8ae26ff5e84a834819d7a83b635c5ef69",
+          "095c358596ef46deff5f753af52fc056698af3055ec5c5c9b55dbe61c1618d82"
+        ]
+      },
+      "rows": 12288,
+      "searched": 7721,
+      "cases": {
+        "current": [
+          {
+            "seconds": 3.527085619047284,
+            "loss": 0.09658292707172222,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.1610107231140137,
+            "backward": 1.8603961791992187
+          },
+          {
+            "seconds": 3.1435967348515987,
+            "loss": 0.09658292707172222,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.0993156728744506,
+            "backward": 1.7864920082092286
+          },
+          {
+            "seconds": 3.1624090848490596,
+            "loss": 0.09658292707172222,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.1094217948913574,
+            "backward": 1.8188848838806153
+          }
+        ],
+        "grouped": [
+          {
+            "seconds": 3.1198937417939305,
+            "loss": 0.09658292707172222,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.0894366064071654,
+            "backward": 1.790234655380249
+          },
+          {
+            "seconds": 3.1624052161350846,
+            "loss": 0.09658292707172222,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.1197723474502563,
+            "backward": 1.7938638801574707
+          },
+          {
+            "seconds": 3.0957924695685506,
+            "loss": 0.09658292707172222,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.0896706609725952,
+            "backward": 1.756108835220337
+          }
+        ]
+      },
+      "gradients": 302,
+      "relative_gradient_l2": 9.302103152896013e-08,
+      "max_gradient_error": 2.0372681319713593e-09
+    },
+    {
+      "state_matches": false,
+      "state_digests": {
+        "grouped": [
+          "0e82fa0650d8a4557f4acfd53875dccba08051381ec0b88c165e5e28a3381920",
+          "27101d93a78d66568fcdcd68eac286f621f1105896837bf6e2c582a6cc177522"
+        ],
+        "current": [
+          "455fdfcb37a6e6c91deceb660797b2bf4990a4245800029733fe929e1618bd68",
+          "3d0375586d304960514bd88b108dd8fc1d1bd8645ebdd07ed5932b43996c97a9"
+        ]
+      },
+      "rows": 12288,
+      "searched": 7721,
+      "cases": {
+        "current": [
+          {
+            "seconds": 3.2271376363933086,
+            "loss": 0.0965829156775726,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.090022741317749,
+            "backward": 1.7863675022125245
+          },
+          {
+            "seconds": 3.250427335500717,
+            "loss": 0.0965829156775726,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.106454418182373,
+            "backward": 1.8020939407348633
+          },
+          {
+            "seconds": 3.0855180863291025,
+            "loss": 0.0965829156775726,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.0052303352355958,
+            "backward": 1.7064517993927002
+          }
+        ],
+        "grouped": [
+          {
+            "seconds": 3.519325828179717,
+            "loss": 0.0965829156775726,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.1458714733123778,
+            "backward": 1.8079738273620605
+          },
+          {
+            "seconds": 3.136713460087776,
+            "loss": 0.0965829156775726,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.044480284690857,
+            "backward": 1.7009779434204102
+          },
+          {
+            "seconds": 3.263747250661254,
+            "loss": 0.0965829156775726,
+            "peak": 25718520320,
+            "chunks": 24,
+            "forward": 1.1069779930114747,
+            "backward": 1.7961262855529785
+          }
+        ]
+      },
+      "gradients": 302,
+      "relative_gradient_l2": 9.401875036111121e-08,
+      "max_gradient_error": 1.862645149230957e-09
+    }
+  ],
+  "repeatability": {
+    "work/probe.json": {
+      "repeated": [
+        {
+          "deterministic": false,
+          "path": "current",
+          "state": [
+            "8adea7a92883cedae32fc03e4ce9d074a1fd3feb6c13d40f8d3d35f574a69c3f",
+            "3cc52b3a72382613f515701892767caacd341fd478f306911ffb4ba42e00e502"
+          ]
+        },
+        {
+          "deterministic": false,
+          "path": "current",
+          "state": [
+            "3590656a540df8d629798c819ed971ff1d3b1f3a89e6a2fb532cf0a1673c19f5",
+            "1f2c08753bab5902f9f5057eff94c7bf48963e2d0275adb2c64b11e2d38210f7"
+          ]
+        },
+        {
+          "deterministic": true,
+          "path": "current",
+          "state": [
+            "a88075def111c1d9be7614dbd366078dda5cea7e2cfce0a3e77b30f8aae71495",
+            "9be752fa8467e0d1bd376380d7e30cdb3ca4fce79df1609d908140371a8d0a0d"
+          ]
+        },
+        {
+          "deterministic": true,
+          "path": "grouped",
+          "state": [
+            "a88075def111c1d9be7614dbd366078dda5cea7e2cfce0a3e77b30f8aae71495",
+            "9be752fa8467e0d1bd376380d7e30cdb3ca4fce79df1609d908140371a8d0a0d"
+          ]
+        }
+      ],
+      "baseline_repeat_matches": false,
+      "state_matches": true,
+      "state_digests": {
+        "current": [
+          "a88075def111c1d9be7614dbd366078dda5cea7e2cfce0a3e77b30f8aae71495",
+          "9be752fa8467e0d1bd376380d7e30cdb3ca4fce79df1609d908140371a8d0a0d"
+        ],
+        "grouped": [
+          "a88075def111c1d9be7614dbd366078dda5cea7e2cfce0a3e77b30f8aae71495",
+          "9be752fa8467e0d1bd376380d7e30cdb3ca4fce79df1609d908140371a8d0a0d"
+        ]
+      },
+      "rows": 12288,
+      "searched": 7721,
+      "cases": {
+        "current": [
+          {
+            "seconds": 3.4094786904752254,
+            "loss": 0.09658291449886747,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 1.1317855405807495,
+            "backward": 1.8294294471740722
+          },
+          {
+            "seconds": 3.052222295664251,
+            "loss": 0.09658291449886747,
+            "peak": 25718511616,
+            "chunks": 24,
+            "forward": 0.9900500135421753,
+            "backward": 1.7652030181884766
+          },
+          {
+            "seconds": 3.695135827176273,
+            "loss": 0.09658291449886747,
+            "peak": 27349239296,
+            "chunks": 24,
+            "forward": 1.283319522857666,
+            "backward": 2.1666966133117675
+          }
+        ],
+        "grouped": [
+          {
+            "seconds": 3.5037676682695746,
+            "loss": 0.09658291449886747,
+            "peak": 27349248000,
+            "chunks": 24,
+            "forward": 1.2044088945388793,
+            "backward": 2.0500974025726317
+          }
+        ]
+      },
+      "gradients": 302,
+      "relative_gradient_l2": 0.0,
+      "max_gradient_error": 0.0
+    },
+    "repeat_exit": "0"
+  },
+  "quality-batch-teacher": {
+    "wall_seconds": 472.35356163978577,
+    "rounds": [
+      {
+        "round_seconds": [
+          222.59890914615244,
+          225.00194516498595,
+          223.915084740147,
+          222.29362571239471
+        ],
+        "update_seconds": [
+          51.13891424564645,
+          45.845123508013785,
+          53.58341166563332,
+          48.77388199232519
+        ],
+        "collection_seconds": [
+          169.26266456628218,
+          177.07496547792107,
+          168.26217561401427,
+          171.45626983977854
+        ],
+        "save_seconds": [
+          2.196906427387148,
+          2.081564876018092,
+          2.069112335331738,
+          2.063152864575386
+        ],
+        "peak_torch_allocated_bytes": [
+          25368682496,
+          25299965440,
+          25660035584,
+          25959400448
+        ],
+        "peak_torch_reserved_bytes": [
+          26684162048,
+          26717716480,
+          27233615872,
+          27619491840
+        ],
+        "actual_roots": 251978
+      },
+      {
+        "round_seconds": [
+          223.4326310059987,
+          223.44628566806205,
+          223.42824013903737,
+          223.4652732592076
+        ],
+        "update_seconds": [
+          57.807399054057896,
+          51.01033891784027,
+          45.23793919663876,
+          48.997137470170856
+        ],
+        "collection_seconds": [
+          163.7016496649012,
+          170.5007953310851,
+          176.2436448810622,
+          172.5205164551735
+        ],
+        "save_seconds": [
+          1.9231387339532375,
+          1.9347960851155221,
+          1.9460055511444807,
+          1.947270531207323
+        ],
+        "peak_torch_allocated_bytes": [
+          25368682496,
+          25793005568,
+          25933617152,
+          26920412160
+        ],
+        "peak_torch_reserved_bytes": [
+          26684162048,
+          27279753216,
+          27392999424,
+          28598861824
+        ],
+        "actual_roots": 252541
+      }
+    ],
+    "resources": [
+      {
+        "cpu_seconds": 1040.113714,
+        "max_child_rss_kib": 9628308,
+        "gpu_peak_mib": 29935,
+        "gpu_util_mean": 74.3202614379085,
+        "min_sys_available_kib": 508558716
+      },
+      {
+        "cpu_seconds": 1069.223216,
+        "max_child_rss_kib": 9629108,
+        "gpu_peak_mib": 29803,
+        "gpu_util_mean": 77.18831168831169,
+        "min_sys_available_kib": 650943008
+      },
+      {
+        "cpu_seconds": 1069.609176,
+        "max_child_rss_kib": 9619704,
+        "gpu_peak_mib": 29939,
+        "gpu_util_mean": 76.55555555555556,
+        "min_sys_available_kib": 451965684
+      },
+      {
+        "cpu_seconds": 1064.594867,
+        "max_child_rss_kib": 9597444,
+        "gpu_peak_mib": 30383,
+        "gpu_util_mean": 76.14285714285714,
+        "min_sys_available_kib": 582187044
+      }
+    ],
+    "recoveries": [
+      {
+        "rank": 0,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "f0ad73fbf3b952cf7ee88f575f5da85b793d93024be693fc2c4bf990a425e1e7"
+      },
+      {
+        "rank": 1,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "378e2348d77d3c251135bdd4842122886bcbca8fd8e77f9c508767a831010925"
+      },
+      {
+        "rank": 2,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "cd9d55ff585974f0766c1eaa5e786c9645751d1899437096b5283e88ff6d5012"
+      },
+      {
+        "rank": 3,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "bda653cc899de20a13ebdd41b6b737faf8cab9dc80f7e96c4ba41b434d17fb1f"
+      }
+    ],
+    "starts": [
+      {
+        "event": "start",
+        "rank": 0,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 20261111,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "c6a5d3898254b3c3204ce8d15e9019fed2202ccba0e1a5ba5128ffd03ad11eeb",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "b7d6910a3d683e84918144f9f6060fee75543b70d3e7cbcd37305bd4228042fc"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 1,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 21261114,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "c6a5d3898254b3c3204ce8d15e9019fed2202ccba0e1a5ba5128ffd03ad11eeb",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "5fa7c54684a0b530856dee773f527ad800df773dac90cb9ef5607157d37e2db9"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 2,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 22261117,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "c6a5d3898254b3c3204ce8d15e9019fed2202ccba0e1a5ba5128ffd03ad11eeb",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "24380e8bdf9faa5b19df0450841022e6e7c079396fd2eeba3548617120c65dbc"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 3,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 23261120,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "c6a5d3898254b3c3204ce8d15e9019fed2202ccba0e1a5ba5128ffd03ad11eeb",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "3e9995b3aa14edeb92d5a84683f02b92b36883ee7406586c87f3bc41b44773a9"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      }
+    ],
+    "exits": [
+      {
+        "code": 0,
+        "start": 1795012723.010605,
+        "end": 1795013194.596384,
+        "cpu_seconds": 1040.113714,
+        "child_maxrss_kib": 9628308
+      },
+      {
+        "code": 0,
+        "start": 1795012722.586058,
+        "end": 1795013194.768118,
+        "cpu_seconds": 1069.223216,
+        "child_maxrss_kib": 9629108
+      },
+      {
+        "code": 0,
+        "start": 1795012723.053519,
+        "end": 1795013194.7500336,
+        "cpu_seconds": 1069.609176,
+        "child_maxrss_kib": 9619704
+      },
+      {
+        "code": 0,
+        "start": 1795012722.4145563,
+        "end": 1795013194.6312778,
+        "cpu_seconds": 1064.594867,
+        "child_maxrss_kib": 9597444
+      }
+    ]
+  },
+  "quality-teacher-control": {
+    "wall_seconds": 479.7495005130768,
+    "rounds": [
+      {
+        "round_seconds": [
+          221.46658992674202,
+          224.26881474792026,
+          223.26575822848827,
+          221.80103193037212
+        ],
+        "update_seconds": [
+          51.859433946199715,
+          46.255547035019845,
+          53.432118432596326,
+          48.96043793298304
+        ],
+        "collection_seconds": [
+          167.52320709871128,
+          175.94063261896372,
+          167.8028648653999,
+          170.77424680255353
+        ],
+        "save_seconds": [
+          2.0836324729025364,
+          2.071967019001022,
+          2.030369215644896,
+          2.066031601279974
+        ],
+        "peak_torch_allocated_bytes": [
+          25368682496,
+          25299965440,
+          25660035584,
+          25959400448
+        ],
+        "peak_torch_reserved_bytes": [
+          26684162048,
+          26717716480,
+          27233615872,
+          27619491840
+        ],
+        "actual_roots": 251978
+      },
+      {
+        "round_seconds": [
+          225.58511543879285,
+          225.60771506512538,
+          225.56930291373283,
+          225.5911244172603
+        ],
+        "update_seconds": [
+          60.8319126307033,
+          53.82737625413574,
+          45.71211208216846,
+          51.04929041676223
+        ],
+        "collection_seconds": [
+          162.69211048912257,
+          169.71953874500468,
+          177.78353469725698,
+          172.4561133645475
+        ],
+        "save_seconds": [
+          2.060659089125693,
+          2.0602916670031846,
+          2.0733014112338424,
+          2.08536983653903
+        ],
+        "peak_torch_allocated_bytes": [
+          25368682496,
+          25793005568,
+          25933617152,
+          26920412160
+        ],
+        "peak_torch_reserved_bytes": [
+          26684162048,
+          27279753216,
+          27392999424,
+          28598861824
+        ],
+        "actual_roots": 252543
+      }
+    ],
+    "resources": [
+      {
+        "cpu_seconds": 1046.4984299999999,
+        "max_child_rss_kib": 9598272,
+        "gpu_peak_mib": 30059,
+        "gpu_util_mean": 71.59615384615384,
+        "min_sys_available_kib": 508435380
+      },
+      {
+        "cpu_seconds": 1075.910561,
+        "max_child_rss_kib": 9624560,
+        "gpu_peak_mib": 29993,
+        "gpu_util_mean": 75.34615384615384,
+        "min_sys_available_kib": 650560152
+      },
+      {
+        "cpu_seconds": 1083.828203,
+        "max_child_rss_kib": 9629216,
+        "gpu_peak_mib": 30107,
+        "gpu_util_mean": 73.6,
+        "min_sys_available_kib": 479214460
+      },
+      {
+        "cpu_seconds": 1082.318689,
+        "max_child_rss_kib": 9600552,
+        "gpu_peak_mib": 30545,
+        "gpu_util_mean": 76.85897435897436,
+        "min_sys_available_kib": 581626812
+      }
+    ],
+    "recoveries": [
+      {
+        "rank": 0,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "da26c5edd9645826beb80453d67464e67a4c7e04ad55e4426f0b3118fc5cfdcb"
+      },
+      {
+        "rank": 1,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "378e2348d77d3c251135bdd4842122886bcbca8fd8e77f9c508767a831010925"
+      },
+      {
+        "rank": 2,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "cd9d55ff585974f0766c1eaa5e786c9645751d1899437096b5283e88ff6d5012"
+      },
+      {
+        "rank": 3,
+        "round": 503,
+        "step": 394788864,
+        "legal_actions": 128,
+        "adam_states": 302,
+        "adam_step": 8032,
+        "adam_step_values": [
+          8032
+        ],
+        "observation": "47c885f0b8ef4d19c3d4ed796e74588fa59a312f5c748b256e983b07759fd7d6"
+      }
+    ],
+    "starts": [
+      {
+        "event": "start",
+        "rank": 0,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 20261111,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "2d8683e21a369a0888b92da2829addfb18e6ce0398ec741c4acce8bdd90a1a93",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "b7d6910a3d683e84918144f9f6060fee75543b70d3e7cbcd37305bd4228042fc"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 1,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 21261114,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "2d8683e21a369a0888b92da2829addfb18e6ce0398ec741c4acce8bdd90a1a93",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "5fa7c54684a0b530856dee773f527ad800df773dac90cb9ef5607157d37e2db9"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 2,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 22261117,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "2d8683e21a369a0888b92da2829addfb18e6ce0398ec741c4acce8bdd90a1a93",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "24380e8bdf9faa5b19df0450841022e6e7c079396fd2eeba3548617120c65dbc"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      },
+      {
+        "event": "start",
+        "rank": 3,
+        "source_sha256": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "slots": 128,
+        "horizon": 768,
+        "optimizer_group": 12288,
+        "adam_learning_rates": [
+          5e-05
+        ],
+        "microbatch": 512,
+        "world_size": 4,
+        "search_config": {
+          "fraction": 1.0,
+          "coefficient": 0.1,
+          "normal_budget": 256,
+          "boss_budget": 1024,
+          "max_depth": 200,
+          "max_active": 256,
+          "timeout_seconds": 120.0,
+          "target_std": 0.3624252508120664,
+          "seed": 23261120,
+          "backend": "full480",
+          "inference_cache_bytes": 0,
+          "cuda_artifacts": "",
+          "cuda_wave_capacity": 32768,
+          "action_selection": "search-filter-policy-rank-v1",
+          "objective": "prior-advantage-kl-v1",
+          "action_value_tolerance": 0.05
+        },
+        "implementation": {
+          "python_source": "2d8683e21a369a0888b92da2829addfb18e6ce0398ec741c4acce8bdd90a1a93",
+          "kernels": "06584ce28775898d6bab8e3ecd876bebc653d441efa0520a5e948309e3b3484f",
+          "native": {
+            "slaythespire": "04df60e17800a6a0ecc3b59eee2b3898629fab97e2a96dc5ff00ea11403e84e9",
+            "gpu_search_bridge": "ce4f789275683dec5e13698c512c60ce4af806d2180c950e8696a0d13d36aedd"
+          },
+          "calibration": "3e9995b3aa14edeb92d5a84683f02b92b36883ee7406586c87f3bc41b44773a9"
+        },
+        "seed": 20261111,
+        "torch": "2.12.0+cu132",
+        "cuda": "13.2",
+        "device": "NVIDIA GeForce RTX 5090"
+      }
+    ],
+    "exits": [
+      {
+        "code": 0,
+        "start": 1795013232.316011,
+        "end": 1795013711.7480402,
+        "cpu_seconds": 1046.4984299999999,
+        "child_maxrss_kib": 9598272
+      },
+      {
+        "code": 0,
+        "start": 1795013233.3523617,
+        "end": 1795013712.0655115,
+        "cpu_seconds": 1075.910561,
+        "child_maxrss_kib": 9624560
+      },
+      {
+        "code": 0,
+        "start": 1795013233.0116343,
+        "end": 1795013711.7947297,
+        "cpu_seconds": 1083.828203,
+        "child_maxrss_kib": 9629216
+      },
+      {
+        "code": 0,
+        "start": 1795013232.4853704,
+        "end": 1795013711.9119143,
+        "cpu_seconds": 1082.318689,
+        "child_maxrss_kib": 9600552
+      }
+    ]
+  },
+  "baseline_definition": "Four RTX 5090 ranks from generation 501, two 393216-action rounds, 8 Adam updates per round, physical batch 512, common/elite 256 and boss 1024, action value tolerance .05. Run wall is earliest host launch to latest exit.",
+  "candidate_archive": "quality-head-eval1/training-quality-study-v4.tgz",
+  "candidate_archive_sha256": "89583c6a413f8dca0007c52c4a21e0b63966a19bbe1ce8c9147325d6be9f7608",
+  "resources_note": "GPU utilization and device memory are sampled every three seconds. CPU seconds aggregate waited-for children and exclude the observer; max_child_rss_kib is a single-child high-water mark, not simultaneous process-tree RSS."
+}

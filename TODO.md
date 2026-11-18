@@ -12,3 +12,5 @@ PERF-1 已测得八次同步每轮每卡合计 7.65～11.37 秒。以实际整�
 现役四机 PPO 基线已通过 512 行物理小批的两轮与 503 恢复验收，四机墙钟 476.79 秒，第二慢更新 51.69 / 54.94 秒。后续 PERF-1 从这套更新配置比较。见[512 行四机记录](worklog/2026-11-18.md#512-行物理小批的四机验收与正式接续)。
 
 当前训练的旧端参照来自已校验的 best-repo-runtime。采样在 rl/algorithms/full480.py，战斗请求在 rl/search/full480/full_seeded.py，行为选择在 env/search/action_selection.py，监督目标在 rl/algorithms/search_auxiliary.py，更新和梯度同步在 rl/algorithms/packed_ppo.py、rl/training/ppo_overlap.py。专用编译材料按 cuda/inputs.json 核对，501 各原档按 tests/round501/sources.json 核对。
+
+本次 PERF-1 对照以 465.06 秒为历史最快。监督标签成批计算为 472.35 秒，当晚相同配置的原版为 479.75 秒。第一轮各卡的采样反而稍慢，下一次先剖析采样主进程和搜索工作进程的等待时间。逐轮数据见[四机实测](worklog/ppo-timing-20261118.json)。
