@@ -11,13 +11,14 @@ import numpy as np
 def load(files):
     outcomes = {}
     spec = None
-    ranks = set()
+    batches = set()
     for path in files:
         data = json.loads(path.read_text())
         seeds = data["game_seeds"]
         first = data["first_completed"]
+        batch = (data["rank"], data.get("seed"))
         if (
-            data["rank"] in ranks
+            batch in batches
             or data["games"] != len(seeds)
             or not seeds
             or data["updates"] != 0
@@ -25,8 +26,8 @@ def load(files):
             or data["natural"] != len(seeds)
             or len(first) != len(seeds)
         ):
-            raise ValueError(f"incomplete or repeated rank: {path}")
-        ranks.add(data["rank"])
+            raise ValueError(f"incomplete or repeated batch: {path}")
+        batches.add(batch)
         current = {
             k: data[k]
             for k in (
@@ -40,6 +41,8 @@ def load(files):
         current["boss_tolerance"] = data.get("effective_boss_tolerance", data["tolerance"])
         current["upper_temperature"] = data.get("upper_temperature", 1.0)
         current["anchor_target"] = data.get("anchor_target", "strategic-return")
+        if "acting_spec_sha256" in data:
+            current["acting_spec_sha256"] = data["acting_spec_sha256"]
         if spec is not None and spec != current:
             raise ValueError(f"mixed evaluations: {path}")
         spec = current
