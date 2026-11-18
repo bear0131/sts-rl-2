@@ -156,4 +156,4 @@ export PYTHONPATH="$PWD:$PWD/build:$rt/site-packages" LD_LIBRARY_PATH="$PWD/buil
 
 四机常用存档为 `/root/autodl-tmp/sts-rl-2/selected-20261118/round-515`，完整文件清单的 SHA-256 为 `216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5`。同目录上一级的 `profile.json` 记录选牌容差、学习率、搜索预算和上层采样温度。按上面的冻结评估命令，将存档换成此路径，使用 `--action-value-tolerance 0.005 --upper-temperature 0.5`。普通战、精英战和 Boss 的搜索预算分别为 256、256 和 1024。比较成绩时分别记录模型和温度，两者都会改变整局胜率。
 
-续训时把同一路径传给 `tools/run_rank.sh` 或 `tools.run_cluster`，指定新的运行名和输出目录。此配置使用 `--learning-rate 2.5e-5 --action-value-tolerance 0.005`。上层温度是冻结对局的采样参数。实验的逐局结果和模型选择见[训练记录](worklog/2026-11-18.md#满预算-515-在新仓整局中比-501-多赢了多少)。
+从这份 515 续训时，把存档路径传给 `tools/run_rank.sh` 或 `tools.run_cluster` 并指定新的运行名和输出目录。这份存档默认以上层温度 1.0 训练，学习率为 2.5e-5，战斗容差为 0.005。冻结评估时给 `sts2.evaluate` 显式传入相应的上层温度。515 的选型依据见[原始逐局对照](worklog/2026-11-18.md#满预算-515-在新仓整局中比-501-多赢了多少)。不同训练温度所得权重的同温比较见[第 527 轮实验](worklog/2026-11-19.md#同一份-515-按两种温度训练再统一用高温对局)。
