@@ -86,6 +86,8 @@ check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机�
 
 正式配置为四张 RTX 5090，每台 128 个游戏，每个游戏走 768 步。一次更新用每台 12,288 行，累计八次更新才发布下一代。环境和策略由 sts2.train 恢复，采样和 PPO 在 sts2/learning，战斗请求走 sts2/search。四机交换梯度后各自保存完整一代，任意一台都能提供恢复所需的全部文件。
 
+四机 PPO 默认每个物理小批 512 行，每个 Adam 组累积 24 次反向计算。单机默认 256 行。两种入口都可用 `--microbatch` 指定物理行数。
+
 四台已配置的机器使用 /root/autodl-tmp/sts-rl-2。下例在每台各执行一次，使用相同的运行名和空输出目录。仓库外的 cluster.json 是本机的 SSH 环形连接配置，包含 rank、下一台的 SSH user/host/port、key 文件路径、监听起始 port 和 streams。Python 和依赖的精确版本见 cuda/runtime-linux.json。四机的 runtime311、plans 和 kernels-ab2d99b 都在 STS2_HOME 下。可用环境变量 STS2_HOME 指定其他安装位置。
 
 ```sh

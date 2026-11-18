@@ -311,10 +311,10 @@ if __name__ == "__main__":
         ("horizon", 768),
         ("slots", 128),
         ("group", 12288),
-        ("microbatch", 256),
         ("seconds", 2400),
     ]:
         p.add_argument("--" + name, type=int, default=default)
+    p.add_argument("--microbatch", type=int, help="physical PPO rows (512 on four ranks, 256 locally)")
     p.add_argument(
         "--cluster", type=Path, help="this rank's private SSH ring configuration"
     )
@@ -326,6 +326,8 @@ if __name__ == "__main__":
     )
     p.add_argument("--run-id", help="unique ID shared by the four ranks")
     args = p.parse_args()
+    if args.microbatch is None:
+        args.microbatch = 512 if args.cluster else 256
     if args.keep_last < 0:
         p.error("--keep-last must be nonnegative")
     if any(

@@ -71,7 +71,7 @@ def main():
     )
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--seconds", type=int, default=1600)
-    p.add_argument("--microbatch", type=int, default=256)
+    p.add_argument("--microbatch", type=int, help="override the trainer's four-rank physical batch size")
     p.add_argument(
         "--keep-last",
         type=int,
@@ -86,7 +86,8 @@ def main():
     if (
         not PurePosixPath(args.source).is_absolute()
         or not PurePosixPath(args.home).is_absolute()
-        or min(args.rounds, args.seconds, args.microbatch) < 1
+        or min(args.rounds, args.seconds) < 1
+        or (args.microbatch is not None and args.microbatch < 1)
         or len(set(args.hosts)) != 4
         or any(not x or x.startswith("-") for x in args.hosts)
     ):
@@ -106,10 +107,9 @@ def main():
             str(args.rounds),
             "--seconds",
             str(args.seconds),
-            "--microbatch",
-            str(args.microbatch),
             "--keep-last",
             str(args.keep_last),
+            *(["--microbatch", str(args.microbatch)] if args.microbatch is not None else []),
         ]
     )
     logs = Path("runs/local/cluster") / args.run_id
