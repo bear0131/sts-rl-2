@@ -297,12 +297,17 @@ class DeckLatentCore(nn.Module):
         result = self.context({k: obs[k][first] for k in self.context.keys})
         return result[inverse]
 
-    def run_context(self, obs):
+    def run_context(self, obs, *, context_plan=None):
         replay = getattr(self, '_context_gradient_batch', None)
         if replay is not None:
             if '_deck_context_index' not in obs:
                 raise RuntimeError('context gradient replay lost the original row mapping')
             return replay.latents[obs['_deck_context_index'].long().flatten()]
+        if context_plan is not None:
+            first, inverse, (deck, relic, length) = context_plan
+            self._context_cache = None
+            representatives = {key: obs[key][first] for key in self.context.keys}
+            return self.context(representatives, (deck, relic), packed_width=length)[inverse]
         # The learner has already compared complete static keys once for this
         # Adam batch. Reuse its row identities instead of sorting wide keys in
         # every physical chunk; never use these local IDs for inference caches.
@@ -341,15 +346,15 @@ class DeckLatentCore(nn.Module):
         z = self.run_context(obs)
         return SearchContext(self.combat.context_projection(z), self.anchor.context_projection(z))
 
-    def actor_critic(self, obs, **kwargs):
+    def actor_critic(self, obs, *, context_plan=None, **kwargs):
         self._actor_context = None
         runtime = getattr(self, '_collection_graphs', None)
         if runtime is not None:
             return runtime(obs)
-        return self.eager_actor_critic(obs)
+        return self.eager_actor_critic(obs, context_plan=context_plan)
 
-    def eager_actor_critic(self, obs):
-        context = self.run_context(obs)
+    def eager_actor_critic(self, obs, *, context_plan=None):
+        context = self.run_context(obs, context_plan=context_plan)
         self.publish_actor_context(context)
         phase = obs['phase'].long().flatten()
         anchored = obs['combat_exit_anchor'].bool().any(1)

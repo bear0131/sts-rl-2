@@ -7,13 +7,13 @@ import numpy as np
 import torch
 
 from sts2.checkpoint import load_rank
-from sts2.learning.update import context_ids
+from sts2.learning.update import context_chunks, context_ids, context_widths
 from sts2.policy import restore_policy
 from sts2.session import Session
 
 
-def check(checkpoint):
-    core, _ = restore_policy(checkpoint)
+def check(checkpoint, device="cpu"):
+    core, _ = restore_policy(checkpoint, device=device)
     core.train()
     shard = load_rank(checkpoint, 0)
     population = shard["model"]["_last_obs"]
@@ -25,14 +25,14 @@ def check(checkpoint):
             masks.append(game.env.action_masks())
     finally:
         game.close()
-    legal = torch.as_tensor(np.stack(masks[:16] + masks[:16] + masks[16:32])).bool()
+    legal = torch.as_tensor(np.stack(masks[:16] + masks[:16] + masks[16:32]), device=device).bool()
     obs = {k: np.stack([v[:16], v[:16], v[16:32]]) for k, v in population.items()}
     ids = context_ids(obs, core.context.keys).flatten()
-    batch = {k: torch.as_tensor(v.reshape(48, *v.shape[2:])) for k, v in obs.items()}
+    batch = {k: torch.as_tensor(v.reshape(48, *v.shape[2:]), device=device) for k, v in obs.items()}
 
-    def run():
+    def run(**kwargs):
         core.zero_grad(set_to_none=True)
-        out, value = core.actor_critic(batch)
+        out, value = core.actor_critic(batch, **kwargs)
         masked = out.masked_fill(~legal, -torch.inf)
         chosen = legal.to(torch.int64).argmax(1)
         (
@@ -48,17 +48,23 @@ def check(checkpoint):
         ]
 
     dense = run()
-    batch["_deck_context_index"] = torch.from_numpy(ids)
+    batch["_deck_context_index"] = torch.from_numpy(ids).to(device)
     packed = run()
-    for a, b in zip(dense, packed, strict=True):
+    _, plan = next(context_chunks(ids, context_widths(obs).reshape(48, 3), 48, device))
+    del batch["_deck_context_index"]
+    planned = run(context_plan=plan)
+    for a, b, c in zip(dense, packed, planned, strict=True):
         torch.testing.assert_close(a, b, rtol=3e-5, atol=3e-6)
+        torch.testing.assert_close(b, c, rtol=3e-5, atol=3e-6)
     print(
-        f"{len(dense) - 2} parameter gradients, logits and values agree across 48 rows"
+        f"{device}: {len(dense) - 2} parameter gradients, logits and values agree across 48 rows"
     )
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("checkpoint", type=Path)
+    p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     torch.set_num_threads(2)
-    check(p.parse_args().checkpoint)
+    args = p.parse_args()
+    check(args.checkpoint, args.device)

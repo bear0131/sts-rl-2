@@ -82,8 +82,10 @@ def loss(
     entropy_coef,
     search_coef,
     teacher_scale,
+    context_plan=None,
 ):
-    logits, values = core.actor_critic(obs)
+    logits, values = (core.actor_critic(obs) if context_plan is None
+                      else core.actor_critic(obs, context_plan=context_plan))
     log_prob, entropy, valid, distribution = masked_categorical_statistics(
         logits.float(), actions, masks, return_logits=True
     )

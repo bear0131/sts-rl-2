@@ -99,10 +99,13 @@ class Cluster:
             ]
         )
         reduced, _ = self.ring.average(vector.cpu().contiguous())
+        # The training model is on one device. Transfer the flat result once and
+        # keep disjoint gradient views alive through clipping and Adam.
+        reduced = reduced.to(vector.device)
         offset = 0
         for p in params:
             size = p.numel()
-            p.grad = reduced[offset : offset + size].to(p.device).reshape_as(p)
+            p.grad = reduced[offset : offset + size].reshape_as(p)
             offset += size
 
     def gather(self, payload):
