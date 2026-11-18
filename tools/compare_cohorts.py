@@ -18,6 +18,8 @@ def load(files):
         first = data["first_completed"]
         if (
             data["rank"] in ranks
+            or data["games"] != len(seeds)
+            or not seeds
             or data["updates"] != 0
             or data["unfinished"]
             or data["natural"] != len(seeds)
@@ -35,6 +37,7 @@ def load(files):
                 "value_mix",
             )
         }
+        current["boss_tolerance"] = data.get("effective_boss_tolerance", data["tolerance"])
         if spec is not None and spec != current:
             raise ValueError(f"mixed evaluations: {path}")
         spec = current
