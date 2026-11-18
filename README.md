@@ -123,6 +123,8 @@ python3 -m tools.run_cluster /root/autodl-tmp/sts-rl-2/round501 my-run \
 
 同目录的 `timing.json` 保存从启动四条 SSH 命令到全部退出的总秒数、四卡配置，以及每轮采样、更新、保存与整轮各自第二慢的秒数。每个分项独立排序。每轮的 `global_rows` 是全组实际环境动作，`adam_steps` 是同步优化器更新，两者都取一次。`search_roots`、`search_leaves` 和 `simulator_transitions` 分别将四卡已完成的搜索根、叶和搜索模拟器 transition 相加。旧版日志只提供搜索根数。四台退出码、轮次、来源、学习率或工作量有异常时，报告列出原因并将 `complete` 设为 false。
 
+诊断 MPS 校准覆盖率时，可在每台设置 `STS2_PROFILE_LINEAR_MISSES=1`。训练输出中的 `linear-misses-<pid>.json` 按搜索工作进程、激活函数和矩阵形状记录回落到原生线性算子的次数。`graph_capture` 区分捕获 CUDA Graph 时的调用与普通调用。`listed` 表示该形状已列在校准表中但缺少可用计划。这里记录执行到 Python 封装的调用次数，CUDA Graph 重放次数由图执行器记录。
+
 普通推送会在 Linux 空检出中编译 C++ 游戏并运行战斗回放。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
 
 ```sh

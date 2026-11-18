@@ -54,14 +54,16 @@ def run_worker(commands, responses, settings, replay=None):
     def stats():
         if settings.get("split_id") is not None:
             where = Path(os.environ["STS_FULL480_RUN_DIR"]).parent
+            owners = [(0, live_setup.owner), *live_setup.ff.items()]
             (where / f"worker-plan-{os.getpid()}.json").write_text(
-                json.dumps(
-                    {
-                        str(i): dict(o.counts)
-                        for i, o in [(0, live_setup.owner), *live_setup.ff.items()]
-                    }
-                )
+                json.dumps({str(i): dict(o.counts) for i, o in owners})
             )
+            if live_setup.owner.missing_shapes is not None:
+                (where / f"linear-misses-{os.getpid()}.json").write_text(json.dumps({
+                    "format": "sts2.linear-plan-misses/1",
+                    "side": settings["split_id"],
+                    "activations": {str(i): o.missing_plan_rows() for i, o in owners},
+                }))
         return dict(
             pid=os.getpid(),
             parent_pid=settings["parent_pid"],

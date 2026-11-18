@@ -3,6 +3,7 @@
 import collections
 import ctypes as c
 import json
+import os
 import torch
 
 
@@ -11,6 +12,7 @@ class FrozenLinear:
         self.mode = mode
         self.native = torch.nn.functional.linear
         self.counts = collections.Counter()
+        self.missing_shapes = collections.Counter() if os.getenv("STS2_PROFILE_LINEAR_MISSES") == "1" else None
         self.owners = {}
         self.activation = activation
         self.path = r / f"wide-side{side}-plans-{activation}.json"
@@ -188,6 +190,8 @@ class FrozenLinear:
         plan = self.plans.get(key)
         if not plan:
             self.counts["missing"] += 1
+            if self.missing_shapes is not None:
+                self.missing_shapes[key, torch.cuda.is_current_stream_capturing()] += 1
             return self.native(x, w, b)
         (fused, hexplan) = plan
         idx = (key, b.data_ptr() if b is not None and fused else 0)
@@ -201,6 +205,14 @@ class FrozenLinear:
             return self.native(x, w, b)
         self.counts["fixed"] += 1
         return self.apply(obj, x.contiguous(), w.contiguous(), b, fused)
+
+    def missing_plan_rows(self):
+        if self.missing_shapes is None:
+            return []
+        return [
+            dict(key=key, graph_capture=capture, listed=key in self.plans, calls=calls)
+            for (key, capture), calls in sorted(self.missing_shapes.items())
+        ]
 
     def close(self):
         torch.cuda.synchronize()
