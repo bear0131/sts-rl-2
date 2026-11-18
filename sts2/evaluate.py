@@ -57,12 +57,12 @@ class FrozenStreams(GameRandomStreams):
 
 def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_actions,
                     seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None):
-    from .learning.collect import collect, stack
+    from .learning.collect import collect
     from .search.service import GpuService
     from .search.split_service import SplitService
     from .search.support import state_digest
     from .session import Session
-    from .train import full_search_config, tail_values
+    from .train import full_search_config
 
     if min(max_actions, seconds, games) < 1 or games > 128 or min(seed, policy_seed) < 0:
         raise ValueError("expected nonnegative seeds, 1–128 games and positive budgets")
@@ -78,6 +78,7 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
     started = time.monotonic()
     previous_env = {k: os.environ.get(k) for k in ("STS_FULL480_ARTIFACT_DIR", "STS_FULL480_RUN_DIR")}
     searched = np.zeros(games, dtype=np.int64)
+    actions = np.zeros(games, dtype=np.int64)
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(Path(kernels).resolve())
     try:
         for _ in range(games):
@@ -96,27 +97,22 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
             try:
                 for offset in range(0, max_actions, 64):
                     length = min(64, max_actions - offset)
-                    batch, episodes = collect(
+                    counts, episodes = collect(
                         service, sessions, obs, starts, rng, length, config=cfg,
                         report=lambda event: None, deadline=started + seconds,
-                        bootstrap=lambda ob: float(tail_values(core, stack([ob]))[0]),
+                        bootstrap=None, first_game_slots=[i not in first for i in range(games)],
                     )
-                    remaining = [length if i not in first else 0 for i in range(games)]
+                    actions += counts.actions
+                    searched += counts.search_roots
                     for ep in episodes:
                         i = ep["slot"]
-                        if i in first:
-                            continue
-                        if ep["seed"] != seed + i:
+                        if i in first or ep["seed"] != seed + i:
                             raise RuntimeError("first episode seed changed")
-                        remaining[i] = ep["steps"] - offset
-                        if not 0 < remaining[i] <= length:
+                        if ep["steps"] != actions[i] or not 0 < counts.actions[i] <= length:
                             raise RuntimeError("first episode length disagrees with the collection clock")
                         first[i] = dict(seed=seeds[i], win=int(ep["won"]), floor=ep["floor"],
                                         act=ep["act"], outcome=ep["outcome"], actions=ep["steps"],
                                         truncated=ep["truncated"])
-                    for i, end in enumerate(remaining):
-                        searched[i] += batch.searched[:end, i].sum()
-                    del batch
                     if len(first) == games:
                         break
             except BaseException:
@@ -124,8 +120,12 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
                 raise
             else:
                 service.close()
-                if not service.status["weights_unchanged"]:
+                status = service.status
+                if not status["weights_unchanged"]:
                     raise RuntimeError("frozen search worker modified the policy")
+                search_work = status["pool"]["counts"]
+                if search_work.get("roots", 0) != int(searched.sum()):
+                    raise RuntimeError("worker and first-game search root counts disagree")
     finally:
         for key, previous in previous_env.items():
             if previous is None:
@@ -137,7 +137,9 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
     return dict(
         format="sts2.frozen-search/1", rank=rank, seed=seed, policy_rng_seed=policy_seed,
         game_seeds=seeds, first_completed=first, games=games,
-        search_roots=int(searched.sum()),
+        environment_actions=int(actions.sum()), search_roots=int(searched.sum()),
+        search_leaves=int(search_work.get("simulations", 0)),
+        simulator_transitions=int(search_work.get("actual_transitions", 0)),
         natural=sum(not row["truncated"] for row in first.values()),
         wins=sum(row["win"] for row in first.values()), unfinished=games-len(first),
         max_actions_per_slot=max_actions, updates=0, model_digest=digest,

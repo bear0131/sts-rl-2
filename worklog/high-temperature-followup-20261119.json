@@ -571,5 +571,17 @@
         "checkpoint": "checkpoint"
       }
     }
+  },
+  "full_515_to_539_training": {
+    "rounds": 24,
+    "upper_temperature": 1.0,
+    "learning_rate": 2.5e-05,
+    "environment_actions": 9437184,
+    "synchronized_adam_updates": 192,
+    "search_roots": 5959241,
+    "four_gpu_training_wall_seconds": 5296.873253107071,
+    "gpu_hours": 5.880501781172223,
+    "search_leaves": null,
+    "simulator_transitions": null
   }
 }

@@ -1,0 +1,138 @@
+{
+  "format": "sts2.frozen-first-games-result/1",
+  "baseline": "1b074e0e3334",
+  "candidate": "01f32973cc4c",
+  "endpoint_manifest": "383b521764a8a2edd5340526a34545c7f6c4ad610c6cc316e59ab333a0d1649b",
+  "run_directory": "quality-frozen-first-games-timing-539-a2",
+  "seed": 2027540000,
+  "policy_seed": 2027547349,
+  "blocks": [
+    {
+      "block": 0,
+      "arms": {
+        "control": {
+          "four_card_wall_seconds": 270.7404043674469,
+          "gpu_hours": 0.2682461812666022,
+          "rank_seconds": [
+            221.16684904228896,
+            251.7556326680351,
+            222.02337733935565,
+            270.7403935100883
+          ],
+          "natural_games": 512,
+          "wins": 231,
+          "first_game_actions": 279957,
+          "first_game_search_roots": 176875,
+          "optimizer_updates": 0,
+          "work": {
+            "environment_actions": 507904,
+            "search_roots": 313421,
+            "search_leaves": 139391438,
+            "simulator_transitions": 2614617516
+          }
+        },
+        "candidate": {
+          "four_card_wall_seconds": 180.58515810966492,
+          "gpu_hours": 0.1929680707982819,
+          "rank_seconds": [
+            171.70058833202347,
+            178.27582536195405,
+            164.13647586014122,
+            180.57216531969607
+          ],
+          "natural_games": 512,
+          "wins": 231,
+          "first_game_actions": 279957,
+          "first_game_search_roots": 176875,
+          "optimizer_updates": 0,
+          "work": {
+            "environment_actions": 279957,
+            "search_roots": 176875,
+            "search_leaves": 80598138,
+            "simulator_transitions": 1559260670
+          }
+        }
+      },
+      "saved_seconds": 90.15524625778198,
+      "wall_reduction_pct": 33.29951673390572,
+      "speedup": 1.4992395122695128
+    },
+    {
+      "block": 1,
+      "arms": {
+        "control": {
+          "four_card_wall_seconds": 247.60255765914917,
+          "gpu_hours": 0.25555245652937125,
+          "rank_seconds": [
+            216.41723906528205,
+            221.97006727708504,
+            247.6025487249717,
+            233.99898843839765
+          ],
+          "natural_games": 512,
+          "wins": 242,
+          "first_game_actions": 285961,
+          "first_game_search_roots": 179812,
+          "optimizer_updates": 0,
+          "work": {
+            "environment_actions": 491520,
+            "search_roots": 302990,
+            "search_leaves": 134815790,
+            "simulator_transitions": 2508417493
+          }
+        },
+        "candidate": {
+          "four_card_wall_seconds": 181.0058879852295,
+          "gpu_hours": 0.19440647865315744,
+          "rank_seconds": [
+            167.39490453805774,
+            171.19266854715534,
+            181.00587912742049,
+            180.26987093873322
+          ],
+          "natural_games": 512,
+          "wins": 242,
+          "first_game_actions": 285961,
+          "first_game_search_roots": 179812,
+          "optimizer_updates": 0,
+          "work": {
+            "environment_actions": 285961,
+            "search_roots": 179812,
+            "search_leaves": 82241472,
+            "simulator_transitions": 1590290528
+          }
+        }
+      },
+      "saved_seconds": 66.59666967391968,
+      "wall_reduction_pct": 26.896600060810748,
+      "speedup": 1.3679254327867727
+    }
+  ],
+  "paired_games": 1024,
+  "identical_games": 1024,
+  "equal_by_field": {
+    "seed": 1024,
+    "win": 1024,
+    "floor": 1024,
+    "act": 1024,
+    "outcome": 1024,
+    "actions": 1024,
+    "truncated": 1024
+  },
+  "mismatched_games": [],
+  "rank_first_root_differences": [],
+  "exact_all": true,
+  "faster_both": true,
+  "qualifies": true,
+  "first_start": {
+    "four_rank_exit_codes": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "allocated_gpu_hours": 0.007400426814242059,
+    "natural_games": 0,
+    "cause": "The measurement script parsed arguments a second time in the spawned search workers. The new entry guard was tested before repeating the unchanged crossover."
+  }
+}

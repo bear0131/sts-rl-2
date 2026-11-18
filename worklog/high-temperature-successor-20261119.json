@@ -77,5 +77,10 @@
       ]
     },
     "promote_if": "Positive development and the lower end of the independent 95% paired interval is above zero."
+  },
+  "evaluation_replaced_before_endpoint": {
+    "replacement": "high-temperature-long-587-20261119.json",
+    "reason": "User requests longer uninterrupted default training when the learning method is retained.",
+    "status": "551 is a recovery point; initial 551 frozen panels never launched."
   }
 }

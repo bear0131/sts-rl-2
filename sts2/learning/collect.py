@@ -1,6 +1,7 @@
 """Collect real, position-indexed transitions with a frozen paired-search service."""
 
 import time
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -61,6 +62,11 @@ def stack(rows):
     return {key: np.stack([r[key] for r in rows]) for key in rows[0]}
 
 
+class FirstGameCounts(NamedTuple):
+    actions: np.ndarray
+    search_roots: np.ndarray
+
+
 def collect(
     service,
     games,
@@ -74,30 +80,45 @@ def collect(
     deadline,
     bootstrap,
     upper_temperature=1.0,
+    first_game_slots=None,
 ):
+    """Collect a training rollout or count the active slots up to their first episode end."""
     count = len(games)
-    buf = Rollout(observations[0], horizon, count, games[0].env.action_space.n)
+    limits = np.full(count, horizon, np.int32)
+    buf = None
+    first_searches = None
+    if first_game_slots is None:
+        buf = Rollout(observations[0], horizon, count, games[0].env.action_space.n)
+    else:
+        active = np.asarray(first_game_slots)
+        if active.dtype != np.bool_ or active.shape != (count,):
+            raise ValueError("first-game slots must be a boolean mask for the entire service")
+        limits[~active] = 0
+        first_searches = np.zeros(count, np.int32)
     pos = np.zeros(count, np.int32)
-    ready = set(range(count))
+    ready = set(np.flatnonzero(limits).tolist())
     pending, queued, battle_ids = {}, {}, {}
     queued_at = {}
     rpc = None
     total = 0
+    target_rows = int(limits.sum())
     done_episodes = []
     next_report = time.monotonic() + 15
 
     def step(i, action, logp, value):
-        nonlocal total
+        nonlocal total, target_rows
         t = pos[i]
-        buf.actions[t, i], buf.logp[t, i], buf.values[t, i] = action, logp, value
+        if buf is not None:
+            buf.actions[t, i], buf.logp[t, i], buf.values[t, i] = action, logp, value
         game = games[i]
         obs, reward, terminated, truncated, info = game.step(action)
         if i in battle_ids and info.get("simulator_transition") is not False:
             ep, rev = service.arena.versions[i]
             service.arena.step({i: (ep, rev, int(info["native_action"]))})
-        buf.env_rewards[t, i] = reward
+        if buf is not None:
+            buf.env_rewards[t, i] = reward
         if terminated or truncated:
-            if truncated and not terminated:
+            if buf is not None and truncated and not terminated:
                 reward += bootstrap(obs)
             done_episodes.append(
                 dict(
@@ -109,26 +130,32 @@ def collect(
                     **game._position(),
                 )
             )
-            obs = game.reset(None)
+            if buf is None:
+                target_rows -= int(limits[i] - t - 1)
+                limits[i] = t + 1
+            else:
+                obs = game.reset(None)
         if i in battle_ids and (
-            game.env._phase() != "combat" or game.env.thick.bc is not battle_ids[i]
+            (buf is None and (terminated or truncated))
+            or game.env._phase() != "combat" or game.env.thick.bc is not battle_ids[i]
         ):
             service.arena.drop([i])
             del battle_ids[i]
         starts[i] = bool(terminated or truncated)
-        buf.rewards[t, i] = reward
+        if buf is not None:
+            buf.rewards[t, i] = reward
         observations[i] = obs
         pos[i] += 1
         total += 1
-        if pos[i] < horizon:
+        if pos[i] < limits[i]:
             ready.add(i)
 
-    while total < count * horizon:
+    while total < target_rows:
         now = time.monotonic()
         if now > deadline:
             raise TimeoutError(f"collection timed out after {total} transitions")
         if now > next_report:
-            report(dict(event="sampling", rows=total, target=horizon * count))
+            report(dict(event="sampling", rows=total, target=target_rows))
             next_report = now + 15
         roots, loads = {}, {}
         for i in sorted(ready):
@@ -136,9 +163,10 @@ def collect(
             obs = observations[i]
             mask = game.action_masks()
             t = pos[i]
-            for key, array in buf.obs.items():
-                array[t, i] = obs[key]
-            buf.masks[t, i], buf.starts[t, i] = mask, starts[i]
+            if buf is not None:
+                for key, array in buf.obs.items():
+                    array[t, i] = obs[key]
+                buf.masks[t, i], buf.starts[t, i] = mask, starts[i]
             combat = obs["phase"][0] == vocab.PHASE_VOCAB_INDEX["combat"]
             if (
                 not combat
@@ -212,20 +240,23 @@ def collect(
                 nonce,
                 value_tolerance=config["action_value_tolerance"],
             )
-            t = pos[i]
-            buf.searched[t, i] = True
-            width = len(choices)
-            target = teacher_logits(
-                torch.as_tensor(prior).reshape(1, width),
-                torch.tensor(q, dtype=torch.float32).reshape(1, width),
-                torch.ones(1, width, dtype=torch.bool),
-                torch.tensor([visits[0]]),
-                config["target_std"],
-            )
-            buf.targets[t, i, choices] = target.numpy()[0]
+            if buf is None:
+                first_searches[i] += 1
+            else:
+                t = pos[i]
+                buf.searched[t, i] = True
+                width = len(choices)
+                target = teacher_logits(
+                    torch.as_tensor(prior).reshape(1, width),
+                    torch.tensor(q, dtype=torch.float32).reshape(1, width),
+                    torch.ones(1, width, dtype=torch.bool),
+                    torch.tensor([visits[0]]),
+                    config["target_std"],
+                )
+                buf.targets[t, i, choices] = target.numpy()[0]
             step(i, int(choices[selection]), logp, result["root_value"])
-    if rpc is not None or pending or queued or not np.all(pos == horizon):
+    if rpc is not None or pending or queued or not np.array_equal(pos, limits):
         raise RuntimeError("incomplete rollout")
     if battle_ids:
         service.arena.drop(list(battle_ids))
-    return buf, done_episodes
+    return (FirstGameCounts(pos, first_searches) if buf is None else buf), done_episodes

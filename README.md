@@ -158,4 +158,6 @@ export PYTHONPATH="$PWD:$PWD/build:$rt/site-packages" LD_LIBRARY_PATH="$PWD/buil
 
 四台机器的日常对局入口为 `/root/autodl-tmp/sts-rl-2/play-default/checkpoint`。当前使用高温训练的真实 539，完整 manifest 的 SHA-256 为 `21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328`。在 2,048 个独立配对游戏中，539 赢 935 局，上一版 515 赢 865 局。按上面的冻结评估命令指定该入口，使用 `--upper-temperature 0.5 --action-value-tolerance 0.005`。普通战、精英战和 Boss 的搜索预算分别为 256、256 和 1024。[逐批成绩和发布记录](worklog/2026-11-19.md#高温-539-通过独立确认并发布)
 
+冻结搜索评测为每个初始种子记录第一个游戏，结束后停止该槽位。结果中的 `environment_actions` 是实际执行的环境动作数，`search_roots` 是触发战斗搜索的实际决策数。`search_leaves` 和 `simulator_transitions` 分别记录搜索服务完成的模拟数及其中实际推进的模拟器 transition。超过每槽动作预算的游戏计入 `unfinished`。
+
 四台训练机的续训入口均为 `/root/autodl-tmp/sts-rl-2/training-default/checkpoint`，同目录的 `profile.json` 记录轮次、模型摘要和配置。当前入口包含第 539 轮的模型、Adam 和四个环境分片。训练采用上层温度 1.0、学习率 2.5e-5 和战斗容差 0.005。将此存档传给 `tools/run_rank.sh` 或 `tools.run_cluster`，并指定新运行名和输出目录。普通恢复继承存档里的训练温度，旧存档缺省为 1.0。`sts2.evaluate --kernels` 默认以上层温度 0.5 打冻结整局，可以用 `--upper-temperature` 显式指定其他值。[训练与评测温度实验](worklog/2026-11-19.md#两种训练温度与两种评测温度的整局胜率)
