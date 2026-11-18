@@ -9040,5 +9040,72 @@
       true,
       true
     ]
+  },
+  "short_single_worker_verification": [
+    {
+      "rank": 0,
+      "games": 64,
+      "roots": 662,
+      "unfinished": 64,
+      "seconds": 10.2818100922741,
+      "model": "9cb18bb0964671cd6fd522a2b065a202a1cbe9bd3af6e9ea1d0995dd2455450a",
+      "release": "/root/autodl-tmp/sts-rl-2/sources/bb00945",
+      "compute_processes": 0
+    },
+    {
+      "rank": 1,
+      "games": 64,
+      "roots": 595,
+      "unfinished": 64,
+      "seconds": 9.70707550807856,
+      "model": "9cb18bb0964671cd6fd522a2b065a202a1cbe9bd3af6e9ea1d0995dd2455450a",
+      "release": "/root/autodl-tmp/sts-rl-2/sources/bb00945",
+      "compute_processes": 0
+    },
+    {
+      "rank": 2,
+      "games": 64,
+      "roots": 654,
+      "unfinished": 64,
+      "seconds": 10.15173511300236,
+      "model": "9cb18bb0964671cd6fd522a2b065a202a1cbe9bd3af6e9ea1d0995dd2455450a",
+      "release": "/root/autodl-tmp/sts-rl-2/sources/bb00945",
+      "compute_processes": 0
+    },
+    {
+      "rank": 3,
+      "games": 64,
+      "roots": 631,
+      "unfinished": 64,
+      "seconds": 9.611373921856284,
+      "model": "9cb18bb0964671cd6fd522a2b065a202a1cbe9bd3af6e9ea1d0995dd2455450a",
+      "release": "/root/autodl-tmp/sts-rl-2/sources/bb00945",
+      "compute_processes": 0
+    }
+  ],
+  "selected_checkpoint": {
+    "round": 515,
+    "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+    "policy": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+    "upper_temperature": 0.5,
+    "action_value_tolerance": 0.005,
+    "search_budget": [
+      256,
+      256,
+      1024
+    ],
+    "learning_rate": 2.5e-05,
+    "teacher": "prior-advantage-kl-v1",
+    "remote": "/root/autodl-tmp/sts-rl-2/selected-20261118/round-515",
+    "local": "runs/local/checkpoint-archive/quality504-halfrate-11/round-515",
+    "files": {
+      "adam.pt": "c35b03d893cf6683707cb474e9be8d5674e78459b716373b65e11d0c504736e6",
+      "policy.pt": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+      "rank0.pt": "7df23587d0d62f7e35994b323058ddbdae965e7ec6592f0924f7f8204fddc8e1",
+      "rank1.pt": "b02d0ca250710296dc7bbc86a27abd561da50da81e3e9203a80e3a562fdcf823",
+      "rank2.pt": "48a44631511895f4e80ed80adbe9fc05bb21a3ea59a4946a1623344d7537e226",
+      "rank3.pt": "4c7897f23b90b78e6a0f4b2b27502dc9370efb79ffe716b38fd140a1dd2749ee",
+      "variables.pt": "07fcb27360b1038bd5f328a35102764f35909ba1d88bbaa178d60565aebcb1eb"
+    }
   }
 }

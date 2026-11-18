@@ -189,6 +189,9 @@ def run_worker(commands, responses, settings, replay=None):
                 print("C49_WORKER_SMS", settings["split_id"], visible_sms, flush=True)
                 assert 100 <= visible_sms <= 104, visible_sms
             else:
+                server_pid = os.environ.get("STS_FULL480_MPS_SERVER_PID")
+                if server_pid:
+                    expected_pids.add(int(server_pid))
                 assert (
                     expected_pids <= set(pids)
                     if os.name == "nt"
