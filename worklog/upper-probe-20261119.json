@@ -1,0 +1,109 @@
+{
+  "format": "sts2.common-upper-probe/1",
+  "decisions": 294,
+  "policy_sha256": {
+    "515": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+    "527-low": "79fbdcd76cdc1f42dd1c8c2fcfcb9c7159aac5409b02b25177b75614c3359bb2",
+    "527-high": "a97c4a69a529ea19bdb4eb718bd4dfbb781a07e982152ad4d516aa62ee097a99",
+    "533-high": "7d50b01d2dd229026ade286f8caef1ac0e97563aac23056334da9c689f6e91e2",
+    "539-high": "5555fa986d8218d885d59acc784b19dfcd97ffdc86f6285dcc95390797546c4c"
+  },
+  "temperatures": {
+    "1.0": {
+      "models": {
+        "515": {
+          "mean_entropy_nats": 0.256973025743449,
+          "mean_top_probability": 0.8992164832858353
+        },
+        "527-low": {
+          "mean_entropy_nats": 0.25690924998948683,
+          "mean_top_probability": 0.8987684920803316
+        },
+        "527-high": {
+          "mean_entropy_nats": 0.22578701609625546,
+          "mean_top_probability": 0.9170886576491708
+        },
+        "533-high": {
+          "mean_entropy_nats": 0.22002640278010532,
+          "mean_top_probability": 0.9189989559269134
+        },
+        "539-high": {
+          "mean_entropy_nats": 0.22733817457115485,
+          "mean_top_probability": 0.9167119380419851
+        }
+      },
+      "differences": {
+        "527-low vs 515": {
+          "top_action_changes": 5,
+          "mean_total_variation": 0.020847437515583704
+        },
+        "527-high vs 515": {
+          "top_action_changes": 7,
+          "mean_total_variation": 0.03041018051041088
+        },
+        "527-high vs 527-low": {
+          "top_action_changes": 6,
+          "mean_total_variation": 0.03134176171292717
+        },
+        "539-high vs 527-high": {
+          "top_action_changes": 5,
+          "mean_total_variation": 0.01599533743447566
+        }
+      }
+    },
+    "0.5": {
+      "models": {
+        "515": {
+          "mean_entropy_nats": 0.13065362883076728,
+          "mean_top_probability": 0.9506811386468766
+        },
+        "527-low": {
+          "mean_entropy_nats": 0.12993869468447047,
+          "mean_top_probability": 0.9517200529773332
+        },
+        "527-high": {
+          "mean_entropy_nats": 0.10027775218936757,
+          "mean_top_probability": 0.9615503957825758
+        },
+        "533-high": {
+          "mean_entropy_nats": 0.0974056470779078,
+          "mean_top_probability": 0.9622179635761677
+        },
+        "539-high": {
+          "mean_entropy_nats": 0.10104280968209392,
+          "mean_top_probability": 0.9608234733574272
+        }
+      },
+      "differences": {
+        "527-low vs 515": {
+          "top_action_changes": 5,
+          "mean_total_variation": 0.01841222039102051
+        },
+        "527-high vs 515": {
+          "top_action_changes": 7,
+          "mean_total_variation": 0.021579978677204268
+        },
+        "527-high vs 527-low": {
+          "top_action_changes": 6,
+          "mean_total_variation": 0.02200408518809206
+        },
+        "539-high vs 527-high": {
+          "top_action_changes": 5,
+          "mean_total_variation": 0.012543639080849614
+        }
+      }
+    }
+  },
+  "positions": {
+    "515": 98,
+    "527": 98,
+    "539": 98
+  },
+  "raw_sha256": {
+    "0": "d58330a751a30e7e33d8138e2a2adc43f5952a31403afaff13b23e034808b1e6",
+    "1": "8b3c67ffaf3257855fb1b72faac855612b2ba24376b53c3b1d752a90447bbc92",
+    "2": "d950441957dd47b759ea0eca8f41210831f54bd024a3f2e5d6649221789a5c02",
+    "3": "5cb482313a02554ea1225da91504e1e53205ce97f21512f143cee68623afc9ab"
+  },
+  "scope": "All real noncombat observations with two or more legal actions in three checkpoints, deduplicated by full observation digest; pooled over all decisions."
+}
