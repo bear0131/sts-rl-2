@@ -360,5 +360,216 @@
       }
     }
   },
-  "paired_outcomes_sha256": "720b17211d10f4bd7ed09b746cd4bece227cf986c8b5768e1bcb2b28083a9d5c"
+  "paired_outcomes_sha256": "626aee195c44942d41caf7b8c84fa93baa308de1cf569eec93784778be7cf70a",
+  "confirmation_result": {
+    "panels": [
+      {
+        "515": {
+          "wins": 414,
+          "natural": 1024,
+          "reach_act2": 984,
+          "reach_act3": 697,
+          "first_game_actions": 560322,
+          "first_game_search_roots": 353580,
+          "executed_environment_actions": 974848,
+          "optimizer_updates": 0,
+          "allocated_gpu_hours": 0.5026050229867299
+        },
+        "539": {
+          "wins": 461,
+          "natural": 1024,
+          "reach_act2": 991,
+          "reach_act3": 711,
+          "first_game_actions": 560952,
+          "first_game_search_roots": 356418,
+          "executed_environment_actions": 991232,
+          "optimizer_updates": 0,
+          "allocated_gpu_hours": 0.5145522927575641
+        }
+      },
+      {
+        "515": {
+          "wins": 451,
+          "natural": 1024,
+          "reach_act2": 986,
+          "reach_act3": 713,
+          "first_game_actions": 562811,
+          "first_game_search_roots": 355927,
+          "executed_environment_actions": 999424,
+          "optimizer_updates": 0,
+          "allocated_gpu_hours": 0.5203862074348662
+        },
+        "539": {
+          "wins": 474,
+          "natural": 1024,
+          "reach_act2": 978,
+          "reach_act3": 753,
+          "first_game_actions": 570263,
+          "first_game_search_roots": 362395,
+          "executed_environment_actions": 958464,
+          "optimizer_updates": 0,
+          "allocated_gpu_hours": 0.5056954973273807
+        }
+      }
+    ],
+    "paired": {
+      "games": 2048,
+      "before_wins": 865,
+      "after_wins": 935,
+      "delta_percentage_points": 3.41796875,
+      "paired_95pct_interval": [
+        1.318359375,
+        5.517578125
+      ]
+    },
+    "gained": 282,
+    "lost": 212,
+    "promote": true
+  },
+  "exploratory_act_progression": {
+    "arms": [
+      "515",
+      "539"
+    ],
+    "category_order": [
+      "lost_in_act_1",
+      "lost_in_act_2",
+      "lost_in_act_3",
+      "won"
+    ],
+    "matrix_rows_before_columns_after": [
+      [
+        42,
+        20,
+        5,
+        11
+      ],
+      [
+        22,
+        347,
+        99,
+        92
+      ],
+      [
+        8,
+        74,
+        284,
+        179
+      ],
+      [
+        7,
+        64,
+        141,
+        653
+      ]
+    ],
+    "paired_unconditional_progress": {
+      "reached_act_2": {
+        "games": 2048,
+        "before_wins": 1970,
+        "after_wins": 1969,
+        "delta_percentage_points": -0.048828125,
+        "paired_95pct_interval": [
+          -0.87890625,
+          0.78125
+        ]
+      },
+      "reached_act_3": {
+        "games": 2048,
+        "before_wins": 1410,
+        "after_wins": 1464,
+        "delta_percentage_points": 2.63671875,
+        "paired_95pct_interval": [
+          0.830078125,
+          4.4921875
+        ]
+      },
+      "won": {
+        "games": 2048,
+        "before_wins": 865,
+        "after_wins": 935,
+        "delta_percentage_points": 3.41796875,
+        "paired_95pct_interval": [
+          1.318359375,
+          5.517578125
+        ]
+      }
+    }
+  },
+  "new_evaluation_cost": {
+    "quality-native-539-development": {
+      "rank_wall_seconds": [
+        441.2565929889679,
+        427.4601049423218,
+        436.364403963089,
+        432.0597176551819
+      ],
+      "group_wall_seconds": 441.3446967601776,
+      "allocated_gpu_hours": 0.4824270135164261
+    },
+    "quality-native-539-confirm-1": {
+      "rank_wall_seconds": [
+        910.779892206192,
+        906.6987659931183,
+        872.0991616249084,
+        973.436285495758
+      ],
+      "group_wall_seconds": 973.436285495758,
+      "allocated_gpu_hours": 1.0171573157442941
+    },
+    "quality-native-539-confirm-2": {
+      "rank_wall_seconds": [
+        938.1538572311401,
+        939.2564029693604,
+        921.5443716049194,
+        896.0331463813782
+      ],
+      "group_wall_seconds": 939.3202476501465,
+      "allocated_gpu_hours": 1.0260817047622468
+    }
+  },
+  "published_defaults": {
+    "verified_ranks": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "play": {
+      "path": "/root/autodl-tmp/sts-rl-2/play-default/checkpoint",
+      "profile": {
+        "round": 539,
+        "manifest": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
+        "policy": "333e879115b6d30303f09b8072b74677ed8517ac6d1b76640ca60481b646d1bd",
+        "upper_temperature": 0.5,
+        "action_value_tolerance": 0.005,
+        "search_budget": [
+          256,
+          256,
+          1024
+        ],
+        "learning_rate": 2.5e-05,
+        "teacher": "prior-advantage-kl-v1"
+      }
+    },
+    "training": {
+      "path": "/root/autodl-tmp/sts-rl-2/training-default/checkpoint",
+      "profile": {
+        "round": 539,
+        "manifest": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
+        "policy": "333e879115b6d30303f09b8072b74677ed8517ac6d1b76640ca60481b646d1bd",
+        "training_upper_temperature": 1.0,
+        "frozen_upper_temperature": 0.5,
+        "learning_rate": 2.5e-05,
+        "action_value_tolerance": 0.005,
+        "search_budget": [
+          256,
+          256,
+          1024
+        ],
+        "teacher": "prior-advantage-kl-v1",
+        "checkpoint": "checkpoint"
+      }
+    }
+  }
 }

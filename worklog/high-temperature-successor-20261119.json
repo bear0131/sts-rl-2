@@ -1,0 +1,81 @@
+{
+  "format": "sts2.whole-game-successor/1",
+  "candidate": "round-551",
+  "training": {
+    "run_id": "quality-long-539-high-551",
+    "from_round": 539,
+    "parent": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
+    "sources": [
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539"
+    ],
+    "rounds": 12,
+    "start_step": 408944640,
+    "adam_start": 8320,
+    "teacher": "prior-advantage-kl-v1",
+    "rate": 2.5e-05,
+    "seconds": 3740,
+    "release": "research-training-counts-shapes-v3",
+    "temperature": 1.0
+  },
+  "world_size": 4,
+  "gpu": "RTX 5090",
+  "slots_per_rank": 128,
+  "horizon": 768,
+  "synchronized_updates_per_round": 8,
+  "optimizer_group_per_rank": 12288,
+  "microbatch": 512,
+  "search_budget": [
+    256,
+    256,
+    1024
+  ],
+  "action_value_tolerance": 0.005,
+  "frozen_temperature": 0.5,
+  "daily_before": 539,
+  "reference_weights": {
+    "daily-515": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+    "round-539": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328"
+  },
+  "development": {
+    "name": "quality-native-551-development",
+    "release": "a6cfbc4",
+    "seed": 2027400000,
+    "policy_seed": 2027407109,
+    "games": 1024,
+    "cached_controls": "quality-native-539-confirm-1",
+    "advance_if": "Candidate wins more paired first games than both saved controls. A tie retains the control."
+  },
+  "confirmation": {
+    "opponent": "round-539",
+    "games_per_panel": 1024,
+    "release": "a6cfbc4",
+    "panels": [
+      {
+        "name": "quality-native-551-confirm-1",
+        "seed": 2027600000,
+        "policy_seed": 2027607313,
+        "ordered_game_seed_sha256": "ac43eef090b31b59a0729d3fbf01c2d558a95c0e687bb37a90955fe0b57c0c11"
+      },
+      {
+        "name": "quality-native-551-confirm-2",
+        "seed": 2027650000,
+        "policy_seed": 2027657477,
+        "ordered_game_seed_sha256": "41640ca0182be1b61bad90ea80fc7974c1c705add59d130d6ce5c077ef04ba24"
+      }
+    ],
+    "metric": "all first games finish naturally, zero updates; difference of paired whole-game win rates",
+    "interval": {
+      "strata": "panel",
+      "draws": 40000,
+      "pcg64_seed": 20261118,
+      "quantiles": [
+        0.025,
+        0.975
+      ]
+    },
+    "promote_if": "Positive development and the lower end of the independent 95% paired interval is above zero."
+  }
+}
