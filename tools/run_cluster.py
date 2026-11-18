@@ -30,17 +30,22 @@ def timing_report(logs, codes, elapsed, expected_rounds):
                     if number in rounds:
                         errors.append(f"rank {rank} reported round {number} twice")
                     rounds[number] = row
-        if code or start is None or start.get("rank") != rank or len(rounds) != expected_rounds:
-            errors.append(f"rank {rank}: exit {code}, {len(rounds)}/{expected_rounds} rounds")
+        wrong_count = expected_rounds > 0 and len(rounds) != expected_rounds
+        if code or start is None or start.get("rank") != rank or wrong_count:
+            target = f"/{expected_rounds}" if expected_rounds else ""
+            errors.append(f"rank {rank}: exit {code}, {len(rounds)}{target} rounds")
         starts.append(start)
         ranks.append(rounds)
 
     # Each rank already reports global rows. Only search_rows is a rank-local count.
     shared = set.intersection(*(set(rows) for rows in ranks))
-    if len(shared) != expected_rounds:
+    if any(rows.keys() != shared for rows in ranks):
         errors.append("ranks did not report the same rounds")
+    if not shared:
+        errors.append("no round was reported by all four ranks")
     def common_config(start):
-        fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size", "seed")
+        fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size",
+                  "seed", "round_limit", "sampling_limit_seconds")
         # Converted 501 shards carry distinct seeds for their own search RNG.
         search = {k: v for k, v in start.get("search_config", {}).items() if k != "seed"}
         return [*(start.get(k) for k in fields), search]
@@ -71,8 +76,8 @@ def main():
     )
     p.add_argument("--learning-rate", type=float, help="override the saved Adam learning rate")
     p.add_argument("--action-value-tolerance", type=float, help="override the checkpoint search Q tolerance")
-    p.add_argument("--rounds", type=int, default=2)
-    p.add_argument("--seconds", type=int, default=1600)
+    p.add_argument("--rounds", type=int, default=2, help="additional rounds (0 continues indefinitely)")
+    p.add_argument("--seconds", type=int, help="total sampling deadline in seconds (default 1600 for finite runs)")
     p.add_argument("--microbatch", type=int, help="override the trainer's four-rank physical batch size")
     p.add_argument(
         "--keep-last",
@@ -83,18 +88,23 @@ def main():
     args = p.parse_args()
     if args.keep_last < 0:
         p.error("--keep-last must be nonnegative")
+    if args.rounds < 0:
+        p.error("--rounds must be nonnegative")
+    if args.seconds is not None and args.seconds < 1:
+        p.error("--seconds must be positive")
+    if args.seconds is None and args.rounds:
+        args.seconds = 1600
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
         p.error("invalid run name")
     if (
         not PurePosixPath(args.source).is_absolute()
         or not PurePosixPath(args.home).is_absolute()
-        or min(args.rounds, args.seconds) < 1
         or (args.microbatch is not None and args.microbatch < 1)
         or len(set(args.hosts)) != 4
         or any(not x or x.startswith("-") for x in args.hosts)
     ):
         p.error(
-            "expected absolute remote paths, four distinct SSH hosts and positive budgets"
+            "expected absolute remote paths, four distinct SSH hosts and a positive microbatch"
         )
     home = PurePosixPath(args.home)
     command = shlex.join(
@@ -109,8 +119,7 @@ def main():
             *(["--action-value-tolerance", str(args.action_value_tolerance)] if args.action_value_tolerance is not None else []),
             "--rounds",
             str(args.rounds),
-            "--seconds",
-            str(args.seconds),
+            *(["--seconds", str(args.seconds)] if args.seconds is not None else []),
             "--keep-last",
             str(args.keep_last),
             *(["--microbatch", str(args.microbatch)] if args.microbatch is not None else []),

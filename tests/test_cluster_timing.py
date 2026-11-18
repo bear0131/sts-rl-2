@@ -21,6 +21,7 @@ class ClusterTimingTest(unittest.TestCase):
                 )
             report = timing_report(logs, [0] * 4, 21.5, 1)
             self.assertTrue(report["complete"])
+            self.assertTrue(timing_report(logs, [0] * 4, 21.5, 0)["complete"])
             summary = report["rounds"][0]
             self.assertEqual((summary["global_rows"], summary["search_roots"]), (64, 10))
             self.assertEqual(summary["second_slowest"]["round_seconds"], 15)
@@ -31,6 +32,11 @@ class ClusterTimingTest(unittest.TestCase):
             mismatch = timing_report(logs, [0] * 4, 20.0, 1)
             self.assertFalse(mismatch["complete"])
             self.assertIn("source or training configuration differs across ranks", mismatch["errors"])
+            extra = dict(result, round=503, global_step=164)
+            with last.open("a") as stream:
+                stream.write("\n" + json.dumps(extra))
+            self.assertIn("ranks did not report the same rounds",
+                          timing_report(logs, [0] * 4, 24.0, 0)["errors"])
             (logs / "rank2.log").write_text('{"event":"start","rank":2}\n{"round":', encoding="utf-8")
             partial = timing_report(logs, [0, 0, 1, 0], 17.0, 1)
             self.assertFalse(partial["complete"])

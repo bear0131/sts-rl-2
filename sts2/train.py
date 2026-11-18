@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from .checkpoint import Generation, observation_digest, sha256
+from .learning.budget import run_budget
 from .learning.collect import collect, stack
 from .learning.save import publish, retire_oldest
 from .learning.update import update
@@ -100,7 +101,7 @@ def train(
     slots,
     group,
     microbatch,
-    seconds,
+    seconds=None,
     keep_last=0,
     action_value_tolerance=None,
     learning_rate=None,
@@ -125,10 +126,11 @@ def train(
         raise ValueError("unsupported slot count or incomplete optimizer group")
     if world == 4 and (slots, horizon, group) != (128, 768, 12288):
         raise ValueError("the four-rank run requires the qualified production geometry")
+    round_numbers, sampling_seconds = run_budget(meta["round"], rounds, seconds)
     output.mkdir(parents=True, exist_ok=True)
     if (output / f"round-{meta['round'] + 1}").exists():
         raise FileExistsError(output)
-    deadline = time.monotonic() + seconds
+    deadline = float("inf") if sampling_seconds is None else time.monotonic() + sampling_seconds
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     state = generation.rank(rank)
@@ -158,6 +160,8 @@ def train(
         dict(
             event="start",
             rank=rank,
+            round_limit=rounds or None,
+            sampling_limit_seconds=sampling_seconds,
             source_sha256=sha256(source / "manifest.json"),
             **state["training_config"],
         )
@@ -191,7 +195,7 @@ def train(
     created = []
     step = meta["global_step"]
     try:
-        for rnd in range(meta["round"] + 1, meta["round"] + rounds + 1):
+        for rnd in round_numbers:
             started = time.monotonic()
             policy.eval()
             # Collection freezes all weights. Keep Adam moments in host memory for both search owners.
@@ -338,12 +342,12 @@ if __name__ == "__main__":
     p.add_argument("source", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("kernels", type=Path)
+    p.add_argument("--rounds", type=int, default=2, help="additional rounds (0 continues indefinitely)")
+    p.add_argument("--seconds", type=int, help="total sampling deadline in seconds (default 2400 for finite runs)")
     for name, default in [
-        ("rounds", 2),
         ("horizon", 768),
         ("slots", 128),
         ("group", 12288),
-        ("seconds", 2400),
     ]:
         p.add_argument("--" + name, type=int, default=default)
     p.add_argument("--microbatch", type=int, help="physical PPO rows (512 on four ranks, 256 locally)")
@@ -364,15 +368,17 @@ if __name__ == "__main__":
         args.microbatch = 512 if args.cluster else 256
     if args.keep_last < 0:
         p.error("--keep-last must be nonnegative")
+    if args.rounds < 0:
+        p.error("--rounds must be nonnegative")
+    if args.seconds is not None and args.seconds < 1:
+        p.error("--seconds must be positive")
     if any(
         x < 1
         for x in (
-            args.rounds,
             args.horizon,
             args.slots,
             args.group,
             args.microbatch,
-            args.seconds,
         )
     ):
         p.error("budgets must be positive")
