@@ -15,9 +15,13 @@
     "optimizer_group_per_rank": 12288,
     "microbatch": 512,
     "synchronized_adam_updates_per_round": 8,
-    "learning_rate": 0.000025,
+    "learning_rate": 2.5e-05,
     "upper_temperature": 1.0,
-    "search_budget": [256, 256, 1024],
+    "search_budget": [
+      256,
+      256,
+      1024
+    ],
     "action_value_tolerance": 0.005,
     "teacher": "prior-advantage-kl-v1",
     "research_release": "research-training-temperature-527-v1"
@@ -33,16 +37,248 @@
       "seed": 2027200000,
       "policy_seed": 2027206613,
       "cached_panel": "quality-native-527-heldout",
-      "cached_arms": {"515": "base", "527": "last"},
+      "cached_arms": {
+        "515": "base",
+        "527": "last"
+      },
       "new_arm": 539
     },
     "selection": "Choose the actual 527 or 539 with more wins on the development games. Break a tie in favor of 527. Require more wins than the daily 515 to enter confirmation.",
     "confirmation": [
-      {"seed": 2027400000, "policy_seed": 2027407109},
-      {"seed": 2027450000, "policy_seed": 2027457221}
+      {
+        "seed": 2027400000,
+        "policy_seed": 2027407109
+      },
+      {
+        "seed": 2027450000,
+        "policy_seed": 2027457221
+      }
     ],
-    "confirmation_arms": ["daily 515", "selected checkpoint"],
+    "confirmation_arms": [
+      "daily 515",
+      "selected checkpoint"
+    ],
     "promotion": "Freeze one challenger before any fresh games. Promote only if the development difference is positive and the combined confirmation paired 95% lower bound exceeds zero.",
-    "bootstrap": {"stratify_by": "confirmation panel", "draws": 40000, "numpy_pcg64_seed": 20261118}
+    "bootstrap": {
+      "stratify_by": "confirmation panel",
+      "draws": 40000,
+      "numpy_pcg64_seed": 20261118
+    }
+  },
+  "training_result": {
+    "rounds": [
+      {
+        "round": 528,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 251624,
+        "natural_games": 713,
+        "natural_wins": 337,
+        "truncated_games": 0,
+        "rank_seconds": [
+          222.0340081001632,
+          223.05239406297915,
+          223.633021668531,
+          221.31374946981668
+        ]
+      },
+      {
+        "round": 529,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 248118,
+        "natural_games": 721,
+        "natural_wins": 303,
+        "truncated_games": 0,
+        "rank_seconds": [
+          218.70177038898692,
+          218.69905696902424,
+          218.6895835613832,
+          218.69509540125728
+        ]
+      },
+      {
+        "round": 530,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 247892,
+        "natural_games": 726,
+        "natural_wins": 307,
+        "truncated_games": 0,
+        "rank_seconds": [
+          218.37133191665635,
+          218.37426700186916,
+          218.3591763395816,
+          218.3651606347412
+        ]
+      },
+      {
+        "round": 531,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 249183,
+        "natural_games": 744,
+        "natural_wins": 300,
+        "truncated_games": 0,
+        "rank_seconds": [
+          220.0669235959649,
+          220.06277722097002,
+          220.0590212494135,
+          220.06370619870722
+        ]
+      },
+      {
+        "round": 532,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 249919,
+        "natural_games": 715,
+        "natural_wins": 299,
+        "truncated_games": 0,
+        "rank_seconds": [
+          215.03500698925927,
+          215.03142777690664,
+          215.02495376206934,
+          215.0310196969658
+        ]
+      },
+      {
+        "round": 533,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 247679,
+        "natural_games": 716,
+        "natural_wins": 307,
+        "truncated_games": 0,
+        "rank_seconds": [
+          212.57087549800053,
+          212.5708129571285,
+          212.56288580037653,
+          212.5677002519369
+        ]
+      },
+      {
+        "round": 534,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 247408,
+        "natural_games": 717,
+        "natural_wins": 305,
+        "truncated_games": 0,
+        "rank_seconds": [
+          214.31506547005847,
+          214.31508933985606,
+          214.3062093751505,
+          214.3116963505745
+        ]
+      },
+      {
+        "round": 535,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 248455,
+        "natural_games": 725,
+        "natural_wins": 309,
+        "truncated_games": 0,
+        "rank_seconds": [
+          215.59297740273178,
+          215.58999353088439,
+          215.58550952468067,
+          215.5901368726045
+        ]
+      },
+      {
+        "round": 536,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 248531,
+        "natural_games": 726,
+        "natural_wins": 317,
+        "truncated_games": 0,
+        "rank_seconds": [
+          216.2215126422234,
+          216.22138126799837,
+          216.2140070926398,
+          216.2186497952789
+        ]
+      },
+      {
+        "round": 537,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 248025,
+        "natural_games": 739,
+        "natural_wins": 313,
+        "truncated_games": 0,
+        "rank_seconds": [
+          218.70884125027806,
+          218.71399545203894,
+          218.7022859994322,
+          218.7151432428509
+        ]
+      },
+      {
+        "round": 538,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 249989,
+        "natural_games": 710,
+        "natural_wins": 282,
+        "truncated_games": 0,
+        "rank_seconds": [
+          215.34014052106068,
+          215.34401572099887,
+          215.33240514621139,
+          215.34721760079265
+        ]
+      },
+      {
+        "round": 539,
+        "environment_actions": 393216,
+        "synchronized_adam_updates": 8,
+        "search_roots": 251482,
+        "natural_games": 707,
+        "natural_wins": 318,
+        "truncated_games": 0,
+        "rank_seconds": [
+          215.41663524881005,
+          215.4244526149705,
+          215.4177939593792,
+          215.42822373099625
+        ]
+      }
+    ],
+    "totals": {
+      "environment_actions": 4718592,
+      "synchronized_adam_updates": 96,
+      "search_roots": 2988305,
+      "natural_games": 8659,
+      "natural_wins": 3697,
+      "truncated_games": 0
+    },
+    "search_leaves": null,
+    "simulator_transitions": null,
+    "wall_seconds": 2646.065015077591,
+    "allocated_gpu_hours": 2.9354220910204782,
+    "full_manifest": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
+    "tensor_digest": "333e879115b6d30303f09b8072b74677ed8517ac6d1b76640ca60481b646d1bd",
+    "serialized_policy_sha256": "5555fa986d8218d885d59acc784b19dfcd97ffdc86f6285dcc95390797546c4c",
+    "adam_sha256": "da748641de812af6b3846891ec175127d828d99b52ebdbc2f75a34bf2edc4c08",
+    "global_environment_actions": 408944640,
+    "adam_step": 8320,
+    "checked_states": 512,
+    "adam_tensors_per_rank": [
+      302,
+      302,
+      302,
+      302
+    ],
+    "local_durable_storage": [
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539",
+      "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539"
+    ],
+    "midpoint_manifest": "e124f63bd2ae1bdc1b30f39995754fe4f1010e2bcb2a38245d614644a9a4403f"
   }
 }
