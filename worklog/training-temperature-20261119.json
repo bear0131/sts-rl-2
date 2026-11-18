@@ -1,0 +1,288 @@
+{
+  "format": "sts2.training-temperature-comparison/1",
+  "training": {
+    "train-one": {
+      "environment_actions": 4718592,
+      "synchronized_adam_updates": 96,
+      "combat_search_roots": 2970936,
+      "natural_games": 8692,
+      "natural_wins": 3650,
+      "training_upper_temperature": 1.0,
+      "parent": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+      "endpoint": {
+        "name": "quality-long-followup-527",
+        "number": 527,
+        "manifest": "383b521764a8a2edd5340526a34545c7f6c4ad610c6cc316e59ab333a0d1649b",
+        "policy": "a97c4a69a529ea19bdb4eb718bd4dfbb781a07e982152ad4d516aa62ee097a99",
+        "adam": "d2619d6832f76e82e2eb4cbf988ad3f9bf66e96a19187c930bcd11001e4debdb",
+        "elapsed_gpu_hours": 2.9450796901517444,
+        "verified_games": 512,
+        "adam_step": 8224,
+        "step": 404226048
+      },
+      "resume": [
+        {
+          "rank": 0,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "7a70e08db5e64a390ab907a165e8e1a88f9ab8606239476f7f67ffdd57b81ef2"
+        },
+        {
+          "rank": 1,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "3072010835f4967dbcdedfbe949820d503d390c7c2b36b9fc0126284774ed0fe"
+        },
+        {
+          "rank": 2,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "291e7f0d59eec94fc2afd6621d09b1afe2b4c471e2e772d34582ca3ae19e646f"
+        },
+        {
+          "rank": 3,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "198d442ba3252fc557604dc2601a9ab52fe76da32726f368dd5c1c9f5e2f8ec6"
+        }
+      ],
+      "python_source": "7104211bd8fbbb0b7e6a985df791b47cd9807a5b40fd1197a97160285c1f6b16"
+    },
+    "train-half": {
+      "environment_actions": 4718592,
+      "synchronized_adam_updates": 96,
+      "combat_search_roots": 2971822,
+      "natural_games": 8645,
+      "natural_wins": 3795,
+      "training_upper_temperature": 0.5,
+      "parent": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+      "endpoint": {
+        "name": "quality-long-515-upper050-527",
+        "number": 527,
+        "manifest": "344473752276360449814a66f59f83b641fdd4246f2ab4eb64d79bc8a34a9a56",
+        "policy": "79fbdcd76cdc1f42dd1c8c2fcfcb9c7159aac5409b02b25177b75614c3359bb2",
+        "adam": "0f9abd47ed211bd592189bb961f27e85a36b8da99f9dae0e366251f8f6db99ff",
+        "elapsed_gpu_hours": 2.9453111319409477,
+        "verified_games": 512,
+        "adam_step": 8224,
+        "step": 404226048
+      },
+      "resume": [
+        {
+          "rank": 0,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "368bc732404e2de157b04e43b64560b3ab2255cf64fbeeb1bbc0a33db054f4e4"
+        },
+        {
+          "rank": 1,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "80055a3ae4a7be00f2c48e8ec01149d2d2e574a333b964c990145be34f68796f"
+        },
+        {
+          "rank": 2,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "74d83e6635f3c76db91d58c7193f7d8d3f58c5856243cd45186cb2149c9f1e5d"
+        },
+        {
+          "rank": 3,
+          "round": 527,
+          "step": 404226048,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8224,
+          "adam_step_values": [
+            8224
+          ],
+          "observation": "34dde2b6bf7922ce14d4101a37d4be438ef95eaf66d4b0cb023bf2c32e68f76a"
+        }
+      ],
+      "python_source": "9d40398d31f576a36afab3652b62cb3ca8a044b6336e5415764e764a0719ccca"
+    }
+  },
+  "shared_training": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+  "frozen_evaluation": {
+    "game_seed_start": 2027350000,
+    "policy_rng_seed": 2027357011,
+    "release": "a6cfbc4",
+    "ranks": 4,
+    "blocks_per_rank": 2,
+    "games_per_block": 128,
+    "arms": {
+      "train-one": {
+        "natural_games": 1024,
+        "wins": 431,
+        "first_game_actions": 558296,
+        "first_game_combat_search_roots": 355516,
+        "optimizer_updates": 0
+      },
+      "train-half": {
+        "natural_games": 1024,
+        "wins": 408,
+        "first_game_actions": 548385,
+        "first_game_combat_search_roots": 349193,
+        "optimizer_updates": 0
+      }
+    }
+  },
+  "paired_difference_train_half_minus_one": {
+    "games": 1024,
+    "before_wins": 431,
+    "after_wins": 408,
+    "gained": 121,
+    "lost": 144,
+    "delta_percentage_points": -2.24609375,
+    "paired_95pct_interval": [
+      -5.37109375,
+      0.87890625
+    ],
+    "mcnemar_p": 0.1764394931476452
+  },
+  "raw_receipt_sha256": {
+    "train-one": [
+      "6cc99f924a3d0dfcc7acf4e0fbf42e0f4c0f8918168f5f5e2fb3eed8491f1a8a",
+      "5bfb43a2fbdc1ba356df6a3967f839745c541c661593df050eb834d0812b2cf2",
+      "672f632af65c08c43318ea30d416d2e31304841d27d193ae481eb553c67d530b",
+      "f0237cb94fcf4a8144cb67fa31857b9a6d8f7f61790422562e637557d37ea83e",
+      "ecbed9d607d57a55cb4ab21d49482a265418fa4ade5396c7bb1a53efc24c085f",
+      "86468185f972a6442405f40cab7b35a9728c1b622fa6a7828a61e084c7e94290",
+      "192cfa80047ab591ebdf5c278ee261bdb9a8c77c0d7ed1b45d21903315f32f3f",
+      "adc1b6fb2efe9d76166c18506fe57317c6f88664b9ea24c9a6df7840b2caf099"
+    ],
+    "train-half": [
+      "a56d8cc27e5bc14fbea55302e442405fda8c07d8cc546261a1d1684305ec6ff9",
+      "8bd5a6b20e3bf7e99ebbea0eb27fb056aa48be74246d009d87403e187df7e313",
+      "f38010e393e40d5fe2aa2aca4c314aa35cf24b5f9826579aaf0c4946d90d53ae",
+      "4f3a325902566ce777ea4957b19afe04b9311ea6db5260cdbf32beab06e2b62e",
+      "c1cb8294037d34320401c558deed4bb40554012adadbf90f1c46a85e72286b60",
+      "a1d36b364512d10f6602ad09be0c4589224fe8cd0343a941ad874cc4b63e2b61",
+      "b297fb10d1d71e1499db83fb4c13edf93dde7a028dd87a8a935d936ff024f56a",
+      "8adfcb83659719df574e5578a9dbc7a79bfef71bb5264b0c8d027b33c3bd126b"
+    ]
+  },
+  "fixed_input_checks": [
+    {
+      "rank": 0,
+      "tests": "OK",
+      "fixed": {
+        "rank": 0,
+        "rows": 32,
+        "upper_rows": 16,
+        "combat_rows": 16,
+        "max_probability_error": 1.8222000330858634e-07,
+        "initial_ratio_error": 0.0
+      }
+    },
+    {
+      "rank": 1,
+      "tests": "OK",
+      "fixed": {
+        "rank": 1,
+        "rows": 32,
+        "upper_rows": 16,
+        "combat_rows": 16,
+        "max_probability_error": 8.4454545579149e-08,
+        "initial_ratio_error": 0.0
+      }
+    },
+    {
+      "rank": 2,
+      "tests": "OK",
+      "fixed": {
+        "rank": 2,
+        "rows": 32,
+        "upper_rows": 16,
+        "combat_rows": 16,
+        "max_probability_error": 9.644261611541083e-08,
+        "initial_ratio_error": 0.0
+      }
+    },
+    {
+      "rank": 3,
+      "tests": "OK",
+      "fixed": {
+        "rank": 3,
+        "rows": 32,
+        "upper_rows": 16,
+        "combat_rows": 16,
+        "max_probability_error": 1.3412535704304673e-07,
+        "initial_ratio_error": 0.0
+      }
+    }
+  ],
+  "unit_temperature_loss_and_gradient_replay": [
+    {
+      "rank": 0,
+      "rows": 16,
+      "combat_rows": 8,
+      "identical_gradients": 278,
+      "loss": -0.4041508138179779
+    },
+    {
+      "rank": 1,
+      "rows": 16,
+      "combat_rows": 8,
+      "identical_gradients": 285,
+      "loss": -0.4042881429195404
+    },
+    {
+      "rank": 2,
+      "rows": 16,
+      "combat_rows": 8,
+      "identical_gradients": 278,
+      "loss": -0.4063984155654907
+    },
+    {
+      "rank": 3,
+      "rows": 16,
+      "combat_rows": 8,
+      "identical_gradients": 269,
+      "loss": -0.4044577181339264
+    }
+  ],
+  "paired_outcomes_sha256": "fa316ec147f5c8cfa9fb6a2dbaf87fa2b330dabf9373c218b02ccd29d89e9567"
+}
