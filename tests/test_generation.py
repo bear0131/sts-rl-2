@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from sts2.checkpoint import load_rank, observation_digest, read_generation
+from sts2.checkpoint import Generation, load_rank, observation_digest, read_generation, sha256
 from sts2.learning.save import publish, retire_oldest
 
 
@@ -59,6 +59,17 @@ class GenerationTest(unittest.TestCase):
             )
             original = read_generation(first)
             save = torch.save
+            with patch("sts2.checkpoint.sha256", wraps=sha256) as hashed, patch(
+                "sts2.checkpoint.torch.load", wraps=torch.load
+            ) as loaded:
+                generation = Generation(first)
+                generation.rank(0)
+                weights, moment = generation.parameters(optimizer=False)
+                self.assertIsNone(moment)
+                torch.testing.assert_close(weights["core.weight"], core.weight.detach())
+                self.assertEqual(hashed.call_count, len(original["files"]))
+                self.assertEqual([call.args[0].name for call in loaded.call_args_list],
+                                 ["rank0.pt", "policy.pt"])
 
             def fail(value, path, *args, **kw):
                 if isinstance(path, Path) and path.name == "adam.pt":
@@ -84,6 +95,11 @@ class GenerationTest(unittest.TestCase):
             np.testing.assert_array_equal(
                 load_rank(first, 0)["model"]["_last_obs"]["phase"], observation["phase"]
             )
+            # Even a policy-only consumer rejects an incomplete/corrupt generation.
+            with (first / "adam.pt").open("ab") as damaged:
+                damaged.write(b"x")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch: adam.pt"):
+                Generation(first)
 
 
 if __name__ == "__main__":

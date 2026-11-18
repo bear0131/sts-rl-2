@@ -12,7 +12,7 @@ import time
 import numpy as np
 import torch
 
-from .checkpoint import load_rank, observation_digest, read_generation, sha256
+from .checkpoint import Generation, observation_digest, sha256
 from .learning.collect import collect, stack
 from .learning.save import publish, retire_oldest
 from .learning.update import update
@@ -82,7 +82,8 @@ def train(
     rank = 0 if exchange is None else exchange.rank
     world = 1 if exchange is None else exchange.world_size
     source = source.resolve()
-    meta = read_generation(source)
+    generation = Generation(source)
+    meta = generation.meta
     if (
         not 1 <= slots <= meta["slots_per_rank"]
         or not 1 <= microbatch <= group
@@ -97,7 +98,7 @@ def train(
     deadline = time.monotonic() + seconds
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
-    state = load_rank(source, rank)
+    state = generation.rank(rank)
     model = state["model"]
     model["deck_search_config"].update(
         normal_budget=256,
@@ -128,7 +129,7 @@ def train(
             **state["training_config"],
         )
     )
-    core, adam_state = restore_policy(source, rank, "cuda")
+    core, adam_state = restore_policy(generation, rank, "cuda")
     adam = torch.optim.Adam(core.parameters())
     adam.load_state_dict(adam_state)
     del adam_state

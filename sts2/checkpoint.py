@@ -67,24 +67,32 @@ def read_generation(directory):
     return meta
 
 
+class Generation:
+    """One complete integrity check per open of an immutable published generation."""
+
+    def __init__(self, directory):
+        self.root = Path(directory)
+        self.meta = read_generation(self.root)
+
+    def rank(self, rank):
+        if rank not in self.meta["ranks"]:
+            raise ValueError("unknown rank")
+        state = unpack(self._read(f"rank{rank}.pt"))
+        obs = state["model"]["_last_obs"]
+        if observation_digest(obs) != state["environment"]["last_observation_sha256"]:
+            raise ValueError("restored observation mismatch")
+        return state
+
+    def _read(self, name):
+        return torch.load(self.root / name, map_location="cpu", weights_only=True)
+
+    def parameters(self, *, optimizer=True):
+        return self._read("policy.pt"), self._read("adam.pt") if optimizer else None
+
+
 def load_rank(directory, rank):
-    root = Path(directory)
-    meta = read_generation(root)
-    if rank not in meta["ranks"]:
-        raise ValueError("unknown rank")
-    state = unpack(
-        torch.load(root / f"rank{rank}.pt", map_location="cpu", weights_only=True)
-    )
-    obs = state["model"]["_last_obs"]
-    if observation_digest(obs) != state["environment"]["last_observation_sha256"]:
-        raise ValueError("restored observation mismatch")
-    return state
+    return Generation(directory).rank(rank)
 
 
 def load_parameters(directory):
-    root = Path(directory)
-    read_generation(root)
-    return tuple(
-        torch.load(root / name, map_location="cpu", weights_only=True)
-        for name in ("policy.pt", "adam.pt")
-    )
+    return Generation(directory).parameters()

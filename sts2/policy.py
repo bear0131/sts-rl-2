@@ -3,12 +3,13 @@ from gymnasium import spaces
 import numpy as np
 import torch
 
-from .checkpoint import load_parameters, load_rank
+from .checkpoint import Generation
 from .decision.deck_latent import DeckLatentCore
 
 
-def restore_policy(directory, rank=0, device="cpu"):
-    state = load_rank(directory, rank)["model"]
+def restore_policy(directory, rank=0, device="cpu", *, optimizer=True):
+    generation = directory if isinstance(directory, Generation) else Generation(directory)
+    state = generation.rank(rank)["model"]
     if state["policy_class"] != "deck-latent-combat-v1":
         raise ValueError("unsupported policy")
     bounds = state["observation_space"]["spaces"]
@@ -17,9 +18,9 @@ def restore_policy(directory, rank=0, device="cpu"):
     config = state["policy_kwargs"]
     core = DeckLatentCore(space, width=config["d_model"], layers=config["n_layers"],
                           heads=config["n_heads"], combat_encoder=config["deck_combat_encoder"]).to(device)
-    weights, optimizer = load_parameters(directory)
+    weights, adam = generation.parameters(optimizer=optimizer)
     core.load_state_dict({key.removeprefix("core."): value for key, value in weights.items()}, strict=True)
-    return core, optimizer
+    return core, adam
 
 
 @torch.inference_mode()

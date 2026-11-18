@@ -137,7 +137,7 @@ def run_worker(commands, responses, settings, replay=None):
             )
         from sts2.policy import restore_policy
 
-        core, _ = restore_policy(settings["policy_path"])
+        core, _ = restore_policy(settings["policy_path"], optimizer=False)
         policy = torch.nn.Module()
         policy.core = core
         del _
