@@ -4285,5 +4285,1637 @@
       "budget_violations": 0,
       "cap_layer_sha256": "899fda814f038eb9eb853c3fb002008ca49e92b5aa9c7ae3df80fb75f265d481"
     }
+  },
+  "lower_rate_training": {
+    "verified": [
+      {
+        "rank": 0,
+        "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+        "policy": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+        "adam": "c35b03d893cf6683707cb474e9be8d5674e78459b716373b65e11d0c504736e6",
+        "learning_rate": 2.5e-05,
+        "resume": {
+          "rank": 0,
+          "round": 515,
+          "step": 399507456,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8128,
+          "adam_step_values": [
+            8128
+          ],
+          "observation": "74eb613fdc09292ba01c406e7a722f5d703a4a30f8b81f487d4ff36499af37a8"
+        },
+        "exit": {
+          "code": 0,
+          "elapsed": 2446.317655324936
+        },
+        "rounds": [
+          {
+            "round": 505,
+            "global_step": 395575296,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61204,
+            "episodes": 192,
+            "natural_games": 192,
+            "natural_wins": 65,
+            "truncated_games": 0,
+            "losses": [
+              0.14198224163556006,
+              0.12322638236219063,
+              0.13264992500808148,
+              0.11974745491170324,
+              0.1278560518694576,
+              0.12419985294400249,
+              0.12935595500675845,
+              0.13830916467486531
+            ],
+            "collection_seconds": 166.17101727286354,
+            "update_seconds": 50.00126344524324,
+            "save_seconds": 2.1657745777629316,
+            "peak_torch_allocated_bytes": 25293741056,
+            "peak_torch_reserved_bytes": 26881294336,
+            "round_seconds": 218.3383729350753
+          },
+          {
+            "round": 506,
+            "global_step": 395968512,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62470,
+            "episodes": 181,
+            "natural_games": 181,
+            "natural_wins": 72,
+            "truncated_games": 0,
+            "losses": [
+              -0.02460780485137093,
+              -0.01665815208980348,
+              -0.02543463234906085,
+              -0.01669922577275429,
+              -0.031032731974846683,
+              -0.014387650684511755,
+              -0.040828551864251494,
+              -0.03802311623439891
+            ],
+            "collection_seconds": 170.18360615335405,
+            "update_seconds": 47.32244218979031,
+            "save_seconds": 2.1773945898748934,
+            "peak_torch_allocated_bytes": 27047157760,
+            "peak_torch_reserved_bytes": 28454158336,
+            "round_seconds": 219.68382170516998
+          },
+          {
+            "round": 507,
+            "global_step": 396361728,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61659,
+            "episodes": 189,
+            "natural_games": 189,
+            "natural_wins": 69,
+            "truncated_games": 0,
+            "losses": [
+              0.10114090960996691,
+              0.09735320824256632,
+              0.09470100960606942,
+              0.1000109218803118,
+              0.10045119515052647,
+              0.10715593997156247,
+              0.10056618641829118,
+              0.09283931500976905
+            ],
+            "collection_seconds": 165.44706114474684,
+            "update_seconds": 52.85596078122035,
+            "save_seconds": 2.06382909277454,
+            "peak_torch_allocated_bytes": 27047157760,
+            "peak_torch_reserved_bytes": 28454158336,
+            "round_seconds": 220.36722354777157
+          },
+          {
+            "round": 508,
+            "global_step": 396754944,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61155,
+            "episodes": 177,
+            "natural_games": 177,
+            "natural_wins": 66,
+            "truncated_games": 0,
+            "losses": [
+              0.03489028610056266,
+              0.0290013311750954,
+              0.04643986404698808,
+              0.04384118898269662,
+              0.03796440480800811,
+              0.04373826473056397,
+              0.04389931683545001,
+              0.01987412360176677
+            ],
+            "collection_seconds": 167.16787223890424,
+            "update_seconds": 46.7928486620076,
+            "save_seconds": 2.1629520230926573,
+            "peak_torch_allocated_bytes": 27047157760,
+            "peak_torch_reserved_bytes": 28454158336,
+            "round_seconds": 216.12404392985627
+          },
+          {
+            "round": 509,
+            "global_step": 397148160,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61164,
+            "episodes": 176,
+            "natural_games": 176,
+            "natural_wins": 73,
+            "truncated_games": 0,
+            "losses": [
+              -0.07067502198333386,
+              -0.08907322146842489,
+              -0.07526502848486416,
+              -0.08892766077042324,
+              -0.09070257963867334,
+              -0.08521663961801096,
+              -0.08981590377516113,
+              -0.08068002281652298
+            ],
+            "collection_seconds": 166.5078521789983,
+            "update_seconds": 45.62049003597349,
+            "save_seconds": 2.072469489183277,
+            "peak_torch_allocated_bytes": 27047157760,
+            "peak_torch_reserved_bytes": 28454158336,
+            "round_seconds": 214.2012266870588
+          },
+          {
+            "round": 510,
+            "global_step": 397541376,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 63069,
+            "episodes": 180,
+            "natural_games": 180,
+            "natural_wins": 75,
+            "truncated_games": 0,
+            "losses": [
+              0.039082957110622374,
+              0.04283624261734076,
+              0.03736248785935459,
+              0.036761846793524455,
+              0.041286086445325054,
+              0.04633637068036478,
+              0.046208715521061094,
+              0.03888981817726744
+            ],
+            "collection_seconds": 162.4519896050915,
+            "update_seconds": 66.08060942497104,
+            "save_seconds": 2.115685834083706,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 230.6486442759633
+          },
+          {
+            "round": 511,
+            "global_step": 397934592,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60388,
+            "episodes": 188,
+            "natural_games": 188,
+            "natural_wins": 82,
+            "truncated_games": 0,
+            "losses": [
+              0.02672428330697585,
+              0.021715257622417994,
+              0.02365734141494613,
+              0.010006282496760832,
+              0.022357493504387094,
+              0.002143656300177099,
+              0.004897715771221556,
+              0.01773703111393843
+            ],
+            "collection_seconds": 162.39537143986672,
+            "update_seconds": 54.33062421903014,
+            "save_seconds": 2.07008793996647,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 218.79665119107813
+          },
+          {
+            "round": 512,
+            "global_step": 398327808,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62042,
+            "episodes": 187,
+            "natural_games": 187,
+            "natural_wins": 73,
+            "truncated_games": 0,
+            "losses": [
+              0.018464877997757867,
+              0.013299423102580477,
+              0.023481031603296287,
+              0.018538520048650753,
+              0.029115911915141623,
+              0.01268296453054063,
+              0.012093635763449129,
+              0.03485449333675206
+            ],
+            "collection_seconds": 164.9393862709403,
+            "update_seconds": 49.40548209333792,
+            "save_seconds": 2.043562476988882,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 216.38886430300772
+          },
+          {
+            "round": 513,
+            "global_step": 398721024,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60641,
+            "episodes": 180,
+            "natural_games": 180,
+            "natural_wins": 68,
+            "truncated_games": 0,
+            "losses": [
+              0.045277136261574924,
+              0.06005130539415404,
+              0.05064257755293511,
+              0.06167624195222743,
+              0.06276650918152882,
+              0.059599710861220956,
+              0.06400194010348059,
+              0.06484359006572049
+            ],
+            "collection_seconds": 162.41171501157805,
+            "update_seconds": 59.260074047371745,
+            "save_seconds": 2.040114598814398,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 223.7122616409324
+          },
+          {
+            "round": 514,
+            "global_step": 399114240,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62028,
+            "episodes": 178,
+            "natural_games": 178,
+            "natural_wins": 67,
+            "truncated_games": 0,
+            "losses": [
+              0.05420240432431456,
+              0.045989869118784554,
+              0.055371540398482466,
+              0.056136808678274974,
+              0.05973575604730286,
+              0.054716561804525554,
+              0.061983568826690316,
+              0.05226828097511316
+            ],
+            "collection_seconds": 169.08205035096034,
+            "update_seconds": 46.94565976783633,
+            "save_seconds": 2.017179240938276,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 218.0452429568395
+          },
+          {
+            "round": 515,
+            "global_step": 399507456,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61701,
+            "episodes": 191,
+            "natural_games": 191,
+            "natural_wins": 79,
+            "truncated_games": 0,
+            "losses": [
+              0.03541379920352483,
+              0.03156408155336976,
+              0.026431522026541643,
+              0.03185639301955234,
+              0.01732557045761496,
+              0.03227115947447601,
+              0.015185425136223785,
+              0.03155358357844307
+            ],
+            "collection_seconds": 172.97251077881083,
+            "update_seconds": 45.699853625148535,
+            "save_seconds": 2.0385618968866765,
+            "peak_torch_allocated_bytes": 27927948288,
+            "peak_torch_reserved_bytes": 29425139712,
+            "round_seconds": 220.71128775179386
+          }
+        ]
+      },
+      {
+        "rank": 1,
+        "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+        "policy": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+        "adam": "c35b03d893cf6683707cb474e9be8d5674e78459b716373b65e11d0c504736e6",
+        "learning_rate": 2.5e-05,
+        "resume": {
+          "rank": 1,
+          "round": 515,
+          "step": 399507456,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8128,
+          "adam_step_values": [
+            8128
+          ],
+          "observation": "9a9336f18df7a10a291807168934e7fc737ff13a35504b2a322c2b071f185c20"
+        },
+        "exit": {
+          "code": 0,
+          "elapsed": 2446.4750339984894
+        },
+        "rounds": [
+          {
+            "round": 505,
+            "global_step": 395575296,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61771,
+            "episodes": 191,
+            "natural_games": 191,
+            "natural_wins": 71,
+            "truncated_games": 0,
+            "losses": [
+              0.13386606532731093,
+              0.14057591334858444,
+              0.12125755002489313,
+              0.11942589093087008,
+              0.11766131783952005,
+              0.14316605019121198,
+              0.13438265105287428,
+              0.12087227623851504
+            ],
+            "collection_seconds": 161.53092497005127,
+            "update_seconds": 56.04313579108566,
+            "save_seconds": 2.149559857789427,
+            "peak_torch_allocated_bytes": 26099480576,
+            "peak_torch_reserved_bytes": 27787264000,
+            "round_seconds": 219.72425741306506
+          },
+          {
+            "round": 506,
+            "global_step": 395968512,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61139,
+            "episodes": 177,
+            "natural_games": 177,
+            "natural_wins": 62,
+            "truncated_games": 0,
+            "losses": [
+              0.019064548887399724,
+              0.012204536549688783,
+              0.023724172955553513,
+              0.013053045498963911,
+              0.02668929807987297,
+              0.03084039501118241,
+              0.022625965604675002,
+              0.013481003566994332
+            ],
+            "collection_seconds": 166.17647742386907,
+            "update_seconds": 51.36714382702485,
+            "save_seconds": 2.1520196290221065,
+            "peak_torch_allocated_bytes": 26395840000,
+            "peak_torch_reserved_bytes": 27787264000,
+            "round_seconds": 219.69663818995468
+          },
+          {
+            "round": 507,
+            "global_step": 396361728,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62433,
+            "episodes": 180,
+            "natural_games": 180,
+            "natural_wins": 63,
+            "truncated_games": 0,
+            "losses": [
+              0.041338024948345264,
+              0.06742929105530493,
+              0.06451439173542894,
+              0.06582021302892826,
+              0.0627251036639791,
+              0.07100559846730903,
+              0.05197255047096405,
+              0.04473155627056258
+            ],
+            "collection_seconds": 168.09088224289007,
+            "update_seconds": 50.144260904053226,
+            "save_seconds": 2.1367298080585897,
+            "peak_torch_allocated_bytes": 26395840000,
+            "peak_torch_reserved_bytes": 27787264000,
+            "round_seconds": 220.37259185989387
+          },
+          {
+            "round": 508,
+            "global_step": 396754944,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62071,
+            "episodes": 187,
+            "natural_games": 187,
+            "natural_wins": 90,
+            "truncated_games": 0,
+            "losses": [
+              -0.0022364195756381378,
+              0.002383205564456148,
+              -0.0018797918019117787,
+              -0.016286702739307657,
+              -0.00023241616054292535,
+              -0.004524669784586877,
+              0.0007417664685362979,
+              0.0018345369244343601
+            ],
+            "collection_seconds": 158.52916962304153,
+            "update_seconds": 55.33991565811448,
+            "save_seconds": 2.2521327678114176,
+            "peak_torch_allocated_bytes": 26395840000,
+            "peak_torch_reserved_bytes": 27787264000,
+            "round_seconds": 216.12164045195095
+          },
+          {
+            "round": 509,
+            "global_step": 397148160,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62969,
+            "episodes": 160,
+            "natural_games": 160,
+            "natural_wins": 66,
+            "truncated_games": 0,
+            "losses": [
+              -0.03381018419167958,
+              -0.029154898882552516,
+              -0.036233201215509325,
+              -0.011588352295802906,
+              -0.01077451926539652,
+              -0.02095061811269261,
+              -0.022348332597175613,
+              -0.02971062605502084
+            ],
+            "collection_seconds": 161.56967208301648,
+            "update_seconds": 50.57048117299564,
+            "save_seconds": 2.070108985994011,
+            "peak_torch_allocated_bytes": 27285563904,
+            "peak_torch_reserved_bytes": 28693233664,
+            "round_seconds": 214.21094103017822
+          },
+          {
+            "round": 510,
+            "global_step": 397541376,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62228,
+            "episodes": 183,
+            "natural_games": 183,
+            "natural_wins": 68,
+            "truncated_games": 0,
+            "losses": [
+              0.07257065687008435,
+              0.08489649374314467,
+              0.07734603087010328,
+              0.06043665998004144,
+              0.05604396766284481,
+              0.07078939404163975,
+              0.07825526740634814,
+              0.05347563116811216
+            ],
+            "collection_seconds": 167.64139082701877,
+            "update_seconds": 60.83239106298424,
+            "save_seconds": 2.179593706037849,
+            "peak_torch_allocated_bytes": 27285563904,
+            "peak_torch_reserved_bytes": 28693233664,
+            "round_seconds": 230.65439233207144
+          },
+          {
+            "round": 511,
+            "global_step": 397934592,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60869,
+            "episodes": 189,
+            "natural_games": 189,
+            "natural_wins": 82,
+            "truncated_games": 0,
+            "losses": [
+              0.000873321492690593,
+              -0.004292408691071614,
+              0.020339097449323162,
+              0.014545490936143324,
+              0.0074443782068556175,
+              0.01016886376964976,
+              0.019061811857682187,
+              0.00842633743013721
+            ],
+            "collection_seconds": 159.31622459599748,
+            "update_seconds": 57.412996623897925,
+            "save_seconds": 2.053766008000821,
+            "peak_torch_allocated_bytes": 27285563904,
+            "peak_torch_reserved_bytes": 28693233664,
+            "round_seconds": 218.7836231039837
+          },
+          {
+            "round": 512,
+            "global_step": 398327808,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62588,
+            "episodes": 183,
+            "natural_games": 183,
+            "natural_wins": 76,
+            "truncated_games": 0,
+            "losses": [
+              -0.022541712019119586,
+              -0.013673632784048095,
+              -0.010399624577985378,
+              -0.02508304226648761,
+              -0.02403531786512758,
+              -0.023757592134643346,
+              -0.017986526540653358,
+              -0.013566433597588912
+            ],
+            "collection_seconds": 166.84361495519988,
+            "update_seconds": 47.488311294000596,
+            "save_seconds": 2.0620848378166556,
+            "peak_torch_allocated_bytes": 27285563904,
+            "peak_torch_reserved_bytes": 28693233664,
+            "round_seconds": 216.39447961514816
+          },
+          {
+            "round": 513,
+            "global_step": 398721024,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61979,
+            "episodes": 190,
+            "natural_games": 190,
+            "natural_wins": 80,
+            "truncated_games": 0,
+            "losses": [
+              0.026352431319537573,
+              0.03865291609918131,
+              0.044715340586208185,
+              0.03422203577065375,
+              0.04088088507342036,
+              0.046649990254081786,
+              0.027793177228886634,
+              0.03323086800867259
+            ],
+            "collection_seconds": 169.92734533105977,
+            "update_seconds": 51.769845305942,
+            "save_seconds": 2.02554754819721,
+            "peak_torch_allocated_bytes": 27603956224,
+            "peak_torch_reserved_bytes": 29223813120,
+            "round_seconds": 223.7232541712001
+          },
+          {
+            "round": 514,
+            "global_step": 399114240,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61435,
+            "episodes": 176,
+            "natural_games": 176,
+            "natural_wins": 74,
+            "truncated_games": 0,
+            "losses": [
+              0.045089771461789496,
+              0.02751981173787499,
+              0.04119146124867257,
+              0.027212654254981317,
+              0.02992702210030984,
+              0.038191850426301244,
+              0.035937929008923675,
+              0.029487919659004547
+            ],
+            "collection_seconds": 162.57668107491918,
+            "update_seconds": 53.383580366149545,
+            "save_seconds": 2.0868696440011263,
+            "peak_torch_allocated_bytes": 27603956224,
+            "peak_torch_reserved_bytes": 29223813120,
+            "round_seconds": 218.04758145590313
+          },
+          {
+            "round": 515,
+            "global_step": 399507456,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61078,
+            "episodes": 184,
+            "natural_games": 184,
+            "natural_wins": 72,
+            "truncated_games": 0,
+            "losses": [
+              0.02474514761706814,
+              0.03324129102566076,
+              0.036843096215307014,
+              0.03285543237871025,
+              0.030317130338517018,
+              0.026808797265402973,
+              0.043062744836788625,
+              0.042318202220485546
+            ],
+            "collection_seconds": 164.1738780969754,
+            "update_seconds": 54.47524624806829,
+            "save_seconds": 2.060722216963768,
+            "peak_torch_allocated_bytes": 29544777216,
+            "peak_torch_reserved_bytes": 30983323648,
+            "round_seconds": 220.71019353205338
+          }
+        ]
+      },
+      {
+        "rank": 2,
+        "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+        "policy": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+        "adam": "c35b03d893cf6683707cb474e9be8d5674e78459b716373b65e11d0c504736e6",
+        "learning_rate": 2.5e-05,
+        "resume": {
+          "rank": 2,
+          "round": 515,
+          "step": 399507456,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8128,
+          "adam_step_values": [
+            8128
+          ],
+          "observation": "426cc63432b6b0a97082e7555fa704af02571a57d97740948fd72d3bdd15fc4b"
+        },
+        "exit": {
+          "code": 0,
+          "elapsed": 2446.3831646442413
+        },
+        "rounds": [
+          {
+            "round": 505,
+            "global_step": 395575296,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60654,
+            "episodes": 186,
+            "natural_games": 186,
+            "natural_wins": 74,
+            "truncated_games": 0,
+            "losses": [
+              0.08363810658920556,
+              0.07483954794588499,
+              0.0940064393744251,
+              0.0804577562812483,
+              0.06394102260674117,
+              0.06872275815112516,
+              0.0642691555476631,
+              0.06553804183204193
+            ],
+            "collection_seconds": 162.94407626707107,
+            "update_seconds": 52.34869061689824,
+            "save_seconds": 2.1171503104269505,
+            "peak_torch_allocated_bytes": 26418404352,
+            "peak_torch_reserved_bytes": 27856470016,
+            "round_seconds": 217.41042095050216
+          },
+          {
+            "round": 506,
+            "global_step": 395968512,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61665,
+            "episodes": 179,
+            "natural_games": 179,
+            "natural_wins": 72,
+            "truncated_games": 0,
+            "losses": [
+              -0.02959234220907092,
+              -0.04421456898126053,
+              -0.04587385288050427,
+              -0.02516208587167057,
+              -0.028174654304166324,
+              -0.023774502256856067,
+              -0.03131220833529369,
+              -0.03750273117839242
+            ],
+            "collection_seconds": 169.54690678417683,
+            "update_seconds": 48.04053089860827,
+            "save_seconds": 2.0855533964931965,
+            "peak_torch_allocated_bytes": 26418404352,
+            "peak_torch_reserved_bytes": 27864858624,
+            "round_seconds": 219.673658429645
+          },
+          {
+            "round": 507,
+            "global_step": 396361728,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61866,
+            "episodes": 184,
+            "natural_games": 184,
+            "natural_wins": 73,
+            "truncated_games": 0,
+            "losses": [
+              0.029772897352813743,
+              0.02624455443583429,
+              0.04484891662286827,
+              0.04154378083148913,
+              0.04261149011017551,
+              0.032930605972069316,
+              0.0161294032150181,
+              0.032740253751398996
+            ],
+            "collection_seconds": 165.46463342849165,
+            "update_seconds": 52.77743382472545,
+            "save_seconds": 2.125144822522998,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 220.36790996510535
+          },
+          {
+            "round": 508,
+            "global_step": 396754944,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61720,
+            "episodes": 193,
+            "natural_games": 193,
+            "natural_wins": 83,
+            "truncated_games": 0,
+            "losses": [
+              0.050691620155703276,
+              0.04345701371494215,
+              0.030788989482971374,
+              0.04171396694437135,
+              0.04202387786426698,
+              0.023421374724421185,
+              0.03381344642548356,
+              0.044611399360292125
+            ],
+            "collection_seconds": 162.96371074393392,
+            "update_seconds": 51.19117301981896,
+            "save_seconds": 1.973240283317864,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 216.12866309471428
+          },
+          {
+            "round": 509,
+            "global_step": 397148160,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61442,
+            "episodes": 182,
+            "natural_games": 182,
+            "natural_wins": 63,
+            "truncated_games": 0,
+            "losses": [
+              -0.016571466403547674,
+              -0.021643540978402598,
+              -0.01868093740540644,
+              -0.030796763247053605,
+              -0.020532779533823486,
+              -0.02502437513157929,
+              -0.015073259615746792,
+              -0.028578040219144896
+            ],
+            "collection_seconds": 161.46541670896113,
+            "update_seconds": 50.684789614751935,
+            "save_seconds": 2.065826142206788,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 214.21657250262797
+          },
+          {
+            "round": 510,
+            "global_step": 397541376,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62947,
+            "episodes": 179,
+            "natural_games": 179,
+            "natural_wins": 75,
+            "truncated_games": 0,
+            "losses": [
+              0.04600606075837277,
+              0.040553548831667285,
+              0.05029646653565578,
+              0.03352346133033279,
+              0.04521282479981892,
+              0.039265617033379385,
+              0.040090535359922796,
+              0.030122177748125978
+            ],
+            "collection_seconds": 171.51193847227842,
+            "update_seconds": 57.033529684878886,
+            "save_seconds": 2.09367071185261,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 230.64007007982582
+          },
+          {
+            "round": 511,
+            "global_step": 397934592,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62666,
+            "episodes": 171,
+            "natural_games": 171,
+            "natural_wins": 70,
+            "truncated_games": 0,
+            "losses": [
+              0.07038085339809186,
+              0.0631932481082913,
+              0.05717110089972266,
+              0.06616382412175881,
+              0.06074119399272604,
+              0.06847888333868468,
+              0.055285664633629494,
+              0.06201913817494642
+            ],
+            "collection_seconds": 167.71855107694864,
+            "update_seconds": 48.980983681976795,
+            "save_seconds": 2.0767173394560814,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 218.7766286181286
+          },
+          {
+            "round": 512,
+            "global_step": 398327808,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62579,
+            "episodes": 175,
+            "natural_games": 175,
+            "natural_wins": 76,
+            "truncated_games": 0,
+            "losses": [
+              -0.04122498234937666,
+              -0.018520785190048628,
+              -0.018546352432167623,
+              -0.03343064266664442,
+              -0.025615439997636713,
+              -0.019911733965273015,
+              -0.02342122274058056,
+              -0.02543893103575101
+            ],
+            "collection_seconds": 167.68604765925556,
+            "update_seconds": 46.654724332503974,
+            "save_seconds": 2.0359235629439354,
+            "peak_torch_allocated_bytes": 26572716032,
+            "peak_torch_reserved_bytes": 27875344384,
+            "round_seconds": 216.37705487012863
+          },
+          {
+            "round": 513,
+            "global_step": 398721024,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61247,
+            "episodes": 192,
+            "natural_games": 192,
+            "natural_wins": 76,
+            "truncated_games": 0,
+            "losses": [
+              0.06034457132227544,
+              0.04119101428659633,
+              0.0450078196299728,
+              0.05274491441377904,
+              0.052700145286507905,
+              0.05477075418457389,
+              0.05505873454967514,
+              0.061603644338902086
+            ],
+            "collection_seconds": 160.41919034253806,
+            "update_seconds": 61.30426824931055,
+            "save_seconds": 1.9949549436569214,
+            "peak_torch_allocated_bytes": 29285138944,
+            "peak_torch_reserved_bytes": 30259806208,
+            "round_seconds": 223.7187987426296
+          },
+          {
+            "round": 514,
+            "global_step": 399114240,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 63726,
+            "episodes": 180,
+            "natural_games": 180,
+            "natural_wins": 71,
+            "truncated_games": 0,
+            "losses": [
+              0.017756332672433928,
+              0.0038662176266370807,
+              -0.00017597394617041573,
+              0.014951685690903105,
+              -0.0013394297293416457,
+              0.0016922968366088753,
+              0.00013270298950374126,
+              -0.010411253876554838
+            ],
+            "collection_seconds": 167.46253444161266,
+            "update_seconds": 48.46631224639714,
+            "save_seconds": 2.1074840677902102,
+            "peak_torch_allocated_bytes": 29285138944,
+            "peak_torch_reserved_bytes": 30259806208,
+            "round_seconds": 218.03676634468138
+          },
+          {
+            "round": 515,
+            "global_step": 399507456,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61827,
+            "episodes": 189,
+            "natural_games": 189,
+            "natural_wins": 65,
+            "truncated_games": 0,
+            "losses": [
+              0.04939937751623802,
+              0.05896153280264116,
+              0.062349021798581816,
+              0.04889912657381501,
+              0.05863301327917725,
+              0.05259973210922908,
+              0.05727795319398865,
+              0.04634723502203997
+            ],
+            "collection_seconds": 170.59706608578563,
+            "update_seconds": 48.09423375502229,
+            "save_seconds": 2.029484683647752,
+            "peak_torch_allocated_bytes": 29285138944,
+            "peak_torch_reserved_bytes": 30259806208,
+            "round_seconds": 220.7211432699114
+          }
+        ]
+      },
+      {
+        "rank": 3,
+        "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+        "policy": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+        "adam": "c35b03d893cf6683707cb474e9be8d5674e78459b716373b65e11d0c504736e6",
+        "learning_rate": 2.5e-05,
+        "resume": {
+          "rank": 3,
+          "round": 515,
+          "step": 399507456,
+          "legal_actions": 128,
+          "adam_states": 302,
+          "adam_step": 8128,
+          "adam_step_values": [
+            8128
+          ],
+          "observation": "ffd2622fdf52fa2a58430d7cc9920e3993000806e56b2de17a2fbc589dcb2af6"
+        },
+        "exit": {
+          "code": 0,
+          "elapsed": 2446.101355075836
+        },
+        "rounds": [
+          {
+            "round": 505,
+            "global_step": 395575296,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 63254,
+            "episodes": 188,
+            "natural_games": 188,
+            "natural_wins": 78,
+            "truncated_games": 0,
+            "losses": [
+              0.09447772290150169,
+              0.10678697034018114,
+              0.09995103917026427,
+              0.0965127146400846,
+              0.09178024201537482,
+              0.10582673123462882,
+              0.09449947991379304,
+              0.08920426007534843
+            ],
+            "collection_seconds": 167.52239855378866,
+            "update_seconds": 49.422009175643325,
+            "save_seconds": 2.146876987069845,
+            "peak_torch_allocated_bytes": 27487900672,
+            "peak_torch_reserved_bytes": 28793896960,
+            "round_seconds": 219.09195944294333
+          },
+          {
+            "round": 506,
+            "global_step": 395968512,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60913,
+            "episodes": 187,
+            "natural_games": 187,
+            "natural_wins": 72,
+            "truncated_games": 0,
+            "losses": [
+              -0.010692112289689248,
+              -0.029827124926669057,
+              -0.012124987129936926,
+              -0.017578836046595825,
+              -0.008972543640993536,
+              -0.012896842046757229,
+              -0.018468248876160942,
+              -0.01880955148317298
+            ],
+            "collection_seconds": 163.66927991434932,
+            "update_seconds": 53.82286906056106,
+            "save_seconds": 2.206669459119439,
+            "peak_torch_allocated_bytes": 27487900672,
+            "peak_torch_reserved_bytes": 28793896960,
+            "round_seconds": 219.70006134547293
+          },
+          {
+            "round": 507,
+            "global_step": 396361728,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61735,
+            "episodes": 189,
+            "natural_games": 189,
+            "natural_wins": 77,
+            "truncated_games": 0,
+            "losses": [
+              0.06906355373212136,
+              0.06421438037796179,
+              0.07638533498175093,
+              0.06348776162576542,
+              0.0687846495420672,
+              0.0697193289961433,
+              0.08424350086716004,
+              0.06063510120293358
+            ],
+            "collection_seconds": 168.88731859251857,
+            "update_seconds": 49.370373198762536,
+            "save_seconds": 2.098438272252679,
+            "peak_torch_allocated_bytes": 27487900672,
+            "peak_torch_reserved_bytes": 28793896960,
+            "round_seconds": 220.35700554214418
+          },
+          {
+            "round": 508,
+            "global_step": 396754944,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 60501,
+            "episodes": 188,
+            "natural_games": 188,
+            "natural_wins": 68,
+            "truncated_games": 0,
+            "losses": [
+              0.05439052618748974,
+              0.04884280376427341,
+              0.03868575498199789,
+              0.027162629616213962,
+              0.05233198590576649,
+              0.05169236905203434,
+              0.047565680270054145,
+              0.046757196227872555
+            ],
+            "collection_seconds": 166.16510848887265,
+            "update_seconds": 47.905209340155125,
+            "save_seconds": 2.0447046626359224,
+            "peak_torch_allocated_bytes": 27487900672,
+            "peak_torch_reserved_bytes": 28793896960,
+            "round_seconds": 216.11557454802096
+          },
+          {
+            "round": 509,
+            "global_step": 397148160,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61794,
+            "episodes": 183,
+            "natural_games": 183,
+            "natural_wins": 70,
+            "truncated_games": 0,
+            "losses": [
+              0.00974410428898409,
+              -0.012838795755669707,
+              -0.00687418087181868,
+              -0.013739237894696998,
+              0.00013666384620591998,
+              -0.0032462656890857033,
+              -0.0004010528600701946,
+              -0.0034403433091938496
+            ],
+            "collection_seconds": 162.79826550371945,
+            "update_seconds": 49.35160470940173,
+            "save_seconds": 2.0401766281574965,
+            "peak_torch_allocated_bytes": 27487900672,
+            "peak_torch_reserved_bytes": 28793896960,
+            "round_seconds": 214.19046758674085
+          },
+          {
+            "round": 510,
+            "global_step": 397541376,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61159,
+            "episodes": 174,
+            "natural_games": 174,
+            "natural_wins": 73,
+            "truncated_games": 0,
+            "losses": [
+              0.022921741003301577,
+              0.02298093823628733,
+              0.0374018581060227,
+              0.018209714946351596,
+              0.02004899147868855,
+              0.032341132282454055,
+              0.028837248817580985,
+              0.013406614063569577
+            ],
+            "collection_seconds": 182.14195358753204,
+            "update_seconds": 46.43454794771969,
+            "save_seconds": 2.0700971968472004,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 230.647288473323
+          },
+          {
+            "round": 511,
+            "global_step": 397934592,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61444,
+            "episodes": 176,
+            "natural_games": 176,
+            "natural_wins": 77,
+            "truncated_games": 0,
+            "losses": [
+              0.006469628235208802,
+              0.000873150333063677,
+              -0.015427959864609875,
+              -0.0011952247950830497,
+              0.008411341616010759,
+              -0.00222389972077508,
+              0.019086080098986713,
+              -0.000273828802164644
+            ],
+            "collection_seconds": 171.05045108869672,
+            "update_seconds": 45.63577898778021,
+            "save_seconds": 2.1123831905424595,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 218.7996318396181
+          },
+          {
+            "round": 512,
+            "global_step": 398327808,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 63506,
+            "episodes": 187,
+            "natural_games": 187,
+            "natural_wins": 66,
+            "truncated_games": 0,
+            "losses": [
+              0.057972051479737274,
+              0.058665476128226146,
+              0.04287362674949691,
+              0.048061212239190354,
+              0.04076205439196201,
+              0.05013393128319876,
+              0.05372180091944756,
+              0.04613889277970884
+            ],
+            "collection_seconds": 165.85185050964355,
+            "update_seconds": 48.44834047742188,
+            "save_seconds": 2.0622488353401423,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 216.36289886943996
+          },
+          {
+            "round": 513,
+            "global_step": 398721024,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62127,
+            "episodes": 179,
+            "natural_games": 179,
+            "natural_wins": 80,
+            "truncated_games": 0,
+            "losses": [
+              -0.026347582206653897,
+              -0.03584780652454356,
+              -0.029806360176735325,
+              -0.03950199292739853,
+              -0.05130280348384986,
+              -0.03490240281098522,
+              -0.0432580772530855,
+              -0.03117333704722114
+            ],
+            "collection_seconds": 173.96064884215593,
+            "update_seconds": 47.7174717374146,
+            "save_seconds": 2.0245192404836416,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 223.7033568378538
+          },
+          {
+            "round": 514,
+            "global_step": 399114240,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 61391,
+            "episodes": 194,
+            "natural_games": 194,
+            "natural_wins": 64,
+            "truncated_games": 0,
+            "losses": [
+              0.07149060993469902,
+              0.08548448739020387,
+              0.053705452044596313,
+              0.0756506124016596,
+              0.06102681790071074,
+              0.06508683491847478,
+              0.053085498162545264,
+              0.06531711942807306
+            ],
+            "collection_seconds": 167.33569851331413,
+            "update_seconds": 48.645617473870516,
+            "save_seconds": 2.05736899189651,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 218.03944591246545
+          },
+          {
+            "round": 515,
+            "global_step": 399507456,
+            "rows": 393216,
+            "adam_steps": 8,
+            "search_rows": 62513,
+            "episodes": 183,
+            "natural_games": 183,
+            "natural_wins": 78,
+            "truncated_games": 0,
+            "losses": [
+              -0.032962148550723214,
+              0.004938846092954918,
+              -0.008259728390839882,
+              -0.02147545501065906,
+              -0.020550417131744325,
+              -0.01152199850184843,
+              -0.01251475905883126,
+              -0.019763449199672323
+            ],
+            "collection_seconds": 167.47152024507523,
+            "update_seconds": 51.20796983502805,
+            "save_seconds": 2.0191553235054016,
+            "peak_torch_allocated_bytes": 27558082560,
+            "peak_torch_reserved_bytes": 29072818176,
+            "round_seconds": 220.6993499416858
+          }
+        ]
+      }
+    ],
+    "starts": [
+      {
+        "rank": 0,
+        "seed": 20261111,
+        "source": "1404d8e3b02dbba63479062ae4dbb97e63f03f9c031fdd75b1f0e4e19165b558",
+        "rate": [
+          2.5e-05
+        ],
+        "new_source": "564704e8f821ad6e82c4f023453f952d166324566c92a5d48812aee0ded4af26",
+        "previous_source": "5c3fd3fe3152f1660233b54e5da95a8ea6da2631fdbee8610ad38509e3e411ea",
+        "same_search": true
+      },
+      {
+        "rank": 1,
+        "seed": 20261111,
+        "source": "1404d8e3b02dbba63479062ae4dbb97e63f03f9c031fdd75b1f0e4e19165b558",
+        "rate": [
+          2.5e-05
+        ],
+        "new_source": "564704e8f821ad6e82c4f023453f952d166324566c92a5d48812aee0ded4af26",
+        "previous_source": "5c3fd3fe3152f1660233b54e5da95a8ea6da2631fdbee8610ad38509e3e411ea",
+        "same_search": true
+      },
+      {
+        "rank": 2,
+        "seed": 20261111,
+        "source": "1404d8e3b02dbba63479062ae4dbb97e63f03f9c031fdd75b1f0e4e19165b558",
+        "rate": [
+          2.5e-05
+        ],
+        "new_source": "564704e8f821ad6e82c4f023453f952d166324566c92a5d48812aee0ded4af26",
+        "previous_source": "5c3fd3fe3152f1660233b54e5da95a8ea6da2631fdbee8610ad38509e3e411ea",
+        "same_search": true
+      },
+      {
+        "rank": 3,
+        "seed": 20261111,
+        "source": "1404d8e3b02dbba63479062ae4dbb97e63f03f9c031fdd75b1f0e4e19165b558",
+        "rate": [
+          2.5e-05
+        ],
+        "new_source": "564704e8f821ad6e82c4f023453f952d166324566c92a5d48812aee0ded4af26",
+        "previous_source": "5c3fd3fe3152f1660233b54e5da95a8ea6da2631fdbee8610ad38509e3e411ea",
+        "same_search": true
+      }
+    ],
+    "elapsed_gpu_hours": 2.71813255806764
+  },
+  "final_panel_plan": {
+    "arms": [
+      "anchor501",
+      "training515",
+      "half-rate515",
+      "calibrated515",
+      "cold-upper"
+    ],
+    "panel2_wins": {
+      "anchor501": 412,
+      "boss-zero": 397,
+      "training515": 416,
+      "learned-anchor": 409,
+      "search-head": 424,
+      "cold-upper": 444
+    },
+    "fresh_seed_base": 2027105000,
+    "primary": "training515 -> half-rate515",
+    "narrow_policy": "ba1d655f87409154e989845f37938c2e6ae6c0cfed1db0bc7b7b85e0e7180aaa",
+    "rate_policy": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+    "rate_sha": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+    "calibration": {
+      "patch": "eb7edeb41f371380241371241072fdbac7d17910803ad94d4ae49deb9512d9ac",
+      "after": "507c39981db1c8d5f99fba55ff0fbcb9b1ff98496065cecc88ac4c43fd12b948"
+    }
+  },
+  "policy_stream_sensitivity": {
+    "old515 tolerance 0.05 to 0.005": {
+      "games": 2048,
+      "slot_streams": 256,
+      "delta_points": 5.37109375,
+      "paired_slot_95": [
+        3.22265625,
+        7.568359375
+      ]
+    },
+    "501 narrow small to full": {
+      "games": 1024,
+      "slot_streams": 256,
+      "delta_points": 14.0625,
+      "paired_slot_95": [
+        11.1328125,
+        16.9921875
+      ]
+    },
+    "training 501 to narrow 515": {
+      "games": 2048,
+      "slot_streams": 256,
+      "delta_points": -0.244140625,
+      "paired_slot_95": [
+        -2.44140625,
+        1.953125
+      ]
+    },
+    "501 to expected-Q output layers": {
+      "games": 2048,
+      "slot_streams": 256,
+      "delta_points": 0.9765625,
+      "paired_slot_95": [
+        -1.07421875,
+        3.02734375
+      ]
+    },
+    "noncombat temperature 1 to 0.5": {
+      "games": 1024,
+      "slot_streams": 256,
+      "delta_points": 3.125,
+      "paired_slot_95": [
+        0.09765625,
+        6.15234375
+      ]
+    }
+  },
+  "independent_worlds_expected_teacher": {
+    "first_three": {
+      "roots": 162,
+      "mean": 0.0017839136574992038,
+      "ci": [
+        0.0008121176529064879,
+        0.0030257423031728537
+      ],
+      "positive": 130,
+      "negative": 25
+    },
+    "held": {
+      "roots": 51,
+      "mean": 0.00021579994587463377,
+      "ci": [
+        5.291917368025739e-05,
+        0.00042760134590111
+      ],
+      "positive": 38,
+      "negative": 9
+    }
+  },
+  "trained_policy_fixed_roots": {
+    "501": {
+      "weights": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+      "roots": 8083,
+      "games": 127,
+      "columns": [
+        "delta_probability_of_narrow_search_action",
+        "delta_prior_expected_search_Q",
+        "delta_argmax_search_Q",
+        "total_variation"
+      ],
+      "paired_delta": {
+        "mean": [
+          2.053559455816867e-06,
+          3.860081143614025e-09,
+          0.0,
+          3.833907157968497e-06
+        ],
+        "ci": [
+          [
+            1.754321419495212e-06,
+            1.08775182909867e-09,
+            0.0,
+            3.530672328139388e-06
+          ],
+          [
+            2.375690968658073e-06,
+            7.313310266421146e-09,
+            0.0,
+            4.147261600418072e-06
+          ]
+        ]
+      },
+      "anchor_games": 256,
+      "anchor_rows": 4488,
+      "anchor_rmse": 0.4594010727546522,
+      "anchor_delta_mse": {
+        "mean": [
+          -1.8749131667182663e-06
+        ],
+        "ci": [
+          [
+            -1.271535932642846e-05
+          ],
+          [
+            8.711696681541214e-06
+          ]
+        ]
+      }
+    },
+    "half515": {
+      "weights": "9b5bd01afe4126d7ed9f39b89d8c803edda866d9541d13ab050752a728a9150f",
+      "roots": 8083,
+      "games": 127,
+      "columns": [
+        "delta_probability_of_narrow_search_action",
+        "delta_prior_expected_search_Q",
+        "delta_argmax_search_Q",
+        "total_variation"
+      ],
+      "paired_delta": {
+        "mean": [
+          0.003160387510433793,
+          1.2288349353184458e-05,
+          7.251139322761446e-06,
+          0.011566057801246643
+        ],
+        "ci": [
+          [
+            0.002479968990998305,
+            2.366767890914242e-06,
+            -2.6048326362447628e-05,
+            0.010733352466352689
+          ],
+          [
+            0.003833800574561273,
+            2.378191917069753e-05,
+            4.212985012853082e-05,
+            0.012443653799397061
+          ]
+        ]
+      },
+      "anchor_games": 256,
+      "anchor_rows": 4488,
+      "anchor_rmse": 0.4704360651217216,
+      "anchor_delta_mse": {
+        "mean": [
+          0.01025887080591669
+        ],
+        "ci": [
+          [
+            -0.004689560557368228
+          ],
+          [
+            0.02517926732543376
+          ]
+        ]
+      }
+    },
+    "narrow515": {
+      "weights": "debf660f2ba2e9c4f37efe187005042aaa5bbdfa890b6af5edf739a27a13b8cc",
+      "roots": 8083,
+      "games": 127,
+      "columns": [
+        "delta_probability_of_narrow_search_action",
+        "delta_prior_expected_search_Q",
+        "delta_argmax_search_Q",
+        "total_variation"
+      ],
+      "paired_delta": {
+        "mean": [
+          0.0015949129592627287,
+          3.0433782740146853e-05,
+          3.336691588629037e-05,
+          0.01683465577661991
+        ],
+        "ci": [
+          [
+            0.0005299179879508117,
+            5.2798397768048415e-06,
+            -2.862410020772213e-05,
+            0.015552779944774614
+          ],
+          [
+            0.00263842419968951,
+            6.75795485635149e-05,
+            0.00012191488767232215,
+            0.018179536532152873
+          ]
+        ]
+      },
+      "anchor_games": 256,
+      "anchor_rows": 4488,
+      "anchor_rmse": 0.4728301901163723,
+      "anchor_delta_mse": {
+        "mean": [
+          0.01251716812419277
+        ],
+        "ci": [
+          [
+            0.0008429978500130024
+          ],
+          [
+            0.024054213062691166
+          ]
+        ]
+      }
+    },
+    "wide515": {
+      "weights": "6c9656dab06515eb035b0e5241b70b4fa479c214ccd52502e793e3c4f9e78758",
+      "roots": 8083,
+      "games": 127,
+      "columns": [
+        "delta_probability_of_narrow_search_action",
+        "delta_prior_expected_search_Q",
+        "delta_argmax_search_Q",
+        "total_variation"
+      ],
+      "paired_delta": {
+        "mean": [
+          0.003441103035584092,
+          2.7285810574539937e-05,
+          3.6092762456974015e-05,
+          0.02336852438747883
+        ],
+        "ci": [
+          [
+            0.0015872846685924386,
+            7.597954466657161e-06,
+            -2.2330435466255464e-05,
+            0.02155748245188029
+          ],
+          [
+            0.005204370114363437,
+            4.9156586580849785e-05,
+            0.00012226319154407555,
+            0.02523302549176301
+          ]
+        ]
+      },
+      "anchor_games": 256,
+      "anchor_rows": 4488,
+      "anchor_rmse": 0.47089193451009365,
+      "anchor_delta_mse": {
+        "mean": [
+          0.01068799342536633
+        ],
+        "ci": [
+          [
+            -0.00019687358251103918
+          ],
+          [
+            0.021423738462851987
+          ]
+        ]
+      }
+    }
   }
 }
