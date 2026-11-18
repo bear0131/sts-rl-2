@@ -1,13 +1,26 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from sts2.evaluate import FrozenStreams
+from sts2.evaluate import FrozenStreams, main
 from sts2.game.vocab import PHASE_VOCAB_INDEX
 from sts2.search.randoms import GameRandomStreams
 
 
 class FrozenSearch(unittest.TestCase):
+    @patch("builtins.print")
+    def test_cli_selects_evaluation_temperature_with_search(self, _print):
+        base = ["sts2.evaluate", "checkpoint", "--seed", "19"]
+        for extra, expected in [([], 0.5), (["--upper-temperature", "1"], 1.0)]:
+            with patch("sys.argv", base + ["--kernels", "kernels"] + extra), \
+                    patch("sts2.evaluate.evaluate_search", return_value={}) as search:
+                main()
+                self.assertEqual(search.call_args.kwargs["upper_temperature"], expected)
+        with patch("sys.argv", base), patch("sts2.evaluate.evaluate", return_value={}) as greedy:
+            main()
+            greedy.assert_called_once()
+
     def test_sampling_temperature_uses_the_current_phase_and_preserves_the_rng(self):
         obs = [{"phase": [PHASE_VOCAB_INDEX["map"]]}]
         rng = FrozenStreams(81, 234, obs, 0.5)

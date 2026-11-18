@@ -1,0 +1,48 @@
+{
+  "format": "sts2.high-temperature-followup/1",
+  "training": {
+    "run": "quality-long-527-high-539",
+    "parent_round": 527,
+    "parent_manifest": "383b521764a8a2edd5340526a34545c7f6c4ad610c6cc316e59ab333a0d1649b",
+    "parent_environment_actions": 404226048,
+    "parent_adam_step": 8224,
+    "target_round": 539,
+    "rounds": 12,
+    "world_size": 4,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "slots_per_rank": 128,
+    "horizon": 768,
+    "optimizer_group_per_rank": 12288,
+    "microbatch": 512,
+    "synchronized_adam_updates_per_round": 8,
+    "learning_rate": 0.000025,
+    "upper_temperature": 1.0,
+    "search_budget": [256, 256, 1024],
+    "action_value_tolerance": 0.005,
+    "teacher": "prior-advantage-kl-v1",
+    "research_release": "research-training-temperature-527-v1"
+  },
+  "frozen_evaluation": {
+    "release": "a6cfbc4",
+    "upper_temperature": 0.5,
+    "natural_games_per_arm_per_panel": 1024,
+    "blocks_per_rank": 2,
+    "games_per_block": 128,
+    "max_actions_per_slot": 2304,
+    "development": {
+      "seed": 2027200000,
+      "policy_seed": 2027206613,
+      "cached_panel": "quality-native-527-heldout",
+      "cached_arms": {"515": "base", "527": "last"},
+      "new_arm": 539
+    },
+    "selection": "Choose the actual 527 or 539 with more wins on the development games. Break a tie in favor of 527. Require more wins than the daily 515 to enter confirmation.",
+    "confirmation": [
+      {"seed": 2027400000, "policy_seed": 2027407109},
+      {"seed": 2027450000, "policy_seed": 2027457221}
+    ],
+    "confirmation_arms": ["daily 515", "selected checkpoint"],
+    "promotion": "Freeze one challenger before any fresh games. Promote only if the development difference is positive and the combined confirmation paired 95% lower bound exceeds zero.",
+    "bootstrap": {"stratify_by": "confirmation panel", "draws": 40000, "numpy_pcg64_seed": 20261118}
+  }
+}

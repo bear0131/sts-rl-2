@@ -11,12 +11,16 @@ import torch
 
 from .checkpoint import Generation, load_rank
 from .policy import predict, restore_policy
-from .session import Session
 from .game.vocab import PHASE_VOCAB_INDEX
 from .search.randoms import GameRandomStreams
 
 
+DEFAULT_SEARCH_UPPER_TEMPERATURE = 0.5
+
+
 def evaluate(checkpoint, seed, max_actions, device):
+    from .session import Session
+
     if max_actions < 1:
         raise ValueError("positive action budget required")
     state = load_rank(checkpoint, 0)
@@ -52,11 +56,12 @@ class FrozenStreams(GameRandomStreams):
 
 
 def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_actions,
-                    seconds, upper_temperature, action_value_tolerance):
+                    seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None):
     from .learning.collect import collect, stack
     from .search.service import GpuService
     from .search.split_service import SplitService
     from .search.support import state_digest
+    from .session import Session
     from .train import full_search_config, tail_values
 
     if min(max_actions, seconds, games) < 1 or games > 128 or min(seed, policy_seed) < 0:
@@ -153,7 +158,8 @@ def main():
     p.add_argument("--policy-seed", type=int, default=0)
     p.add_argument("--rank", type=int, default=0, choices=range(4))
     p.add_argument("--seconds", type=int, default=2400)
-    p.add_argument("--upper-temperature", type=float, default=1.0)
+    p.add_argument("--upper-temperature", type=float,
+                   help=f"noncombat sampling temperature with --kernels (default {DEFAULT_SEARCH_UPPER_TEMPERATURE})")
     p.add_argument("--action-value-tolerance", type=float)
     p.add_argument("--output", type=Path, help="also save the JSON result at a new path")
     args = p.parse_args()
@@ -166,10 +172,11 @@ def main():
         result = evaluate_search(
             args.checkpoint, args.kernels, seed=args.seed, policy_seed=args.policy_seed,
             games=args.games, rank=args.rank, max_actions=args.max_actions, seconds=args.seconds,
-            upper_temperature=args.upper_temperature, action_value_tolerance=args.action_value_tolerance,
+            upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE if args.upper_temperature is None else args.upper_temperature,
+            action_value_tolerance=args.action_value_tolerance,
         )
     else:
-        if (args.games != 1 or args.rank or args.policy_seed or args.upper_temperature != 1.0
+        if (args.games != 1 or args.rank or args.policy_seed or args.upper_temperature not in (None, 1.0)
                 or args.action_value_tolerance is not None):
             p.error("batch and sampling options require --kernels")
         result = evaluate(args.checkpoint, args.seed, args.max_actions, args.device or "cpu")
