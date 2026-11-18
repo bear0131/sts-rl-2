@@ -71,6 +71,7 @@ def train(
     microbatch,
     seconds,
     keep_last=0,
+    action_value_tolerance=None,
     exchange=None,
 ):
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(kernels.resolve())
@@ -100,10 +101,14 @@ def train(
     torch.set_float32_matmul_precision("highest")
     state = generation.rank(rank)
     model = state["model"]
+    if action_value_tolerance is None:
+        action_value_tolerance = model["deck_search_config"].get("action_value_tolerance", 0.05)
+    if not np.isfinite(action_value_tolerance) or action_value_tolerance < 0:
+        raise ValueError("action value tolerance must be finite and nonnegative")
     model["deck_search_config"].update(
         normal_budget=256,
         boss_budget=1024,
-        action_value_tolerance=0.05,
+        action_value_tolerance=action_value_tolerance,
         fraction=1.0,
         cuda_wave_capacity=32768,
         objective="prior-advantage-kl-v1",
@@ -286,6 +291,9 @@ def train(
                 adam_steps=len(losses),
                 search_rows=int(batch.searched.sum()),
                 episodes=len(episodes),
+                natural_games=sum(not e["truncated"] for e in episodes),
+                natural_wins=sum(not e["truncated"] and e["won"] for e in episodes),
+                truncated_games=sum(e["truncated"] for e in episodes),
                 losses=losses,
                 collection_seconds=collected - started,
                 update_seconds=updated - collected,
@@ -324,6 +332,7 @@ if __name__ == "__main__":
         default=0,
         help="retain this many generations created in this invocation; zero keeps all",
     )
+    p.add_argument("--action-value-tolerance", type=float, help="maximum search Q gap eligible for policy ranking; inherits the checkpoint value")
     p.add_argument("--run-id", help="unique ID shared by the four ranks")
     args = p.parse_args()
     if args.microbatch is None:

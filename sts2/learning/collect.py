@@ -103,6 +103,8 @@ def collect(
                     slot=i,
                     seed=game.env._episode_backend_seed,
                     steps=game.steps,
+                    truncated=bool(truncated),
+                    won=bool(info["run_stats"]["act"] > 3 or info["run_stats"]["outcome"] == "PLAYER_VICTORY") if terminated and not truncated else False,
                     **game._position(),
                 )
             )

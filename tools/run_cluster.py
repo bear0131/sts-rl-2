@@ -69,6 +69,7 @@ def main():
     p.add_argument(
         "--home", default="/root/autodl-tmp/sts-rl-2", help="remote installation root"
     )
+    p.add_argument("--action-value-tolerance", type=float, help="override the checkpoint search Q tolerance")
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--seconds", type=int, default=1600)
     p.add_argument("--microbatch", type=int, help="override the trainer's four-rank physical batch size")
@@ -103,6 +104,7 @@ def main():
             args.source,
             str(home / args.run_id),
             args.run_id,
+            *(["--action-value-tolerance", str(args.action_value_tolerance)] if args.action_value_tolerance is not None else []),
             "--rounds",
             str(args.rounds),
             "--seconds",
