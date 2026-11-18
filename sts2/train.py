@@ -77,6 +77,19 @@ def full_search_config(saved, action_value_tolerance=None):
     )
 
 
+def configure_learning_rate(model, adam, requested):
+    if requested is not None:
+        if not np.isfinite(requested) or requested <= 0:
+            raise ValueError("learning rate must be finite and positive")
+        model["learning_rate"] = requested
+        model["lr_schedule"] = {"$type": "constant_schedule", "value": requested}
+        for group in adam.param_groups:
+            group["lr"] = requested
+            if "initial_lr" in group:
+                group["initial_lr"] = requested
+    return [float(group["lr"]) for group in adam.param_groups]
+
+
 def train(
     source,
     output,
@@ -90,6 +103,7 @@ def train(
     seconds,
     keep_last=0,
     action_value_tolerance=None,
+    learning_rate=None,
     exchange=None,
 ):
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(kernels.resolve())
@@ -122,10 +136,15 @@ def train(
     model["deck_search_config"] = full_search_config(
         model["deck_search_config"], action_value_tolerance
     )
+    core, adam_state = restore_policy(generation, rank, "cuda")
+    adam = torch.optim.Adam(core.parameters())
+    adam.load_state_dict(adam_state)
+    del adam_state
     state["training_config"] = dict(
         slots=slots,
         horizon=horizon,
         optimizer_group=group,
+        adam_learning_rates=configure_learning_rate(model, adam, learning_rate),
         microbatch=microbatch,
         world_size=world,
         search_config=dict(model["deck_search_config"]),
@@ -143,10 +162,6 @@ def train(
             **state["training_config"],
         )
     )
-    core, adam_state = restore_policy(generation, rank, "cuda")
-    adam = torch.optim.Adam(core.parameters())
-    adam.load_state_dict(adam_state)
-    del adam_state
     policy = torch.nn.Module()
     policy.core = core
     games = []
@@ -341,6 +356,7 @@ if __name__ == "__main__":
         default=0,
         help="retain this many generations created in this invocation; zero keeps all",
     )
+    p.add_argument("--learning-rate", type=float, help="use and save this constant Adam learning rate")
     p.add_argument("--action-value-tolerance", type=float, help="maximum search Q gap eligible for policy ranking; inherits the checkpoint value")
     p.add_argument("--run-id", help="unique ID shared by the four ranks")
     args = p.parse_args()
