@@ -39,6 +39,7 @@ def load(files):
         }
         current["boss_tolerance"] = data.get("effective_boss_tolerance", data["tolerance"])
         current["upper_temperature"] = data.get("upper_temperature", 1.0)
+        current["anchor_target"] = data.get("anchor_target", "strategic-return")
         if spec is not None and spec != current:
             raise ValueError(f"mixed evaluations: {path}")
         spec = current
