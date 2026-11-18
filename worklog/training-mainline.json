@@ -1,0 +1,37 @@
+{
+  "format": "sts2.training-mainline/1",
+  "status": "archived_at_563",
+  "active_control": "original-501-full-budget.json",
+  "history": "training-mainline-history-539.json.gz",
+  "history_sha256": "1884592b800989ab5a8bc8777e3eabf40525ae3144e03836362cc0da4abeda0f",
+  "history_through": 539,
+  "legacy_history": "combat49-original-resume465-20261117",
+  "segments": [
+    {
+      "run_id": "quality-long-539-high-551",
+      "from_round": 539,
+      "to_round": 551,
+      "from_step": 408944640,
+      "iteration_steps": 393216,
+      "parent_manifest": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328"
+    },
+    {
+      "run_id": "quality-long-551-high-587",
+      "from_round": 551,
+      "to_round": 563,
+      "from_step": 413663232,
+      "iteration_steps": 393216,
+      "parent_manifest": "64db68c1ec9d78d9fe989160b2cc95f1df0b4cf2f7a301572ac8b1c14625cc53",
+      "planned_to_round": 587
+    }
+  ],
+  "scopes": {
+    "legacy_last_400": "原训练最近 400 个完成局",
+    "latest_natural_per_slot": "512 个环境各自最近一局自然终局",
+    "round_natural_games": "该轮四机全部自然终局"
+  },
+  "missing_win_rounds": [
+    70
+  ],
+  "checkpoint_floors": "training-mainline-floors.json"
+}

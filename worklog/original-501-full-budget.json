@@ -1,0 +1,48 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "run_id": "combat49-original501-full-budget-to563-20261119",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "56bb97680796c6a8fe768239a577b1ab60dd770582e5a415b2da637e07831be9",
+  "history_through": 501,
+  "iteration_steps": 786432,
+  "target_round": 563,
+  "base_training_commit": "e25274e71d60eef027a1939c60c3e3b1c14c463e",
+  "training_commit": "1cbfd822ed9c8951db79cd82cf53ecda913704a0",
+  "parent_global_step": 394002432,
+  "parent_adam_step": 8016,
+  "parent_manifests": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c",
+    "e272ee52dba76100d33e312bf02954020942de0b0d6c70d0523ee236efdccc82",
+    "c639b12785ddba5f22b3231aaab61348fa8fbf23a7c95ab842bebfd125888a3f"
+  ],
+  "scopes": {
+    "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
+  },
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "learning_rate": 5e-05,
+  "adam_updates_per_round": 16,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "anchor_inference_batch": 256,
+  "first_completed_round": {
+    "round": 502,
+    "game_wins": 166,
+    "game_window": 400,
+    "floor_mean": 42.785,
+    "reported_scalar_fields": 449,
+    "monitor_fields_matched": 449,
+    "sorted_scalar_json_sha256": "a3d48a660fde92d8521fe591e33708f2173b2b9c065f3ebe0fecd52a9832a528",
+    "monitor_panels_with_samples": 31,
+    "monitor_series_with_samples": 55,
+    "active_monitored_numeric_fields": 443,
+    "history_monitored_numeric_fields": 490
+  }
+}

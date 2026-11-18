@@ -1,0 +1,377 @@
+"""Shared data contract for the 8773 whole-game training curve."""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import inspect
+import json
+from pathlib import Path
+import re
+import shlex
+from statistics import mean
+from collections import Counter
+from math import isfinite
+
+
+def merge_telemetry(reports):
+    """Sum the four numerators and denominators before calculating any rate."""
+    data = [r.get('telemetry') for r in reports]
+    if not all(v and v.get('schema') == 1 for v in data):
+        return {}
+    counts = Counter()
+    updates = Counter()
+    for r, v in zip(reports, data, strict=True):
+        if v['natural_games'] != r['natural_games'] or v['update']['rows'] * 4 != r['rows']:
+            raise ValueError('telemetry and training report have different sample counts')
+        counts.update(v['counts'])
+        updates.update(v['update'])
+    row = dict(counts)
+
+    def ratio(key, numerator, denominator):
+        if denominator:
+            row[key] = numerator / denominator
+
+    for kind in ('gold', 'potion', 'relic'):
+        p = 'upper/reward_' + kind + '_'
+        ratio(p + 'pickup_rate', counts[p + 'taken'], counts[p + 'resolved'])
+        ratio(p + 'policy_probability', counts[p + 'policy_probability_sum'], counts[p + 'policy_decisions'])
+    for name in ('rest', 'smith', 'recall', 'lift', 'toke', 'dig', 'skip'):
+        p = 'upper/campfire_' + name + '_'
+        ratio(p + 'choice_rate', counts[p + 'selected'], counts[p + 'available'])
+        ratio(p + 'policy_probability', counts[p + 'probability_sum'], counts[p + 'available'])
+    for name, num, den in (
+        ('pure_rl/policy_loss','policy_sum','rows'), ('pure_rl/value_loss','value_sum','rows'),
+        ('pure_rl/approx_kl','kl_sum','actor_rows'), ('pure_rl/clip_fraction','clip_count','actor_rows'),
+        ('pure_rl/entropy_upper','upper_entropy_sum','upper_rows'),
+        ('pure_rl/entropy_lower','lower_entropy_sum','lower_rows'),
+        ('sts2/search_teacher_kl','teacher_kl_sum','teacher_rows'),
+    ):
+        ratio(name, updates[num], updates[den])
+    for name, num, den in (
+        ('action_override_rate','action_override_count_global','action_override_roots_global'),
+        ('teacher_top1','teacher_top1_matches_global','teacher_top1_samples_global'),
+    ):
+        ratio('deck_search/' + name, counts['deck_search/' + num], counts['deck_search/' + den])
+    for group in ('all', 'combat', 'upper'):
+        raw = Counter()
+        for v in data:
+            raw.update(v['pre_update'][group])
+        prefix = 'pure_rl/value_pre/' + group + '/'
+        n = raw['count']
+        if n:
+            row[prefix + 'mse'] = raw['error_sq_sum'] / n
+            target = raw['target_sq_sum'] - raw['target_sum'] ** 2 / n
+            error = max(0., raw['error_sq_sum'] - raw['error_sum'] ** 2 / n)
+            if target > 0:
+                row[prefix + 'explained_variance'] = 1 - error / target
+    games = sum(v['natural_games'] for v in data)
+    for key, numerator in (('game/floor_mean','floor_sum'), ('sts2/reached_act2','act2'), ('sts2/reached_act3','act3')):
+        ratio(key, sum(v[numerator] for v in data), games)
+    row.update(data[0]['times'])
+    return row
+
+
+def native_row(records, source):
+    """Aggregate one real PPO round across four rank reports."""
+    if len(records) != 4 or any(r.get('rank') != i for i, r in enumerate(records)):
+        raise ValueError('four ordered ranks are required')
+    data = [r['report'] for r in records]
+    first = data[0]
+    if any(len({r[k] for r in data}) != 1 for k in ('global_step', 'round', 'rows', 'adam_steps')):
+        raise ValueError('rank disagreement on round, step, rollout size or Adam updates')
+    row = dict(global_timesteps=first['global_step'], rollout_round=first['round'],
+               transitions_global=first['rows'], optimizer_steps=first['adam_steps'],
+               iteration_wall_sec=first['round_seconds'], rollout_sec=first['collection_seconds'],
+               checkpoint_sec=first['save_seconds'], training_source=source)
+    for k in ('collection_seconds', 'update_seconds', 'save_seconds', 'round_seconds'):
+        row['sts2/' + k] = sorted(r[k] for r in data)[-2]
+    row['sts2/episodes'] = sum(r['episodes'] for r in data)
+    row['sts2/search_roots'] = sum(r['search_rows'] for r in data)
+    row['sts2/total_loss'] = mean(x for r in data for x in r['losses'])
+    for key in ('search_leaves', 'simulator_transitions'):
+        if all(key in r for r in data):
+            row['sts2/' + key] = sum(r[key] for r in data)
+    for key in ('learning_rate', 'upper_temperature'):
+        if all(key in r for r in data):
+            vals = {r[key] for r in data}
+            if len(vals) != 1:
+                raise ValueError('rank disagreement on ' + key)
+            row['pure_rl/learning_rate' if key == 'learning_rate' else 'sts2/upper_temperature'] = vals.pop()
+    for key in ('peak_torch_allocated_bytes', 'peak_torch_reserved_bytes'):
+        if all(key in r for r in data):
+            row['sts2/' + key.removesuffix('_bytes') + '_gib'] = max(r[key] for r in data) / (1 << 30)
+    row.update(merge_telemetry(data))
+    if all('natural_games' in r for r in data):
+        if any(r['natural_games'] + r['truncated_games'] != r['episodes'] or not 0 <= r['natural_wins'] <= r['natural_games'] for r in data):
+            raise ValueError('invalid natural game counts')
+        games = sum(r['natural_games'] for r in data)
+        wins = sum(r['natural_wins'] for r in data)
+        row.update(training_win_rate=wins / games if games else None, training_wins=wins,
+                   training_games=games, training_win_scope='round_natural_games')
+        row['sts2/truncated_games'] = sum(r['truncated_games'] for r in data)
+    return row
+
+
+def initialise(state, config):
+    settings = json.loads(Path(config['sts2_lineage']).read_bytes())
+    path = Path(config['sts2_lineage']).with_name(settings['history'])
+    blob = path.read_bytes()
+    if hashlib.sha256(blob).hexdigest() != settings['history_sha256']:
+        raise ValueError('main curve history checksum mismatch')
+    prefix = json.loads(gzip.decompress(blob))['rows']
+    if [r['rollout_round'] for r in prefix] != list(range(1, settings['history_through'] + 1)):
+        raise ValueError('incomplete main curve history')
+    if config.get('format') == 'original_ppo':
+        if settings['run_id'] != config['run_id'] or settings['iteration_steps'] != config['iteration_steps']:
+            raise ValueError('original training source differs from monitor configuration')
+        boundary = settings['history_through']
+        if prefix[-1]['global_timesteps'] != boundary * config['iteration_steps']:
+            raise ValueError('original checkpoint is on a different step axis')
+        prefix = [original_metric_row(row, settings['legacy_history'], config['iteration_steps']) for row in prefix]
+        state.update(mainline=True, original_mainline=True, training_curve_scopes=settings['scopes'],
+                     history_through=boundary, target_round=settings['target_round'])
+        tail = [r for r in state['rows'] if r['rollout_round'] > boundary]
+        state['rows'] = prefix
+        state['rows'].extend(original_continuation(state, tail, config))
+        return
+    legacy = next((x for x in state.get('comparisons', []) if x['run_id'] == settings['legacy_history']), None)
+    if legacy:
+        old = {r['global_timesteps']: r for r in legacy['rows']}
+        prefix = [dict(old.get(r['global_timesteps'], {}), **r) for r in prefix]
+    tail = [r for r in state['rows'] if r['rollout_round'] > settings['history_through']]
+    if [r['rollout_round'] for r in tail] != list(range(settings['history_through'] + 1, settings['history_through'] + len(tail) + 1)):
+        raise ValueError('non-contiguous saved main curve')
+    if tail and state.get('mainline_metrics_version') != 2:
+        for machine in state.get('ranks', []):
+            machine.pop('cursor', None)
+        state['mainline_replay_from'] = settings['history_through'] + 1
+    state.update(rows=prefix + tail, mainline=True, mainline_metrics_version=2, training_curve_scopes=settings['scopes'])
+    checkpoint_file = settings.get('checkpoint_floors')
+    if checkpoint_file:
+        points = json.loads(Path(config['sts2_lineage']).with_name(checkpoint_file).read_bytes())
+        for sample in points.values():
+            n = sample['rollout_round']
+            if n > len(state['rows']):
+                continue
+            row = state['rows'][n - 1]
+            if (row['training_source'],row['global_timesteps']) != (sample['source'],sample['global_timesteps']):
+                raise ValueError('checkpoint floor belongs to a different lineage')
+            if not 0 < sample['games'] <= 512:
+                raise ValueError('invalid checkpoint floor denominator')
+            row.update({'sts2/slot_floor_mean':sample['floors'] / sample['games'],
+                        'sts2/slot_win_rate':sample['wins'] / sample['games'],
+                        'sts2/slot_games':sample['games'], 'training_floor_scope':'latest_natural_per_slot'})
+
+
+def original_metric_row(row, source, iteration_steps):
+    number = row['rollout_round']
+    if number * iteration_steps != row['global_timesteps']:
+        raise ValueError('original PPO report is on a different step axis')
+    result = dict(row, training_source=source, training_win_scope='legacy_last_400',
+                  training_win_rate=row.get('game/win_rate'))
+    n, rate = row.get('game/episodes_window'), result['training_win_rate']
+    if n and rate is not None:
+        wins = round(n * rate)
+        if abs(n * rate - wins) < 1e-6:
+            result.update(training_games=int(n), training_wins=wins)
+    return result
+
+
+def original_continuation(state, rows, config):
+    """Preserve every measured metric and attach only the fork loaded by this trainer."""
+    last = state['rows'][-1]['rollout_round']
+    result = []
+    for row in rows:
+        n = row['rollout_round']
+        if row.get('training_source', config['run_id']) != config['run_id']:
+            raise ValueError('report belongs to a different training branch')
+        if not state['history_through'] < n <= state['target_round']:
+            raise ValueError('original training report outside the registered fork')
+        item = original_metric_row(row, config['run_id'], config['iteration_steps'])
+        if n <= last:
+            continue
+        if n != last + 1:
+            raise ValueError('gap in the original training reports')
+        result.append(item)
+        last = n
+    return result
+
+
+def read_controls(root, segments, rank, cursor):
+    """Read registered training controllers on one machine. Executed using the remote standard library."""
+    import hashlib
+    import json
+    import os
+    from pathlib import Path
+    import time
+
+    root = Path(root)
+    previous = cursor.get('runs', {})
+    positions, reports, current = {}, [], None
+    predecessor = None
+    for s in segments:
+        name = s['run_id']
+        if Path(name).name != name:
+            raise ValueError('invalid controller name')
+        ctl = root / ('control-' + name)
+        started = ctl / 'started.json'
+        if not started.is_file():
+            break
+        cfg = json.loads((ctl / 'plan.json').read_bytes())
+        start = json.loads(started.read_bytes())
+        expected = s.get('parent_manifest')
+        if predecessor is not None:
+            if not predecessor.is_file():
+                raise ValueError('previous endpoint unavailable')
+            actual = hashlib.sha256(predecessor.read_bytes()).hexdigest()
+            if expected and expected != actual:
+                raise ValueError('successor parent differs from previous endpoint')
+            expected = actual
+        if (name, s['from_round'], s.get('planned_to_round', s['to_round']), expected, s['from_step']) != (
+                cfg['run_id'], cfg['from_round'], cfg['from_round'] + cfg['rounds'], cfg['parent'], cfg['start_step']):
+            raise ValueError('training controller does not match the registered ancestry')
+        log = ctl / 'training.log'
+        prior = previous.get(name, {})
+        with log.open('rb') as f:
+            st = os.fstat(f.fileno())
+            if st.st_ino != prior.get('inode') or prior.get('offset', 0) > st.st_size:
+                prior = {}
+            offset = prior.get('offset', 0)
+            f.seek(offset)
+            raw = f.read(8 << 20)
+        end = raw.rfind(b'\n') + 1
+        saved = prior.get('saved_round', s['from_round'])
+        progress = prior.get('progress')
+        for line in raw[:end].splitlines():
+            if not line.startswith(b'{'):
+                continue
+            row = json.loads(line)
+            if row.get('event') == 'start' and row['source_sha256'] != expected:
+                raise ValueError('trainer loaded a different source')
+            if row.get('event') == 'sampling':
+                progress = dict(vector_steps=row['rows'], target_steps=row['target'])
+            if 'round_seconds' in row:
+                if not s['from_round'] < row['round'] <= s['to_round'] or row['global_step'] != s['from_step'] + (row['round'] - s['from_round']) * row['rows']:
+                    raise ValueError('round outside declared run')
+                if 'rate' in cfg:
+                    row.setdefault('learning_rate', cfg['rate'])
+                if 'temperature' in cfg:
+                    row.setdefault('upper_temperature', cfg['temperature'])
+                reports.append(dict(source=name, report=row))
+                saved = row['round']
+                progress = None
+        positions[name] = dict(inode=st.st_ino, offset=offset + end, saved_round=saved, progress=progress)
+        exit_path = ctl / 'exit.json'
+        code = json.loads(exit_path.read_bytes())['code'] if exit_path.is_file() else None
+        pid = start['pid']
+        try:
+            args = Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')
+        except (FileNotFoundError, ProcessLookupError):
+            args = []
+        alive = code is None and name.encode() in args and b'sts2.train' in args
+        current = dict(rank=rank, pid=pid, alive=alive, saved_round=saved,
+                       step=s['from_step'] + (saved - s['from_round']) * s['iteration_steps'],
+                       progress=progress, exit_code=code, log_mtime=st.st_mtime, checked_at=time.time(),
+                       errors=[f'trainer exited with {code}'] if code else [], training_run=name)
+        predecessor = Path(start['output']) / ('round-' + str(s['to_round'])) / 'manifest.json'
+    if current is None:
+        raise ValueError('no registered training controller has started')
+    return dict(current, cursor={'runs': positions}, mainline_reports=reports)
+
+
+def rank_command(config, rank, cursor):
+    spec = json.loads(Path(config['sts2_lineage']).read_bytes())
+    end = spec['history_through']
+    for segment in spec['segments']:
+        if segment['from_round'] != end or segment['to_round'] <= end:
+            raise ValueError('non-contiguous mainline registration')
+        end = segment['to_round']
+    call = f"read_controls({config['root']!r}, {spec['segments']!r}, {rank!r}, {cursor!r})"
+    return f"{shlex.quote(config['monitor_python'])} - <<'PY_LINEAGE'\n{inspect.getsource(read_controls)}\nimport json\nprint(json.dumps({call}))\nPY_LINEAGE\n"
+
+
+def completed_rows(state, ranks):
+    pending = state.setdefault('mainline_pending', {})
+    last = state['rows'][-1]
+    for machine in ranks:
+        for item in machine.pop('mainline_reports', []):
+            n = item['report']['round']
+            if n < state.get('mainline_replay_from', last['rollout_round'] + 1):
+                continue
+            group = pending.setdefault(str(n), {})
+            key = str(machine['rank'])
+            if key in group and group[key] != item:
+                raise ValueError('conflicting replay of a recorded rank')
+            group[key] = item
+    result = []
+    while True:
+        n = state.get('mainline_replay_from', last['rollout_round'] + 1)
+        group = pending.get(str(n), {})
+        if set(group) != {'0', '1', '2', '3'}:
+            break
+        sources = {v['source'] for v in group.values()}
+        if len(sources) != 1:
+            raise ValueError('ranks belong to different training runs')
+        row = native_row([dict(rank=i, report=group[str(i)]['report']) for i in range(4)], sources.pop())
+        if n <= last['rollout_round']:
+            old = state['rows'][n - 1]
+            if any(old[k] != row[k] for k in ('rollout_round', 'global_timesteps', 'training_source')):
+                raise ValueError('replayed metrics do not belong to the existing round')
+            old.update(row)
+            del pending[str(n)]
+            if n == last['rollout_round']:
+                del state['mainline_replay_from']
+            else:
+                state['mainline_replay_from'] = n + 1
+            continue
+        if row['global_timesteps'] - last['global_timesteps'] != row['transitions_global']:
+            raise ValueError('non-contiguous training action count')
+        result.append(row)
+        del pending[str(n)]
+        last = row
+    return result
+
+
+def win_windows(rows, width=12):
+    """Use only adjacent rounds with the same per-round natural-game denominator."""
+    streak = []
+    for row in reversed(rows):
+        if row.get('training_win_scope') != 'round_natural_games' or row.get('training_games') is None:
+            break
+        streak.append(row)
+        if len(streak) == 3 * width:
+            break
+    windows = []
+    for end in range(0, len(streak) - width + 1, width):
+        group = streak[end:end + width]
+        games = sum(r['training_games'] for r in group)
+        wins = sum(r['training_wins'] for r in group)
+        windows.append(dict(first=group[-1]['rollout_round'], last=group[0]['rollout_round'],
+                            games=games, wins=wins, rate=wins / games if games else None))
+    return windows[::-1]
+
+
+def chart_snapshot(state, page, history_cache):
+    """Project the fields used by the plots. The full monitor API remains available."""
+    fields = history_cache.get('fields')
+    if fields is None:
+        fields = set(re.findall(r'''['"]([a-zA-Z0-9_.]+(?:/[a-zA-Z0-9_.]+)*)['"]''', page.read_text(encoding='utf-8')))
+        fields.update(('rollout_round','global_timesteps','transitions_global','iteration_wall_sec','rollout_sec','backward_sec',
+                       'sync_sec','checkpoint_sec','optimizer_steps','completed_full_games_global','games_per_rollout_global',
+                       'training_win_rate','training_win_scope','training_wins','training_games','training_source'))
+        history_cache['fields'] = fields
+    prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
+    def project(rows):
+        return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
+    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'search_budget_records')}
+    result['rows'] = state['rows']
+    result['training_win_windows'] = win_windows(state['rows'])
+    result['ranks'] = [{k:v for k,v in r.items() if k != 'cursor'} for r in state['ranks']]
+    result['comparisons'] = []
+    for history in state.get('comparisons', []):
+        rows = history['rows'];entry = history_cache.get(history['run_id'])
+        if entry is None or entry[0] is not rows:
+            entry = rows, project(rows)
+            history_cache[history['run_id']] = entry
+        result['comparisons'].append(dict(history, rows=entry[1]))
+    return result

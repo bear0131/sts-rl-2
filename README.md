@@ -156,8 +156,14 @@ export PYTHONPATH="$PWD:$PWD/build:$rt/site-packages" LD_LIBRARY_PATH="$PWD/buil
 
 ## 已验证的整局策略
 
-四台机器的日常对局入口为 `/root/autodl-tmp/sts-rl-2/play-default/checkpoint`。当前使用高温训练的真实 539，完整 manifest 的 SHA-256 为 `21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328`。在 2,048 个独立配对游戏中，539 赢 935 局，上一版 515 赢 865 局。按上面的冻结评估命令指定该入口，使用 `--upper-temperature 0.5 --action-value-tolerance 0.005`。普通战、精英战和 Boss 的搜索预算分别为 256、256 和 1024。[逐批成绩和发布记录](worklog/2026-11-19.md#高温-539-通过独立确认并发布)
+四台机器的日常对局入口为 `/root/autodl-tmp/sts-rl-2/play-default/checkpoint`，已随回档指向 501。旧高温分支的 539 和 515 曾参加 2,048 个独立配对游戏，分别赢 935 和 865 局。这组冻结对局使用上层温度 0.5、战斗容差 0.005，普通战、精英战和 Boss 的搜索预算分别为 256、256、1024。[逐批成绩和存档](worklog/2026-11-19.md#高温-539-通过独立确认并发布)
 
 冻结搜索评测为每个初始种子记录第一个游戏，结束后停止该槽位。结果中的 `environment_actions` 是实际执行的环境动作数，`search_roots` 是触发战斗搜索的实际决策数。`search_leaves` 和 `simulator_transitions` 分别记录搜索服务完成的模拟数及其中实际推进的模拟器 transition。超过每槽动作预算的游戏计入 `unfinished`。
 
-四台训练机的续训入口均为 `/root/autodl-tmp/sts-rl-2/training-default/checkpoint`，同目录的 `profile.json` 记录轮次、模型摘要和配置。当前入口包含第 539 轮的模型、Adam 和四个环境分片。训练采用上层温度 1.0、学习率 2.5e-5 和战斗容差 0.005。将此存档传给 `tools/run_rank.sh` 或 `tools.run_cluster`，并指定新运行名和输出目录。普通恢复继承存档里的训练温度，旧存档缺省为 1.0。`sts2.evaluate --kernels` 默认以上层温度 0.5 打冻结整局，可以用 `--upper-temperature` 显式指定其他值。[训练与评测温度实验](worklog/2026-11-19.md#两种训练温度与两种评测温度的整局胜率)
+当前对照使用原 501 的四份完整训练存档，每机 256 个环境，每轮 768 步，学习率 0.00005。以原训练器 `rl.training.distributed_sb3` 续训到 563。四机的 `/root/autodl-tmp/sts-rl-2/training-default/checkpoint` 是兼容新训练器的 501 转换件，每机包含 128 个环境。原 256 环境对照的输入与运行名记录在当日日志中。[满预算对照的输入与配置](worklog/2026-11-19.md#从原-501-以满预算训练到-563)
+
+## 训练曲线
+
+主线从第 1 轮按累计轮次排列，第 502 轮起追加原 501 满预算对照的日志。胜率和平均楼层沿用原训练器的窗口，每台取最近 100 个完成局，四台按局数加权。第 70 轮原日志缺少胜率。旧高温分支 502–563 可单独勾选对照。[8773 实时曲线](http://127.0.0.1:8773/) · [数据来源](worklog/original-501-full-budget.json)
+
+金币、药水、奖励遗物和火堆分别绘制实际选择率和当时模型给该动作的概率。解释方差展示整体、战斗内、战斗外和战斗退出锚点四条曲线，纵轴固定在 0–1。PPO 损失、KL、熵和各幕通关率与胜率共用轮次轴。页面底部的“主线其他指标”可以绘制其余已记录的数值字段，`/api/curves` 保留训练器逐轮上报的原值。

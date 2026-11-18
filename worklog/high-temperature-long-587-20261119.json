@@ -1,5 +1,9 @@
 {
   "format": "sts2.long-high-temperature/1",
+  "status": "stopped_at_563",
+  "last_completed_round": 563,
+  "last_complete_manifest": "d987f3053b08f39437d9e105eda23f9bdcfccbfb47cd312737fb5cdb275c9955",
+  "replacement_control": "original-501-full-budget.json",
   "candidate": "round-587",
   "source_round": 539,
   "source_manifest": "21b160aa20df5e4378e583ca06520a7a08a504dd9d01eb40663d351402b16328",
@@ -395,8 +399,10 @@
       1024
     ],
     "action_value_tolerance": 0.005,
-    "evaluate_before_further_training": true,
+    "evaluate_before_further_training": false,
     "preserve_final_confirmation_seeds": true,
-    "promotion": "A development result alone cannot promote a checkpoint. The final reserved seeds are excluded from this midpoint check."
+    "promotion": "A development result alone cannot promote a checkpoint. The final reserved seeds are excluded from this midpoint check.",
+    "status": "withdrawn_before_evaluation",
+    "reason": "The user requested the existing training metrics and then restored original round 501. No midpoint evaluation was dispatched."
   }
 }

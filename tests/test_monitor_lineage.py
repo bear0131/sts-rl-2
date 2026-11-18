@@ -1,0 +1,84 @@
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools.monitor_lineage import completed_rows, initialise, native_row, original_continuation, read_controls
+
+
+def report(number, *, games=12, wins=4):
+    return dict(round=number, global_step=100 + 16*(number-1), rows=16, adam_steps=2, episodes=games+1,
+                losses=[.25,.5], search_rows=9, search_leaves=35, simulator_transitions=110, round_seconds=10,
+                collection_seconds=7, update_seconds=2, save_seconds=1, natural_games=games,
+                natural_wins=wins, truncated_games=1)
+
+
+class MonitorLineage(unittest.TestCase):
+    def test_original_fork_keeps_measured_fields_and_400_game_window(self):
+        state = dict(rows=[dict(rollout_round=501)], history_through=501, target_round=563)
+        config = dict(run_id='original-full', iteration_steps=786432)
+        raw = dict(rollout_round=502, global_timesteps=394788864)
+        raw.update({'game/win_rate': .415, 'game/episodes_window': 400,
+                    'game/floor_mean': 42.785, 'upper/reward_gold_pickup_rate': .7456,
+                    'pure_rl/value_pre/upper/explained_variance': -.15})
+        point, = original_continuation(state, [raw], config)
+        self.assertEqual({k:point[k] for k in raw}, raw)
+        self.assertEqual((point['training_wins'],point['training_games']),(166,400))
+        with self.assertRaises(ValueError):
+            original_continuation(state, [dict(raw, training_source='retired')], config)
+        with self.assertRaises(ValueError):
+            original_continuation(state, [dict(raw, rollout_round=504, global_timesteps=504*786432)], config)
+
+    def test_four_rank_work_and_weighted_wins_are_not_duplicated(self):
+        data=[dict(rank=i,report=report(2,games=8+i,wins=i)) for i in range(4)]
+        row=native_row(data,'kept')
+        self.assertEqual((row['training_wins'],row['training_games'],row['training_win_rate']),(6,38,6/38))
+        self.assertEqual((row['transitions_global'],row['optimizer_steps'],row['sts2/search_roots'],
+                          row['sts2/search_leaves'],row['sts2/simulator_transitions']),(16,2,36,140,440))
+        del data[0]['report']['simulator_transitions']
+        self.assertNotIn('sts2/simulator_transitions',native_row(data,'kept'))
+        data[0]['report']['natural_wins']=100
+        with self.assertRaises(ValueError):native_row(data,'kept')
+
+    def test_out_of_order_and_replayed_reports_make_one_contiguous_curve(self):
+        state={'rows':[dict(rollout_round=1,global_timesteps=100)]}
+        def ranks(spec):
+            return [dict(rank=i,mainline_reports=[dict(source='a' if n==2 else 'b',report=report(n)) for n in ns]) for i,ns in enumerate(spec)]
+        self.assertEqual(completed_rows(state,ranks([[2,3],[2,3],[2,3],[3]])),[])
+        new=completed_rows(state,ranks([[2],[],[],[2]]))
+        self.assertEqual([r['rollout_round'] for r in new],[2,3]);state['rows']+=new
+        self.assertEqual(completed_rows(state,ranks([[2,3],[3],[2],[3]])),[])
+
+    def test_partial_logs_survive_restart_and_follow_only_matching_parents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);first_hash='first';segments=[]
+            def write_run(name,start,parent):
+                ctl=root/('control-'+name);ctl.mkdir();out=root/name;out.mkdir();n=start+1
+                seg=dict(run_id=name,from_round=start,to_round=n,from_step=100+16*(start-1),iteration_steps=16,parent_manifest=parent)
+                (ctl/'plan.json').write_text(json.dumps(dict(run_id=name,from_round=start,rounds=1,start_step=seg['from_step'],parent=parent)))
+                (ctl/'started.json').write_text(json.dumps(dict(pid=987654,output=str(out))))
+                (ctl/'training.log').write_bytes((json.dumps(dict(event='start',source_sha256=parent))+'\n').encode())
+                d=out/('round-'+str(n));d.mkdir();b=name.encode();(d/'manifest.json').write_bytes(b)
+                segments.append(seg);return ctl,hashlib.sha256(b).hexdigest()
+            ctl,sha=write_run('first',1,first_hash);log=ctl/'training.log';raw=json.dumps(report(2)).encode()
+            with log.open('ab') as f:f.write(raw[:11])
+            a=read_controls(root,segments,0,{});self.assertEqual(a['mainline_reports'],[])
+            with log.open('ab') as f:f.write(raw[11:]+b'\n')
+            ctl2,_=write_run('second',2,sha)
+            with (ctl2/'training.log').open('ab') as f:f.write((json.dumps(report(3))+'\n').encode())
+            b=read_controls(root,segments,0,a['cursor']);self.assertEqual([v['report']['round'] for v in b['mainline_reports']],[2,3])
+            self.assertEqual(read_controls(root,segments,0,b['cursor'])['mainline_reports'],[])
+            segments[1]['parent_manifest']='other'
+            with self.assertRaises(ValueError):read_controls(root,segments,0,b['cursor'])
+
+    def test_historical_hole_is_preserved_and_cache_restarts_at_the_tail(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);rows=[dict(rollout_round=1,global_timesteps=84,training_win_rate=None),dict(rollout_round=2,global_timesteps=100,training_win_rate=.3)]
+            raw=gzip.compress(json.dumps(dict(rows=rows)).encode());(root/'rows.gz').write_bytes(raw)
+            p=root/'lineage.json';p.write_text(json.dumps(dict(history='rows.gz',history_sha256=hashlib.sha256(raw).hexdigest(),history_through=2,legacy_history='old',scopes={})))
+            state=dict(rows=[dict(rollout_round=3,global_timesteps=116)],comparisons=[dict(run_id='old',rows=[dict(global_timesteps=84,optimizer_steps=2)])])
+            initialise(state,{'sts2_lineage':p});self.assertEqual([r['rollout_round'] for r in state['rows']],[1,2,3]);self.assertIsNone(state['rows'][0]['training_win_rate']);self.assertEqual(state['rows'][0]['optimizer_steps'],2)
+            state['rows'].append(dict(rollout_round=5,global_timesteps=148))
+            with self.assertRaises(ValueError):initialise(state,{'sts2_lineage':p})
