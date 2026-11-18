@@ -6261,6 +6261,19 @@
       "mcnemar_p": 0.19915839818565853
     }
   },
+  "native_upper_temperature_quarter": {
+    "games": 512,
+    "before_wins": 212,
+    "after_wins": 228,
+    "gained": 55,
+    "lost": 39,
+    "delta_percentage_points": 3.125,
+    "paired_95pct_interval": [
+      -0.5859375,
+      6.8359375
+    ],
+    "mcnemar_p": 0.12137111297243121
+  },
   "independent_worlds_expected_teacher": {
     "first_three": {
       "roots": 162,
