@@ -2,10 +2,62 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import time
+
+
+def timing_report(logs, codes, elapsed, expected_rounds):
+    stages = ("collection_seconds", "update_seconds", "save_seconds", "round_seconds")
+    starts, ranks, errors = [], [], []
+    for rank, code in enumerate(codes):
+        start, rounds = None, {}
+        with (logs / f"rank{rank}.log").open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("event") == "start":
+                    start = row
+                if all(k in row for k in (*stages, "round", "rows", "global_step", "adam_steps", "search_rows")):
+                    number = row["round"]
+                    if number in rounds:
+                        errors.append(f"rank {rank} reported round {number} twice")
+                    rounds[number] = row
+        if code or start is None or start.get("rank") != rank or len(rounds) != expected_rounds:
+            errors.append(f"rank {rank}: exit {code}, {len(rounds)}/{expected_rounds} rounds")
+        starts.append(start)
+        ranks.append(rounds)
+
+    # Each rank already reports global rows. Only search_rows is a rank-local count.
+    shared = set.intersection(*(set(rows) for rows in ranks))
+    if len(shared) != expected_rounds:
+        errors.append("ranks did not report the same rounds")
+    def common_config(start):
+        fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size", "seed")
+        # Converted 501 shards carry distinct seeds for their own search RNG.
+        search = {k: v for k, v in start.get("search_config", {}).items() if k != "seed"}
+        return [*(start.get(k) for k in fields), search]
+
+    if all(starts) and any(common_config(start) != common_config(starts[0]) for start in starts[1:]):
+        errors.append("source or training configuration differs across ranks")
+    summary = []
+    for number in sorted(shared):
+        rows = [r[number] for r in ranks]
+        if any(len({r[k] for r in rows}) != 1 for k in ("rows", "global_step", "adam_steps")):
+            errors.append(f"round {number} has inconsistent counters")
+            continue
+        summary.append(dict(round=number, global_rows=rows[0]["rows"], global_step=rows[0]["global_step"],
+                            adam_steps=rows[0]["adam_steps"], search_roots=sum(r["search_rows"] for r in rows),
+                            second_slowest={k: sorted(r[k] for r in rows)[-2] for k in stages}))
+    return dict(group_wall_seconds=elapsed, exit_codes=codes, complete=not errors, errors=errors,
+                starts=starts, rounds=summary)
 
 
 def main():
@@ -78,10 +130,14 @@ def main():
         return proc.returncode
 
     print(f"Rank logs: {logs.resolve()}", flush=True)
+    started = time.monotonic()
     with ThreadPoolExecutor(max_workers=4) as executor:
         codes = list(executor.map(run, enumerate(args.hosts)))
+    report = timing_report(logs, codes, time.monotonic() - started, args.rounds)
+    (logs / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Rank exit codes: {codes}", flush=True)
-    return int(any(codes))
+    print(f"Group wall: {report['group_wall_seconds']:.2f}s; timing: {logs / 'timing.json'}", flush=True)
+    return int(not report["complete"])
 
 
 if __name__ == "__main__":
