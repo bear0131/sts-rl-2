@@ -73,6 +73,7 @@ def collect(
     report,
     deadline,
     bootstrap,
+    upper_temperature=1.0,
 ):
     count = len(games)
     buf = Rollout(observations[0], horizon, count, games[0].env.action_space.n)
@@ -185,13 +186,10 @@ def collect(
             )
         ):
             ids = sorted(queued)[:64]
-            ident = service.begin_call(
-                "upper",
-                (
-                    stack([observations[i] for i in ids]),
-                    np.stack([queued[i] for i in ids]),
-                ),
-            )
+            payload = (stack([observations[i] for i in ids]), np.stack([queued[i] for i in ids]))
+            if upper_temperature != 1.0:
+                payload += (upper_temperature,)
+            ident = service.begin_call("upper", payload)
             for i in ids:
                 del queued[i], queued_at[i]
             rpc = (ident, ids)

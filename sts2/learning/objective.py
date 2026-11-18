@@ -1,6 +1,8 @@
 import numpy as np
 import torch as th
 
+from sts2.decision.temperature import upper_policy_logits
+
 
 def masked_categorical_statistics(logits, actions, masks, *, return_logits=False):
     """SB3 masked categorical log probability and entropy on the learner device."""
@@ -83,11 +85,13 @@ def loss(
     search_coef,
     teacher_scale,
     context_plan=None,
+    upper_temperature=1.0,
 ):
     logits, values = (core.actor_critic(obs) if context_plan is None
                       else core.actor_critic(obs, context_plan=context_plan))
     log_prob, entropy, valid, distribution = masked_categorical_statistics(
-        logits.float(), actions, masks, return_logits=True
+        upper_policy_logits(logits.float(), obs["phase"], masks, upper_temperature),
+        actions, masks, return_logits=True
     )
     if not bool(valid):
         raise ValueError("invalid actor distribution")

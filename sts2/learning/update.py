@@ -107,6 +107,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
                 entropy_coef=state["ent_coef"],
                 search_coef=state["deck_search_config"]["coefficient"],
                 teacher_scale=scale,
+                upper_temperature=state.get("training_upper_temperature", 1.0),
             )
             if not torch.isfinite(value):
                 raise FloatingPointError("nonfinite PPO objective")

@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from .checkpoint import Generation, observation_digest, sha256
+from .decision.temperature import training_temperature
 from .learning.collect import collect, stack
 from .learning.save import publish, retire_oldest
 from .learning.update import update
@@ -104,6 +105,7 @@ def train(
     keep_last=0,
     action_value_tolerance=None,
     learning_rate=None,
+    upper_temperature=None,
     exchange=None,
 ):
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(kernels.resolve())
@@ -133,6 +135,7 @@ def train(
     torch.set_float32_matmul_precision("highest")
     state = generation.rank(rank)
     model = state["model"]
+    model["training_upper_temperature"] = training_temperature(model, upper_temperature)
     model["deck_search_config"] = full_search_config(
         model["deck_search_config"], action_value_tolerance
     )
@@ -145,6 +148,7 @@ def train(
         horizon=horizon,
         optimizer_group=group,
         adam_learning_rates=configure_learning_rate(model, adam, learning_rate),
+        training_upper_temperature=model["training_upper_temperature"],
         microbatch=microbatch,
         world_size=world,
         search_config=dict(model["deck_search_config"]),
@@ -224,6 +228,7 @@ def train(
                     randoms,
                     horizon,
                     config=model["deck_search_config"],
+                    upper_temperature=model["training_upper_temperature"],
                     report=log,
                     deadline=deadline,
                     bootstrap=lambda ob: float(tail_values(core, stack([ob]))[0]),
@@ -357,6 +362,7 @@ if __name__ == "__main__":
         help="retain this many generations created in this invocation; zero keeps all",
     )
     p.add_argument("--learning-rate", type=float, help="use and save this constant Adam learning rate")
+    p.add_argument("--upper-temperature", type=float, help="sample and train all noncombat actions at this temperature; inherits the checkpoint value")
     p.add_argument("--action-value-tolerance", type=float, help="maximum search Q gap eligible for policy ranking; inherits the checkpoint value")
     p.add_argument("--run-id", help="unique ID shared by the four ranks")
     args = p.parse_args()

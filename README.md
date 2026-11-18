@@ -88,6 +88,8 @@ check_search 读取 rank 0 的第一个环境。五个动作共用 51 个随机�
 
 四机 PPO 默认每个物理小批 512 行，每个 Adam 组累积 24 次反向计算。单机默认 256 行。两种入口都可用 `--microbatch` 指定物理行数。
 
+训练时可用 `--upper-temperature 0.5` 统一调整全部非战斗决策的采样温度。采样器记录实际抽中动作的对数概率，PPO 用相同温度计算概率比和熵。战斗沿用原搜索与策略。普通续训继承分片模型中的 `training_upper_temperature`，旧存档取 1.0，也可显式指定 1.0 回温。冻结评估的 `--upper-temperature` 独立设置，因此能在同一温度下比较两种训练得到的权重。
+
 四台已配置的机器使用 /root/autodl-tmp/sts-rl-2。下例在每台各执行一次，使用相同的运行名和空输出目录。仓库外的 cluster.json 是本机的 SSH 环形连接配置，包含 rank、下一台的 SSH user/host/port、key 文件路径、监听起始 port 和 streams。Python 和依赖的精确版本见 cuda/runtime-linux.json。四机的 runtime311、plans 和 kernels-ab2d99b 都在 STS2_HOME 下。可用环境变量 STS2_HOME 指定其他安装位置。
 
 ```sh

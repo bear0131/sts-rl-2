@@ -6,6 +6,7 @@ def run_worker(commands, responses, settings, replay=None):
     import os, sys, time, queue, pickle, traceback, collections, subprocess, json, hashlib, importlib.util
     import numpy as np
     import torch
+    from sts2.decision.temperature import upper_policy_logits
 
     P = Path(__file__).resolve().parent
     engine = arena = upper = scorer = None
@@ -318,7 +319,11 @@ def run_worker(commands, responses, settings, replay=None):
                                 else torch.cuda.current_stream()
                             )
                             with torch.cuda.stream(inference_stream):
-                                obs, masks = payload
+                                if len(payload) == 2:
+                                    obs, masks = payload
+                                    temperature = 1.0
+                                else:
+                                    obs, masks, temperature = payload
                                 if kind == "upper" and deck:
                                     logits, values, context = upper(
                                         obs, with_search_context=True
@@ -333,14 +338,14 @@ def run_worker(commands, responses, settings, replay=None):
                                     )
                                 from types import SimpleNamespace
 
-                                raw = torch.distributions.Categorical(
-                                    logits=logits.float()
-                                )
                                 legal = torch.as_tensor(
                                     masks, dtype=torch.bool, device=logits.device
                                 )
                                 if not legal.any(-1).all():
                                     raise ValueError("empty policy action mask")
+                                raw = torch.distributions.Categorical(
+                                    logits=upper_policy_logits(logits.float(), obs["phase"], legal, temperature)
+                                )
                                 masked = torch.distributions.Categorical(
                                     logits=raw.logits.masked_fill(~legal, -1e8)
                                 )

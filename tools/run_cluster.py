@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -43,7 +44,7 @@ def timing_report(logs, codes, elapsed, expected_rounds):
         fields = ("source_sha256", "slots", "horizon", "optimizer_group", "microbatch", "world_size", "seed")
         # Converted 501 shards carry distinct seeds for their own search RNG.
         search = {k: v for k, v in start.get("search_config", {}).items() if k != "seed"}
-        return [*(start.get(k) for k in fields), search]
+        return [*(start.get(k) for k in fields), start.get("training_upper_temperature", 1.0), search]
 
     if all(starts) and any(common_config(start) != common_config(starts[0]) for start in starts[1:]):
         errors.append("source or training configuration differs across ranks")
@@ -70,6 +71,7 @@ def main():
         "--home", default="/root/autodl-tmp/sts-rl-2", help="remote installation root"
     )
     p.add_argument("--learning-rate", type=float, help="override the saved Adam learning rate")
+    p.add_argument("--upper-temperature", type=float, help="override the saved noncombat training temperature")
     p.add_argument("--action-value-tolerance", type=float, help="override the checkpoint search Q tolerance")
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--seconds", type=int, default=1600)
@@ -90,6 +92,7 @@ def main():
         or not PurePosixPath(args.home).is_absolute()
         or min(args.rounds, args.seconds) < 1
         or (args.microbatch is not None and args.microbatch < 1)
+        or (args.upper_temperature is not None and (not math.isfinite(args.upper_temperature) or args.upper_temperature <= 0))
         or len(set(args.hosts)) != 4
         or any(not x or x.startswith("-") for x in args.hosts)
     ):
@@ -106,6 +109,7 @@ def main():
             str(home / args.run_id),
             args.run_id,
             *(["--learning-rate", str(args.learning_rate)] if args.learning_rate is not None else []),
+            *(["--upper-temperature", str(args.upper_temperature)] if args.upper_temperature is not None else []),
             *(["--action-value-tolerance", str(args.action_value_tolerance)] if args.action_value_tolerance is not None else []),
             "--rounds",
             str(args.rounds),

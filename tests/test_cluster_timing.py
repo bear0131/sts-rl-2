@@ -27,6 +27,10 @@ class ClusterTimingTest(unittest.TestCase):
             self.assertEqual(summary["second_slowest"]["collection_seconds"], 4)
             self.assertEqual(report["group_wall_seconds"], 21.5)
             last = logs / "rank3.log"
+            baseline_log = last.read_text()
+            last.write_text(baseline_log.replace('"event": "start"', '"event": "start", "training_upper_temperature": 0.5'))
+            self.assertFalse(timing_report(logs, [0] * 4, 20, 1)["complete"])
+            last.write_text(baseline_log)
             last.write_text(last.read_text().replace('"normal_budget": 256', '"normal_budget": 64'))
             mismatch = timing_report(logs, [0] * 4, 20.0, 1)
             self.assertFalse(mismatch["complete"])
