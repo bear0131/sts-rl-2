@@ -59,6 +59,24 @@ def tail_values(core, obs):
     return np.concatenate(result)
 
 
+def full_search_config(saved, action_value_tolerance=None):
+    """Use the validated full budget, inheriting the acting rule on ordinary resume."""
+    # The original converted 501 did not serialize its 0.005 acting tolerance.
+    if action_value_tolerance is None:
+        action_value_tolerance = saved.get("action_value_tolerance", 0.005)
+    if not np.isfinite(action_value_tolerance) or action_value_tolerance < 0:
+        raise ValueError("action value tolerance must be finite and nonnegative")
+    return dict(
+        saved,
+        normal_budget=256,
+        boss_budget=1024,
+        action_value_tolerance=action_value_tolerance,
+        fraction=1.0,
+        cuda_wave_capacity=32768,
+        objective="prior-advantage-kl-v1",
+    )
+
+
 def train(
     source,
     output,
@@ -101,17 +119,8 @@ def train(
     torch.set_float32_matmul_precision("highest")
     state = generation.rank(rank)
     model = state["model"]
-    if action_value_tolerance is None:
-        action_value_tolerance = model["deck_search_config"].get("action_value_tolerance", 0.05)
-    if not np.isfinite(action_value_tolerance) or action_value_tolerance < 0:
-        raise ValueError("action value tolerance must be finite and nonnegative")
-    model["deck_search_config"].update(
-        normal_budget=256,
-        boss_budget=1024,
-        action_value_tolerance=action_value_tolerance,
-        fraction=1.0,
-        cuda_wave_capacity=32768,
-        objective="prior-advantage-kl-v1",
+    model["deck_search_config"] = full_search_config(
+        model["deck_search_config"], action_value_tolerance
     )
     state["training_config"] = dict(
         slots=slots,
