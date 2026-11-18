@@ -284,5 +284,25 @@
       "loss": -0.4044577181339264
     }
   ],
-  "paired_outcomes_sha256": "fa316ec147f5c8cfa9fb6a2dbaf87fa2b330dabf9373c218b02ccd29d89e9567"
+  "paired_outcomes_sha256": "fa316ec147f5c8cfa9fb6a2dbaf87fa2b330dabf9373c218b02ccd29d89e9567",
+  "planned_low_evaluation": {
+    "evaluation_temperature": 0.5,
+    "checkpoint_round": 527,
+    "game_seed_start": 2027350000,
+    "policy_rng_seed": 2027357011,
+    "games_per_arm": 1024,
+    "same_games_as_evaluation_temperature": 1.0,
+    "release": "a6cfbc4",
+    "arms": [
+      "train-one",
+      "train-half"
+    ],
+    "training_updates": 0,
+    "comparisons": [
+      "evaluation 0.5 minus 1.0 within train-one",
+      "train-half minus train-one at evaluation 0.5",
+      "evaluation 0.5 minus 1.0 within train-half"
+    ],
+    "planned_after_common_high_results": true
+  }
 }
