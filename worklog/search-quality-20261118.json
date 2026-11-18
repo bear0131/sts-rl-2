@@ -8660,5 +8660,385 @@
     "reviewed_at": "2026-11-18T21:25:36.843497+08:00"
   },
   "continuation_training": {},
-  "continuation_evaluations": {}
+  "continuation_evaluations": {
+    "quality-native-deployment": {
+      "plan": {
+        "name": "quality-native-deployment",
+        "release": "bb00945",
+        "seed": 2027150000,
+        "policy_seed": 2027156601,
+        "blocks": 2,
+        "arms": [
+          {
+            "name": "control",
+            "sources": [
+              "/root/autodl-tmp/sts-rl-2/round501",
+              "/root/autodl-tmp/sts-rl-2/round501",
+              "/root/autodl-tmp/sts-rl-2/round501",
+              "/root/autodl-tmp/sts-rl-2/round501"
+            ],
+            "manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+            "policy": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+            "temperature": 0.5
+          },
+          {
+            "name": "source",
+            "sources": [
+              "/root/autodl-tmp/sts-rl-2/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515"
+            ],
+            "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+            "policy": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+            "temperature": 0.5
+          },
+          {
+            "name": "source-quarter",
+            "sources": [
+              "/root/autodl-tmp/sts-rl-2/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515",
+              "/root/sts2-research/quality504-halfrate-11/round-515"
+            ],
+            "manifest": "216e92b015cd0c9aa48880f64cbf958470b701cb9ab6e3b868a7a006d5eeffd5",
+            "policy": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+            "temperature": 0.25
+          }
+        ]
+      },
+      "arms": {
+        "control": {
+          "wins": 441,
+          "games": 1024,
+          "config": {
+            "model_digest": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+            "tolerance": 0.005,
+            "search_budget": [
+              256,
+              256,
+              1024
+            ],
+            "action_selection": "search-filter-policy-rank-v1",
+            "value_mix": 0.0,
+            "boss_tolerance": 0.005,
+            "upper_temperature": 0.5,
+            "anchor_target": "strategic-return"
+          },
+          "roots": 355946,
+          "gpu_hours": 0.4905069947494323,
+          "raw_sha256": [
+            "0164543ac3aa9d7bc603ee7d8fb94a4d5c41da410d0c475c7eba63369418d6b8",
+            "3650ad2aba552e6196cececa8f3cabfe7b5a5d5510b4a15a0da0709c5d6a776b",
+            "0465396e0121836e84432225d336d1cb5beb52b0bb5cfd93b085c8e0374ff589",
+            "c33100e36d822b689c916f7dda1972f27f978f1a155195d6974a3474a63ceea2",
+            "0dbf64aadbe53a28359a9c32e12d52516c4e03d27a11314a5f7e5f3d13c26f81",
+            "63be443abc56e17633ff99167c2720393f5f105c6ac020001e4bad0e72ea5bac",
+            "7e53439ba083f48c41e0e36a190b812eb0f6fd4330713f26b52e4a3560974588",
+            "97c745ce4cb2fda5532c9f34fa6bf96cc89a88dff21eb621bba92fd8eebaba4d"
+          ]
+        },
+        "source": {
+          "wins": 468,
+          "games": 1024,
+          "config": {
+            "model_digest": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+            "tolerance": 0.005,
+            "search_budget": [
+              256,
+              256,
+              1024
+            ],
+            "action_selection": "search-filter-policy-rank-v1",
+            "value_mix": 0.0,
+            "boss_tolerance": 0.005,
+            "upper_temperature": 0.5,
+            "anchor_target": "strategic-return"
+          },
+          "roots": 361888,
+          "gpu_hours": 0.5127774771839095,
+          "raw_sha256": [
+            "76d0fd5c03db967228acd1df194db062fd0941260052766e4ecd36f6f22063bc",
+            "299138222fc1292715a509848043c984cd075305040997feb67554b167bdd865",
+            "eac957eac304a35319bf10283d4a5f5d2c9325ed6d8c19717c3f6392cae72771",
+            "f126a39de3f2adc830cecfd8bd773dc41affdf7cdbe9f484084fb8ebb5a16f89",
+            "b3e630eab2ff99f9dc48784c8c9a67d1ade7a1a0bf939b3d0bfb004cbf6acda0",
+            "16d626da217df7c62654650b8b94611b57b7dd704654e53db0993634a01b2f78",
+            "dabfefad54ddc91884782e0df2a905562f913f6d73291602579b998d0df49315",
+            "beaa685eab47f11a09eafe4d7b9a00602b97206e52d9ad5f25af4ab12180625a"
+          ]
+        },
+        "source-quarter": {
+          "wins": 482,
+          "games": 1024,
+          "config": {
+            "model_digest": "9d3e0777a097efd688c9605f7de7d1bd25292b8c24c1713e9e2d5aeb39670557",
+            "tolerance": 0.005,
+            "search_budget": [
+              256,
+              256,
+              1024
+            ],
+            "action_selection": "search-filter-policy-rank-v1",
+            "value_mix": 0.0,
+            "boss_tolerance": 0.005,
+            "upper_temperature": 0.25,
+            "anchor_target": "strategic-return"
+          },
+          "roots": 362905,
+          "gpu_hours": 0.4971774424946246,
+          "raw_sha256": [
+            "d9bc671397a3ba587cfbadc20f5bb0e7c54a440f04eafebfb459ffb142ba4de4",
+            "66cf5c178b8357a9138a7647f58d2bcf0c3f70543c952ddcf6e57f7a5e56a468",
+            "b6b920a452197af154bd1d5a1042851f785401c4ded14fdad4dd738bc4c7171a",
+            "cda043f56b2978b2bbf01c86c4f5f586037df978fdc7b8cbc2f95798ffb93619",
+            "e45507b3080d8d0774b3953cf9de191140523aa93a20673dbd37f63434a1d5b4",
+            "2d76b9ac270f48bf50a09f5658eb760bffbb90f413e3de9a905a24c5a5e4de3a",
+            "4afe259b25fe3d982ac2d9b32e7548da83c8b640234b76ddc1676926840aaa90",
+            "0b624de215d019fac294dea7add4f6db33afd55b6468a31c6ca50e92bc7310cf"
+          ]
+        }
+      },
+      "contrasts": {
+        "control -> source": {
+          "games": 1024,
+          "before_wins": 441,
+          "after_wins": 468,
+          "gained": 139,
+          "lost": 112,
+          "delta_percentage_points": 2.63671875,
+          "paired_95pct_interval": [
+            -0.390625,
+            5.6640625
+          ],
+          "mcnemar_p": 0.10058395491285341
+        },
+        "control -> source-quarter": {
+          "games": 1024,
+          "before_wins": 441,
+          "after_wins": 482,
+          "gained": 147,
+          "lost": 106,
+          "delta_percentage_points": 4.00390625,
+          "paired_95pct_interval": [
+            0.9765625,
+            7.03125
+          ],
+          "mcnemar_p": 0.011761301459488727
+        },
+        "source -> source-quarter": {
+          "games": 1024,
+          "before_wins": 468,
+          "after_wins": 482,
+          "gained": 106,
+          "lost": 92,
+          "delta_percentage_points": 1.3671875,
+          "paired_95pct_interval": [
+            -1.26953125,
+            4.1015625
+          ],
+          "mcnemar_p": 0.35558517636596926
+        }
+      }
+    }
+  },
+  "matched_learning_rate_replications": {
+    "versus501": {
+      "games": 3072,
+      "baseline": 1294,
+      "lower_rate515": 1362,
+      "delta_points": 2.2135416666666665,
+      "paired_95": [
+        0.48828125,
+        3.9388020833333335
+      ]
+    },
+    "versus_normal_rate515": {
+      "games": 2048,
+      "baseline": 800,
+      "lower_rate515": 894,
+      "delta_points": 4.58984375,
+      "paired_95": [
+        2.392578125,
+        6.787109375
+      ]
+    },
+    "method": "Equal weight per seed, stratified by fresh panel and matched temperature. In panel 3 resample the 256 independent policy slots together across four ranks. Panels 4 and native use independent policy streams."
+  },
+  "deployment_choice_comparison": {
+    "arms": {
+      "control": 441,
+      "source": 468,
+      "source-quarter": 482,
+      "control-quarter": 473
+    },
+    "contrasts": {
+      "control -> source": {
+        "games": 1024,
+        "before_wins": 441,
+        "after_wins": 468,
+        "gained": 139,
+        "lost": 112,
+        "delta_percentage_points": 2.63671875,
+        "paired_95pct_interval": [
+          -0.390625,
+          5.6640625
+        ],
+        "mcnemar_p": 0.10058395491285341
+      },
+      "control -> source-quarter": {
+        "games": 1024,
+        "before_wins": 441,
+        "after_wins": 482,
+        "gained": 147,
+        "lost": 106,
+        "delta_percentage_points": 4.00390625,
+        "paired_95pct_interval": [
+          0.9765625,
+          7.03125
+        ],
+        "mcnemar_p": 0.011761301459488727
+      },
+      "control -> control-quarter": {
+        "games": 1024,
+        "before_wins": 441,
+        "after_wins": 473,
+        "gained": 126,
+        "lost": 94,
+        "delta_percentage_points": 3.125,
+        "paired_95pct_interval": [
+          0.29296875,
+          5.95703125
+        ],
+        "mcnemar_p": 0.036375764721867335
+      },
+      "source -> control": {
+        "games": 1024,
+        "before_wins": 468,
+        "after_wins": 441,
+        "gained": 112,
+        "lost": 139,
+        "delta_percentage_points": -2.63671875,
+        "paired_95pct_interval": [
+          -5.6640625,
+          0.390625
+        ],
+        "mcnemar_p": 0.10058395491285341
+      },
+      "source -> source-quarter": {
+        "games": 1024,
+        "before_wins": 468,
+        "after_wins": 482,
+        "gained": 106,
+        "lost": 92,
+        "delta_percentage_points": 1.3671875,
+        "paired_95pct_interval": [
+          -1.26953125,
+          4.1015625
+        ],
+        "mcnemar_p": 0.35558517636596926
+      },
+      "source -> control-quarter": {
+        "games": 1024,
+        "before_wins": 468,
+        "after_wins": 473,
+        "gained": 128,
+        "lost": 123,
+        "delta_percentage_points": 0.48828125,
+        "paired_95pct_interval": [
+          -2.5390625,
+          3.515625
+        ],
+        "mcnemar_p": 0.8007328267720895
+      },
+      "source-quarter -> control": {
+        "games": 1024,
+        "before_wins": 482,
+        "after_wins": 441,
+        "gained": 106,
+        "lost": 147,
+        "delta_percentage_points": -4.00390625,
+        "paired_95pct_interval": [
+          -7.03125,
+          -0.9765625
+        ],
+        "mcnemar_p": 0.011761301459488727
+      },
+      "source-quarter -> source": {
+        "games": 1024,
+        "before_wins": 482,
+        "after_wins": 468,
+        "gained": 92,
+        "lost": 106,
+        "delta_percentage_points": -1.3671875,
+        "paired_95pct_interval": [
+          -4.1015625,
+          1.3671875
+        ],
+        "mcnemar_p": 0.35558517636596926
+      },
+      "source-quarter -> control-quarter": {
+        "games": 1024,
+        "before_wins": 482,
+        "after_wins": 473,
+        "gained": 108,
+        "lost": 117,
+        "delta_percentage_points": -0.87890625,
+        "paired_95pct_interval": [
+          -3.80859375,
+          2.05078125
+        ],
+        "mcnemar_p": 0.5939015743836914
+      },
+      "control-quarter -> control": {
+        "games": 1024,
+        "before_wins": 473,
+        "after_wins": 441,
+        "gained": 94,
+        "lost": 126,
+        "delta_percentage_points": -3.125,
+        "paired_95pct_interval": [
+          -5.95703125,
+          -0.29296875
+        ],
+        "mcnemar_p": 0.036375764721867335
+      },
+      "control-quarter -> source": {
+        "games": 1024,
+        "before_wins": 473,
+        "after_wins": 468,
+        "gained": 123,
+        "lost": 128,
+        "delta_percentage_points": -0.48828125,
+        "paired_95pct_interval": [
+          -3.515625,
+          2.5390625
+        ],
+        "mcnemar_p": 0.8007328267720895
+      },
+      "control-quarter -> source-quarter": {
+        "games": 1024,
+        "before_wins": 473,
+        "after_wins": 482,
+        "gained": 117,
+        "lost": 108,
+        "delta_percentage_points": 0.87890625,
+        "paired_95pct_interval": [
+          -1.953125,
+          3.80859375
+        ],
+        "mcnemar_p": 0.5939015743836914
+      }
+    },
+    "extra_shards": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  }
 }
