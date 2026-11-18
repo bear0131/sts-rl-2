@@ -280,5 +280,85 @@
       "/root/autodl-tmp/sts-rl-2/training-generations/quality-long-527-high-539/round-539"
     ],
     "midpoint_manifest": "e124f63bd2ae1bdc1b30f39995754fe4f1010e2bcb2a38245d614644a9a4403f"
-  }
+  },
+  "development_choice": {
+    "winner": "539",
+    "arms": {
+      "515": {
+        "wins": 443,
+        "natural": 1024,
+        "reach_act2": 984,
+        "reach_act3": 701,
+        "first_game_actions": 552417,
+        "first_game_search_roots": 348012,
+        "executed_environment_actions": 999424,
+        "optimizer_updates": 0,
+        "allocated_gpu_hours": 0.5225867382685343
+      },
+      "527": {
+        "wins": 459,
+        "natural": 1024,
+        "reach_act2": 982,
+        "reach_act3": 717,
+        "first_game_actions": 557338,
+        "first_game_search_roots": 352446,
+        "executed_environment_actions": 942080,
+        "optimizer_updates": 0,
+        "allocated_gpu_hours": 0.49402553160985313
+      },
+      "539": {
+        "wins": 473,
+        "natural": 1024,
+        "reach_act2": 978,
+        "reach_act3": 718,
+        "first_game_actions": 559116,
+        "first_game_search_roots": 353662,
+        "executed_environment_actions": 917504,
+        "optimizer_updates": 0,
+        "allocated_gpu_hours": 0.4824270135164261
+      }
+    },
+    "contrasts": {
+      "515 -> 527": {
+        "games": 1024,
+        "before_wins": 443,
+        "after_wins": 459,
+        "gained": 143,
+        "lost": 127,
+        "delta_percentage_points": 1.5625,
+        "paired_95pct_interval": [
+          -1.5625,
+          4.6875
+        ],
+        "mcnemar_p": 0.3613358826694592
+      },
+      "515 -> 539": {
+        "games": 1024,
+        "before_wins": 443,
+        "after_wins": 473,
+        "gained": 141,
+        "lost": 111,
+        "delta_percentage_points": 2.9296875,
+        "paired_95pct_interval": [
+          -0.09765625,
+          5.95703125
+        ],
+        "mcnemar_p": 0.0675128551590568
+      },
+      "527 -> 539": {
+        "games": 1024,
+        "before_wins": 459,
+        "after_wins": 473,
+        "gained": 138,
+        "lost": 124,
+        "delta_percentage_points": 1.3671875,
+        "paired_95pct_interval": [
+          -1.7578125,
+          4.4921875
+        ],
+        "mcnemar_p": 0.4219454805460145
+      }
+    }
+  },
+  "paired_outcomes_sha256": "720b17211d10f4bd7ed09b746cd4bece227cf986c8b5768e1bcb2b28083a9d5c"
 }
