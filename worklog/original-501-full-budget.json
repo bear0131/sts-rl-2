@@ -30,6 +30,7 @@
   "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
   "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
   "environments_per_rank": 256,
+  "restored_environments_by_rank_at_501": [256, 256, 256, 256],
   "rollout_steps": 768,
   "learning_rate": 5e-05,
   "adam_updates_per_round": 16,
@@ -190,6 +191,53 @@
       },
       "actions": 9437184,
       "optimizer_steps": 192
+    },
+    {
+      "first": 514,
+      "last": 525,
+      "mean_round_win": 0.45416666666666666,
+      "mean_round_floor": 43.584583333333335,
+      "act_clear": [
+        0.9575,
+        0.7331249999999999,
+        0.45416666666666666
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.7407885023878034,
+          "policy": 0.7408855480931469
+        },
+        "potion": {
+          "observed": 0.7282590849387041,
+          "policy": 0.9999019856119673
+        },
+        "relic": {
+          "observed": 1.0,
+          "policy": 0.9999972412092071
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5485897740451081,
+          "mse": 0.05451077181431982
+        },
+        "combat": {
+          "explained": 0.8343627314026719,
+          "mse": 0.013525878431295926
+        },
+        "upper": {
+          "explained": 0.2945062055921548,
+          "mse": 0.14886601884778922
+        },
+        "anchor": {
+          "explained": 0.2712182751261182,
+          "mse": 0.15265698413569745
+        }
+      },
+      "actions": 9437184,
+      "optimizer_steps": 192,
+      "all_natural_games": 17517,
+      "all_natural_wins": 7072
     }
   ]
 }
