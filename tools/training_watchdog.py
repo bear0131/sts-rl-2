@@ -1,0 +1,257 @@
+"""Wait locally for a training incident or the requested checkpoint. Healthy polls stay silent."""
+import argparse
+import gzip
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import time
+from urllib.request import build_opener, ProxyHandler, Request
+from uuid import UUID
+
+opener = build_opener(ProxyHandler({}))
+
+
+def write_json(path, value):
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf8")
+    os.replace(temp, path)
+
+
+def fetch(url):
+    request = Request(url, headers={"Accept-Encoding": "gzip"})
+    with opener.open(request, timeout=20) as reply:
+        raw = reply.read()
+        if reply.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+    return json.loads(raw)
+
+
+def trend(rows, size):
+    """Compare completed nonoverlapping windows on one training lineage."""
+    windows = []
+    for i in range(len(rows) // size):
+        group = rows[i * size:(i + 1) * size]
+        games = sum(r["training_games"] for r in group)
+        windows.append(dict(start=group[0]["rollout_round"], end=group[-1]["rollout_round"],
+                            win=sum(r["training_wins"] for r in group) / games,
+                            floor=sum(r["game/floor_mean"] for r in group) / size,
+                            explained=sum(r["pure_rl/value_pre/all/explained_variance"] for r in group) / size))
+    if len(windows) < 2:
+        return None
+    previous, latest = windows[-2:]
+    drop = latest["win"] - previous["win"]
+    if drop <= -.02 and latest["floor"] <= previous["floor"]:
+        return windows[-3:]
+    if len(windows) >= 3 and drop <= .005 and previous["win"] - windows[-3]["win"] <= .005:
+        return windows[-3:]
+    return None
+
+
+def assess(config, page, state, now):
+    first, target = config["first_round"], config["target_round"]
+    if page.get("run_id") != config["run_id"]:
+        return {"lineage": "8773 reports a different run"}
+    rows = [r for r in page["rows"] if r["rollout_round"] >= first]
+    n = rows[-1]["rollout_round"] if rows else first - 1
+    if state.get("round") != n:
+        state.update(round=n, moved_at=now)
+    issues = {}
+    if [r["rollout_round"] for r in rows] != list(range(first, n + 1)) or any(
+            r.get("training_source") != config["run_id"] for r in rows):
+        issues["lineage"] = "missing, repeated or mixed training rounds"
+    ranks = page["ranks"]
+    if now - page.get("updated_at", 0) > 180 or len(ranks) != config["ranks"]:
+        issues["monitor"] = "8773 has stale or incomplete machine status"
+    if any(r.get("connection_error") for r in ranks):
+        issues["connection"] = "one or more machine status reads failed"
+    stopped = [r["rank"] for r in ranks if not r.get("connection_error") and
+               (r.get("errors") or not r.get("alive") and r.get("saved_round", 0) < target)]
+    if stopped:
+        issues["trainer"] = {"stopped_or_error_ranks": stopped}
+    if n < target and now - state.setdefault("moved_at", now) > config["stall_seconds"]:
+        issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
+    if rows:
+        r = rows[-1]
+        missing = [k for k in config["numeric_keys"] if not isinstance(r.get(k), (float, int))
+                   or not math.isfinite(r[k])]
+        if missing:
+            issues["curves"] = {"round": n, "missing": missing}
+        if r.get("training_games") != config["win_window"] or r.get("optimizer_steps") != config["optimizer_steps"]:
+            issues["counts"] = {"training_games": r.get("training_games"), "optimizer_steps": r.get("optimizer_steps")}
+        limit = config["sampling_limit"]
+        if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec")) > limit:
+            issues["sampling"] = {"seconds_limit": limit}
+        if not missing and "lineage" not in issues and "counts" not in issues:
+            since = (len(rows) // config["trend_window"]) * config["trend_window"]
+            if since and state.get("trend_round") != since:
+                state["trend"] = trend(rows[:since], config["trend_window"])
+                state["trend_round"] = since
+            if state.get("trend"):
+                issues["trend"] = state["trend"]
+    if n >= target and len(ranks) == config["ranks"] and all(
+            r.get("saved_round") == target and not r.get("alive") and not r.get("connection_error") for r in ranks):
+        if "trainer" not in issues:
+            issues["finished"] = {"saved_by_all_ranks": target}
+    return issues
+
+
+def volumes(path, now, ranks):
+    try:
+        data = json.loads(path.read_bytes())
+        if now - data["checked_at"] > 300 or len(data["ranks"]) != ranks:
+            return {"disk_monitor": "disk measurements are stale or incomplete"}
+        low = []
+        for machine in data["ranks"]:
+            for name in ("system", "data"):
+                v = machine["volumes"][name]
+                if v["free"] * 4 < v["total"]:
+                    low.append([machine["rank"], name, round(v["free"] / v["total"] * 100, 3)])
+        return {"disk": low} if low else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"disk_monitor": "disk measurements are unavailable"}
+
+
+def debounce(issues, state, now, grace):
+    since = state.setdefault("since", {})
+    notified = state.setdefault("notified", [])
+    for key in list(since):
+        if key not in issues and ("monitor" not in issues or key in {"monitor", "disk", "disk_monitor"}):
+            del since[key]
+    notified[:] = [key for key in notified if key in since]
+    ready = {}
+    for key, detail in issues.items():
+        age = now - since.setdefault(key, now)
+        if key not in notified and (key in {"disk", "finished", "trend", "stalled"} or age >= grace):
+            ready[key] = detail
+    return ready
+
+
+def wake_if_unattended(directory, event, config, now):
+    if not config.get("wake_thread") or now - event["at"] < 90:
+        return
+    marker = directory / f"delivery-{event['at']:.6f}"
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return
+    thread = str(UUID(config["wake_thread"]))
+    prompt = (f"训练监守触发一次接手，事件文件 {directory.resolve() / 'pending.json'}。"
+              "先读取事件并核实当前状态，按本聊天已有要求修复或完成第 563 轮后的调查。"
+              "事件处理完毕按时间戳确认，正常时交回本机监守并休眠。")
+    try:
+        with (directory / "wake.log").open("ab") as log:
+            child = subprocess.Popen([config["codex_cli"], "--no-daemon", "exec", "resume", thread, prompt],
+                                     cwd=config["workspace"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=log,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError:
+        marker.unlink()
+        raise
+    marker.write_text(f"resumed {thread} pid {child.pid}", encoding="utf8")
+
+
+def run(config, directory):
+    directory.mkdir(exist_ok=True, parents=True)
+    statefile = directory / "status.json"
+    pending = directory / "pending.json"
+    state = json.loads(statefile.read_bytes()) if statefile.exists() else {}
+    if state.get("run_id", config["run_id"]) != config["run_id"]:
+        raise ValueError("use a separate state directory for each run")
+    state.update(run_id=config["run_id"], pid=os.getpid())
+    while True:
+        now = time.time()
+        try:
+            page = fetch(config["url"])
+            issues = assess(config, page, state, now)
+        except Exception as exc:
+            issues = {"monitor": f"{type(exc).__name__}: {str(exc)[:180]}"}
+        issues.update(volumes(Path(config["volume_file"]), now, config["ranks"]))
+        ready = debounce(issues, state, now, config["grace_seconds"])
+        state.update(checked_at=now, checks=state.get("checks", 0) + 1, issues=list(issues))
+        if ready and not pending.exists():
+            event = dict(run_id=config["run_id"], round=state.get("round"), at=now, issues=ready)
+            write_json(pending, event)
+            with (directory / "events.jsonl").open("a", encoding="utf8") as log:
+                log.write(json.dumps(event, ensure_ascii=False) + "\n")
+            state["notified"].extend(ready)
+        write_json(statefile, state)
+        try:
+            event = json.loads(pending.read_bytes())
+        except FileNotFoundError:
+            event = None
+        if event is not None:
+            try:
+                wake_if_unattended(directory, event, config, now)
+            except OSError as exc:
+                state["wake_error"] = str(exc)
+                write_json(statefile, state)
+            if "finished" in event["issues"] and (directory / f"delivery-{event['at']:.6f}").exists():
+                return
+        elif "finished" in state["notified"]:
+            return
+        time.sleep(config["poll_seconds"])
+
+
+def claim(stream):
+    stream.seek(0, os.SEEK_END)
+    if stream.tell() == 0:
+        stream.write(b"0")
+        stream.flush()
+    stream.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def wait(directory):
+    while True:
+        pending = directory / "pending.json"
+        try:
+            event = json.loads(pending.read_bytes())
+        except FileNotFoundError:
+            event = None
+        if event is not None:
+            marker = directory / f"delivery-{event['at']:.6f}"
+            try:
+                with marker.open("x", encoding="utf8") as stream:
+                    stream.write("active chat tool wait")
+            except FileExistsError:
+                if not marker.read_text(encoding="utf8").startswith("active chat"):
+                    time.sleep(3)
+                    continue
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+            return
+        path = directory / "status.json"
+        if path.exists() and time.time() - path.stat().st_mtime > 210:
+            print(json.dumps({"issues": {"watchdog": "no local heartbeat for 210 seconds"}}), flush=True)
+            return
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("run", "wait", "ack"))
+    parser.add_argument("state_dir", type=Path)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--event-at", type=float)
+    args = parser.parse_args()
+    if args.mode == "run":
+        if args.config is None:
+            parser.error("run needs --config")
+        args.state_dir.mkdir(exist_ok=True, parents=True)
+        with (args.state_dir / "supervisor.lock").open("a+b") as lock:
+            claim(lock)
+            run(json.loads(args.config.read_bytes()), args.state_dir)
+    elif args.mode == "ack":
+        pending = args.state_dir / "pending.json"
+        current = json.loads(pending.read_bytes())
+        if current["at"] != args.event_at:
+            parser.error("ack needs the timestamp of the handled event")
+        os.replace(pending, args.state_dir / f"handled-{current['at']:.6f}.json")
+    else:
+        wait(args.state_dir)

@@ -1,0 +1,89 @@
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.training_watchdog import assess, debounce, trend, volumes, wake_if_unattended, write_json
+
+
+def rows(wins):
+    return [dict(rollout_round=i + 1, training_wins=w, training_games=400, training_source="run",
+                 optimizer_steps=16, **{"game/floor_mean": 43., "pure_rl/value_pre/all/explained_variance": .55})
+            for i, w in enumerate(wins)]
+
+
+class TrainingWatchdogTest(unittest.TestCase):
+    def test_unattended_event_resumes_only_the_same_thread_once(self):
+        with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.Popen") as start:
+            root = Path(temp)
+            config = dict(wake_thread="53820c5e-67c4-467a-95a0-193b9b35bfae", codex_cli="codex", workspace=temp)
+            event = dict(at=100., issues={"trainer": "stopped"})
+            wake_if_unattended(root, event, config, 101.)
+            start.assert_not_called()
+            wake_if_unattended(root, event, config, 200.)
+            wake_if_unattended(root, event, config, 300.)
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(start.call_args.args[0][:-1], ["codex", "--no-daemon", "exec", "resume", config["wake_thread"]])
+
+    def test_stall_disconnect_metrics_and_terminal_checkpoint(self):
+        config = dict(run_id="run", first_round=1, target_round=3, ranks=2, stall_seconds=1000,
+                      numeric_keys=["game/floor_mean"], win_window=400, optimizer_steps=16,
+                      sampling_limit=335.9, trend_window=12)
+        machines = [dict(rank=i, alive=True, saved_round=2) for i in range(2)]
+        page = dict(run_id="run", rows=rows([160, 162]), ranks=machines, updated_at=20)
+        state = {}
+        self.assertEqual(assess(config, page, state, 20), {})
+        machines[0].update(alive=False, connection_error="read timeout")
+        self.assertEqual(set(assess(config, page, state, 20)), {"connection"})
+        machines[0].pop("connection_error")
+        self.assertIn("trainer", assess(config, page, state, 20))
+        self.assertIn("stalled", assess(config, page, state, 1021))
+        page.update(rows=rows([160, 162, 165]), updated_at=1022)
+        for m in machines:
+            m.update(alive=False, saved_round=3)
+        self.assertEqual(set(assess(config, page, state, 1022)), {"finished"})
+        del page["rows"][-1]["game/floor_mean"]
+        self.assertIn("curves", assess(config, page, state, 1023))
+
+    def test_trend_uses_complete_windows_and_rearms_after_recovery(self):
+        flat = rows([160] * 36)
+        self.assertIsNone(trend(flat[:35], 12))
+        self.assertEqual([v["end"] for v in trend(flat, 12)], [12, 24, 36])
+        self.assertIsNone(trend(rows([160] * 24 + [172] * 12), 12))
+        state = {}
+        self.assertFalse(debounce({"connection": "timeout"}, state, 1, 120))
+        self.assertFalse(debounce({}, state, 50, 120))
+        self.assertFalse(debounce({"connection": "timeout"}, state, 60, 120))
+        self.assertIn("connection", debounce({"connection": "timeout"}, state, 180, 120))
+        state["notified"].append("connection")
+        self.assertFalse(debounce({"connection": "timeout"}, state, 300, 120))
+        debounce({}, state, 310, 120)
+        self.assertFalse(state["notified"])
+
+    def test_low_disk_reaches_waiter_without_invoking_an_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "volumes.json"
+            machines = [dict(rank=0, volumes={"system": {"total": 100, "free": 25},
+                                              "data": {"total": 100, "free": 24}})]
+            write_json(path, dict(checked_at=100, ranks=machines))
+            issue = volumes(path, 101, 1)
+            self.assertEqual(issue, {"disk": [[0, "data", 24.0]]})
+            state = {}
+            self.assertEqual(debounce(issue, state, 101, 120), issue)
+            event = dict(at=time.time(), issues=issue)
+            waiter = subprocess.Popen([sys.executable, "-m", "tools.training_watchdog", "wait", tmp],
+                                      stdout=subprocess.PIPE, text=True)
+            try:
+                write_json(root / "pending.json", event)
+                self.assertEqual(json.loads(waiter.communicate(timeout=10)[0]), event)
+                self.assertEqual(waiter.returncode, 0)
+            finally:
+                if waiter.poll() is None:
+                    waiter.kill()
+                    waiter.wait()
+
