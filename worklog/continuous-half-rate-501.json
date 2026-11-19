@@ -51,7 +51,19 @@
   },
   "run_id": "combat49-from501-full-budget-half-lr-20261119",
   "target_round": null,
-  "learning_rate": 2.5e-05,
+  "learning_rate": 1e-05,
+  "learning_rate_schedule": [
+    {
+      "first_round": 502,
+      "last_round": 550,
+      "learning_rate": 2.5e-05
+    },
+    {
+      "first_round": 551,
+      "last_round": null,
+      "learning_rate": 1e-05
+    }
+  ],
   "previous_full_budget_rate": 5e-05,
   "checkpoint_card_limits": [
     {
