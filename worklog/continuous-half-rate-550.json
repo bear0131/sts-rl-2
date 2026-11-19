@@ -1,0 +1,140 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "iteration_steps": 786432,
+  "scopes": {
+    "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
+  },
+  "win_trend": {
+    "metric": "mean_of_round_last_400_win_rates",
+    "rounds_per_window": 12,
+    "maximum_windows": 3,
+    "minimum_first_window_rounds": 2,
+    "requires_same_training_source": true
+  },
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "adam_updates_per_round": 16,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "anchor_inference_batch": 256,
+  "episode_return": {
+    "metric": "game/episode_return_mean",
+    "numerator": "game/episode_return_sum",
+    "denominator": "game/episode_return_games",
+    "scope": "complete natural episodes ending this round across all ranks, undiscounted reward since reset",
+    "strategic_reward_units": "one unit = .002; terminal floor + 50*act1 cleared + 100*act2 cleared + 500*victory",
+    "historical_sample": {
+      "metric": "game/episode_return_window_mean",
+      "denominator": "game/episode_return_window_games",
+      "scope": "most recent finished episodes on each rank; shown separately when whole-round coverage is unavailable"
+    },
+    "original_windows_restored_before_230": 207,
+    "original_229_checkpoint_window": {
+      "games": 400,
+      "reward_units": 21277,
+      "rank_manifest_sha256": [
+        "52a4b1d11391c20bd96cf0050e6b0af4264f993ff550e438bc3e6ac599e10657",
+        "9d28ebc427f1c3ba9198ed50496616009c829243818b47b1657c998631cfb785",
+        "9799912de0dc451f741835918c0bf3810eb8a66f9a529bd61447a1f3c431fc4c",
+        "90ff12abc92b724651df0ecb23cd42f0714ac2dd818a56059277c8d072242d77"
+      ]
+    }
+  },
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "sampling_limit_seconds": 335.90373894991353,
+  "ppo": {
+    "physical_batch": 1536,
+    "gradient_accumulation": 8,
+    "epochs": 1,
+    "global_actions_per_round": 786432
+  },
+  "run_id": "combat49-from550-half-lr-20261120",
+  "history_through": 550,
+  "target_round": null,
+  "continuous": true,
+  "history_continuations": [
+    {
+      "run_id": "combat49-from501-full-budget-half-lr-20261119",
+      "history": "half-rate-502-550-curves.json.gz",
+      "history_sha256": "4b111c4547bd5e288bb9c85d88ff03d01c22c4d80c53cd6c1708278025604bd4"
+    }
+  ],
+  "parent_run": "combat49-from501-full-budget-half-lr-20261119",
+  "parent_round": 550,
+  "parent_model": "3690ef2e2c54407fa482d9f607525294c8619b66282c2c01728fa2ee85006e8b",
+  "parent_policy_file_sha256": "d445ae23264049fbb022a2ab91dc4a1f3dde8b480b8ea642745f1c3db10d9a59",
+  "parent_optimizer_file_sha256": "ac79e82e0a731348ebe4adde4efb7670b4d4098524f379a4c090d220b6a15cfa",
+  "parent_adam_step": 8800,
+  "parent_manifest_sha256": [
+    "881c260ae9f871a809d000b0564d07b3c51c7aafc554e2f8d63764c3bd259e60",
+    "fb00d42bedf199948f92b33d9bd0b0387b3620b23f8b0c2cade0b39d0b8ce57f",
+    "f4f33cff54784eee9f29c5f1491c18d4a9b0b239187f65c63ab8c5b944d3aeda",
+    "199897ecd5a051e4f3c2ed1ec02c2b2e70d541875d62a0232920fe2137db9a56"
+  ],
+  "learning_rate": 2.5e-05,
+  "first_new_round": 551,
+  "first_completed_round": {
+    "round": 551,
+    "learning_rate": 2.5e-05,
+    "adam_step": 8816,
+    "optimizer_updates": 16,
+    "verified_policy_file_sha256": "ca4a72682742f941d1f983bad9d331509bf1c7565a0f19c6d75c636cc3a674ec",
+    "verified_optimizer_file_sha256": "41a3f2518d2911f5aa23f0b0bd582124bcc09f47bd744610cf4e28afec157e23",
+    "manifest_sha256": [
+      "58532cea096f33f77d68e00c4d409a6293608a19cf3c53189e6b75c073051798",
+      "9e1a3546e5440fc1e2a2ce9fa26d5f6779d4a6b5161ff92cd91fc25fff90d6bd",
+      "c4f822cf5e3990a75c4217db81c81e0fe9e5eb040a5ad5f2da0ab4df0f12f01d",
+      "21fa8cf6f356c14d39aeead2ae228e412f669ecac7cca308698aef26c17e9a56"
+    ],
+    "rank_sampling_seconds": [
+      293.7914053038694,
+      304.26161651010625,
+      296.4839110830799,
+      296.2235696669668
+    ],
+    "training_win_scope": "legacy_last_400",
+    "training_wins": 197,
+    "training_games": 400,
+    "natural_games": 1421,
+    "mean_episode_return": 0.7702112701222731,
+    "floor_mean": 43.33,
+    "explained_variance": 0.5638127815761209,
+    "watched_numeric_fields": 64,
+    "work": {
+      "real_actions": 786432,
+      "game_transitions": 750330,
+      "selection_prefixes": 36102,
+      "search_roots": 499179,
+      "search_leaves": 225872081,
+      "tree_transitions": 0,
+      "playout_transitions": 4328599853
+    }
+  }
+}

@@ -130,6 +130,33 @@ class MonitorLineage(unittest.TestCase):
         data[0]['report']['natural_wins']=100
         with self.assertRaises(ValueError):native_row(data,'kept')
 
+    def test_original_fork_reads_its_parent_curve_before_new_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def archive(name, number, **fields):
+                row = dict(rollout_round=number, global_timesteps=number * 16,
+                           **{'game/win_rate': .45, 'game/episodes_window': 400}, **fields)
+                data = gzip.compress(json.dumps({'rows': [row]}).encode())
+                (root / name).write_bytes(data)
+                return dict(history=name, history_sha256=hashlib.sha256(data).hexdigest())
+            parent = archive('parent.gz', 2, training_source='half', **{'upper/reward_gold_pickup_rate': .82})
+            spec = dict(archive('base.gz', 1), legacy_history='original', history_through=2,
+                        history_continuations=[dict(parent, run_id='half')], run_id='fork',
+                        iteration_steps=16, scopes={}, target_round=None,
+                        checkpoint_card_limits=[dict(round=2, source='half', by_rank=[0]*4)])
+            path = root / 'spec.json'
+            config = dict(format='original_ppo', run_id='fork', iteration_steps=16, sts2_lineage=str(path))
+            state = dict(rows=[dict(rollout_round=3, global_timesteps=48, training_source='fork')])
+            path.write_text(json.dumps(spec))
+            initialise(state, config)
+            self.assertEqual([r['training_source'] for r in state['rows']], ['original', 'half', 'fork'])
+            self.assertEqual(state['rows'][1]['training_wins'], 180)
+            self.assertEqual(state['rows'][1]['upper/reward_gold_pickup_rate'], .82)
+            spec['history_continuations'][0]['run_id'] = 'retired'
+            path.write_text(json.dumps(spec))
+            with self.assertRaisesRegex(ValueError, 'different training branch'):
+                initialise(dict(rows=[]), config)
+
     def test_out_of_order_and_replayed_reports_make_one_contiguous_curve(self):
         state={'rows':[dict(rollout_round=1,global_timesteps=100)]}
         def ranks(spec):

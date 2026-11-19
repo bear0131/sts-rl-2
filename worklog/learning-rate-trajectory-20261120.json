@@ -617,5 +617,120 @@
   "fixed_game_evidence": [
     "learning-rate-550-573-evaluation.json",
     "2026-11-18.md"
-  ]
+  ],
+  "within_half_rate_501_550": {
+    "rounds": [
+      501,
+      502,
+      524,
+      550
+    ],
+    "adam_file_sha256": {
+      "502": "a735e8caefbf2fb8260c39f7e1bc36ea8a81ca5d8b6cda49dbd38bef1af01d67",
+      "524": "dd8b8c7f7a7980bb793f5978102174a6769e769b1239925e7ea95d0bb0bd59f9",
+      "550": "ac79e82e0a731348ebe4adde4efb7670b4d4098524f379a4c090d220b6a15cfa"
+    },
+    "displacement": "All trainable parameters, tied weights counted once. The split at 524 is a retained checkpoint.",
+    "last_adam_step": "Reconstructed pre-rounding Adam increment from the stored first and second moments at optimizer steps 8032, 8384 and 8800, bias-corrected, learning rate 2.5e-5, epsilon 1e-5, zero weight decay. All 302 parameter step counters agree. These are three individual optimizer updates, not consecutive gradients.",
+    "groups": {
+      "context": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.47920876106417465,
+          "second_l2": 0.46958021678261636,
+          "cosine": 0.05325545346246725
+        },
+        "displacements_first_round_vs_502_524": 0.07202060076224447,
+        "displacements_first_round_vs_524_550": 0.020410183377349796,
+        "last_adam_step_cosines_502_524_550": [
+          -0.19165421950223363,
+          0.00600221981608144,
+          -0.022493731573645797
+        ]
+      },
+      "combat": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.1301822089351515,
+          "second_l2": 0.145962442116088,
+          "cosine": 0.8832053433049378
+        },
+        "displacements_first_round_vs_502_524": 0.33388100905612367,
+        "displacements_first_round_vs_524_550": 0.3892890063226249,
+        "last_adam_step_cosines_502_524_550": [
+          0.1022220358003555,
+          0.3751542982987737,
+          0.03221818026834729
+        ]
+      },
+      "anchor": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.07240723647975011,
+          "second_l2": 0.06895466095684892,
+          "cosine": 0.20756796944862327
+        },
+        "displacements_first_round_vs_502_524": -0.1204630604676421,
+        "displacements_first_round_vs_524_550": 0.09742627505967978,
+        "last_adam_step_cosines_502_524_550": [
+          -0.06721575357426106,
+          0.1566251474963346,
+          -0.10330697949652544
+        ]
+      },
+      "upper_tokenizer": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.08520343588158051,
+          "second_l2": 0.0762011438620334,
+          "cosine": 0.2681815948025203
+        },
+        "displacements_first_round_vs_502_524": 0.18175254582909325,
+        "displacements_first_round_vs_524_550": 0.019909853330164474,
+        "last_adam_step_cosines_502_524_550": [
+          0.04896401851067269,
+          -0.17877032162622458,
+          0.07448682661845482
+        ]
+      },
+      "overworld": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.2875289220052388,
+          "second_l2": 0.2570006741715468,
+          "cosine": 0.3467557162868422
+        },
+        "displacements_first_round_vs_502_524": 0.13067802830117012,
+        "displacements_first_round_vs_524_550": 0.05932570941737003,
+        "last_adam_step_cosines_502_524_550": [
+          0.12088971671472414,
+          -0.15593466349566892,
+          0.34112714526457055
+        ]
+      },
+      "all": {
+        "net_501_524_vs_524_550": {
+          "first_l2": 0.5846056436385577,
+          "second_l2": 0.5642883311041326,
+          "cosine": 0.17329442378845222
+        },
+        "displacements_first_round_vs_502_524": 0.08832714631669877,
+        "displacements_first_round_vs_524_550": 0.03984924628003944,
+        "last_adam_step_cosines_502_524_550": [
+          -0.060753217607352895,
+          -0.056542817517213705,
+          0.16933304402188407
+        ]
+      }
+    },
+    "last_adam_pair_order": [
+      [
+        502,
+        524
+      ],
+      [
+        502,
+        550
+      ],
+      [
+        524,
+        550
+      ]
+    ]
+  }
 }

@@ -121,20 +121,27 @@ def native_row(records, source):
 
 def initialise(state, config):
     settings = json.loads(Path(config['sts2_lineage']).read_bytes())
-    path = Path(config['sts2_lineage']).with_name(settings['history'])
-    blob = path.read_bytes()
-    if hashlib.sha256(blob).hexdigest() != settings['history_sha256']:
-        raise ValueError('main curve history checksum mismatch')
-    prefix = json.loads(gzip.decompress(blob))['rows']
+    original = config.get('format') == 'original_ppo'
+    prefix = []
+    for archive in (settings, *settings.get('history_continuations', ())):
+        blob = Path(config['sts2_lineage']).with_name(archive['history']).read_bytes()
+        if hashlib.sha256(blob).hexdigest() != archive['history_sha256']:
+            raise ValueError('main curve history checksum mismatch')
+        rows = json.loads(gzip.decompress(blob))['rows']
+        if original:
+            source = settings['legacy_history'] if archive is settings else archive['run_id']
+            if any(row.get('training_source', source) != source for row in rows):
+                raise ValueError('historical report belongs to a different training branch')
+            rows = [original_metric_row(row, source, config['iteration_steps']) for row in rows]
+        prefix.extend(rows)
     if [r['rollout_round'] for r in prefix] != list(range(1, settings['history_through'] + 1)):
         raise ValueError('incomplete main curve history')
-    if config.get('format') == 'original_ppo':
+    if original:
         if settings['run_id'] != config['run_id'] or settings['iteration_steps'] != config['iteration_steps']:
             raise ValueError('original training source differs from monitor configuration')
         boundary = settings['history_through']
         if prefix[-1]['global_timesteps'] != boundary * config['iteration_steps']:
             raise ValueError('original checkpoint is on a different step axis')
-        prefix = [original_metric_row(row, settings['legacy_history'], config['iteration_steps']) for row in prefix]
         state.update(mainline=True, original_mainline=True, training_curve_scopes=settings['scopes'],
                      history_through=boundary, target_round=settings['target_round'])
         tail = [r for r in state['rows'] if r['rollout_round'] > boundary]
@@ -142,7 +149,7 @@ def initialise(state, config):
         state['rows'].extend(original_continuation(state, tail, config))
         for sample in settings.get('checkpoint_card_limits', []):
             step = sample['round'] * config['iteration_steps']
-            source = settings['legacy_history'] if sample['round'] <= boundary else config['run_id']
+            source = prefix[sample['round'] - 1]['training_source'] if 1 <= sample['round'] <= boundary else config['run_id']
             if sample['source'] != source or len(sample['by_rank']) != 4:
                 raise ValueError('card limit checkpoint belongs to a different training run')
             for rank, value in enumerate(sample['by_rank']):
