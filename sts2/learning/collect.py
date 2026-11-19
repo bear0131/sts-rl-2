@@ -123,6 +123,7 @@ def collect(
             done_episodes.append(
                 dict(
                     slot=i,
+                    rollout_step=int(t),
                     seed=game.env._episode_backend_seed,
                     steps=game.steps,
                     truncated=bool(truncated),

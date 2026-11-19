@@ -28,6 +28,9 @@ class TrainingWatchdogTest(unittest.TestCase):
             wake_if_unattended(root, event, config, 300.)
             self.assertEqual(start.call_count, 1)
             self.assertEqual(start.call_args.args[0][:-1], ["codex", "--no-daemon", "exec", "resume", config["wake_thread"]])
+            config['codex_cli'] = ['missing-codex-executable', sys.executable]
+            wake_if_unattended(root, dict(event, at=105.), config, 210.)
+            self.assertEqual(start.call_args.args[0][0],sys.executable)
 
     def test_stall_disconnect_metrics_and_terminal_checkpoint(self):
         config = dict(run_id="run", first_round=1, target_round=3, ranks=2, stall_seconds=1000,
@@ -39,6 +42,8 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertEqual(assess(config, page, state, 20), {})
         machines[0].update(alive=False, connection_error="read timeout")
         self.assertEqual(set(assess(config, page, state, 20)), {"connection"})
+        machines[0]["connection_error"] = "SSH exit 1: IndentationError: unexpected indent"
+        self.assertIn("collector_code", debounce(assess(config,page,state,20),{},20,120))
         machines[0].pop("connection_error")
         self.assertIn("trainer", assess(config, page, state, 20))
         self.assertIn("stalled", assess(config, page, state, 1021))

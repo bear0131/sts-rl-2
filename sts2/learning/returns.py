@@ -2,6 +2,25 @@ import numpy as np
 from sts2.game import vocab
 
 
+def completed_episode_reward_sum(rewards, starts, final_starts, episodes, running_returns, lengths):
+    """Settle natural terminal rewards and carry unfinished games into the next checkpoint."""
+    natural_slots = {}
+    for event in episodes:
+        if not event["truncated"]:
+            natural_slots.setdefault(event["rollout_step"], []).append(event["slot"])
+    total = 0.
+    for t, step_rewards in enumerate(rewards):
+        running_returns += step_rewards
+        lengths += 1
+        ended = starts[t + 1] if t + 1 < len(rewards) else final_starts
+        slots = natural_slots.get(t)
+        if slots:
+            total += float(running_returns[slots].sum(dtype=np.float64))
+        running_returns[ended] = 0
+        lengths[ended] = 0
+    return total
+
+
 def room_gae(
     rewards,
     values,

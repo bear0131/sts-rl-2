@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.monitor_lineage import add_original_card_limits, add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls, rolling_win_windows
+from tools.monitor_lineage import (ORIGINAL_EPISODE_PREFIX_READER, add_original_card_limits,
+    add_original_episode_returns, add_original_rank_times, completed_rows, initialise, native_row,
+    original_continuation, original_metric_row, read_controls, rolling_win_windows)
 
 
 def report(number, *, games=12, wins=4):
@@ -16,6 +18,53 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_terminal_evidence_must_join_same_round_before_using_all_games(self):
+        workers = {}
+        exec(compile(ORIGINAL_EPISODE_PREFIX_READER, '<remote worker>', 'exec'), workers)
+        read = workers['read_original_episode_prefixes']
+        row = original_metric_row({'rollout_round': 2, 'global_timesteps': 40, 'completed_full_games_global': 32,
+                                   'game/episodes_window': 8, 'game/win_rate': .5, 'game/floor_mean': 29,
+                                   'game/act_1_won_mean': .5, 'game/act_2_won_mean': .5}, 'original', 20)
+        self.assertNotIn('game/episode_return_mean', row)
+        self.assertAlmostEqual(row['game/episode_return_window_mean'], .708)
+        state = dict(rows=[dict(rollout_round=1, global_timesteps=20, completed_full_games_global=20), row])
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            def save(suffix, **values):
+                (root / suffix).write_text(json.dumps(values))
+            for rank in range(4):
+                save('round-1-checkpoint.json', rank=rank, round=1, step=20,
+                     totals=dict(natural=5, censored=0, start_step=0), lengths=[6,7])
+                save('round-2-checkpoint.json', rank=rank, round=2, step=40,
+                     totals=dict(natural=8, censored=0, start_step=0), lengths=[9,10])
+                def prefix(floor, overlap):
+                    save('round-2-prefix.json', rank=rank, round=2, lengths=[3,overlap],
+                         floors=[floor,7], wins=[0,0])
+                prefix(17,9)
+                self.assertEqual(read(root,rank,[]), ([], []))
+                prefix(35,99)
+                self.assertEqual(read(root,rank,[]), ([], []))
+                prefix(35,9)
+                parts, seen = read(root,rank,[])
+                self.assertEqual(read(root,rank,seen), ([], [2]))
+                add_original_episode_returns(state, [dict(rank=rank,original_episode_prefixes=parts)])
+                if rank < 3:
+                    self.assertNotIn('game/episode_return_mean', row)
+        self.assertEqual(row['game/episode_return_games'], 12)
+        self.assertAlmostEqual(row['game/episode_return_sum'], 8*.708 + 4*.37)
+        self.assertAlmostEqual(row['game/episode_return_mean'], (8*.708 + 4*.37)/12)
+
+    def test_native_episode_rewards_use_completed_games_across_ranks(self):
+        items = [dict(rank=i, report=report(1,games=n,wins=0)) for i,n in enumerate((0,1,2,3))]
+        for item, v in zip(items, (0., 1., .4, .1)):
+            item['report']['natural_episode_return_sum'] = v
+        row = native_row(items, 'main')
+        self.assertEqual((row['game/episode_return_games'],row['game/episode_return_mean']), (6,.25))
+        del items[0]['report']['natural_episode_return_sum']
+        self.assertNotIn('game/episode_return_mean', native_row(items,'main'))
+        empty = [dict(rank=i, report=dict(report(1,games=0,wins=0),natural_episode_return_sum=0.)) for i in range(4)]
+        self.assertIsNone(native_row(empty, 'main')['game/episode_return_mean'])
+
     def test_rolling_trend_keeps_windows_on_their_own_fork(self):
         def point(n, source, wins):
             return dict(rollout_round=n,training_win_scope='legacy_last_400',training_source=source,

@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 from urllib.request import build_opener, ProxyHandler, Request
@@ -64,7 +65,11 @@ def assess(config, page, state, now):
     ranks = page["ranks"]
     if now - page.get("updated_at", 0) > 180 or len(ranks) != config["ranks"]:
         issues["monitor"] = "8773 has stale or incomplete machine status"
-    if any(r.get("connection_error") for r in ranks):
+    read_errors = [r["connection_error"] for r in ranks if r.get("connection_error")]
+    invalid_reader = next((s for s in read_errors if "IndentationError:" in s or "SyntaxError:" in s), None)
+    if invalid_reader:
+        issues["collector_code"] = invalid_reader
+    elif read_errors:
         issues["connection"] = "one or more machine status reads failed"
     stopped = [r["rank"] for r in ranks if not r.get("connection_error") and
                (r.get("errors") or not r.get("alive") and r.get("saved_round", 0) < target)]
@@ -123,7 +128,7 @@ def debounce(issues, state, now, grace):
     ready = {}
     for key, detail in issues.items():
         age = now - since.setdefault(key, now)
-        if key not in notified and (key in {"disk", "finished", "trend", "stalled"} or age >= grace):
+        if key not in notified and (key in {"disk", "finished", "trend", "stalled", "collector_code"} or age >= grace):
             ready[key] = detail
     return ready
 
@@ -131,6 +136,11 @@ def debounce(issues, state, now, grace):
 def wake_if_unattended(directory, event, config, now):
     if not config.get("wake_thread") or now - event["at"] < 90:
         return
+    executable = config["codex_cli"]
+    if isinstance(executable, list):
+        executable = next((p for p in executable if shutil.which(p)), None)
+        if executable is None:
+            raise FileNotFoundError("configured Codex executable is unavailable")
     marker = directory / f"delivery-{event['at']:.6f}"
     try:
         marker.touch(exist_ok=False)
@@ -142,7 +152,7 @@ def wake_if_unattended(directory, event, config, now):
               "事件处理完毕按时间戳确认，正常时交回本机监守并休眠。")
     try:
         with (directory / "wake.log").open("ab") as log:
-            child = subprocess.Popen([config["codex_cli"], "--no-daemon", "exec", "resume", thread, prompt],
+            child = subprocess.Popen([executable, "--no-daemon", "exec", "resume", thread, prompt],
                                      cwd=config["workspace"], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=log,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

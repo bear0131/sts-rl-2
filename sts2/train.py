@@ -15,6 +15,7 @@ import torch
 from .checkpoint import Generation, observation_digest, sha256
 from .decision.temperature import training_temperature
 from .learning.collect import collect, stack
+from .learning.returns import completed_episode_reward_sum
 from .learning.save import publish, retire_oldest
 from .learning.update import update
 from .policy import restore_policy
@@ -259,12 +260,9 @@ def train(
             torch.cuda.synchronize()
             updated = time.monotonic()
             step += slots * horizon * world
-            for t in range(horizon):
-                sums += batch.env_rewards[t]
-                lengths += 1
-                ended = batch.starts[t + 1] if t + 1 < horizon else starts
-                sums[ended] = 0
-                lengths[ended] = 0
+            reward_sum = completed_episode_reward_sum(
+                batch.env_rewards, batch.starts, starts, episodes, sums, lengths,
+            )
             old.update(
                 episode_count=old["episode_count"] + len(episodes),
                 episode_returns=sums,
@@ -320,6 +318,7 @@ def train(
                 simulator_transitions=simulator_transitions,
                 episodes=len(episodes),
                 natural_games=sum(not e["truncated"] for e in episodes),
+                natural_episode_return_sum=reward_sum,
                 natural_wins=sum(not e["truncated"] and e["won"] for e in episodes),
                 truncated_games=sum(e["truncated"] for e in episodes),
                 losses=losses,

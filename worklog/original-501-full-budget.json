@@ -3,7 +3,7 @@
   "run_id": "combat49-original501-full-budget-to563-20261119",
   "legacy_history": "combat49-original-resume465-20261117",
   "history": "original-1-501-curves.json.gz",
-  "history_sha256": "94c0623f18e546ac61c932e0aad8d747042192d6ee52e1466d7c91380313a3d3",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
   "history_through": 501,
   "iteration_steps": 786432,
   "target_round": 563,
@@ -239,5 +239,28 @@
       "all_natural_games": 17517,
       "all_natural_wins": 7072
     }
-  ]
+  ],
+  "episode_return": {
+    "metric": "game/episode_return_mean",
+    "numerator": "game/episode_return_sum",
+    "denominator": "game/episode_return_games",
+    "scope": "complete natural episodes ending this round across all ranks, undiscounted reward since reset",
+    "strategic_reward_units": "one unit = .002; terminal floor + 50*act1 cleared + 100*act2 cleared + 500*victory",
+    "historical_sample": {
+      "metric": "game/episode_return_window_mean",
+      "denominator": "game/episode_return_window_games",
+      "scope": "most recent finished episodes on each rank; shown separately when whole-round coverage is unavailable"
+    },
+    "original_windows_restored_before_230": 207,
+    "original_229_checkpoint_window": {
+      "games": 400,
+      "reward_units": 21277,
+      "rank_manifest_sha256": [
+        "52a4b1d11391c20bd96cf0050e6b0af4264f993ff550e438bc3e6ac599e10657",
+        "9d28ebc427f1c3ba9198ed50496616009c829243818b47b1657c998631cfb785",
+        "9799912de0dc451f741835918c0bf3810eb8a66f9a529bd61447a1f3c431fc4c",
+        "90ff12abc92b724651df0ecb23cd42f0714ac2dd818a56059277c8d072242d77"
+      ]
+    }
+  }
 }

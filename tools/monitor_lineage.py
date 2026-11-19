@@ -108,6 +108,13 @@ def native_row(records, source):
         wins = sum(r['natural_wins'] for r in data)
         row.update(training_win_rate=wins / games if games else None, training_wins=wins,
                    training_games=games, training_win_scope='round_natural_games')
+        if all('natural_episode_return_sum' in r for r in data):
+            total = sum(r['natural_episode_return_sum'] for r in data)
+            if not isfinite(total) or (not games and total != 0):
+                raise ValueError('invalid sum of completed game rewards')
+            row.update({'game/episode_return_sum': total, 'game/episode_return_games': games,
+                        'game/episode_return_mean': total / games if games else None,
+                        'game/episode_return_source': 'episode_rewards'})
         row['sts2/truncated_games'] = sum(r['truncated_games'] for r in data)
     return row
 
@@ -182,7 +189,92 @@ def original_metric_row(row, source, iteration_steps):
         wins = round(n * rate)
         if abs(n * rate - wins) < 1e-6:
             result.update(training_games=int(n), training_wins=wins)
+    # A0 strategic reward is additive over the terminal floor, two act clears and victory.
+    # These four historical means have the same episode denominator.
+    keys = ('game/floor_mean', 'game/act_1_won_mean', 'game/act_2_won_mean', 'game/win_rate')
+    if n and all(isinstance(row.get(k), (int, float)) for k in keys):
+        counts = [row[k] * n for k in keys]
+        if all(abs(x - round(x)) < 1e-5 for x in counts):
+            floor, act1, act2, victories = map(round, counts)
+            units = floor + 50 * act1 + 100 * act2 + 500 * victories
+            result['game/episode_return_window_games'] = int(n)
+            result['game/episode_return_window_sum'] = units / 500
+            result['game/episode_return_window_mean'] = units / (500 * n)
     return result
+
+
+def read_original_episode_prefixes(directory, rank, seen):
+    """Read events preceding the logger's window. This function also runs on the training host."""
+    import json
+    from pathlib import Path
+
+    directory = Path(directory)
+    seen = set(seen)
+    result = []
+    for path in sorted(directory.glob('round-*-checkpoint.json')):
+        number = int(path.name.split('-')[1])
+        if number in seen:
+            continue
+        prior = directory / f'round-{number - 1}-checkpoint.json'
+        prefix = directory / f'round-{number}-prefix.json'
+        if not prior.is_file() or not prefix.is_file():
+            continue
+        start, end, trace = [json.loads(p.read_bytes()) for p in (prior, path, prefix)]
+        if (start['rank'], end['rank'], trace['rank']) != (rank, rank, rank):
+            raise ValueError('episode evidence belongs to a different rank')
+        if (start['round'], end['round'], trace['round']) != (number-1, number, number):
+            raise ValueError('episode evidence belongs to a different round')
+        if any(start['totals'][k] != end['totals'][k] for k in ('start_step', 'censored')):
+            continue
+        games = end['totals']['natural'] - start['totals']['natural']
+        window = len(end['lengths'])
+        before = games - window
+        lengths, floors, wins = (trace[k] for k in ('lengths', 'floors', 'wins'))
+        if not (len(lengths) == len(floors) == len(wins) and 0 <= before < len(lengths) <= games):
+            continue
+        if lengths[before:] != end['lengths'][:len(lengths)-before]:
+            continue
+        units = 0
+        for floor, win in zip(floors[:before], wins[:before]):
+            # The two inter-act treasure floors alone do not identify the act.
+            if type(floor) is not int or not 0 <= floor <= 51 or floor in (17, 34) or win not in (0, 1):
+                break
+            units += floor + 50 * (floor > 17) + 100 * (floor > 34) + 500 * win
+        else:
+            result.append(dict(step=end['step'], round=number, games=games, window=window, before_units=units))
+            seen.add(number)
+    return result, sorted(seen)
+
+
+# Keep the worker code paired with the loaded provider during a live source update.
+ORIGINAL_EPISODE_PREFIX_READER = inspect.getsource(read_original_episode_prefixes)
+
+
+def add_original_episode_returns(state, ranks):
+    waiting = state.setdefault('original_pending_returns', {})
+    for machine in ranks:
+        for part in machine.pop('original_episode_prefixes', []):
+            waiting.setdefault(str(part['step']), {})[str(machine['rank'])] = part
+    if not waiting:
+        return
+    rows = {str(r['global_timesteps']): r for r in state['rows']}
+    by_round = {r['rollout_round']: r for r in state['rows']}
+    for step, parts in list(waiting.items()):
+        row = rows.get(step)
+        if row is None or 'game/episode_return_window_sum' not in row or set(parts) != {'0', '1', '2', '3'}:
+            continue
+        games = sum(p['games'] for p in parts.values())
+        n = row['rollout_round']
+        if any(p['round'] != n for p in parts.values()) or sum(p['window'] for p in parts.values()) != row['game/episode_return_window_games']:
+            raise ValueError('reward windows do not match the recorded round')
+        previous = by_round.get(n - 1, {})
+        old_count, new_count = (item.get('completed_full_games_global') for item in (previous, row))
+        if old_count is not None and new_count is not None and games != new_count - old_count:
+            raise ValueError('reward denominator differs from the complete-game counter')
+        units = round(row['game/episode_return_window_sum'] * 500) + sum(p['before_units'] for p in parts.values())
+        row.update({'game/episode_return_mean': units / (500 * games), 'game/episode_return_sum': units / 500,
+                    'game/episode_return_games': games, 'game/episode_return_source': 'terminal_trajectories'})
+        del waiting[step]
 
 
 def original_continuation(state, rows, config):
@@ -428,7 +520,7 @@ def chart_snapshot(state, page, history_cache):
     prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
     def project(rows):
         return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
-    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'search_budget_records')}
+    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'search_budget_records')}
     result['rows'] = state['rows']
     result['training_win_windows'] = (rolling_win_windows(state['rows']) if state.get('original_mainline')
                                       else win_windows(state['rows']))
