@@ -1,0 +1,111 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "iteration_steps": 786432,
+  "scopes": {
+    "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
+  },
+  "win_trend": {
+    "metric": "mean_of_round_last_400_win_rates",
+    "rounds_per_window": 12,
+    "maximum_windows": 3,
+    "minimum_first_window_rounds": 2,
+    "requires_same_training_source": true
+  },
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "adam_updates_per_round": 16,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "anchor_inference_batch": 256,
+  "episode_return": {
+    "metric": "game/episode_return_mean",
+    "numerator": "game/episode_return_sum",
+    "denominator": "game/episode_return_games",
+    "scope": "complete natural episodes ending this round across all ranks, undiscounted reward since reset",
+    "strategic_reward_units": "one unit = .002; terminal floor + 50*act1 cleared + 100*act2 cleared + 500*victory",
+    "historical_sample": {
+      "metric": "game/episode_return_window_mean",
+      "denominator": "game/episode_return_window_games",
+      "scope": "most recent finished episodes on each rank; shown separately when whole-round coverage is unavailable"
+    },
+    "original_windows_restored_before_230": 207,
+    "original_229_checkpoint_window": {
+      "games": 400,
+      "reward_units": 21277,
+      "rank_manifest_sha256": [
+        "52a4b1d11391c20bd96cf0050e6b0af4264f993ff550e438bc3e6ac599e10657",
+        "9d28ebc427f1c3ba9198ed50496616009c829243818b47b1657c998631cfb785",
+        "9799912de0dc451f741835918c0bf3810eb8a66f9a529bd61447a1f3c431fc4c",
+        "90ff12abc92b724651df0ecb23cd42f0714ac2dd818a56059277c8d072242d77"
+      ]
+    }
+  },
+  "run_id": "combat49-from501-full-budget-half-lr-20261119",
+  "target_round": null,
+  "learning_rate": 2.5e-05,
+  "previous_full_budget_rate": 5e-05,
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "parent_manifest_sha256": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c",
+    "e272ee52dba76100d33e312bf02954020942de0b0d6c70d0523ee236efdccc82",
+    "c639b12785ddba5f22b3231aaab61348fa8fbf23a7c95ab842bebfd125888a3f"
+  ],
+  "sampling_limit_seconds": 335.90373894991353,
+  "continuous": true,
+  "previous_control": "combat49-original501-full-budget-to563-20261119",
+  "previous_control_through": 551,
+  "control_stop_requested_at": 550,
+  "ppo": {
+    "physical_batch": 1536,
+    "gradient_accumulation": 8,
+    "epochs": 1,
+    "global_actions_per_round": 786432
+  },
+  "first_completed_round": {
+    "round": 502,
+    "rank_collection_seconds": [
+      294.6841230383143,
+      295.4923391819466,
+      286.4933743607253,
+      291.82584849372506
+    ],
+    "reported_learning_rate": 2.499999936844688e-05,
+    "global_actions": 786432,
+    "optimizer_updates": 16,
+    "natural_games": 1496,
+    "mean_episode_return": 0.6887087082480364,
+    "last_400_wins": 166,
+    "watched_numeric_fields": 64
+  }
+}

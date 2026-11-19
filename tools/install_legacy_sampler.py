@@ -77,6 +77,27 @@ def guarded_trainer(source):
 """)
 
 
+def episode_return_reporting(callback, trainer):
+    """Attach the existing VecMonitor terminal rewards to the distributed logger."""
+    callback = replace(callback, "    def _on_training_start(self) -> None:",
+        """    def _on_rollout_start(self) -> None:
+        self._round_episode_reward = 0.
+        self._round_natural_games = 0
+
+    def _on_training_start(self) -> None:""")
+    callback = replace(callback, "                self._pure_totals()['natural'] += 1",
+        """                self._pure_totals()['natural'] += 1
+                self._round_episode_reward += float(ep['r'])
+                self._round_natural_games += 1""")
+    callback = replace(callback, "            self.logger.record('pure_rl/censored_episodes_since_start', self._pure_censored)",
+        """            self.logger.record('game/episode_return_sum', self._round_episode_reward)
+            self.logger.record('game/episode_return_games', self._round_natural_games)
+            self.logger.record('pure_rl/censored_episodes_since_start', self._pure_censored)""")
+    trainer = replace(trainer, '_DISTRIBUTED_GAME_COUNT_KEYS = (',
+        '_DISTRIBUTED_GAME_COUNT_KEYS = (\n    "game/episode_return_sum",\n    "game/episode_return_games",')
+    return callback, trainer
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original calibrated full480 search directory")

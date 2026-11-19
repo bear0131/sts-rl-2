@@ -113,6 +113,11 @@ class MonitorLineage(unittest.TestCase):
             original_continuation(state, [dict(raw, training_source='retired')], config)
         with self.assertRaises(ValueError):
             original_continuation(state, [dict(raw, rollout_round=504, global_timesteps=504*786432)], config)
+        state.update(rows=[dict(rollout_round=563)], target_round=None)
+        later, = original_continuation(state, [dict(raw, rollout_round=564, global_timesteps=564*786432,
+            **{'game/episode_return_games': 1200, 'game/episode_return_sum': 720.})], config)
+        self.assertEqual(later['game/episode_return_mean'], .6)
+        self.assertEqual(later['training_games'], 400)
 
     def test_four_rank_work_and_weighted_wins_are_not_duplicated(self):
         data=[dict(rank=i,report=report(2,games=8+i,wins=i)) for i in range(4)]

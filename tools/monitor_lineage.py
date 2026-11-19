@@ -189,6 +189,13 @@ def original_metric_row(row, source, iteration_steps):
         wins = round(n * rate)
         if abs(n * rate - wins) < 1e-6:
             result.update(training_games=int(n), training_wins=wins)
+    completed = row.get('game/episode_return_games')
+    total = row.get('game/episode_return_sum')
+    if completed is not None and total is not None and 'game/episode_return_mean' not in result:
+        if not isfinite(completed) or completed < 0 or completed != int(completed) or not isfinite(total):
+            raise ValueError('invalid completed episode reward fields')
+        result['game/episode_return_mean'] = total / completed if completed else None
+        result['game/episode_return_source'] = 'episode_rewards'
     # A0 strategic reward is additive over the terminal floor, two act clears and victory.
     # These four historical means have the same episode denominator.
     keys = ('game/floor_mean', 'game/act_1_won_mean', 'game/act_2_won_mean', 'game/win_rate')
@@ -272,8 +279,12 @@ def add_original_episode_returns(state, ranks):
         if old_count is not None and new_count is not None and games != new_count - old_count:
             raise ValueError('reward denominator differs from the complete-game counter')
         units = round(row['game/episode_return_window_sum'] * 500) + sum(p['before_units'] for p in parts.values())
-        row.update({'game/episode_return_mean': units / (500 * games), 'game/episode_return_sum': units / 500,
-                    'game/episode_return_games': games, 'game/episode_return_source': 'terminal_trajectories'})
+        if row.get('game/episode_return_source') == 'episode_rewards':
+            if row['game/episode_return_games'] != games or abs(row['game/episode_return_sum'] - units/500) > 1e-5 * games:
+                raise ValueError('logged episode rewards disagree with terminal trajectories')
+        else:
+            row.update({'game/episode_return_mean': units / (500 * games), 'game/episode_return_sum': units / 500,
+                        'game/episode_return_games': games, 'game/episode_return_source': 'terminal_trajectories'})
         del waiting[step]
 
 
@@ -285,7 +296,7 @@ def original_continuation(state, rows, config):
         n = row['rollout_round']
         if row.get('training_source', config['run_id']) != config['run_id']:
             raise ValueError('report belongs to a different training branch')
-        if not state['history_through'] < n <= state['target_round']:
+        if n <= state['history_through'] or (state['target_round'] is not None and n > state['target_round']):
             raise ValueError('original training report outside the registered fork')
         item = original_metric_row(row, config['run_id'], config['iteration_steps'])
         if n <= last:

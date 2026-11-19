@@ -51,6 +51,7 @@ class TrainingWatchdogTest(unittest.TestCase):
         for m in machines:
             m.update(alive=False, saved_round=3)
         self.assertEqual(set(assess(config, page, state, 1022)), {"finished"})
+        self.assertEqual(set(assess(dict(config,target_round=None), page, state, 1022)), {"trainer"})
         del page["rows"][-1]["game/floor_mean"]
         self.assertIn("curves", assess(config, page, state, 1023))
 

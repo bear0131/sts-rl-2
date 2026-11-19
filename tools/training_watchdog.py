@@ -72,10 +72,10 @@ def assess(config, page, state, now):
     elif read_errors:
         issues["connection"] = "one or more machine status reads failed"
     stopped = [r["rank"] for r in ranks if not r.get("connection_error") and
-               (r.get("errors") or not r.get("alive") and r.get("saved_round", 0) < target)]
+               (r.get("errors") or not r.get("alive") and (target is None or r.get("saved_round", 0) < target))]
     if stopped:
         issues["trainer"] = {"stopped_or_error_ranks": stopped}
-    if n < target and now - state.setdefault("moved_at", now) > config["stall_seconds"]:
+    if (target is None or n < target) and now - state.setdefault("moved_at", now) > config["stall_seconds"]:
         issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
     if rows:
         r = rows[-1]
@@ -95,7 +95,7 @@ def assess(config, page, state, now):
                 state["trend_round"] = since
             if state.get("trend"):
                 issues["trend"] = state["trend"]
-    if n >= target and len(ranks) == config["ranks"] and all(
+    if target is not None and n >= target and len(ranks) == config["ranks"] and all(
             r.get("saved_round") == target and not r.get("alive") and not r.get("connection_error") for r in ranks):
         if "trainer" not in issues:
             issues["finished"] = {"saved_by_all_ranks": target}
@@ -148,7 +148,7 @@ def wake_if_unattended(directory, event, config, now):
         return
     thread = str(UUID(config["wake_thread"]))
     prompt = (f"训练监守触发一次接手，事件文件 {directory.resolve() / 'pending.json'}。"
-              "先读取事件并核实当前状态，按本聊天已有要求修复或完成第 563 轮后的调查。"
+              "先读取事件并核实当前状态，按本聊天最新要求修复训练或监控。"
               "事件处理完毕按时间戳确认，正常时交回本机监守并休眠。")
     try:
         with (directory / "wake.log").open("ab") as log:
