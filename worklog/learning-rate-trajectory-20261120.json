@@ -1,0 +1,621 @@
+{
+  "format": "sts2.learning-rate-trajectory-audit/1",
+  "arms": {
+    "full": "combat49-original501-full-budget-to563-20261119",
+    "half": "combat49-from501-full-budget-half-lr-20261119"
+  },
+  "parent_round": 501,
+  "policy_bytes_sha256": {
+    "parent501": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+    "full502": "72b072c070a7b92d755cc5352e0b2eeec2aae12e2818b26252a9c63ff5edc303",
+    "full515": "70a1b2a465bcd240d3adbad24ad4ddaf4f07369369a8dd0aa2fd4dbadcbbce07",
+    "full527": "75ae884c4c06f060cc97696cac6a9565f399216a861055cdf8899cb85df6d116",
+    "full532": "a5f4c8af9f92e4cbb83958697821a0badeb1bedfd0afa6fb3fdbeaef94341aef",
+    "full533": "301d635eb238af4777ae514bc75f11c767f458fcaa63d09c91f9af0b9c21a2d0",
+    "full534": "32b2fe11549c9bfd3ebc1a47a4d3254f513561986a8485a9717d5fabed576183",
+    "full539": "30b2a5b10cea56c1b268194f6a7e5f56a8099beebf3c0393dfbb52bb6eaabd13",
+    "full550": "92589b5feb333b225fb15e8f222d9eb7a1c1ae69fea0caabc9b8a304c8ae4f34",
+    "half502": "aaaae2bfb1b344734a960935e311033bbc0e8f72f5192cf38629ed786230619d",
+    "half524": "77d35b1e9b84349fbc4bc3dc7a66b969142d15f25dc5d06759b8b41d8cac23b1",
+    "half550": "d445ae23264049fbb022a2ab91dc4a1f3dde8b480b8ea642745f1c3db10d9a59",
+    "half573": "f0b0f054edf86c60282fa38d492e1ba0d534eed2938d85d77b25a91763e1af18",
+    "half574": "017db5fb80ba3393480090f96581ad8ce096a2a8f567e37fe9e34fcdcd102e2e",
+    "half579": "fbf08349e7ee706416a5c0394937c518746a28caa0618aaa3411b025275d8085"
+  },
+  "scope": "302 distinct trainable tensors. Concatenate in the same parameter order. Euclidean displacement and cosine, float64. Three duplicate names refer to the shared card embedding, which is counted once. Equality of the aliases was checked at every checkpoint.",
+  "trainable_scalars": {
+    "context": 25425280,
+    "combat": 329075,
+    "anchor": 237185,
+    "upper_tokenizer": 78408,
+    "overworld": 12571257,
+    "all": 38641205
+  },
+  "comparisons": {
+    "first_round_between_rates": {
+      "first": [
+        "parent501",
+        "full502"
+      ],
+      "second": [
+        "parent501",
+        "half502"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.14578039468117035,
+          "second_l2": 0.08197672448750522,
+          "cosine": 0.9320773949184764
+        },
+        "combat": {
+          "first_l2": 0.022029477855985576,
+          "second_l2": 0.009815580003466415,
+          "cosine": 0.8895170206030846
+        },
+        "anchor": {
+          "first_l2": 0.02507522538796755,
+          "second_l2": 0.01677817063077979,
+          "cosine": 0.9226409433679911
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.020349770263979862,
+          "second_l2": 0.010623019839728383,
+          "cosine": 0.9871577743770118
+        },
+        "overworld": {
+          "first_l2": 0.07735820297890127,
+          "second_l2": 0.045572851759473766,
+          "cosine": 0.9142176305914554
+        },
+        "all": {
+          "first_l2": 0.16960068695080271,
+          "second_l2": 0.09637307376143288,
+          "cosine": 0.9272478126841608
+        }
+      }
+    },
+    "to_550_between_rates": {
+      "first": [
+        "parent501",
+        "full550"
+      ],
+      "second": [
+        "parent501",
+        "half550"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 1.1547044572247567,
+          "second_l2": 0.688559686314271,
+          "cosine": 0.5557798973905093
+        },
+        "combat": {
+          "first_l2": 0.4873238745486414,
+          "second_l2": 0.26798744593633533,
+          "cosine": 0.9624848298916324
+        },
+        "anchor": {
+          "first_l2": 0.184545440275473,
+          "second_l2": 0.10986469270797343,
+          "cosine": 0.6462576181511849
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.21594865835455296,
+          "second_l2": 0.12864148268718273,
+          "cosine": 0.6174729886208777
+        },
+        "overworld": {
+          "first_l2": 0.669920458362836,
+          "second_l2": 0.44717931835095753,
+          "cosine": 0.5425420855332439
+        },
+        "all": {
+          "first_l2": 1.4492450466862021,
+          "second_l2": 0.8800681435714446,
+          "cosine": 0.59617061994348
+        }
+      }
+    },
+    "after_first_round_between_rates": {
+      "first": [
+        "full502",
+        "full550"
+      ],
+      "second": [
+        "half502",
+        "half550"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 1.138910353268319,
+          "second_l2": 0.678466706400945,
+          "cosine": 0.5455813511555795
+        },
+        "combat": {
+          "first_l2": 0.4804162457994934,
+          "second_l2": 0.26415112133244295,
+          "cosine": 0.9619588813369981
+        },
+        "anchor": {
+          "first_l2": 0.18233736025322364,
+          "second_l2": 0.1088867534039062,
+          "cosine": 0.635128464148414
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.2112055682845538,
+          "second_l2": 0.12682457122082533,
+          "cosine": 0.6024946407928053
+        },
+        "overworld": {
+          "first_l2": 0.651775283544682,
+          "second_l2": 0.4395356407517941,
+          "cosine": 0.5225443123649647
+        },
+        "all": {
+          "first_l2": 1.42498501299772,
+          "second_l2": 0.8667325210346111,
+          "cosine": 0.584657038912681
+        }
+      }
+    },
+    "separate_rounds_within_full_rate": {
+      "first": [
+        "full515",
+        "full527"
+      ],
+      "second": [
+        "full539",
+        "full550"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.5637643345405033,
+          "second_l2": 0.5612575071292604,
+          "cosine": 0.03671777766449942
+        },
+        "combat": {
+          "first_l2": 0.13476567194475425,
+          "second_l2": 0.10681289396898098,
+          "cosine": 0.7797615938177612
+        },
+        "anchor": {
+          "first_l2": 0.08510702654314806,
+          "second_l2": 0.08074317219555752,
+          "cosine": 0.02901460184856554
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.08420609317773567,
+          "second_l2": 0.07977842179727995,
+          "cosine": 0.1948522992896908
+        },
+        "overworld": {
+          "first_l2": 0.28860841719162006,
+          "second_l2": 0.25454726778704945,
+          "cosine": 0.1724260368676939
+        },
+        "all": {
+          "first_l2": 0.6584988244512996,
+          "second_l2": 0.6356865199180325,
+          "cosine": 0.0884334254287023
+        }
+      }
+    },
+    "two_windows_within_half_rate": {
+      "first": [
+        "half502",
+        "half524"
+      ],
+      "second": [
+        "half524",
+        "half550"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.4662778489374529,
+          "second_l2": 0.46958021678263206,
+          "cosine": 0.05114401198452652
+        },
+        "combat": {
+          "first_l2": 0.12657576646814647,
+          "second_l2": 0.14596244211608836,
+          "cosine": 0.8781817266475659
+        },
+        "anchor": {
+          "first_l2": 0.0724866443984347,
+          "second_l2": 0.06895466095684892,
+          "cosine": 0.18478974290751754
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.08262989645979556,
+          "second_l2": 0.0762011438620334,
+          "cosine": 0.2739745724050263
+        },
+        "overworld": {
+          "first_l2": 0.27800142666944627,
+          "second_l2": 0.257000674171541,
+          "cosine": 0.3489142365360951
+        },
+        "all": {
+          "first_l2": 0.5681577806402778,
+          "second_l2": 0.5642883311041431,
+          "cosine": 0.17155182438385766
+        }
+      }
+    },
+    "separate_rounds_within_low_rate": {
+      "first": [
+        "half550",
+        "half573"
+      ],
+      "second": [
+        "half574",
+        "half579"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.23450648573808225,
+          "second_l2": 0.11556449293154421,
+          "cosine": -0.04043434731978343
+        },
+        "combat": {
+          "first_l2": 0.056576948693628594,
+          "second_l2": 0.016366707288892248,
+          "cosine": 0.6389766359602304
+        },
+        "anchor": {
+          "first_l2": 0.03409504475598942,
+          "second_l2": 0.018385247848665024,
+          "cosine": -0.11001760766634643
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.032489539815800376,
+          "second_l2": 0.014937574003455035,
+          "cosine": -0.1466474482439888
+        },
+        "overworld": {
+          "first_l2": 0.13616160810910755,
+          "second_l2": 0.055204714971498335,
+          "cosine": -8.400970823792541e-05
+        },
+        "all": {
+          "first_l2": 0.2809844635810323,
+          "second_l2": 0.13126968478919632,
+          "cosine": -0.01748373963808769
+        }
+      }
+    },
+    "separate_rounds_across_rates": {
+      "first": [
+        "full515",
+        "full527"
+      ],
+      "second": [
+        "half524",
+        "half550"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.5637643345405033,
+          "second_l2": 0.46958021678263206,
+          "cosine": 0.15654606666272738
+        },
+        "combat": {
+          "first_l2": 0.13476567194475425,
+          "second_l2": 0.14596244211608836,
+          "cosine": 0.8979054088372636
+        },
+        "anchor": {
+          "first_l2": 0.08510702654314806,
+          "second_l2": 0.06895466095684892,
+          "cosine": 0.22004690356346426
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.08420609317773567,
+          "second_l2": 0.0762011438620334,
+          "cosine": 0.29765547759518
+        },
+        "overworld": {
+          "first_l2": 0.28860841719162006,
+          "second_l2": 0.257000674171541,
+          "cosine": 0.2539184818054294
+        },
+        "all": {
+          "first_l2": 0.6584988244512996,
+          "second_l2": 0.5642883311041431,
+          "cosine": 0.21836392410513028
+        }
+      }
+    },
+    "neighbouring_full_rate_rounds": {
+      "first": [
+        "full532",
+        "full533"
+      ],
+      "second": [
+        "full533",
+        "full534"
+      ],
+      "groups": {
+        "context": {
+          "first_l2": 0.1460700084993125,
+          "second_l2": 0.14756952806761414,
+          "cosine": 0.3141171629264342
+        },
+        "combat": {
+          "first_l2": 0.0186151156320019,
+          "second_l2": 0.01766032190075138,
+          "cosine": 0.4802061179094223
+        },
+        "anchor": {
+          "first_l2": 0.023847540961513702,
+          "second_l2": 0.024422581736785035,
+          "cosine": 0.16047872328460172
+        },
+        "upper_tokenizer": {
+          "first_l2": 0.02123587475155369,
+          "second_l2": 0.01950164323857801,
+          "cosine": 0.30330366893131117
+        },
+        "overworld": {
+          "first_l2": 0.07474318763599447,
+          "second_l2": 0.06796166409999695,
+          "cosine": 0.13975334240425794
+        },
+        "all": {
+          "first_l2": 0.16819388097474444,
+          "second_l2": 0.16638574746255216,
+          "cosine": 0.2807851122789509
+        }
+      }
+    }
+  },
+  "windows": {
+    "full": [
+      {
+        "first": 502,
+        "last": 513,
+        "logged_lr": 4.999999873689376e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2134,
+        "recent_games": 4800,
+        "recent_floor": 43.41958333333334,
+        "full_games_episode_return": null,
+        "value_loss": 0.05405332313643561,
+        "approx_kl": 0.0002122435875612104,
+        "clip_fraction": 0.0016602410210503472,
+        "anchor_explained_variance": 0.2764936237491943,
+        "gold_pickup_rate": 0.7354111782594784,
+        "search_override_fraction": 0.14748172384478747
+      },
+      {
+        "first": 514,
+        "last": 525,
+        "logged_lr": 4.999999873689376e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2180,
+        "recent_games": 4800,
+        "recent_floor": 43.58458333333334,
+        "full_games_episode_return": 0.7190191242792717,
+        "value_loss": 0.053622511525948845,
+        "approx_kl": 0.00020304275029856298,
+        "clip_fraction": 0.001732190450032552,
+        "anchor_explained_variance": 0.2712182751261182,
+        "gold_pickup_rate": 0.7407885023878034,
+        "search_override_fraction": 0.14935056297787203
+      },
+      {
+        "first": 526,
+        "last": 537,
+        "logged_lr": 4.999999873689376e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2231,
+        "recent_games": 4800,
+        "recent_floor": 43.65083333333334,
+        "full_games_episode_return": 0.7459376562954347,
+        "value_loss": 0.05474888367785348,
+        "approx_kl": 0.00021875263741498606,
+        "clip_fraction": 0.0019046995374891493,
+        "anchor_explained_variance": 0.27235527943443716,
+        "gold_pickup_rate": 0.8328145896656535,
+        "search_override_fraction": 0.15472260684046005
+      },
+      {
+        "first": 538,
+        "last": 549,
+        "logged_lr": 4.999999873689376e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2349,
+        "recent_games": 4800,
+        "recent_floor": 43.58020833333333,
+        "full_games_episode_return": 0.7663841244052453,
+        "value_loss": 0.054307869325081505,
+        "approx_kl": 0.0002130962715859318,
+        "clip_fraction": 0.0019977357652452257,
+        "anchor_explained_variance": 0.2704294454460653,
+        "gold_pickup_rate": 0.8539784665063259,
+        "search_override_fraction": 0.15277815289037913
+      },
+      {
+        "first": 539,
+        "last": 550,
+        "logged_lr": 4.999999873689376e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2352,
+        "recent_games": 4800,
+        "recent_floor": 43.52770833333333,
+        "full_games_episode_return": 0.7671161982034193,
+        "value_loss": 0.05436501817570792,
+        "approx_kl": 0.00021232753432640393,
+        "clip_fraction": 0.001949416266547309,
+        "anchor_explained_variance": 0.2704124931916778,
+        "gold_pickup_rate": 0.8544223148764829,
+        "search_override_fraction": 0.152671289735613
+      }
+    ],
+    "half": [
+      {
+        "first": 502,
+        "last": 513,
+        "logged_lr": 2.499999936844688e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2140,
+        "recent_games": 4800,
+        "recent_floor": 43.25,
+        "full_games_episode_return": 0.7116066314020325,
+        "value_loss": 0.05419250619080332,
+        "approx_kl": 0.00010522188070657042,
+        "clip_fraction": 0.0009402169121636285,
+        "anchor_explained_variance": 0.27346806592067874,
+        "gold_pickup_rate": 0.7841984445334497,
+        "search_override_fraction": 0.14796388576462194
+      },
+      {
+        "first": 514,
+        "last": 525,
+        "logged_lr": 2.499999936844688e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2306,
+        "recent_games": 4800,
+        "recent_floor": 43.865833333333335,
+        "full_games_episode_return": 0.7437028543917144,
+        "value_loss": 0.054096524914105736,
+        "approx_kl": 0.00011403352497533585,
+        "clip_fraction": 0.0010575188530815972,
+        "anchor_explained_variance": 0.2736380223936731,
+        "gold_pickup_rate": 0.8862651169385126,
+        "search_override_fraction": 0.15229676325071234
+      },
+      {
+        "first": 526,
+        "last": 537,
+        "logged_lr": 2.499999936844688e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2338,
+        "recent_games": 4800,
+        "recent_floor": 44.15354166666666,
+        "full_games_episode_return": 0.7577718838258081,
+        "value_loss": 0.05293417597810427,
+        "approx_kl": 0.00011224630401961299,
+        "clip_fraction": 0.0010920630560980903,
+        "anchor_explained_variance": 0.28565088266878036,
+        "gold_pickup_rate": 0.9149663588470757,
+        "search_override_fraction": 0.15172421415846152
+      },
+      {
+        "first": 538,
+        "last": 549,
+        "logged_lr": 2.499999936844688e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2364,
+        "recent_games": 4800,
+        "recent_floor": 43.87833333333334,
+        "full_games_episode_return": 0.7628218426884493,
+        "value_loss": 0.053662288933992386,
+        "approx_kl": 9.408113934720556e-05,
+        "clip_fraction": 0.000926759507921007,
+        "anchor_explained_variance": 0.26944183838025215,
+        "gold_pickup_rate": 0.9213964177624633,
+        "search_override_fraction": 0.15465329874103068
+      },
+      {
+        "first": 539,
+        "last": 550,
+        "logged_lr": 2.499999936844688e-05,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2377,
+        "recent_games": 4800,
+        "recent_floor": 43.97208333333333,
+        "full_games_episode_return": 0.766998591751965,
+        "value_loss": 0.05364277048243417,
+        "approx_kl": 9.382703259082821e-05,
+        "clip_fraction": 0.0009213553534613715,
+        "anchor_explained_variance": 0.2699332263941482,
+        "gold_pickup_rate": 0.9223235279710003,
+        "search_override_fraction": 0.15438933362496476
+      },
+      {
+        "first": 551,
+        "last": 562,
+        "logged_lr": 9.999999747378752e-06,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2377,
+        "recent_games": 4800,
+        "recent_floor": 43.98041666666666,
+        "full_games_episode_return": 0.7688450887563678,
+        "value_loss": 0.05421379663878017,
+        "approx_kl": 4.665970542797974e-05,
+        "clip_fraction": 0.0004445181952582465,
+        "anchor_explained_variance": 0.2761199906881475,
+        "gold_pickup_rate": 0.9309858594880297,
+        "search_override_fraction": 0.15089578656715796
+      },
+      {
+        "first": 563,
+        "last": 574,
+        "logged_lr": 9.999999747378752e-06,
+        "adam_updates": 192,
+        "real_actions": 9437184,
+        "recent_wins": 2373,
+        "recent_games": 4800,
+        "recent_floor": 44.08916666666667,
+        "full_games_episode_return": 0.7695625387029519,
+        "value_loss": 0.05343759722179837,
+        "approx_kl": 5.5761444754251796e-05,
+        "clip_fraction": 0.0005679660373263889,
+        "anchor_explained_variance": 0.2799168434643243,
+        "gold_pickup_rate": 0.9135434582003574,
+        "search_override_fraction": 0.15003346254216504
+      },
+      {
+        "first": 551,
+        "last": 573,
+        "logged_lr": 9.999999747378752e-06,
+        "adam_updates": 368,
+        "real_actions": 18087936,
+        "recent_wins": 4558,
+        "recent_games": 9200,
+        "recent_floor": 44.04826086956522,
+        "full_games_episode_return": 0.7705320152919839,
+        "value_loss": 0.05386092243851095,
+        "approx_kl": 5.148887093114815e-05,
+        "clip_fraction": 0.0005137125651041666,
+        "anchor_explained_variance": 0.27699021443163396,
+        "gold_pickup_rate": 0.9232260002364587,
+        "search_override_fraction": 0.15043399782475772
+      },
+      {
+        "first": 551,
+        "last": 579,
+        "logged_lr": 9.999999747378752e-06,
+        "adam_updates": 464,
+        "real_actions": 22806528,
+        "recent_wins": 5741,
+        "recent_games": 11600,
+        "recent_floor": 44.09431034482758,
+        "full_games_episode_return": 0.7695300390672372,
+        "value_loss": 0.053816439605307305,
+        "approx_kl": 5.090974864078921e-05,
+        "clip_fraction": 0.0004904736047503592,
+        "anchor_explained_variance": 0.2763417741967046,
+        "gold_pickup_rate": 0.9199903164517654,
+        "search_override_fraction": 0.15065907960749123
+      }
+    ]
+  },
+  "windows_contract": "Mean of the per-round last 100 completed games per rank, 400 total. Episode-return, gold and PPO diagnostics are pooled over their recorded denominators. Rounds 539-550 overlap 538-549. Half arm uses 2.5e-5 through 550 and 1e-5 starting in 551.",
+  "fixed_game_evidence": [
+    "learning-rate-550-573-evaluation.json",
+    "2026-11-18.md"
+  ]
+}
