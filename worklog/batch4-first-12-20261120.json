@@ -1,0 +1,288 @@
+{
+  "parent_round": 501,
+  "first_post_update_sampling_round": 503,
+  "last_round": 514,
+  "arms": {
+    "batch4": "combat49-from501-batch4-20261120",
+    "small_same_lr": "combat49-original501-full-budget-to563-20261119",
+    "small_half_lr": "combat49-from501-full-budget-half-lr-20261119"
+  },
+  "metric_definitions": {
+    "training_win_rate": "Each round takes the last 100 completed games per rank. Sum the observed wins over the same 12 rounds and divide by 4800.",
+    "floor_mean": "Arithmetic mean of the 12 recent-400 mean floors.",
+    "per_game_return": "Add rewards for all natural episodes completing in the selected rounds and divide by all those episodes. A missing round yields null.",
+    "recent_400_return": "Aggregate the strategic reward derived from the displayed recent-400 games in each round, separately from all completed games.",
+    "explained_variance": "1 - pooled residual variance / pooled target variance using the pre-update first and second moments of all selected observations.",
+    "approx_kl": "Pooled reported approximate KL across the individual PPO training samples during the update."
+  },
+  "early_windows": {
+    "503-508": {
+      "batch4": {
+        "first": 503,
+        "last": 508,
+        "wins": 1023,
+        "games": 2400,
+        "win_rate": 0.42625,
+        "floor_mean": 43.14541666666667,
+        "per_game_return": 0.7082180477902497,
+        "explained_variance": 0.5195644743064087,
+        "anchor_explained_variance": 0.24324620321474344,
+        "value_loss": 0.06027609027094311,
+        "approx_kl": 6.933522106717444e-05,
+        "combat_explained_variance": 0.8073603938197265,
+        "upper_explained_variance": 0.2433264730599468
+      },
+      "small_same_lr": {
+        "first": 503,
+        "last": 508,
+        "wins": 1083,
+        "games": 2400,
+        "win_rate": 0.45125,
+        "floor_mean": 43.43083333333333,
+        "per_game_return": null,
+        "explained_variance": 0.5549695872471061,
+        "anchor_explained_variance": 0.28188846950083857,
+        "value_loss": 0.054647527635097504,
+        "approx_kl": 0.0002504864080239915,
+        "combat_explained_variance": 0.8294880180798536,
+        "upper_explained_variance": 0.30348689383820626
+      },
+      "small_half_lr": {
+        "first": 503,
+        "last": 508,
+        "wins": 1057,
+        "games": 2400,
+        "win_rate": 0.4404166666666667,
+        "floor_mean": 43.14458333333334,
+        "per_game_return": 0.7013610805496447,
+        "explained_variance": 0.5456432696817576,
+        "anchor_explained_variance": 0.2786966849715842,
+        "value_loss": 0.05438882360855738,
+        "approx_kl": 0.00010456967477997144,
+        "combat_explained_variance": 0.8253343721334614,
+        "upper_explained_variance": 0.30233007797394074
+      }
+    },
+    "509-514": {
+      "batch4": {
+        "first": 509,
+        "last": 514,
+        "wins": 1051,
+        "games": 2400,
+        "win_rate": 0.4379166666666667,
+        "floor_mean": 43.24375,
+        "per_game_return": 0.708088467336884,
+        "explained_variance": 0.4413891019104349,
+        "anchor_explained_variance": 0.2259769368245933,
+        "value_loss": 0.0595775188671218,
+        "approx_kl": 4.145211722869943e-05,
+        "combat_explained_variance": 0.6944442885310271,
+        "upper_explained_variance": 0.24178214779430351
+      },
+      "small_same_lr": {
+        "first": 509,
+        "last": 514,
+        "wins": 1064,
+        "games": 2400,
+        "win_rate": 0.44333333333333336,
+        "floor_mean": 43.60874999999999,
+        "per_game_return": 0.7101684354673057,
+        "explained_variance": 0.5481389692997143,
+        "anchor_explained_variance": 0.272633611973914,
+        "value_loss": 0.05340777006414202,
+        "approx_kl": 0.00020398695778567344,
+        "combat_explained_variance": 0.8341871425811698,
+        "upper_explained_variance": 0.29490456641150165
+      },
+      "small_half_lr": {
+        "first": 509,
+        "last": 514,
+        "wins": 1106,
+        "games": 2400,
+        "win_rate": 0.4608333333333333,
+        "floor_mean": 43.6,
+        "per_game_return": 0.7302845864400377,
+        "explained_variance": 0.5429026725128057,
+        "anchor_explained_variance": 0.2650153514975121,
+        "value_loss": 0.05464249600966772,
+        "approx_kl": 0.00011460383312724944,
+        "combat_explained_variance": 0.8321853932203637,
+        "upper_explained_variance": 0.28774598691575637
+      }
+    }
+  },
+  "full_post_update_window": {
+    "batch4": {
+      "first": 503,
+      "last": 514,
+      "wins": 2074,
+      "games": 4800,
+      "win_rate": 0.4320833333333333,
+      "floor_mean": 43.194583333333334,
+      "per_game_return": 0.708153202341486,
+      "recent_400_return": 0.7582433333333334,
+      "reward_coverage_rounds": 12,
+      "value_loss": 0.05992680456903246,
+      "approx_kl": 5.539366914793694e-05,
+      "clip_fraction": 0.0004878573947482639,
+      "explained_variance": 0.47646447219147736,
+      "anchor_explained_variance": 0.235353973970174,
+      "gold_pickup": 0.7677941400907924,
+      "potion_pickup": 0.7264683811992633,
+      "relic_pickup": 1.0,
+      "game_actions": 9437184,
+      "optimizer_updates": 48,
+      "round_wins": [
+        158,
+        152,
+        181,
+        190,
+        170,
+        172,
+        170,
+        179,
+        171,
+        178,
+        185,
+        168
+      ],
+      "all_round_episode_games": 17599,
+      "all_round_episode_sum": 12462.788208007812,
+      "rounds_missing_all_episode_rewards": []
+    },
+    "small_same_lr": {
+      "first": 503,
+      "last": 514,
+      "wins": 2147,
+      "games": 4800,
+      "win_rate": 0.44729166666666664,
+      "floor_mean": 43.51979166666666,
+      "per_game_return": null,
+      "recent_400_return": 0.7766229166666666,
+      "reward_coverage_rounds": 8,
+      "value_loss": 0.05402764884961976,
+      "approx_kl": 0.00022723668290483247,
+      "clip_fraction": 0.0017059114244249132,
+      "explained_variance": 0.5516217271736661,
+      "anchor_explained_variance": 0.27734962066710733,
+      "gold_pickup": 0.7308977453910193,
+      "potion_pickup": 0.7311671250872368,
+      "relic_pickup": 1.0,
+      "game_actions": 9437184,
+      "optimizer_updates": 192,
+      "round_wins": [
+        166,
+        176,
+        203,
+        172,
+        173,
+        193,
+        177,
+        178,
+        184,
+        162,
+        184,
+        179
+      ],
+      "all_round_episode_games": null,
+      "all_round_episode_sum": null,
+      "rounds_missing_all_episode_rewards": [
+        503,
+        504,
+        505,
+        506
+      ]
+    },
+    "small_half_lr": {
+      "first": 503,
+      "last": 514,
+      "wins": 2163,
+      "games": 4800,
+      "win_rate": 0.450625,
+      "floor_mean": 43.37229166666666,
+      "per_game_return": 0.7157269843420293,
+      "recent_400_return": 0.7786195833333333,
+      "reward_coverage_rounds": 12,
+      "value_loss": 0.05451565980911255,
+      "approx_kl": 0.00010958675395361044,
+      "clip_fraction": 0.0009732776217990451,
+      "explained_variance": 0.5446536635739041,
+      "anchor_explained_variance": 0.2724871730235804,
+      "gold_pickup": 0.7921661618140009,
+      "potion_pickup": 0.7145242297653689,
+      "relic_pickup": 1.0,
+      "game_actions": 9437184,
+      "optimizer_updates": 192,
+      "round_wins": [
+        169,
+        172,
+        183,
+        173,
+        186,
+        174,
+        186,
+        173,
+        188,
+        174,
+        196,
+        189
+      ],
+      "all_round_episode_games": 17653,
+      "all_round_episode_sum": 12634.728454589844,
+      "rounds_missing_all_episode_rewards": []
+    }
+  },
+  "same_reward_coverage": {
+    "batch4": {
+      "first": 507,
+      "last": 514,
+      "completed_games": 11734,
+      "reward_sum": 8334.411499023438,
+      "mean": 0.7102788050982988
+    },
+    "small_same_lr": {
+      "first": 507,
+      "last": 514,
+      "completed_games": 11729,
+      "reward_sum": 8276.744,
+      "mean": 0.7056649330718732
+    },
+    "small_half_lr": {
+      "first": 507,
+      "last": 514,
+      "completed_games": 11742,
+      "reward_sum": 8518.743530273438,
+      "mean": 0.7254934023397579
+    }
+  },
+  "original_dashboard_window": {
+    "batch4": {
+      "first": 502,
+      "last": 513,
+      "wins": 2072,
+      "games": 4800,
+      "win_rate": 0.43166666666666664,
+      "floor_mean": 43.140208333333334,
+      "explained_variance": 0.48759618732500587
+    },
+    "small_same_lr": {
+      "first": 502,
+      "last": 513,
+      "wins": 2134,
+      "games": 4800,
+      "win_rate": 0.44458333333333333,
+      "floor_mean": 43.41958333333333,
+      "explained_variance": 0.5539835160729275
+    },
+    "small_half_lr": {
+      "first": 502,
+      "last": 513,
+      "wins": 2140,
+      "games": 4800,
+      "win_rate": 0.44583333333333336,
+      "floor_mean": 43.25,
+      "explained_variance": 0.5483783651213419
+    }
+  },
+  "source": "8773 persisted per-round rows and archived comparison histories, with synchronized training windows and the run identities above."
+}
