@@ -108,5 +108,76 @@
         0
       ]
     }
+  ],
+  "verified_archives": {
+    "502": {
+      "global_step": 394788864,
+      "policy_sha256": "72b072c070a7b92d755cc5352e0b2eeec2aae12e2818b26252a9c63ff5edc303",
+      "optimizer_sha256": "8803947693b0e755052eb68586c45504343318b95bc1dc109be07cdbcc8f0226",
+      "manifests": [
+        "a6023ae782d256493785c643a2562010da6edf726367d958846ec06715b5b4c5",
+        "cb862cdee5b5c69b01cc238b0640ee0c739313ed10e1a66685b07c28fdb94418",
+        "f797fd5f61f8c5bc6cbf75b2fc559f8b9dabf4a24b88cbe79fbf34f485c46954",
+        "776c5d844da3c4e14c5d78fc9632b59071e73055d654b3b5bee6d96d5e66cf8a"
+      ]
+    },
+    "515": {
+      "global_step": 405012480,
+      "policy_sha256": "70a1b2a465bcd240d3adbad24ad4ddaf4f07369369a8dd0aa2fd4dbadcbbce07",
+      "optimizer_sha256": "a50f2a61350dd81a70dc9be602481c4197faabc6df24a641729f54504e07a479",
+      "manifests": [
+        "a00068b6439412e015fd30551bc39f70c3a661a9d541acc2845a342d2194ffe0",
+        "e440e64a2ae371f61fad507157ba126e4ad34f2fac59dd7fb71472c0d97f19b8",
+        "3c1f020e7122aa2af4db43e4ec089746995c34399735fe81383d01cb9241283b",
+        "23e404db19eed6bc54f69a2ebaa847a06f5354e4a374737d065478b42f511480"
+      ]
+    }
+  },
+  "observed_windows": [
+    {
+      "first": 502,
+      "last": 513,
+      "mean_round_win": 0.44458333333333333,
+      "mean_round_floor": 43.41958333333333,
+      "act_clear": [
+        0.9602083333333332,
+        0.7275,
+        0.44458333333333333
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.7354111782594784,
+          "policy": 0.7350913761392961
+        },
+        "potion": {
+          "observed": 0.7296740031373516,
+          "policy": 0.999877612525963
+        },
+        "relic": {
+          "observed": 1.0,
+          "policy": 0.9999965670858857
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5539835160729278,
+          "mse": 0.05521176175938712
+        },
+        "combat": {
+          "explained": 0.8350848319628414,
+          "mse": 0.013998703836211183
+        },
+        "upper": {
+          "explained": 0.29851924894429027,
+          "mse": 0.15004501609396437
+        },
+        "anchor": {
+          "explained": 0.2764936237491943,
+          "mse": 0.15382705803226907
+        }
+      },
+      "actions": 9437184,
+      "optimizer_steps": 192
+    }
   ]
 }
