@@ -395,6 +395,27 @@ def win_windows(rows, width=12):
     return windows[::-1]
 
 
+def rolling_win_windows(rows, width=12):
+    """Average the displayed last-400 rates within the active original training fork."""
+    streak = []
+    for row in reversed(rows):
+        if (row.get('training_win_scope') != 'legacy_last_400' or row.get('training_games') != 400
+                or row.get('training_wins') is None or row.get('training_source') != rows[-1].get('training_source')
+                or (streak and row['rollout_round'] != streak[-1]['rollout_round'] - 1)):
+            break
+        streak.append(row)
+        if len(streak) == 3 * width:
+            break
+    windows = []
+    for start in range(0, len(streak), width):
+        part = streak[start:start+width]
+        if len(part) < width and (windows or len(part) < 2):
+            break
+        windows.append(dict(first=part[-1]['rollout_round'],last=part[0]['rollout_round'],
+                            rate=sum(r['training_wins'] for r in part) / (400 * len(part))))
+    return windows[::-1]
+
+
 def chart_snapshot(state, page, history_cache):
     """Project the fields used by the plots. The full monitor API remains available."""
     fields = history_cache.get('fields')
@@ -407,9 +428,10 @@ def chart_snapshot(state, page, history_cache):
     prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
     def project(rows):
         return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
-    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'search_budget_records')}
+    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'search_budget_records')}
     result['rows'] = state['rows']
-    result['training_win_windows'] = win_windows(state['rows'])
+    result['training_win_windows'] = (rolling_win_windows(state['rows']) if state.get('original_mainline')
+                                      else win_windows(state['rows']))
     result['ranks'] = [{k:v for k,v in r.items() if k != 'cursor'} for r in state['ranks']]
     result['comparisons'] = []
     for history in state.get('comparisons', []):

@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.monitor_lineage import add_original_card_limits, add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls
+from tools.monitor_lineage import add_original_card_limits, add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls, rolling_win_windows
 
 
 def report(number, *, games=12, wins=4):
@@ -16,6 +16,17 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_rolling_trend_keeps_windows_on_their_own_fork(self):
+        def point(n, source, wins):
+            return dict(rollout_round=n,training_win_scope='legacy_last_400',training_source=source,
+                        training_games=400,training_wins=wins)
+        rows = [point(501,'old',10),point(502,'new',120),point(503,'new',160)]
+        self.assertEqual(rolling_win_windows(rows), [dict(first=502,last=503,rate=.35)])
+        rows += [point(504,'new',80),point(505,'new',160)]
+        self.assertEqual(rolling_win_windows(rows,2), [dict(first=502,last=503,rate=.35),
+                                                      dict(first=504,last=505,rate=.3)])
+        self.assertEqual(rolling_win_windows(rows+[point(507,'new',200)]), [])
+
     def test_card_limit_uses_four_complete_checkpoint_counts(self):
         state = dict(rows=[dict(global_timesteps=123)])
         def machine(rank, count):

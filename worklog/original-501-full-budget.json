@@ -20,6 +20,13 @@
   "scopes": {
     "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
   },
+  "win_trend": {
+    "metric": "mean_of_round_last_400_win_rates",
+    "rounds_per_window": 12,
+    "maximum_windows": 3,
+    "minimum_first_window_rounds": 2,
+    "requires_same_training_source": true
+  },
   "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
   "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
   "environments_per_rank": 256,
