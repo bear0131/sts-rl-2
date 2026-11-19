@@ -1,0 +1,197 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "iteration_steps": 786432,
+  "scopes": {
+    "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
+  },
+  "win_trend": {
+    "metric": "mean_of_round_last_400_win_rates",
+    "rounds_per_window": 12,
+    "maximum_windows": 3,
+    "minimum_first_window_rounds": 2,
+    "requires_same_training_source": true
+  },
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "anchor_inference_batch": 256,
+  "episode_return": {
+    "metric": "game/episode_return_mean",
+    "numerator": "game/episode_return_sum",
+    "denominator": "game/episode_return_games",
+    "scope": "complete natural episodes ending this round across all ranks, undiscounted reward since reset",
+    "strategic_reward_units": "one unit = .002; terminal floor + 50*act1 cleared + 100*act2 cleared + 500*victory",
+    "historical_sample": {
+      "metric": "game/episode_return_window_mean",
+      "denominator": "game/episode_return_window_games",
+      "scope": "most recent finished episodes on each rank; shown separately when whole-round coverage is unavailable"
+    },
+    "original_windows_restored_before_230": 207,
+    "original_229_checkpoint_window": {
+      "games": 400,
+      "reward_units": 21277,
+      "rank_manifest_sha256": [
+        "52a4b1d11391c20bd96cf0050e6b0af4264f993ff550e438bc3e6ac599e10657",
+        "9d28ebc427f1c3ba9198ed50496616009c829243818b47b1657c998631cfb785",
+        "9799912de0dc451f741835918c0bf3810eb8a66f9a529bd61447a1f3c431fc4c",
+        "90ff12abc92b724651df0ecb23cd42f0714ac2dd818a56059277c8d072242d77"
+      ]
+    }
+  },
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "parent_manifest_sha256": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c",
+    "e272ee52dba76100d33e312bf02954020942de0b0d6c70d0523ee236efdccc82",
+    "c639b12785ddba5f22b3231aaab61348fa8fbf23a7c95ab842bebfd125888a3f"
+  ],
+  "sampling_limit_seconds": 335.90373894991353,
+  "continuous": true,
+  "run_id": "combat49-from501-batch4-20261120",
+  "parent_round": 501,
+  "first_new_round": 502,
+  "parent_adam_step": 8016,
+  "target_round": null,
+  "learning_rate": 5e-05,
+  "adam_updates_per_round": 4,
+  "ppo": {
+    "physical_batch": 1536,
+    "gradient_accumulation": 32,
+    "epochs": 1,
+    "global_actions_per_round": 786432,
+    "global_samples_per_optimizer_step": 196608,
+    "world_size": 4
+  },
+  "small_batch_controls": [
+    {
+      "run_id": "combat49-from501-full-budget-half-lr-20261119",
+      "from_round": 502,
+      "through_round": 550,
+      "learning_rate": 2.5e-05,
+      "global_samples_per_optimizer_step": 49152,
+      "continuation": {
+        "run_id": "combat49-from550-half-lr-20261120",
+        "first_round": 551,
+        "last_round": 582,
+        "learning_rate": 2.5e-05
+      }
+    },
+    {
+      "run_id": "combat49-original501-full-budget-to563-20261119",
+      "from_round": 502,
+      "through_round": 551,
+      "learning_rate": 5e-05,
+      "global_samples_per_optimizer_step": 49152
+    }
+  ],
+  "comparison_window": {
+    "first_round": 502,
+    "rounds": 12,
+    "first_post_update_sampling_round": 503,
+    "win_rate": "sum of recent-400 training wins divided by sum of window game counts for the same rounds",
+    "mean_completed_game_reward": "sum of available undiscounted episode rewards divided by natural episodes with a recorded reward"
+  },
+  "learning_rate_choice": "Double 0.000025 as an experiment applying the square-root batch multiplier to the learning rate only. Inherit all existing Adam moment state and other optimizer settings.",
+  "first_completed_round": {
+    "first_round": 502,
+    "adam_step_before": 8016,
+    "adam_step_after": 8020,
+    "adam_slots": 302,
+    "compared_trainable_scalars": 38641205,
+    "optimizer_settings": {
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "epsilon": 1e-05,
+      "weight_decay": 0
+    },
+    "parameter_displacements_from_501": {
+      "batch4": {
+        "weight_sha": "489ad5d543e688531ac8dd9779e0ced93aa0b2574001e1d1dafbb362cdbe0312",
+        "optimizer_sha": "9e5769bdb1af4d7bca58c7de47e8550a8618fc4d6743ce217a01fef872768180",
+        "optimizer_step": 8020,
+        "lr": 5e-05,
+        "adam_slots": 302,
+        "parameter_l2_from_501": 0.056209810116111286,
+        "cosine_to_batch4": 1.0
+      },
+      "small_half_lr": {
+        "weight_sha": "aaaae2bfb1b344734a960935e311033bbc0e8f72f5192cf38629ed786230619d",
+        "optimizer_sha": "a735e8caefbf2fb8260c39f7e1bc36ea8a81ca5d8b6cda49dbd38bef1af01d67",
+        "optimizer_step": 8032,
+        "lr": 2.5e-05,
+        "adam_slots": 302,
+        "parameter_l2_from_501": 0.09637307376143324,
+        "cosine_to_batch4": 0.711367844904432
+      },
+      "small_same_lr": {
+        "weight_sha": "72b072c070a7b92d755cc5352e0b2eeec2aae12e2818b26252a9c63ff5edc303",
+        "optimizer_sha": "8803947693b0e755052eb68586c45504343318b95bc1dc109be07cdbcc8f0226",
+        "optimizer_step": 8032,
+        "lr": 5e-05,
+        "adam_slots": 302,
+        "parameter_l2_from_501": 0.16960068695080188,
+        "cosine_to_batch4": 0.6733222244496444
+      }
+    },
+    "rank_sampling_seconds": [
+      293.6328676249832,
+      294.69595399009995,
+      284.95599489752203,
+      291.65024497918785
+    ],
+    "rank_update_seconds": [
+      51.97084099659696,
+      51.975001625018194,
+      51.97500248719007,
+      51.97340880893171
+    ],
+    "monitor_numeric_fields": 64,
+    "training_wins": 166,
+    "training_window_games": 400,
+    "natural_games": 1496,
+    "episode_reward_sum": 1030.3082275390625,
+    "work": {
+      "game_actions": 786432,
+      "game_simulator_transitions": 744721,
+      "selection_prefixes": 41711,
+      "search_roots": 498313,
+      "search_simulations": 225043124,
+      "search_tree_transitions": 0,
+      "search_playout_transitions": 4258773524,
+      "optimizer_updates": 4
+    }
+  }
+}
