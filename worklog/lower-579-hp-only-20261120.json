@@ -1,0 +1,325 @@
+{
+  "format": "sts2.frozen-hp-only-anchor/1",
+  "round": 579,
+  "manual_and_original_comparison_source": "lower-579-evaluation-20261120.json",
+  "model": "9ef05b0d29a3b939097e3954e8bb19433bf2982ffe11456d2753d776f36fe0ff",
+  "manifest": "6176629f4e834b36713f8e58709436d09513d4be3b4597eb276a1f33571ff317",
+  "release": "frozen-hp-only-bc47539f2162",
+  "release_source_base": "01f32973cc4c",
+  "runtime_files_sha256": {
+    "sts2/evaluate.py": "0b6091d1ed483fa6b11b17d6c3419bb902f3eb6d04b2877b0f3b0f36dda07481",
+    "sts2/learning/collect.py": "c51387c90e29c6464e55b385b11bb025896a689f371ed118090d7f574d496108",
+    "sts2/search/flex_stream.py": "1ac9f004b2d317a4827dd3f59453420308571f8eb9a980b284cb6d73f22765e4",
+    "sts2/search/frame_pipeline.py": "8c71402dc6c6b674e51b53a187a828e248446691cc8743032e0419e88f0ccf4a"
+  },
+  "configuration": {
+    "upper_temperature": 1.0,
+    "root_value_tolerance": 0.005,
+    "normal_elite_boss_budget": [
+      256,
+      256,
+      1024
+    ],
+    "policy_seed": 2030187431,
+    "first_batch_seed": 2030179000,
+    "blocks_per_rank": 2,
+    "games_per_batch": 128
+  },
+  "input_contract": {
+    "per_leaf": [
+      "current HP",
+      "maximum HP"
+    ],
+    "held_for_each_fight_from_first_visible_combat_state": [
+      "gold",
+      "potion slot identities",
+      "relic identities and counters",
+      "keys",
+      "deck and full map context"
+    ],
+    "live_exit_token": [
+      1,
+      0
+    ],
+    "death": 0,
+    "depth_cutoff": "original combat value head",
+    "weights": "original unnormalized round-579 learned anchor"
+  },
+  "totals": {
+    "wins": 449,
+    "games": 1024,
+    "natural": 1024,
+    "unfinished": 0,
+    "environment_actions": 574747,
+    "search_roots": 357829,
+    "search_leaves": 160683142,
+    "simulator_transitions": 3120728469,
+    "updates": 0,
+    "hp_only_anchor_leaves": 137020558,
+    "hp_only_deaths": 23662584,
+    "depth_cutoffs": 0,
+    "masked_fights": 18666,
+    "reached_act2": 987,
+    "reached_act3": 717,
+    "mean_floor": 42.9619140625
+  },
+  "paired_versus_controls": {
+    "original_579": {
+      "games": 1024,
+      "before_wins": 483,
+      "after_wins": 449,
+      "gained": 107,
+      "lost": 141,
+      "delta_percentage_points": -3.3203125,
+      "paired_95pct_interval": [
+        -6.34765625,
+        -0.29296875
+      ],
+      "mcnemar_p": 0.03591374601641617
+    },
+    "combat_hp_boss_binary": {
+      "games": 1024,
+      "before_wins": 562,
+      "after_wins": 449,
+      "gained": 98,
+      "lost": 211,
+      "delta_percentage_points": -11.03515625,
+      "paired_95pct_interval": [
+        -14.35546875,
+        -7.71484375
+      ],
+      "mcnemar_p": 1.1716996058412013e-10
+    },
+    "canonical_exit_counters": {
+      "games": 1024,
+      "before_wins": 472,
+      "after_wins": 449,
+      "gained": 109,
+      "lost": 132,
+      "delta_percentage_points": -2.24609375,
+      "paired_95pct_interval": [
+        -5.2734375,
+        0.78125
+      ],
+      "mcnemar_p": 0.1562965550207893
+    },
+    "historical_lower_141": {
+      "games": 1024,
+      "before_wins": 641,
+      "after_wins": 449,
+      "gained": 81,
+      "lost": 273,
+      "delta_percentage_points": -18.75,
+      "paired_95pct_interval": [
+        -22.16796875,
+        -15.33203125
+      ],
+      "mcnemar_p": 1.8944771030456084e-25
+    }
+  },
+  "results_by_batch": [
+    {
+      "rank": 0,
+      "seed": 2030179000,
+      "wins": 49,
+      "games": 128,
+      "seconds": 170.92034704377875,
+      "sha256": "334904d748a0de3793177140b3df9c8c391211222addf596e234440bf3fd1e65"
+    },
+    {
+      "rank": 0,
+      "seed": 2030179512,
+      "wins": 53,
+      "games": 128,
+      "seconds": 180.19469348713756,
+      "sha256": "0f2bbf3fc213c666eefcc1bef32ba4f54c6c82beec60b72e17deb74523cd7bc1"
+    },
+    {
+      "rank": 1,
+      "seed": 2030179128,
+      "wins": 56,
+      "games": 128,
+      "seconds": 163.45531020290218,
+      "sha256": "59791460ef49a38620fd6f8cd075b088b711a4c12d9e6f4891ec38721004ff6d"
+    },
+    {
+      "rank": 1,
+      "seed": 2030179640,
+      "wins": 55,
+      "games": 128,
+      "seconds": 162.04943067091517,
+      "sha256": "b7c3c7366428d0b4b9acdf5854da0a9594791504d636096f2de260388995840f"
+    },
+    {
+      "rank": 2,
+      "seed": 2030179256,
+      "wins": 58,
+      "games": 128,
+      "seconds": 180.0282441759482,
+      "sha256": "a9a3778c098c4a65e88f8b5acf639e2c28eef6e97ae4cd6d25fe205523bcb919"
+    },
+    {
+      "rank": 2,
+      "seed": 2030179768,
+      "wins": 54,
+      "games": 128,
+      "seconds": 162.99095421563834,
+      "sha256": "9f07d4565356f7fa53ddc9e4c31e89a28a5c1d80140b0ff1ea7ad31cc7896fb8"
+    },
+    {
+      "rank": 3,
+      "seed": 2030179384,
+      "wins": 63,
+      "games": 128,
+      "seconds": 179.9905539844185,
+      "sha256": "e5eeee96d8003a05819dc9159530b7b38ec5481ea287a57dec49abb6abcae7f5"
+    },
+    {
+      "rank": 3,
+      "seed": 2030179896,
+      "wins": 61,
+      "games": 128,
+      "seconds": 168.75181105919182,
+      "sha256": "0219778ba1d68acdcbcaeadebcf4fa185a852228b153d49fa64b9f70c0897fda"
+    }
+  ],
+  "per_seed": {
+    "reference": "lower-579-seeds-20261120.json.gz",
+    "reference_sha256": "07dc95057a6ed834de653a7f04f2d7ded6acd77c363b540f24b2ecda600f35aa",
+    "encoding": "one ASCII 0/1 character per game in reference.games order",
+    "wins": "1010100101110101010010010001001001011110110011000100100011100011110001000000111101000100101000110110000011100101001100000001001110011101111000010001100100101101000011001010011110111010111011010101111010010000111001000110100100010001111011001011010110100010001111110101111000110100000101000110011101001011010010111010101000100011010000010100110001010111010000110000100101000000010100011000001100111100000101001111100001011100011000001101010100000010011001000001111000011101001001011110000100100001001010111001110001010100000100000100010001110101111011010000000000001011100110010111001001001000000001101001011011100000010101010000111000110000010000110010101101110001110111111000001101001100001011101001001101000010010001000111001010111011111100001000010101001110001011100000100001100100010010101001010011001010010001111100000000110010000100100011000001001010001011001001011010110001010001010000011111010010000111011100010011111101110101110011000010110100001101000010011111101110011010100111011101010001010000011101010100010010"
+  },
+  "unmasked_same_root_input_differences": {
+    "sample_journals": 256,
+    "searchable_roots": 250,
+    "paired_anchor_roots": 249,
+    "comparable_pairs": 252737,
+    "root_acts": {
+      "1": 167,
+      "2": 62,
+      "3": 21
+    },
+    "native_policy": "9ef05b0d29a3b939097e3954e8bb19433bf2982ffe11456d2753d776f36fe0ff",
+    "raw_journals_sha256": [
+      "2610db3c3482ef56fd6b83c1cc58efb33d9256b3816f77cdfff95572e281be79",
+      "52b19251d301ff3dcd6ce611f197081e8f494e66477063b74f4eb7c52c0e75b9",
+      "62db98b9cbbfe4c50be18c995b1dfc44fa6b8d111e9801de5fe84b565a0d74e3",
+      "b9b0cc06b120f2cb629b4f52fe95e3418dd7e6996901b1a65a5f7c86f98bb654"
+    ],
+    "start_action_and_world_seed": "uniform reservoir per game seeded with backend seed XOR 2026112001; separate 64-bit search nonce from backend seed XOR 2026112002",
+    "counts": {
+      "visits": 105664,
+      "wins": 98353,
+      "deaths": 7102,
+      "escapes": 209,
+      "cuts": 0,
+      "all_pairs": 279744,
+      "mixed_loss_pairs": 13176
+    },
+    "groups": {
+      "hp": {
+        "roots_differ": 238,
+        "pairs_differ": 162253,
+        "pair_fraction": 0.6419835639419634
+      },
+      "max_hp": {
+        "roots_differ": 5,
+        "pairs_differ": 1234,
+        "pair_fraction": 0.004882545887622311
+      },
+      "potions": {
+        "roots_differ": 164,
+        "pairs_differ": 82130,
+        "pair_fraction": 0.32496231260163727
+      },
+      "gold": {
+        "roots_differ": 16,
+        "pairs_differ": 2160,
+        "pair_fraction": 0.008546433644460448
+      },
+      "victory_escape": {
+        "roots_differ": 4,
+        "pairs_differ": 810,
+        "pair_fraction": 0.0032049126166726677
+      },
+      "relic_any": {
+        "roots_differ": 85,
+        "pairs_differ": 48797,
+        "pair_fraction": 0.1930742234021928
+      },
+      "relic_persistent": {
+        "roots_differ": 37,
+        "pairs_differ": 18445,
+        "pair_fraction": 0.07298100396855228
+      },
+      "relic_temporary": {
+        "roots_differ": 57,
+        "pairs_differ": 34244,
+        "pair_fraction": 0.13549262672264054
+      },
+      "deck_misc": {
+        "roots_differ": 0,
+        "pairs_differ": 0,
+        "pair_fraction": 0.0
+      }
+    },
+    "relics": {
+      "Velvet Choker": {
+        "roots_differ": 21,
+        "pairs_differ": 9597
+      },
+      "Shuriken": {
+        "roots_differ": 5,
+        "pairs_differ": 9267
+      },
+      "Pen Nib": {
+        "roots_differ": 9,
+        "pairs_differ": 5928
+      },
+      "Pocketwatch": {
+        "roots_differ": 5,
+        "pairs_differ": 5541
+      },
+      "Ornamental Fan": {
+        "roots_differ": 10,
+        "pairs_differ": 5202
+      },
+      "InkBottle": {
+        "roots_differ": 7,
+        "pairs_differ": 5125
+      },
+      "Nunchaku": {
+        "roots_differ": 9,
+        "pairs_differ": 3707
+      },
+      "StoneCalendar": {
+        "roots_differ": 6,
+        "pairs_differ": 2977
+      },
+      "Letter Opener": {
+        "roots_differ": 9,
+        "pairs_differ": 2826
+      },
+      "Happy Flower": {
+        "roots_differ": 8,
+        "pairs_differ": 2735
+      },
+      "Kunai": {
+        "roots_differ": 7,
+        "pairs_differ": 1851
+      },
+      "Sundial": {
+        "roots_differ": 6,
+        "pairs_differ": 1054
+      },
+      "Incense Burner": {
+        "roots_differ": 3,
+        "pairs_differ": 378
+      },
+      "Centennial Puzzle": {
+        "roots_differ": 2,
+        "pairs_differ": 178
+      }
+    }
+  }
+}

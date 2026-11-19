@@ -58,7 +58,7 @@ class FrozenStreams(GameRandomStreams):
 def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_actions,
                     seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None,
                     combat_exit_evaluator="learned"):
-    from .learning.collect import collect
+    from .learning.collect import FightOpeningAnchors, collect
     from .search.split_service import search_service_type
     from .search.support import state_digest
     from .session import Session
@@ -66,12 +66,14 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
 
     if min(max_actions, seconds, games) < 1 or min(seed, policy_seed) < 0:
         raise ValueError("expected nonnegative seeds and positive game count and budgets")
-    if combat_exit_evaluator not in ("learned", "hp-boss-win"):
+    if combat_exit_evaluator not in ("learned", "hp-boss-win", "learned-hp-only"):
         raise ValueError("unknown combat exit evaluator")
     generation = Generation(checkpoint)
     model = generation.rank(rank)["model"]
     cfg = full_search_config(model["deck_search_config"], action_value_tolerance)
     cfg["combat_exit_evaluator"] = combat_exit_evaluator
+    if combat_exit_evaluator == "learned-hp-only":
+        cfg["fight_openings"] = FightOpeningAnchors(games)
     core, _ = restore_policy(generation, rank, device="cuda", optimizer=False)
     policy = torch.nn.Module()
     policy.core = core
@@ -133,6 +135,11 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
                     != search_work.get("simulations", 0)
                 ):
                     raise RuntimeError("unaccounted manual combat search leaves")
+                if combat_exit_evaluator == "learned-hp-only" and (
+                    search_work.get("hp_only_anchor_leaves", 0) + search_work.get("hp_only_deaths", 0)
+                    + search_work.get("cuts", 0) != search_work.get("simulations", 0)
+                ):
+                    raise RuntimeError("unaccounted HP-only combat search leaves")
     finally:
         for key, previous in previous_env.items():
             if previous is None:
@@ -148,6 +155,9 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
         search_leaves=int(search_work.get("simulations", 0)),
         combat_exit_evaluator=combat_exit_evaluator, manual_exit_leaves=int(search_work.get("manual_exit_leaves", 0)),
         depth_cutoffs=int(search_work.get("cuts", 0)),
+        hp_only_anchor_leaves=int(search_work.get("hp_only_anchor_leaves", 0)),
+        hp_only_deaths=int(search_work.get("hp_only_deaths", 0)),
+        masked_fights=cfg["fight_openings"].fights if "fight_openings" in cfg else 0,
         simulator_transitions=int(search_work.get("actual_transitions", 0)),
         natural=sum(not row["truncated"] for row in first.values()),
         wins=sum(row["win"] for row in first.values()), unfinished=games-len(first),
@@ -172,8 +182,8 @@ def main():
     p.add_argument("--upper-temperature", type=float,
                    help=f"noncombat sampling temperature with --kernels (default {DEFAULT_SEARCH_UPPER_TEMPERATURE})")
     p.add_argument("--action-value-tolerance", type=float)
-    p.add_argument("--combat-exit-evaluator", choices=("learned", "hp-boss-win"), default="learned",
-                   help="score completed fights with the checkpoint anchor or ordinary HP and binary boss victory")
+    p.add_argument("--combat-exit-evaluator", choices=("learned", "hp-boss-win", "learned-hp-only"), default="learned",
+                   help="checkpoint anchor, ordinary HP/binary boss victory, or checkpoint anchor with only HP varying")
     p.add_argument("--output", type=Path, help="also save the JSON result at a new path")
     args = p.parse_args()
     if args.output and args.output.exists():

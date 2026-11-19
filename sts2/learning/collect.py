@@ -67,6 +67,29 @@ class FirstGameCounts(NamedTuple):
     search_roots: np.ndarray
 
 
+class FightOpeningAnchors:
+    """Hold the immutable non-HP inputs at the first visible state of each fight."""
+
+    def __init__(self, slots):
+        self.battles = [None] * slots
+        self.inputs = [None] * slots
+        self.fights = 0
+
+    def observe(self, slot, battle, obs):
+        if self.battles[slot] is not battle:
+            self.battles[slot] = battle
+            if battle is None:
+                self.inputs[slot] = None
+            else:
+                keys = (*RunContextEncoder.keys, "run_keys", "gold", "potions", "relic_counters")
+                opening = {key: obs[key].copy() for key in keys}
+                # Both kinds of live exit use the ordinary victory token.
+                opening["combat_exit_anchor"] = np.array([1, 0], dtype=obs["combat_exit_anchor"].dtype)
+                self.inputs[slot] = opening
+                self.fights += 1
+        return self.inputs[slot]
+
+
 def collect(
     service,
     games,
@@ -104,6 +127,7 @@ def collect(
     target_rows = int(limits.sum())
     done_episodes = []
     next_report = time.monotonic() + 15
+    fight_openings = config.get("fight_openings")
 
     def step(i, action, logp, value):
         nonlocal total, target_rows
@@ -169,6 +193,8 @@ def collect(
                     array[t, i] = obs[key]
                 buf.masks[t, i], buf.starts[t, i] = mask, starts[i]
             combat = obs["phase"][0] == vocab.PHASE_VOCAB_INDEX["combat"]
+            if fight_openings is not None:
+                opening = fight_openings.observe(i, game.thick.bc if combat else None, obs)
             if (
                 not combat
                 or mask.sum() == 1
@@ -190,6 +216,10 @@ def collect(
             )
             if config.get("combat_exit_evaluator") == "hp-boss-win":
                 request["combat_exit_evaluator"] = "hp-boss-win"
+            if fight_openings is not None:
+                if opening is None:
+                    raise RuntimeError("combat search is missing its fight opening")
+                request["anchor_opening"] = opening
             if i not in battle_ids:
                 loads[i] = request["snapshot"]
                 battle_ids[i] = game.thick.bc
@@ -217,7 +247,11 @@ def collect(
             )
         ):
             ids = sorted(queued)[:64]
-            payload = (stack([observations[i] for i in ids]), np.stack([queued[i] for i in ids]))
+            rows = [observations[i] for i in ids]
+            if fight_openings is not None:
+                rows = [dict(obs, **fight_openings.inputs[i]) if obs["combat_exit_anchor"].any() else obs
+                        for i, obs in zip(ids, rows)]
+            payload = (stack(rows), np.stack([queued[i] for i in ids]))
             if upper_temperature != 1.0:
                 payload += (upper_temperature,)
             ident = service.begin_call("upper", payload)

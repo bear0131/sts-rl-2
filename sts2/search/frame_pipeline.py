@@ -466,7 +466,7 @@ class FramePipeline:
         self.counts["root_policy_seconds"] += time.perf_counter() - started
 
     @torch.inference_mode()
-    def complete_values(self, handles, *, terminal_hp=False):
+    def complete_values(self, handles, *, terminal_hp=False, opening_only=False):
         """Score finished original pages before reap releases their leases."""
         started = time.perf_counter()
         p = self.pool
@@ -490,25 +490,37 @@ class FramePipeline:
         inference = self.completion_inference()
         p.values[selected.long()] = 0.0
         roots = {s: i for i, s in enumerate(slots)}
+        inputs_key = "anchor_opening" if opening_only else "observation"
+        observations = [p.bank[s][inputs_key] for s in slots]
+        fixed = None
+        if opening_only:
+            # Columns 0 and 1 in the packed leaf are the branch's current and max HP.
+            fixed = np.stack([
+                np.concatenate([obs[k] for k in ("potions", "gold", "combat_exit_anchor", "relic_counters")])
+                for obs in observations
+            ]).astype(np.float32)
         grouped = (
             inference.deck.worker_snapshot
             and inference.deck.native_anchor_cache
-            and getattr(p, "anchor_projections", None) is not None
-            and not p.dynamic_context_roots.intersection(slots)
-            and all(p.anchor_projections[s] is not None for s in slots)
+            and (opening_only or (
+                getattr(p, "anchor_projections", None) is not None
+                and not p.dynamic_context_roots.intersection(slots)
+                and all(p.anchor_projections[s] is not None for s in slots)
+            ))
         )
-        keys = ("relics",) if grouped else p.flat.core.context.keys
+        cached_projection = grouped and not opening_only
+        keys = ("relics",) if cached_projection else p.flat.core.context.keys
         context_data = {
-            key: np.stack([p.bank[s]["observation"][key] for s in slots])
+            key: np.stack([obs[key] for obs in observations])
             for key in keys
         }
         root_context = (
             np.stack([p.anchor_projections[s] for s in slots])
-            if grouped
+            if cached_projection
             else inference.search_context(context_data).anchor.cpu().numpy()
         )
         relics = np.asarray(context_data["relics"], np.int32)
-        run_keys = np.stack([p.bank[s]["observation"]["run_keys"] for s in slots])
+        run_keys = np.stack([obs["run_keys"] for obs in observations])
         for offset in range(0, len(jobs), self.F):
             ids = selected[offset : offset + self.F]
             root_ids = owners[offset : offset + self.F]
@@ -547,11 +559,14 @@ class FramePipeline:
                     )
                 else:
                     raw = packed.cpu().numpy()
+                if opening_only:
+                    raw[:, 2:] = fixed[root_rows, : raw.shape[1] - 2]
+                if not grouped:
                     projected = root_context[root_rows].copy()
                     dynamic = np.flatnonzero(
                         np.isin(host_roots[anchors], list(p.dynamic_context_roots))
                     )
-                    if len(dynamic):
+                    if len(dynamic) and not opening_only:
                         dynamic_rows = torch.as_tensor(dynamic, device="cuda")
                         misc = torch.empty(
                             (len(dynamic), p.root_misc.shape[1]), device="cuda"

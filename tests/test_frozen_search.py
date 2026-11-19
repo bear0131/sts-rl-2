@@ -29,13 +29,81 @@ class FrozenSearch(unittest.TestCase):
     def test_exit_score_is_opt_in_and_requires_search(self, _print):
         base = ["sts2.evaluate", "checkpoint", "--seed", "19"]
         flag = ["--combat-exit-evaluator", "hp-boss-win"]
-        for extra, expected in [([], "learned"), (flag, "hp-boss-win")]:
+        for extra, expected in [([], "learned"), (flag, "hp-boss-win"),
+                                (["--combat-exit-evaluator", "learned-hp-only"], "learned-hp-only")]:
             with patch("sys.argv", base + ["--kernels", "kernels"] + extra), \
                     patch("sts2.evaluate.evaluate_search", return_value={}) as search:
                 main()
                 self.assertEqual(search.call_args.kwargs["combat_exit_evaluator"], expected)
         with patch("sys.argv", base + flag), patch("sys.stderr"), self.assertRaises(SystemExit):
             main()
+
+    @unittest.skipUnless(importlib.util.find_spec("gpu_search_bridge"), "requires the native collector")
+    def test_fight_openings_are_owned_by_the_battle_across_rollouts(self):
+        from sts2.decision.deck_latent import RunContextEncoder
+        from sts2.learning.collect import FightOpeningAnchors
+
+        tracker = FightOpeningAnchors(2)
+        keys = (*RunContextEncoder.keys, "run_keys", "gold", "potions", "relic_counters")
+        obs = {k: np.zeros(1, np.float32) for k in keys}
+        obs["combat_exit_anchor"] = np.zeros(2, np.float32)
+        first, second = object(), object()
+        opening = tracker.observe(0, first, obs)
+        for key in keys:
+            obs[key][:] = 1
+        self.assertIs(tracker.observe(0, first, obs), opening)
+        for key in keys:
+            self.assertEqual(opening[key].item(), 0)
+        np.testing.assert_array_equal(opening["combat_exit_anchor"], [1, 0])
+        self.assertEqual(tracker.observe(1, second, obs)["gold"].item(), 1)
+        self.assertIsNone(tracker.observe(0, None, obs))
+        self.assertEqual(tracker.observe(0, second, obs)["gold"].item(), 1)
+        self.assertEqual(tracker.fights, 3)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"),
+                         "requires the CUDA search runtime")
+    def test_hp_only_forwards_opening_context_and_only_branch_hp_for_both_exit_kinds(self):
+        from sts2.search.frame_pipeline import FramePipeline
+
+        opening = dict(potions=np.array([2, 3, 0, 0, 0]), gold=np.array([.2]), relics=np.array([1]),
+                       relic_counters=np.array([.1]), run_keys=np.array([1, 0, 0]),
+                       combat_exit_anchor=np.array([1, 0]), outer_deck_misc=np.array([.15]))
+        pool = SimpleNamespace(
+            bank=[{"budget": 3, "anchor_opening": opening}], budget_cap=3,
+            flat=SimpleNamespace(core=SimpleNamespace(context=SimpleNamespace(keys=("relics", "outer_deck_misc"))),
+                                 input_tables=SimpleNamespace(bindings=None)),
+            job_roots=torch.zeros(3, dtype=torch.int32, device="cuda"), outcomes=torch.tensor([1, 3, 2], device="cuda"),
+            values=torch.zeros(3, device="cuda"), upload=lambda x, dtype: torch.as_tensor(x.astype(dtype), device="cuda"),
+            root_relics=torch.tensor([[1]], device="cuda"), root_counters=None, arena=None,
+            active_count=0, dynamic_context_roots={0})
+        def pack(name, args, sizes, grid):
+            self.assertEqual(name, "deck_anchor_inputs")
+            raw = args[-1]
+            raw[0] = 9
+            raw[1] = 8
+            raw[:, :2] = torch.tensor([[.25, .4], [.3, .45]], device="cuda")
+
+        for grouped in (True, False):
+            deck = Mock(worker_snapshot=grouped, native_anchor_cache=True)
+            inference = Mock(deck=deck)
+            inference.search_context.return_value.anchor = torch.tensor([[.625]])
+            deck.grouped_anchor_values.return_value = inference.anchor_values.return_value = np.array([.3, .7])
+            pipeline = SimpleNamespace(pool=pool, F=8, counts=Counter(), completion_inference=lambda: inference,
+                                       modules=SimpleNamespace(launch=pack))
+            FramePipeline.complete_values(pipeline, [SimpleNamespace(slot=0)], opening_only=True)
+            np.testing.assert_allclose(inference.search_context.call_args.args[0]["outer_deck_misc"], [[.15]])
+            if grouped:
+                raw, owners, context, relics, keys = deck.grouped_anchor_values.call_args.args
+                np.testing.assert_allclose(raw[:, 2:], [[2, 3, 0, 0, 0, .2, 1, 0, .1]] * 2)
+                hp = raw[:, :2]
+            else:
+                inputs, projected = inference.anchor_values.call_args.args
+                for key in ("gold", "potions", "combat_exit_anchor", "relic_counters", "run_keys", "relics"):
+                    np.testing.assert_allclose(inputs[key], np.stack([opening[key]] * 2))
+                np.testing.assert_allclose(projected, [[.625]] * 2)
+                hp = inputs["player_scalars"]
+            np.testing.assert_allclose(hp, [[.25, .4], [.3, .45]])
+            np.testing.assert_allclose(pool.values.cpu().numpy(), [.3, .7, 0])
 
     @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"),
                          "requires the CUDA search runtime")

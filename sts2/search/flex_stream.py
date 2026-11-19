@@ -335,14 +335,21 @@ class StreamingPool(ScoringPool):
             if self.bank[h.slot].get("value_target") == "pre-reward-anchor"
         ]
         if anchored:
-            learned, manual = [], []
+            learned, manual, hp_only = [], [], []
             for handle in anchored:
-                group = manual if self.bank[handle.slot].get("combat_exit_evaluator") == "hp-boss-win" else learned
-                group.append(handle)
+                row = self.bank[handle.slot]
+                if "anchor_opening" in row:
+                    hp_only.append(handle)
+                elif row.get("combat_exit_evaluator") == "hp-boss-win":
+                    manual.append(handle)
+                else:
+                    learned.append(handle)
             if learned:
                 self.frame_pipeline.complete_values(learned)
             if manual:
                 self.frame_pipeline.complete_values(manual, terminal_hp=True)
+            if hp_only:
+                self.frame_pipeline.complete_values(hp_only, opening_only=True)
         resumed = set()
         for h in handles:
             r = self.bank[h.slot]
@@ -396,6 +403,11 @@ class StreamingPool(ScoringPool):
             if r.get("combat_exit_evaluator") == "hp-boss-win":
                 result["value_statistic"] = "hp-boss-win"
                 self.completed_counts["manual_exit_leaves"] += int(result["terminal_visits"].sum())
+            if "anchor_opening" in r:
+                result["value_statistic"] = "learned-hp-only"
+                state = outcomes[k, :b]
+                self.completed_counts["hp_only_anchor_leaves"] += int(((state == 1) | (state == 3)).sum())
+                self.completed_counts["hp_only_deaths"] += int((state == 2).sum())
             if r.get("search_teacher") == "turn-consensus-v1":
                 raise ValueError("unsupported turn-consensus supervision")
             if "root_logits" in r:

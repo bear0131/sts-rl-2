@@ -166,6 +166,8 @@ export PYTHONPATH="$PWD:$PWD/build:$rt/site-packages" LD_LIBRARY_PATH="$PWD/buil
 
 冻结评测默认用学习到的战斗出口锚点。添加 `--combat-exit-evaluator hp-boss-win` 可单独替换出口评分。普通战和精英战取战后剩余 HP（最低为零）除以搜索根的最大 HP，逃跑也按剩余 HP 计。Boss 战获胜得 1 分，其余结局得 0 分。到达搜索深度上限仍在战斗的分支沿用原战斗价值估计。回执记录 `combat_exit_evaluator`、实际用人工公式结算的 `manual_exit_leaves` 和 `depth_cutoffs`。人工评分模式下，后两项之和等于 `search_leaves`。
 
+`--combat-exit-evaluator learned-hp-only` 使用同一组学习到的锚点权重。当前 HP 和最大 HP 取每个分支的战斗出口值。金币、药水、遗物及其计数、钥匙和静态上下文都取该场战斗首次可见时的值，跨采样段保留同一份快照。胜利和逃跑共用胜利出口标记，死亡记零，到达深度上限的分支使用原战斗价值头。此规则也应用于 Boss 战。回执里的 `hp_only_anchor_leaves`、`hp_only_deaths` 与 `depth_cutoffs` 之和等于 `search_leaves`，`masked_fights` 记录建立开战快照的场数。
+
 当前对照使用原 501 的四份完整训练存档，每机 256 个环境，每轮 768 步，学习率 0.00005。以原训练器 `rl.training.distributed_sb3` 续训到 563。四机的 `/root/autodl-tmp/sts-rl-2/training-default/checkpoint` 是兼容新训练器的 501 转换件，每机包含 128 个环境。原 256 环境对照的输入与运行名记录在当日日志中。[满预算对照的输入与配置](worklog/2026-11-19.md#从原-501-以满预算训练到-563)
 
 ## 训练曲线
