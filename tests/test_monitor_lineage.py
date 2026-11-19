@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.monitor_lineage import add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls
+from tools.monitor_lineage import add_original_card_limits, add_original_rank_times, completed_rows, initialise, native_row, original_continuation, read_controls
 
 
 def report(number, *, games=12, wins=4):
@@ -16,6 +16,16 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_card_limit_uses_four_complete_checkpoint_counts(self):
+        state = dict(rows=[dict(global_timesteps=123)])
+        def machine(rank, count):
+            return dict(rank=rank, original_card_limits=[dict(step=123, count=count)])
+        field = 'small_playout/turn_card_limit_decisions_global'
+        add_original_card_limits(state, [machine(0,0),machine(1,2),machine(1,2)])
+        self.assertNotIn(field, state['rows'][0])
+        add_original_card_limits(state, [machine(2,0),machine(3,3)])
+        self.assertEqual(state['rows'][0][field], 5)
+
     def test_four_rank_stage_uses_the_second_slowest_independently_for_each_timer(self):
         def rank(i, collect, save):
             return dict(rank=i, original_times=[dict(global_timesteps=394788864, rollout_sec=collect,

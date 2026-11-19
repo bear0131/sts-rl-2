@@ -133,6 +133,14 @@ def initialise(state, config):
         tail = [r for r in state['rows'] if r['rollout_round'] > boundary]
         state['rows'] = prefix
         state['rows'].extend(original_continuation(state, tail, config))
+        for sample in settings.get('checkpoint_card_limits', []):
+            step = sample['round'] * config['iteration_steps']
+            source = settings['legacy_history'] if sample['round'] <= boundary else config['run_id']
+            if sample['source'] != source or len(sample['by_rank']) != 4:
+                raise ValueError('card limit checkpoint belongs to a different training run')
+            for rank, value in enumerate(sample['by_rank']):
+                state.setdefault('original_pending_card_limits', {}).setdefault(str(step), {})[str(rank)] = value
+        add_original_card_limits(state, [])
         return
     legacy = next((x for x in state.get('comparisons', []) if x['run_id'] == settings['legacy_history']), None)
     if legacy:
@@ -214,6 +222,23 @@ def add_original_rank_times(state, ranks):
         for field in ('rollout_sec','update_sec','checkpoint_sec','iteration_wall_sec'):
             rows[key]['monitor/second_slowest/' + field] = sorted(v[field] for v in timers.values())[-2]
         del waiting[key]
+
+
+def add_original_card_limits(state, ranks):
+    """Sum the existing card-limit counters only after receiving all four checkpoints."""
+    waiting = state.setdefault('original_pending_card_limits', {})
+    for machine in ranks:
+        for sample in machine.pop('original_card_limits', []):
+            waiting.setdefault(str(sample['step']), {})[str(machine['rank'])] = sample['count']
+    if not waiting:
+        return
+    rows = {str(row['global_timesteps']): row for row in state['rows']}
+    for step, counts in list(waiting.items()):
+        if set(counts) == {'0', '1', '2', '3'} and step in rows:
+            if any(type(v) is not int or v < 0 for v in counts.values()):
+                raise ValueError('invalid per-rank card limit count')
+            rows[step]['small_playout/turn_card_limit_decisions_global'] = sum(counts.values())
+            del waiting[step]
 
 
 def read_controls(root, segments, rank, cursor):

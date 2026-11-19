@@ -41,13 +41,65 @@
     "monitor_fields_matched": 449,
     "sorted_scalar_json_sha256": "a3d48a660fde92d8521fe591e33708f2173b2b9c065f3ebe0fecd52a9832a528",
     "monitor_panels_with_samples": 32,
-    "monitor_series_with_samples": 59,
-    "active_monitored_numeric_fields": 447,
-    "history_monitored_numeric_fields": 494
+    "monitor_series_with_samples": 60,
+    "active_monitored_numeric_fields": 448,
+    "history_monitored_numeric_fields": 495
   },
   "historical_four_rank_timers": {
     "rounds": 272,
     "first": 230,
     "last": 501
-  }
+  },
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 502,
+      "source": "combat49-original501-full-budget-to563-20261119",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 507,
+      "source": "combat49-original501-full-budget-to563-20261119",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 508,
+      "source": "combat49-original501-full-budget-to563-20261119",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
 }
