@@ -1,0 +1,281 @@
+{
+  "selection_seed": 20261120,
+  "panel_games": 2048,
+  "games_with_shuriken": 168,
+  "selection": "One uniformly chosen recorded exit among those holding Shuriken in each eligible game from the two 515 panels. All choices independent of outcome. For the counter comparison, keep HP and all other inputs fixed. For the HP comparison, set Shuriken=1 and perturb HP by 11 within [1, max HP].",
+  "sample_sha256": "fb7bd30e60f736f57c705668795353893ce2bc847a528cb6f4a581ba04109910",
+  "results": {
+    "502": {
+      "policy_digest": "bb392ba0ca58a9acc6e81100c92e78730c720a303bae16f57e1a437231f66b18",
+      "policy_sha256": "aaaae2bfb1b344734a960935e311033bbc0e8f72f5192cf38629ed786230619d",
+      "shuriken_1_to_2": {
+        "min": -0.05650794506072998,
+        "median": -0.014547765254974365,
+        "max": 0.03284949064254761,
+        "positive": 27,
+        "negative": 141,
+        "outside_tolerance": 139
+      },
+      "hp_plus_11": {
+        "min": 0.002193450927734375,
+        "median": 0.0032019317150115967,
+        "max": 0.0037360787391662598,
+        "positive": 168,
+        "negative": 0,
+        "outside_tolerance": 0
+      },
+      "abs_counter_exceeds_hp": 150,
+      "canonical_counter_effect_zero": 168
+    },
+    "550": {
+      "policy_digest": "3690ef2e2c54407fa482d9f607525294c8619b66282c2c01728fa2ee85006e8b",
+      "policy_sha256": "d445ae23264049fbb022a2ab91dc4a1f3dde8b480b8ea642745f1c3db10d9a59",
+      "shuriken_1_to_2": {
+        "min": -0.048067837953567505,
+        "median": -0.007902294397354126,
+        "max": 0.03358393907546997,
+        "positive": 50,
+        "negative": 118,
+        "outside_tolerance": 131
+      },
+      "hp_plus_11": {
+        "min": 0.00249636173248291,
+        "median": 0.0035140812397003174,
+        "max": 0.004062831401824951,
+        "positive": 168,
+        "negative": 0,
+        "outside_tolerance": 0
+      },
+      "abs_counter_exceeds_hp": 139,
+      "canonical_counter_effect_zero": 168
+    },
+    "579": {
+      "policy_digest": "9ef05b0d29a3b939097e3954e8bb19433bf2982ffe11456d2753d776f36fe0ff",
+      "policy_sha256": "fbf08349e7ee706416a5c0394937c518746a28caa0618aaa3411b025275d8085",
+      "shuriken_1_to_2": {
+        "min": -0.04438871145248413,
+        "median": -0.006057053804397583,
+        "max": 0.035453975200653076,
+        "positive": 59,
+        "negative": 109,
+        "outside_tolerance": 124
+      },
+      "hp_plus_11": {
+        "min": 0.0024483203887939453,
+        "median": 0.003545522689819336,
+        "max": 0.004117786884307861,
+        "positive": 168,
+        "negative": 0,
+        "outside_tolerance": 0
+      },
+      "abs_counter_exceeds_hp": 139,
+      "canonical_counter_effect_zero": 168
+    }
+  },
+  "source_panels": [
+    "quality-panel3-half-rate515",
+    "quality-panel4-half-rate515"
+  ],
+  "source_manifest": "combat-exit-replay-20261119.json",
+  "observed_shuriken_count_at_held_exits": {
+    "0": 651,
+    "1": 895,
+    "2": 215
+  },
+  "observed_shuriken_count_in_selected_sample": {
+    "0": 64,
+    "1": 80,
+    "2": 24
+  },
+  "input_details": "Use ordinary unmodified training-policy weights and the original raw relic_terms at a pre-reward anchor. HP values are encoded in units of 1/200. The +11 pair brackets the recorded HP where possible with lo=max(1,min(recorded_hp-5,max_hp-11)). All differences are in anchor score units.",
+  "directions_579": {
+    "round": 579,
+    "policy_digest": "9ef05b0d29a3b939097e3954e8bb19433bf2982ffe11456d2753d776f36fe0ff",
+    "selection_seed": 20261120,
+    "epsilon": 1e-06,
+    "games": 168,
+    "exits": 1761,
+    "all_exits": {
+      "0_to_1": {
+        "up": 450,
+        "down": 1311,
+        "equal": 0,
+        "median": -0.009204745292663574,
+        "min": -0.053198933601379395,
+        "max": 0.04898190498352051
+      },
+      "1_to_2": {
+        "up": 545,
+        "down": 1216,
+        "equal": 0,
+        "median": -0.006798744201660156,
+        "min": -0.05181419849395752,
+        "max": 0.03545403480529785
+      },
+      "0_to_2": {
+        "up": 328,
+        "down": 1433,
+        "equal": 0,
+        "median": -0.015413522720336914,
+        "min": -0.0939093828201294,
+        "max": 0.06316477060317993
+      }
+    },
+    "one_per_game": {
+      "0_to_1": {
+        "up": 47,
+        "down": 121,
+        "equal": 0,
+        "median": -0.009385406970977783,
+        "min": -0.052322983741760254,
+        "max": 0.03936469554901123
+      },
+      "1_to_2": {
+        "up": 59,
+        "down": 109,
+        "equal": 0,
+        "median": -0.0060570091009140015,
+        "min": -0.04438900947570801,
+        "max": 0.03545403480529785
+      },
+      "0_to_2": {
+        "up": 35,
+        "down": 133,
+        "equal": 0,
+        "median": -0.01487673819065094,
+        "min": -0.07139801979064941,
+        "max": 0.06056022644042969
+      }
+    },
+    "by_act": {
+      "1": {
+        "0_to_1": {
+          "up": 24,
+          "down": 235,
+          "equal": 0,
+          "median": -0.015437126159667969,
+          "min": -0.053198933601379395,
+          "max": 0.013069629669189453
+        },
+        "1_to_2": {
+          "up": 139,
+          "down": 120,
+          "equal": 0,
+          "median": 0.0012682676315307617,
+          "min": -0.04963809251785278,
+          "max": 0.026253342628479004
+        },
+        "0_to_2": {
+          "up": 45,
+          "down": 214,
+          "equal": 0,
+          "median": -0.013959825038909912,
+          "min": -0.0939093828201294,
+          "max": 0.017852813005447388
+        }
+      },
+      "2": {
+        "0_to_1": {
+          "up": 146,
+          "down": 513,
+          "equal": 0,
+          "median": -0.0083351731300354,
+          "min": -0.041502147912979126,
+          "max": 0.035566359758377075
+        },
+        "1_to_2": {
+          "up": 154,
+          "down": 505,
+          "equal": 0,
+          "median": -0.008546590805053711,
+          "min": -0.04414576292037964,
+          "max": 0.022424817085266113
+        },
+        "0_to_2": {
+          "up": 97,
+          "down": 562,
+          "equal": 0,
+          "median": -0.01773810386657715,
+          "min": -0.06335306167602539,
+          "max": 0.03431057929992676
+        }
+      },
+      "3": {
+        "0_to_1": {
+          "up": 280,
+          "down": 563,
+          "equal": 0,
+          "median": -0.006982326507568359,
+          "min": -0.0525326132774353,
+          "max": 0.04898190498352051
+        },
+        "1_to_2": {
+          "up": 252,
+          "down": 591,
+          "equal": 0,
+          "median": -0.008866608142852783,
+          "min": -0.05181419849395752,
+          "max": 0.03545403480529785
+        },
+        "0_to_2": {
+          "up": 186,
+          "down": 657,
+          "equal": 0,
+          "median": -0.013440191745758057,
+          "min": -0.07262048125267029,
+          "max": 0.06316477060317993
+        }
+      }
+    },
+    "joint_signs_all": {
+      "--": 899,
+      "-+": 412,
+      "++": 133,
+      "+-": 317
+    },
+    "joint_signs_one_per_game": {
+      "+-": 29,
+      "-+": 41,
+      "--": 80,
+      "++": 18
+    },
+    "within_game": {
+      "0_to_1": {
+        "games_with_at_least_two_exits": 160,
+        "with_both_signs": 84,
+        "always_up": 9,
+        "always_down": 67,
+        "games_with_at_least_two_different_floors": 160,
+        "sign_switch_across_floors": 84
+      },
+      "1_to_2": {
+        "games_with_at_least_two_exits": 160,
+        "with_both_signs": 91,
+        "always_up": 14,
+        "always_down": 55,
+        "games_with_at_least_two_different_floors": 160,
+        "sign_switch_across_floors": 91
+      }
+    },
+    "paired_example": [
+      {
+        "game": "213355701507666093",
+        "exits": [
+          {
+            "act": 2,
+            "floor": 33,
+            "observed_hp": 31,
+            "delta": -0.010567426681518555
+          },
+          {
+            "act": 3,
+            "floor": 35,
+            "observed_hp": 66,
+            "delta": 0.00765267014503479
+          }
+        ]
+      }
+    ],
+    "methodology": "Frozen unmasked original anchor. Only the Shuriken progress (0,1,2) is changed at each recorded exit. A sign is counted when its absolute change exceeds 1e-6. By-act and within-game counts use all 1761 recorded exits. The game-balanced view uses one fixed random exit per game."
+  }
+}
