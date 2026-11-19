@@ -466,11 +466,10 @@ class FramePipeline:
         self.counts["root_policy_seconds"] += time.perf_counter() - started
 
     @torch.inference_mode()
-    def complete_values(self, handles):
+    def complete_values(self, handles, *, terminal_hp=False):
         """Score finished original pages before reap releases their leases."""
         started = time.perf_counter()
         p = self.pool
-        inference = self.completion_inference()
         slots = [h.slot for h in handles]
         jobs = np.concatenate(
             [s * p.budget_cap + np.arange(p.bank[s]["budget"]) for s in slots]
@@ -478,6 +477,17 @@ class FramePipeline:
         selected = p.upload(jobs, np.int32)
         owners = p.job_roots[selected.long()]
         outcomes = p.outcomes[selected.long()].cpu().numpy()
+        if terminal_hp:
+            # finish() has already written HP / root max HP or binary boss victory.
+            # Depth cutoffs have no combat outcome and retain their usual bootstrap.
+            cutoffs = np.flatnonzero(outcomes == 0)
+            for start in range(0, len(cutoffs), self.F):
+                rows = torch.as_tensor(cutoffs[start : start + self.F], device="cuda")
+                self.bootstrap_cutoffs(selected[rows], owners[rows])
+            self.counts.update(manual_exit_rows=len(jobs) - len(cutoffs), cutoff_rows=len(cutoffs))
+            self.counts["completion_seconds"] += time.perf_counter() - started
+            return
+        inference = self.completion_inference()
         p.values[selected.long()] = 0.0
         roots = {s: i for i, s in enumerate(slots)}
         grouped = (
@@ -605,19 +615,18 @@ class FramePipeline:
             if len(cutoffs):
                 chosen = ids[torch.as_tensor(cutoffs, device="cuda")]
                 source = root_ids[torch.as_tensor(cutoffs, device="cuda")]
-                self.refresh_contexts(chosen)
-                self.run(
-                    0, len(cutoffs), selected=chosen, worlds=source, value_only=True
-                )
-                p.values[chosen.long()] = self.model.buffers["coef"][
-                    : len(cutoffs), 12
-                ].to(p.values.dtype)
+                self.bootstrap_cutoffs(chosen, source)
             self.counts.update(
                 anchor_rows=len(anchors),
                 cutoff_rows=len(cutoffs),
                 terminal_rows=int((state == 2).sum()),
             )
         self.counts["completion_seconds"] += time.perf_counter() - started
+
+    def bootstrap_cutoffs(self, chosen, source):
+        self.refresh_contexts(chosen)
+        self.run(0, len(chosen), selected=chosen, worlds=source, value_only=True)
+        self.pool.values[chosen.long()] = self.model.buffers["coef"][: len(chosen), 12].to(self.pool.values.dtype)
 
     @torch.inference_mode()
     def refresh_contexts(self, selected=None):

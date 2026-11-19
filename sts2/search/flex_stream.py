@@ -335,7 +335,14 @@ class StreamingPool(ScoringPool):
             if self.bank[h.slot].get("value_target") == "pre-reward-anchor"
         ]
         if anchored:
-            self.frame_pipeline.complete_values(anchored)
+            learned, manual = [], []
+            for handle in anchored:
+                group = manual if self.bank[handle.slot].get("combat_exit_evaluator") == "hp-boss-win" else learned
+                group.append(handle)
+            if learned:
+                self.frame_pipeline.complete_values(learned)
+            if manual:
+                self.frame_pipeline.complete_values(manual, terminal_hp=True)
         resumed = set()
         for h in handles:
             r = self.bank[h.slot]
@@ -386,6 +393,9 @@ class StreamingPool(ScoringPool):
             result = aggregate([r], plan, values[k, :b], outcomes[k, :b], stats[k, :b])[
                 0
             ]
+            if r.get("combat_exit_evaluator") == "hp-boss-win":
+                result["value_statistic"] = "hp-boss-win"
+                self.completed_counts["manual_exit_leaves"] += int(result["terminal_visits"].sum())
             if r.get("search_teacher") == "turn-consensus-v1":
                 raise ValueError("unsupported turn-consensus supervision")
             if "root_logits" in r:

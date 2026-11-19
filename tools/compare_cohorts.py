@@ -41,6 +41,7 @@ def load(files):
         current["boss_tolerance"] = data.get("effective_boss_tolerance", data["tolerance"])
         current["upper_temperature"] = data.get("upper_temperature", 1.0)
         current["anchor_target"] = data.get("anchor_target", "strategic-return")
+        current["combat_exit_evaluator"] = data.get("combat_exit_evaluator", "learned")
         if "acting_spec_sha256" in data:
             current["acting_spec_sha256"] = data["acting_spec_sha256"]
         if spec is not None and spec != current:

@@ -1,0 +1,581 @@
+{
+  "checkpoint": "6176629f4e834b36713f8e58709436d09513d4be3b4597eb276a1f33571ff317",
+  "policy": "9ef05b0d29a3b939097e3954e8bb19433bf2982ffe11456d2753d776f36fe0ff",
+  "date": "2026-11-20",
+  "frozen_round": 579,
+  "normal_elite_boss_budget": [
+    256,
+    256,
+    1024
+  ],
+  "upper_temperature": 1.0,
+  "tolerance": 0.005,
+  "first_game_only": true,
+  "game_seed_base": 2030179000,
+  "policy_seed": 2030187431,
+  "disjoint_prior_published_game_seeds": 13824,
+  "original_release": "01f32973cc4c",
+  "manual_runtime": {
+    "sts2/evaluate.py": "1d53b181adb42e68eea93dec13bb4265292e9d441e9522a28bb1cbbff3770836",
+    "sts2/learning/collect.py": "718421ec6879ba5ef3b9c82236a339b21ce6895f4f70e8815154496f4d991618",
+    "sts2/search/flex_stream.py": "45f14ab3a2508105473e27f80292cde77dcc1b6197fa43d7552fe32da62a072b",
+    "sts2/search/frame_pipeline.py": "665f57f8dd279d47aa2a5a49b4da8b62348861cdc87164b540d343b6f923c1dc"
+  },
+  "manual_release": "frozen-hp-boss-2694bac01dbe",
+  "counter_only_release": "anchor-counters-eb9c184fd899",
+  "donor": {
+    "archive": "COMBAT38_round141",
+    "archive_sha256": "1efe77a98ca88a5acfcdb78d5a759152a133207e9d4719a11255d7e0a24dcab5",
+    "lower_digest": "4dab2316288439fd89a51e65800319d7a243fea3432721f085d3bd2e79fea27e",
+    "matching_replayed_actions": 640900
+  },
+  "arms": {
+    "original_579": {
+      "wins": 483,
+      "games": 1024,
+      "natural": 1024,
+      "reached_act2": 978,
+      "reached_act3": 732,
+      "mean_floor": 43.1513671875,
+      "environment_actions": 577834,
+      "search_roots": 366105,
+      "search_leaves": 166176389,
+      "simulator_transitions": 3225727053,
+      "updates": 0
+    },
+    "combat_hp_boss_binary": {
+      "wins": 562,
+      "games": 1024,
+      "natural": 1024,
+      "reached_act2": 998,
+      "reached_act3": 807,
+      "mean_floor": 45.4853515625,
+      "environment_actions": 618475,
+      "search_roots": 359978,
+      "search_leaves": 167377608,
+      "simulator_transitions": 3449855345,
+      "updates": 0,
+      "manual_exit_leaves": 167377585,
+      "depth_cutoffs": 23
+    },
+    "canonical_exit_counters": {
+      "wins": 472,
+      "games": 1024,
+      "natural": 1024,
+      "reached_act2": 981,
+      "reached_act3": 736,
+      "mean_floor": 43.2705078125,
+      "environment_actions": 579539,
+      "search_roots": 367296,
+      "search_leaves": 166487898,
+      "simulator_transitions": 3225980343,
+      "updates": 0
+    },
+    "historical_lower_141": {
+      "wins": 641,
+      "games": 1024,
+      "natural": 1024,
+      "reached_act2": 1010,
+      "reached_act3": 857,
+      "mean_floor": 46.8955078125,
+      "environment_actions": 640900,
+      "search_roots": 362754,
+      "search_leaves": 168906509,
+      "simulator_transitions": 3611549832,
+      "updates": 0
+    }
+  },
+  "paired": {
+    "combat_hp_boss_binary_vs_original": {
+      "games": 1024,
+      "before_wins": 483,
+      "after_wins": 562,
+      "gained": 182,
+      "lost": 103,
+      "delta_percentage_points": 7.71484375,
+      "paired_95pct_interval": [
+        4.4921875,
+        10.9375
+      ],
+      "mcnemar_p": 3.3422237193196488e-06
+    },
+    "canonical_exit_counters_vs_original": {
+      "games": 1024,
+      "before_wins": 483,
+      "after_wins": 472,
+      "gained": 47,
+      "lost": 58,
+      "delta_percentage_points": -1.07421875,
+      "paired_95pct_interval": [
+        -3.02734375,
+        0.87890625
+      ],
+      "mcnemar_p": 0.3291371261661419
+    },
+    "historical_lower_141_vs_original": {
+      "games": 1024,
+      "before_wins": 483,
+      "after_wins": 641,
+      "gained": 252,
+      "lost": 94,
+      "delta_percentage_points": 15.4296875,
+      "paired_95pct_interval": [
+        12.01171875,
+        18.84765625
+      ],
+      "mcnemar_p": 8.324843396568022e-18
+    },
+    "historical_lower_141_vs_combat_hp_boss_binary": {
+      "games": 1024,
+      "before_wins": 562,
+      "after_wins": 641,
+      "gained": 186,
+      "lost": 107,
+      "delta_percentage_points": 7.71484375,
+      "paired_95pct_interval": [
+        4.4921875,
+        10.9375
+      ],
+      "mcnemar_p": 4.5812333791371485e-06
+    }
+  },
+  "manual_batches": [
+    {
+      "rank": 0,
+      "initial_seed": 2030179000,
+      "games": 128,
+      "manual_wins": 59,
+      "original_wins": 55,
+      "manual_exit_leaves": 21129762,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 1,
+      "initial_seed": 2030179128,
+      "games": 128,
+      "manual_wins": 71,
+      "original_wins": 61,
+      "manual_exit_leaves": 21041723,
+      "depth_cutoffs": 2
+    },
+    {
+      "rank": 2,
+      "initial_seed": 2030179256,
+      "games": 128,
+      "manual_wins": 76,
+      "original_wins": 63,
+      "manual_exit_leaves": 21029112,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 3,
+      "initial_seed": 2030179384,
+      "games": 128,
+      "manual_wins": 68,
+      "original_wins": 54,
+      "manual_exit_leaves": 21212825,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 0,
+      "initial_seed": 2030179512,
+      "games": 128,
+      "manual_wins": 68,
+      "original_wins": 56,
+      "manual_exit_leaves": 20954423,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 1,
+      "initial_seed": 2030179640,
+      "games": 128,
+      "manual_wins": 69,
+      "original_wins": 60,
+      "manual_exit_leaves": 20831986,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 2,
+      "initial_seed": 2030179768,
+      "games": 128,
+      "manual_wins": 71,
+      "original_wins": 66,
+      "manual_exit_leaves": 20271166,
+      "depth_cutoffs": 0
+    },
+    {
+      "rank": 3,
+      "initial_seed": 2030179896,
+      "games": 128,
+      "manual_wins": 80,
+      "original_wins": 68,
+      "manual_exit_leaves": 20906588,
+      "depth_cutoffs": 21
+    }
+  ],
+  "paired_seeds_file": "lower-579-seeds-20261120.json.gz",
+  "paired_seeds_sha256": "07dc95057a6ed834de653a7f04f2d7ded6acd77c363b540f24b2ecda600f35aa",
+  "original_579_training_journals": {
+    "slots": 256,
+    "observed": {
+      "decisions": 47075,
+      "with_one_card_win": 3376,
+      "won_immediately": 2496,
+      "other_over_immediate_win": 856,
+      "end_with_choice": 6819,
+      "end_over_immediate_win": 24,
+      "end_comparable_defend": 14,
+      "end_lost_immediate_hp": 1,
+      "extra_next_boundary_hp": 5
+    },
+    "searched": 22,
+    "runic_dome": 2
+  },
+  "sphere": {
+    "seed": "2077740943098002707",
+    "actor_round": 578,
+    "original": {
+      "nonce": 13580367646051050392,
+      "root_observation": "4a38907973adbbd03be400ce6b22c2d447dfddfbfa5d50393fe56aaf2a31e61e",
+      "step": 222,
+      "actual_action": 0,
+      "lethal_action": 7,
+      "exit_hp_actual": 69,
+      "exit_hp_lethal": 80,
+      "search": {
+        "actions": [
+          0,
+          6,
+          7,
+          18,
+          66,
+          72,
+          78
+        ],
+        "values": [
+          0.8501823395490646,
+          0.844977875550588,
+          0.8431347012519836,
+          0.8437099986606174,
+          0.7860069274902344,
+          0.7900040513939328,
+          0.8315873146057129
+        ],
+        "logits": [
+          0.2847522497177124,
+          6.463723182678223,
+          10.88882064819336,
+          9.239178657531738,
+          -9.258584976196289,
+          -10.073339462280273,
+          -11.50134563446045
+        ],
+        "visits": [
+          36,
+          36,
+          36,
+          36,
+          36,
+          36,
+          36
+        ],
+        "terminal_visits": [
+          36,
+          36,
+          36,
+          36,
+          36,
+          36,
+          36
+        ],
+        "selected": 0,
+        "match": true,
+        "lethal_minus_end": -0.007047638297080994,
+        "end_eligible": true,
+        "lethal_eligible": false,
+        "value_statistic": "pre-reward-anchor"
+      }
+    },
+    "canonical": {
+      "nonce": 13580367646051050392,
+      "root_observation": "4a38907973adbbd03be400ce6b22c2d447dfddfbfa5d50393fe56aaf2a31e61e",
+      "step": 222,
+      "actual_action": 0,
+      "lethal_action": 7,
+      "exit_hp_actual": 69,
+      "exit_hp_lethal": 80,
+      "search": {
+        "actions": [
+          0,
+          6,
+          7,
+          18,
+          66,
+          72,
+          78
+        ],
+        "values": [
+          0.8638776027494006,
+          0.8680057409736845,
+          0.8683190941810608,
+          0.8681758443514506,
+          0.8044742941856384,
+          0.8147034032477273,
+          0.8594556450843811
+        ],
+        "logits": [
+          0.2847522497177124,
+          6.463723182678223,
+          10.88882064819336,
+          9.239178657531738,
+          -9.258584976196289,
+          -10.073339462280273,
+          -11.50134563446045
+        ],
+        "visits": [
+          36,
+          36,
+          36,
+          36,
+          36,
+          36,
+          36
+        ],
+        "terminal_visits": [
+          36,
+          36,
+          36,
+          36,
+          36,
+          36,
+          36
+        ],
+        "selected": 7,
+        "match": false,
+        "lethal_minus_end": 0.004441491431660172,
+        "end_eligible": true,
+        "lethal_eligible": true,
+        "value_statistic": "pre-reward-anchor"
+      }
+    },
+    "manual_scoring": {
+      "actions": [
+        0,
+        6,
+        7,
+        18,
+        66,
+        72,
+        78
+      ],
+      "values": [
+        0.8277777777777778,
+        0.9878472222222222,
+        1.0,
+        0.9944444444444444,
+        1.0,
+        0.984375,
+        1.0
+      ],
+      "logits": [
+        0.2847522497177124,
+        6.463722229003906,
+        10.888818740844727,
+        9.239178657531738,
+        -9.258584976196289,
+        -10.07334041595459,
+        -11.501346588134766
+      ],
+      "visits": [
+        36,
+        36,
+        36,
+        36,
+        36,
+        36,
+        36
+      ],
+      "terminal_visits": [
+        36,
+        36,
+        36,
+        36,
+        36,
+        36,
+        36
+      ],
+      "selected": 7,
+      "match": false,
+      "lethal_minus_end": 0.17222222222222217,
+      "end_eligible": false,
+      "lethal_eligible": true,
+      "value_statistic": "hp-boss-win"
+    },
+    "counter_substitution": {
+      "seed": "2077740943098002707",
+      "encounter": "Spheric Guardian",
+      "slot": 196,
+      "resources_changed": [],
+      "counter_changes_end_then_kill": [
+        [
+          "Shuriken",
+          1.0,
+          2.0
+        ]
+      ],
+      "next_fight_actual": {
+        "Shuriken": 0.0
+      },
+      "exits": {
+        "end_hp_end_counters": 0.8525987863540649,
+        "kill_hp_end_counters": 0.8561651706695557,
+        "end_hp_kill_counters": 0.8396908044815063,
+        "kill_hp_kill_counters": 0.843215823173523
+      }
+    }
+  },
+  "eleven_hp_contrast": {
+    "weights": "578",
+    "games": 2048,
+    "exits": 5450,
+    "eligible_pairs": 5450,
+    "delta_hp": 11,
+    "selection": "11 HP bracketing recorded HP, endpoints in [1,max HP]; all other anchor inputs fixed. Recorded exits selected independently of outcome.",
+    "original": {
+      "negative": 0,
+      "neutral": 0,
+      "positive": 5450,
+      "less_than_tolerance": 5450,
+      "quantiles": [
+        0.0020325779914855957,
+        0.0025675296783447266,
+        0.0028521567583084106,
+        0.0033972933888435364,
+        0.0036547482013702393,
+        0.003907296061515808,
+        0.004321455955505371
+      ],
+      "game_weighted_mse": 0.23421372349549335
+    },
+    "canonical": {
+      "negative": 0,
+      "neutral": 0,
+      "positive": 5450,
+      "less_than_tolerance": 5450,
+      "quantiles": [
+        0.0020325779914855957,
+        0.002566206455230713,
+        0.0028529316186904907,
+        0.0033825039863586426,
+        0.0036543309688568115,
+        0.0039082497358322145,
+        0.004321455955505371
+      ],
+      "game_weighted_mse": 0.23409524310092203
+    }
+  },
+  "raw_evaluation_receipts": {
+    "original_579": [
+      {
+        "file": "quality-native-lower-579-control/r0/round-579-0.json",
+        "sha256": "6c0a9662b3cc5edc8cc27607bfb17042f5c3a914d18d91b23c13a0653456af9b"
+      },
+      {
+        "file": "quality-native-lower-579-control/r0/round-579-1.json",
+        "sha256": "44c717f5ae78e3d85f08ef0808947f4355a0753cda1cb7ca49476fb99dcc6a18"
+      },
+      {
+        "file": "quality-native-lower-579-control/r1/round-579-0.json",
+        "sha256": "05e274c936cfec172e77793f7a4f1d794d0ebd5288c66c36abdf36e9afe10b2f"
+      },
+      {
+        "file": "quality-native-lower-579-control/r1/round-579-1.json",
+        "sha256": "a810044fa545311c51b5ab1b0bc6ffa74c293f54c2ed012025a126c2263cdea6"
+      },
+      {
+        "file": "quality-native-lower-579-control/r2/round-579-0.json",
+        "sha256": "bbe985121e59d2a6912f20f00094b778a91eeb944d62559bdec0914d6b1a3861"
+      },
+      {
+        "file": "quality-native-lower-579-control/r2/round-579-1.json",
+        "sha256": "9f86c9ae194c784209cc0a9a02d169bbdef5d93c6b596c3f6f4ec1f5b62ccbfe"
+      },
+      {
+        "file": "quality-native-lower-579-control/r3/round-579-0.json",
+        "sha256": "f0196415849526a1de32aace400e4125be5b684c762018d44e94588b7cba1ccf"
+      },
+      {
+        "file": "quality-native-lower-579-control/r3/round-579-1.json",
+        "sha256": "8ad49e519caad7dc5e8f3a6c2a6e1d5beee8e8929ebdee16d9f594e91643a25c"
+      }
+    ],
+    "combat_hp_boss_binary": [
+      {
+        "file": "quality-native-lower-579-terminal-hp/r0/round-579-hp-0.json",
+        "sha256": "6d8edc6386ae930e3756978918dd819fe700f4924c0a0b849db3d44de15fa95c"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r0/round-579-hp-1.json",
+        "sha256": "a1816645dbf1085e6a1d5d89c98a3a3852255d728d3dff3155c95b2158202eea"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r1/round-579-hp-0.json",
+        "sha256": "9a1629bd7697a2bbdf8d886845cdbeedc8ae68d64e96375cd15d1b53d970fbc0"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r1/round-579-hp-1.json",
+        "sha256": "cf3711a8be8a50e827db84449cbbd6310ff5faba3857c32c8865d78d1dc4a61a"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r2/round-579-hp-0.json",
+        "sha256": "b21a3740a5de556c00119919fb320ff67addb9900e400006d30ed28ad7008410"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r2/round-579-hp-1.json",
+        "sha256": "c5c5bfc576f6620c4be9e09de3b8da0b5ce5afce595e1270cf567daaecf365d1"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r3/round-579-hp-0.json",
+        "sha256": "1fb572bb95f03af7c15f7a6fad5f4341b4c2aa3437a719fab0f4e08097d1f72c"
+      },
+      {
+        "file": "quality-native-lower-579-terminal-hp/r3/round-579-hp-1.json",
+        "sha256": "e93e3f7f742e68f0a7bdf0cbde1bc34f54f6cf8b81b6b77eeca1128cab9d9466"
+      }
+    ],
+    "canonical_exit_counters": [
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r0/round-579-fixed-0.json",
+        "sha256": "36ae9b9a34c0ed11f995ac075069cbed32692afebe85dcf6503f056e775ae285"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r0/round-579-fixed-1.json",
+        "sha256": "6e1421e86f452e4a631765a4204d5b1b705a1335a22275df179c98eae4413c25"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r1/round-579-fixed-0.json",
+        "sha256": "1c85a5833ac4861c147de02143d96eb9b401aa9bffdf333a6e2e2ce661148876"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r1/round-579-fixed-1.json",
+        "sha256": "e433dc54e924aa62cd5e567cd42c4a11bc47392e604a0f8ab00440024a115c91"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r2/round-579-fixed-0.json",
+        "sha256": "f93fe999a980cddbf160685810c2b68ed36624bc7c560d2bd6e06e39289c5956"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r2/round-579-fixed-1.json",
+        "sha256": "2e1538ce7976ba50b6ec18db450a644978dc0cf255a20a741fdf4d9a968d5512"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r3/round-579-fixed-0.json",
+        "sha256": "7506496f0880257a2f9db16cfd8c6041c5b6cf7fba38ee30e7d716c17b43b074"
+      },
+      {
+        "file": "quality-native-lower-579-fixed-anchor/r3/round-579-fixed-1.json",
+        "sha256": "0fe3b5a2785354d9ac7e026f9f1a02e792a0c96252a74388584f3b44aa949c67"
+      }
+    ]
+  }
+}

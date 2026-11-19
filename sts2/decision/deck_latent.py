@@ -7,6 +7,7 @@ from torch.nn import functional as F
 from sts2.game import native_actions as C
 from sts2.game import encode as encode
 from sts2.game import vocab as vocab
+from sts2.game.entity_ids import PHASE_RELIC_COUNTER_DOMAINS
 from .shared_wholerun import LearnedCardTable
 from .entity_combat import EntityCombatConfig
 from .split_policy import _active_prefix_width
@@ -246,6 +247,12 @@ class FastAnchorValue(nn.Module):
         super().__init__()
         self.context_projection = nn.Linear(context_width, 256, bias=False)
         self.potion = nn.Embedding(int(space['potions'].high.max()) + 1, 16, padding_idx=0)
+        # The final turn's progress expires. Centennial Puzzle rearms each fight.
+        fixed = torch.full((vocab.RELIC_VOCAB_CAPACITY,), -1.)
+        for name in PHASE_RELIC_COUNTER_DOMAINS:
+            fixed[vocab.RELIC_VOCAB_INDEX[name]] = 0.
+        fixed[vocab.RELIC_VOCAB_INDEX['Centennial Puzzle']] = 1.
+        self.register_buffer('fixed_exit_counters', fixed, persistent=False)
         self.dynamic_keys = ('gold', 'run_keys', 'combat_exit_anchor')
         features = 2 + 64 + space['potions'].shape[0] * 16 + sum(prod(space[k].shape) for k in self.dynamic_keys)
         self.dynamic_projection = nn.Linear(features, 256)
@@ -338,9 +345,14 @@ class DeckLatentCore(nn.Module):
     def anchor_with_context(self, obs, projected_context, relic_summary=None):
         if isinstance(projected_context, SearchContext):
             projected_context = projected_context.anchor
-        if relic_summary is None:
-            relic_summary = self.combat.summaries.relic_terms(obs['relics'], obs['relic_counters']).sum(1)
-        return self.anchor(obs, relic_summary, projected_context)
+        ids = obs['relics']
+        fixed = self.anchor.fixed_exit_counters[ids.long()]
+        live = obs['relic_counters']
+        counters = torch.where(fixed >= 0, fixed, live)
+        summary = self.combat.summaries.relic_terms(ids, counters).sum(1)
+        if relic_summary is not None:
+            summary = torch.where((live != counters).any(1, keepdim=True), summary, relic_summary)
+        return self.anchor(obs, summary, projected_context)
 
     def prepare_search_context(self, obs):
         z = self.run_context(obs)

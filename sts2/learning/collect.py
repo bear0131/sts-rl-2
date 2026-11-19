@@ -188,6 +188,8 @@ def collect(
                 config["boss_budget"] if boss else config["normal_budget"],
                 boss=boss,
             )
+            if config.get("combat_exit_evaluator") == "hp-boss-win":
+                request["combat_exit_evaluator"] = "hp-boss-win"
             if i not in battle_ids:
                 loads[i] = request["snapshot"]
                 battle_ids[i] = game.thick.bc

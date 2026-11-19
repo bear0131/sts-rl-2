@@ -56,7 +56,8 @@ class FrozenStreams(GameRandomStreams):
 
 
 def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_actions,
-                    seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None):
+                    seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None,
+                    combat_exit_evaluator="learned"):
     from .learning.collect import collect
     from .search.split_service import search_service_type
     from .search.support import state_digest
@@ -65,9 +66,12 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
 
     if min(max_actions, seconds, games) < 1 or min(seed, policy_seed) < 0:
         raise ValueError("expected nonnegative seeds and positive game count and budgets")
+    if combat_exit_evaluator not in ("learned", "hp-boss-win"):
+        raise ValueError("unknown combat exit evaluator")
     generation = Generation(checkpoint)
     model = generation.rank(rank)["model"]
     cfg = full_search_config(model["deck_search_config"], action_value_tolerance)
+    cfg["combat_exit_evaluator"] = combat_exit_evaluator
     core, _ = restore_policy(generation, rank, device="cuda", optimizer=False)
     policy = torch.nn.Module()
     policy.core = core
@@ -124,6 +128,11 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
                 search_work = status["pool"]["counts"]
                 if search_work.get("roots", 0) != int(searched.sum()):
                     raise RuntimeError("worker and first-game search root counts disagree")
+                if combat_exit_evaluator == "hp-boss-win" and (
+                    search_work.get("manual_exit_leaves", 0) + search_work.get("cuts", 0)
+                    != search_work.get("simulations", 0)
+                ):
+                    raise RuntimeError("unaccounted manual combat search leaves")
     finally:
         for key, previous in previous_env.items():
             if previous is None:
@@ -137,6 +146,8 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
         game_seeds=seeds, first_completed=first, games=games,
         environment_actions=int(actions.sum()), search_roots=int(searched.sum()),
         search_leaves=int(search_work.get("simulations", 0)),
+        combat_exit_evaluator=combat_exit_evaluator, manual_exit_leaves=int(search_work.get("manual_exit_leaves", 0)),
+        depth_cutoffs=int(search_work.get("cuts", 0)),
         simulator_transitions=int(search_work.get("actual_transitions", 0)),
         natural=sum(not row["truncated"] for row in first.values()),
         wins=sum(row["win"] for row in first.values()), unfinished=games-len(first),
@@ -161,6 +172,8 @@ def main():
     p.add_argument("--upper-temperature", type=float,
                    help=f"noncombat sampling temperature with --kernels (default {DEFAULT_SEARCH_UPPER_TEMPERATURE})")
     p.add_argument("--action-value-tolerance", type=float)
+    p.add_argument("--combat-exit-evaluator", choices=("learned", "hp-boss-win"), default="learned",
+                   help="score completed fights with the checkpoint anchor or ordinary HP and binary boss victory")
     p.add_argument("--output", type=Path, help="also save the JSON result at a new path")
     args = p.parse_args()
     if args.output and args.output.exists():
@@ -174,10 +187,11 @@ def main():
             games=args.games, rank=args.rank, max_actions=args.max_actions, seconds=args.seconds,
             upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE if args.upper_temperature is None else args.upper_temperature,
             action_value_tolerance=args.action_value_tolerance,
+            combat_exit_evaluator=args.combat_exit_evaluator,
         )
     else:
         if (args.games != 1 or args.rank or args.policy_seed or args.upper_temperature not in (None, 1.0)
-                or args.action_value_tolerance is not None):
+                or args.action_value_tolerance is not None or args.combat_exit_evaluator != "learned"):
             p.error("batch and sampling options require --kernels")
         result = evaluate(args.checkpoint, args.seed, args.max_actions, args.device or "cpu")
     text = json.dumps(result)

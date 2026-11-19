@@ -9,7 +9,7 @@ from tools.compare_cohorts import compare, load
 class FrozenCohorts(unittest.TestCase):
     def test_independent_batches_on_one_rank_can_be_pooled(self):
         with tempfile.TemporaryDirectory() as folder:
-            def write(batch, game, strategy):
+            def write(batch, game, strategy, **extra):
                 path = Path(folder) / f"{batch}.json"
                 result = dict(seed=game, win=1, act=3, outcome="PLAYER_VICTORY", truncated=False)
                 path.write_text(json.dumps(dict(
@@ -17,13 +17,17 @@ class FrozenCohorts(unittest.TestCase):
                     games=1, natural=1, wins=1, updates=0, unfinished=0, model_digest="same",
                     tolerance=0.005, search_budget=[256, 256, 1024],
                     action_selection="search-filter-policy-rank-v1", value_mix=0.0,
-                    acting_spec_sha256=strategy,
+                    acting_spec_sha256=strategy, **extra,
                 )))
                 return path
 
             first = write(100, 73, "base")
             second = write(228, 27, "base")
             self.assertEqual(load([first, second])[0], {73: 1, 27: 1})
+            self.assertEqual(load([first, write(228, 27, "base", combat_exit_evaluator="learned")])[0],
+                             {73: 1, 27: 1})
+            with self.assertRaisesRegex(ValueError, "mixed evaluations"):
+                load([first, write(228, 27, "base", combat_exit_evaluator="hp-boss-win")])
             with self.assertRaisesRegex(ValueError, "repeated batch"):
                 load([first, first])
             with self.assertRaisesRegex(ValueError, "bad seed"):
