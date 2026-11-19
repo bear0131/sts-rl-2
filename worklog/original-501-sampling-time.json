@@ -323,5 +323,50 @@
       "same_slot_rng": true,
       "same_episode_starts": true
     }
-  ]
+  ],
+  "sampling_recovery": {
+    "failed_round": 535,
+    "failed_rank": 1,
+    "allocation_mib": 50,
+    "phase": "upper deck context forward during sampling",
+    "failed_attempt_optimizer_updates": 0,
+    "resumed_round": 534,
+    "completed_round": 535,
+    "real_actions": 786432,
+    "optimizer_updates": 16,
+    "ranks": [
+      {
+        "rank": 0,
+        "checkpoint_534_manifest_sha256": "5982591997003f919a85b4f276464dbc613cbc3415761846903ebc08c1212906",
+        "failed_attempt_log_sha256": "1310370edef0d97c6e5d9042c80c422fd6d91f7ae56fb492bf56d59a8178abb8",
+        "parent_allocator_bytes_returned": 1346371584,
+        "sampling_seconds": 303.9077780400403,
+        "iteration_seconds": 387.4008858711459
+      },
+      {
+        "rank": 1,
+        "checkpoint_534_manifest_sha256": "aaad29dae1c012b10a9f749d84319fc03fdc8f93a8469237247e356574157133",
+        "failed_attempt_log_sha256": "5f9878466968c0024c7aadfe4c934acd7c9d25bad2aff830b6386810198fd8e1",
+        "parent_allocator_bytes_returned": 1409286144,
+        "sampling_seconds": 297.3842651559971,
+        "iteration_seconds": 390.2667882491369
+      },
+      {
+        "rank": 2,
+        "checkpoint_534_manifest_sha256": "2d3bda2b4f41ed561c304f867272d4aa667c1e194e9a3bc64076c40ffe0856ec",
+        "failed_attempt_log_sha256": "cd43dbf143cccf489755800b8c828c5be299ed6844e0a78380dad421c75d7430",
+        "parent_allocator_bytes_returned": 1346371584,
+        "sampling_seconds": 298.9927129438147,
+        "iteration_seconds": 391.98358405195177
+      },
+      {
+        "rank": 3,
+        "checkpoint_534_manifest_sha256": "e7e7b6cc6f65254ebe94f99896aa3dfc293cdd7a0ae45aa2c94daf77eba26574",
+        "failed_attempt_log_sha256": "64064cd47a7985bd13506df6146f3aa3ca5839a1f3cca9d53ea1483e64299bab",
+        "parent_allocator_bytes_returned": 905969664,
+        "sampling_seconds": 294.81102310679853,
+        "iteration_seconds": 388.6762677244842
+      }
+    ]
+  }
 }

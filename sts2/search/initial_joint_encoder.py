@@ -22,6 +22,14 @@ def joint_initial(owners, rows):
             for owner in owners:
                 owner.send("initial_context", (obs, latent))
 
+    # The parent finishes its only joint forward here. Its allocator cache cannot
+    # be reused by either MPS worker during the rest of the rollout.
+    with torch.cuda.device(dev):
+        before = torch.cuda.memory_reserved(dev)
+        torch.cuda.empty_cache()
+        released = before - torch.cuda.memory_reserved(dev)
+    print(f"C49_PARENT_CACHE_RELEASE {released}", flush=True)
+
 
 def seed(upper, payload):
     (obs, z) = payload

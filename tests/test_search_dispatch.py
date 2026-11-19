@@ -1,9 +1,14 @@
 import os
 import tempfile
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+
 from sts2.search.dispatch import RootQueue, search_slots
+from sts2.search.initial_joint_encoder import joint_initial
 from sts2.search.split_service import GpuService, SplitService, search_service_type
 
 
@@ -36,6 +41,32 @@ class Owner:
 
 
 class SearchDispatchTest(unittest.TestCase):
+    def test_parent_releases_only_after_workers_receive_every_initial_context(self):
+        events = []
+        parameter = SimpleNamespace(is_cuda=True, device="cuda:0")
+        core = SimpleNamespace(context=SimpleNamespace(keys=["k"]))
+        policy = SimpleNamespace(training=False, core=core, parameters=lambda: iter([parameter]))
+
+        def receiver(index):
+            def send(kind, payload):
+                obs, latent = payload
+                self.assertEqual(kind, "initial_context")
+                np.testing.assert_equal(obs["k"], latent)
+                events.append((index, len(latent)))
+            return SimpleNamespace(frozen_policy=policy, send=send)
+
+        with patch("sts2.search.upper.UpperPolicyInference") as upper, \
+             patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(multi_processor_count=170)), \
+             patch("torch.cuda.device", return_value=nullcontext()), \
+             patch("torch.cuda.memory_reserved", side_effect=[100, 20]), \
+             patch("torch.cuda.empty_cache", side_effect=lambda: events.append("released")):
+            context = upper.return_value
+            context.__enter__.return_value.deck.context.side_effect = lambda obs: [obs["k"]]
+            context.__exit__.side_effect = lambda *args: events.append("closed")
+            rows = {i: {"observation": {"k": np.array([i])}} for i in range(257)}
+            joint_initial([receiver(0), receiver(1)], rows)
+        self.assertEqual(events, [(0, 256), (1, 256), (0, 1), (1, 1), "closed", "released"])
+
     def test_one_entry_for_odd_even_and_more_games_than_gpu_slots(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "STS_FULL480_RUN_DIR": tmp, "STS_FULL480_MPS_PLANS": tmp,
