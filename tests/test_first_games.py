@@ -19,7 +19,7 @@ class Game:
         self.env = SimpleNamespace(
             action_masks=lambda: np.array([True, True]), action_space=SimpleNamespace(n=2),
             _episode_backend_seed=20+slot, _phase=lambda: "combat" if combat else "map",
-            thick=SimpleNamespace(gc=SimpleNamespace(relic_state=lambda: []), bc=object()),
+            thick=SimpleNamespace(gc=SimpleNamespace(relic_ids=lambda: []), bc=object()),
         )
         self.steps = 0
         if combat:

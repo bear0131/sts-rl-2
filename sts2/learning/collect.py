@@ -173,7 +173,7 @@ def collect(
                 or mask.sum() == 1
                 or obs["combat_exit_anchor"].any()
                 or randoms.search[i].random() >= config["fraction"]
-                or any(r["id"] == "Runic Dome" for r in game.thick.gc.relic_state())
+                or "Runic Dome" in game.thick.gc.relic_ids()
             ):
                 queued_at[i] = time.monotonic()
                 queued[i] = mask

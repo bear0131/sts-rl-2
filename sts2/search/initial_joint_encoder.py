@@ -1,4 +1,4 @@
-from pathlib import Path
+from itertools import islice
 import numpy as np
 
 
@@ -9,17 +9,18 @@ def joint_initial(owners, rows):
     policy = owners[0].frozen_policy
     assert not policy.training and next(policy.parameters()).is_cuda
     keys = policy.core.context.keys
-    obs = {k: np.stack([v["observation"][k] for v in rows.values()]) for k in keys}
     dev = next(policy.parameters()).device
     assert torch.cuda.get_device_properties(dev).multi_processor_count == 170
     with (
         torch.inference_mode(),
         UpperPolicyInference(policy.core, dev, worker_snapshot=True) as upp,
     ):
-        (run, combat, anchor) = upp.deck.context(obs)
-        latent = np.concatenate((run, combat, anchor), axis=1)
-    for owner in owners:
-        owner.send("initial_context", (obs, latent))
+        entries = iter(rows.values())
+        while chunk := list(islice(entries, 256)):
+            obs = {k: np.stack([r["observation"][k] for r in chunk]) for k in keys}
+            latent = np.concatenate(upp.deck.context(obs), axis=1)
+            for owner in owners:
+                owner.send("initial_context", (obs, latent))
 
 
 def seed(upper, payload):

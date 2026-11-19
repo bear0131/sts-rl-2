@@ -307,9 +307,12 @@ class BattleArena:
 
 
 class BattlePool(CollectionPool):
-    def __init__(self, mirror, budget_cap=1000, **kw):
+    def __init__(self, mirror, budget_cap=1000, *, search_slots=None, **kw):
         assert "modules" not in kw
-        super().__init__(mirror.m, budget_cap, modules=mirror.modules, **kw)
+        capacity = mirror.m if search_slots is None else search_slots
+        if not 1 <= capacity <= mirror.m:
+            raise ValueError("invalid physical search slot count")
+        super().__init__(capacity, budget_cap, modules=mirror.modules, **kw)
         self.mirror = mirror
         self.ordered_semantic = self.arr((self.m, self.action_width), torch.int64)
         self.root_executed = self.arr((self.n,))

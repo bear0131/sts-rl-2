@@ -81,6 +81,7 @@ def main():
     p.add_argument("--upper-temperature", type=float, help="override the saved noncombat training temperature")
     p.add_argument("--action-value-tolerance", type=float, help="override the checkpoint search Q tolerance")
     p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--slots", type=int, help="number of saved environments to resume on each rank")
     p.add_argument("--seconds", type=int, default=1600)
     p.add_argument("--microbatch", type=int, help="override the trainer's four-rank physical batch size")
     p.add_argument(
@@ -99,6 +100,7 @@ def main():
         or not PurePosixPath(args.home).is_absolute()
         or min(args.rounds, args.seconds) < 1
         or (args.microbatch is not None and args.microbatch < 1)
+        or (args.slots is not None and args.slots < 1)
         or (args.upper_temperature is not None and (not math.isfinite(args.upper_temperature) or args.upper_temperature <= 0))
         or len(set(args.hosts)) != 4
         or any(not x or x.startswith("-") for x in args.hosts)
@@ -115,6 +117,7 @@ def main():
             args.source,
             str(home / args.run_id),
             args.run_id,
+            *(["--slots", str(args.slots)] if args.slots is not None else []),
             *(["--learning-rate", str(args.learning_rate)] if args.learning_rate is not None else []),
             *(["--upper-temperature", str(args.upper_temperature)] if args.upper_temperature is not None else []),
             *(["--action-value-tolerance", str(args.action_value_tolerance)] if args.action_value_tolerance is not None else []),

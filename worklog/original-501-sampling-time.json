@@ -1,0 +1,327 @@
+{
+  "format": "stsrl.sampling-timing/1",
+  "gpu": "4 x RTX 5090",
+  "chart_statistic": "per-round second-slowest of four ranks",
+  "hard_limit_per_rank": 335.90373894991353,
+  "half_environments": {
+    "rounds": [
+      502,
+      563
+    ],
+    "round_count": 62,
+    "min_seconds": 162.79826550371945,
+    "median_seconds": 167.95186947495677,
+    "max_seconds": 173.66663731448352
+  },
+  "previous_single_worker": {
+    "rounds": [
+      502,
+      518
+    ],
+    "round_count": 17,
+    "min_seconds": 528.473311661277,
+    "median_seconds": 536.1370277395472,
+    "max_seconds": 551.9791152770631
+  },
+  "matched_from_round": 517,
+  "matched_to_round": 518,
+  "logical_environments_per_rank": 256,
+  "steps_per_environment": 768,
+  "search_budgets": [
+    256,
+    256,
+    1024
+  ],
+  "coverage": 1.0,
+  "compiled_rules_sha256": "b56b79a81260af08b32579d65e316ae399441cd9a8dc5afc8a037f1666d4f32b",
+  "ranks": [
+    {
+      "rank": 0,
+      "input": "77c963900cde1a86b2e76995662c8fe63b54b330d33cda78b4e08ed9d3dd1158",
+      "input_policy": "f47a822d4beeabfbcff702ab17033cb044b9298caa13108f25632a3da5c2f458",
+      "input_adam": "584f8dddd9fee99d4986a9339ff702105785e2f27efb37e7c556fbe43c12fbd9",
+      "original": {
+        "timing": {
+          "rollout_sec": 552.6742319022305,
+          "update_sec": 83.99069450004026,
+          "checkpoint_sec": 1.9592911121435463,
+          "iteration_wall_sec": 638.760538448114,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186205,
+          "prefixes": 10403,
+          "roots": 125451,
+          "leaves": 57231547,
+          "search_transitions": 1091192645
+        },
+        "output_policy": "9cade855f11a69d3f8d392602e15726c14adccf9fcaab0a6f36b4dbb00aa336c",
+        "manifest": "c24bb534cfdc4dd5da1b1f22ca44d89a57f350e2117819eeebb5b73990cd6373"
+      },
+      "shared": {
+        "timing": {
+          "rollout_sec": 304.8505684072152,
+          "update_sec": 81.44911709520966,
+          "checkpoint_sec": 1.7986950841732323,
+          "iteration_wall_sec": 388.23804063303396,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186205,
+          "prefixes": 10403,
+          "roots": 125451,
+          "leaves": 57231547,
+          "search_transitions": 1091192674
+        },
+        "output_policy": "513ac3fe92e6db1398fb31ffe6a30e6de83c01fc0dc86f71a92d60bda11e0c5a",
+        "manifest": "70bc1849836e124ec690d1fc2a3a0d069546a768ee938658d3440ec8b1b8e939"
+      }
+    },
+    {
+      "rank": 1,
+      "input": "003f149ad8615289920f5d0b47b2bde1599dbc74f699de1a6ada4b40fa7872a4",
+      "input_policy": "f47a822d4beeabfbcff702ab17033cb044b9298caa13108f25632a3da5c2f458",
+      "input_adam": "584f8dddd9fee99d4986a9339ff702105785e2f27efb37e7c556fbe43c12fbd9",
+      "original": {
+        "timing": {
+          "rollout_sec": 551.9791152770631,
+          "update_sec": 84.72922377800569,
+          "checkpoint_sec": 1.9584205830469728,
+          "iteration_wall_sec": 638.8933306301478,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186179,
+          "prefixes": 10429,
+          "roots": 124100,
+          "leaves": 56670315,
+          "search_transitions": 1089952312
+        },
+        "output_policy": "9cade855f11a69d3f8d392602e15726c14adccf9fcaab0a6f36b4dbb00aa336c",
+        "manifest": "4d6b4a438dbf94ceae2f86229efaed99f21aeb367bf955d1245403958649c27d"
+      },
+      "shared": {
+        "timing": {
+          "rollout_sec": 294.36222726502456,
+          "update_sec": 81.45198440295644,
+          "checkpoint_sec": 1.7988785288762301,
+          "iteration_wall_sec": 388.4088244710583,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186179,
+          "prefixes": 10429,
+          "roots": 124100,
+          "leaves": 56670315,
+          "search_transitions": 1089952467
+        },
+        "output_policy": "513ac3fe92e6db1398fb31ffe6a30e6de83c01fc0dc86f71a92d60bda11e0c5a",
+        "manifest": "f8ec815fbd665e9de67f215a019b05604fae11d4977226d799d458551e47c75d"
+      }
+    },
+    {
+      "rank": 2,
+      "input": "49042370fdfe5c3040f02679004298b794e615bcd14fc7b64534cbe67965ca1e",
+      "input_policy": "f47a822d4beeabfbcff702ab17033cb044b9298caa13108f25632a3da5c2f458",
+      "input_adam": "584f8dddd9fee99d4986a9339ff702105785e2f27efb37e7c556fbe43c12fbd9",
+      "original": {
+        "timing": {
+          "rollout_sec": 538.4975916072726,
+          "update_sec": 98.20165945310146,
+          "checkpoint_sec": 1.9586133286356926,
+          "iteration_wall_sec": 638.816358808428,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186459,
+          "prefixes": 10149,
+          "roots": 123151,
+          "leaves": 56293291,
+          "search_transitions": 1063573139
+        },
+        "output_policy": "9cade855f11a69d3f8d392602e15726c14adccf9fcaab0a6f36b4dbb00aa336c",
+        "manifest": "44537000ecc10ea1d9880363bdb0dfa38df372a0cad9be4d2ad241477c789c0a"
+      },
+      "shared": {
+        "timing": {
+          "rollout_sec": 290.30227251537144,
+          "update_sec": 81.44936898164451,
+          "checkpoint_sec": 1.7987194741144776,
+          "iteration_wall_sec": 390.70443391799927,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186459,
+          "prefixes": 10149,
+          "roots": 123151,
+          "leaves": 56293291,
+          "search_transitions": 1063573191
+        },
+        "output_policy": "513ac3fe92e6db1398fb31ffe6a30e6de83c01fc0dc86f71a92d60bda11e0c5a",
+        "manifest": "8a984409b9949bb99916a7dacf61072c5478182ff304acc7f4088579bb7d9584"
+      }
+    },
+    {
+      "rank": 3,
+      "input": "509b63b3a136030de837a8c8bc40faaf27eed03049c71d680f20eb3024f5e024",
+      "input_policy": "f47a822d4beeabfbcff702ab17033cb044b9298caa13108f25632a3da5c2f458",
+      "input_adam": "584f8dddd9fee99d4986a9339ff702105785e2f27efb37e7c556fbe43c12fbd9",
+      "original": {
+        "timing": {
+          "rollout_sec": 550.2216054983437,
+          "update_sec": 86.41521981358528,
+          "checkpoint_sec": 1.9581257309764624,
+          "iteration_wall_sec": 638.7271943893284,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186508,
+          "prefixes": 10100,
+          "roots": 124096,
+          "leaves": 56926780,
+          "search_transitions": 1120623435
+        },
+        "output_policy": "9cade855f11a69d3f8d392602e15726c14adccf9fcaab0a6f36b4dbb00aa336c",
+        "manifest": "f5bc96522b0577b2a8d068d01c664c57c272ed8e3525692e023478d6dbae131b"
+      },
+      "shared": {
+        "timing": {
+          "rollout_sec": 303.72708824649453,
+          "update_sec": 81.45143487676978,
+          "checkpoint_sec": 1.79857393540442,
+          "iteration_wall_sec": 387.1321926675737,
+          "global_timesteps": 407371776,
+          "transitions_global": 786432,
+          "optimizer_steps": 16,
+          "rollout_round": 518
+        },
+        "work": {
+          "actions": 196608,
+          "game_transitions": 186508,
+          "prefixes": 10100,
+          "roots": 124096,
+          "leaves": 56926780,
+          "search_transitions": 1120623346
+        },
+        "output_policy": "513ac3fe92e6db1398fb31ffe6a30e6de83c01fc0dc86f71a92d60bda11e0c5a",
+        "manifest": "9b4890c0c7c9390747b798a35a56d1570e37a6c0145d4695da5528589eff592e"
+      }
+    }
+  ],
+  "matched": {
+    "original": {
+      "rollout_second_slowest": 551.9791152770631,
+      "rollout_slowest": 552.6742319022305,
+      "round_slowest": 638.8933306301478,
+      "work": {
+        "actions": 786432,
+        "game_transitions": 745351,
+        "prefixes": 41081,
+        "roots": 496798,
+        "leaves": 227121933,
+        "search_transitions": 4365341531
+      },
+      "adam_updates": 16
+    },
+    "shared": {
+      "rollout_second_slowest": 303.72708824649453,
+      "rollout_slowest": 304.8505684072152,
+      "round_slowest": 390.70443391799927,
+      "work": {
+        "actions": 786432,
+        "game_transitions": 745351,
+        "prefixes": 41081,
+        "roots": 496798,
+        "leaves": 227121933,
+        "search_transitions": 4365341678
+      },
+      "adam_updates": 16
+    }
+  },
+  "rollout_state_comparison": [
+    {
+      "rank": 0,
+      "end_of_rollout_slots": {
+        "count": 256,
+        "original_observation": "87e3cff859bedccf6ee4ba4301b63114ffac2bef855c2832b6fa4612574ec7e3",
+        "shared_observation": "87e3cff859bedccf6ee4ba4301b63114ffac2bef855c2832b6fa4612574ec7e3",
+        "same_visible_observation": 256,
+        "same_legal_mask": 256,
+        "same_current_seed_and_action_history": 256,
+        "same_last_completed_seed_actions_and_outcome": 256
+      },
+      "same_slot_rng": true,
+      "same_episode_starts": true
+    },
+    {
+      "rank": 1,
+      "end_of_rollout_slots": {
+        "count": 256,
+        "original_observation": "11c1a1b14f40af4761ff58a5035f038ecd984b4bf859c6b197637eaf71a00d6e",
+        "shared_observation": "11c1a1b14f40af4761ff58a5035f038ecd984b4bf859c6b197637eaf71a00d6e",
+        "same_visible_observation": 256,
+        "same_legal_mask": 256,
+        "same_current_seed_and_action_history": 256,
+        "same_last_completed_seed_actions_and_outcome": 256
+      },
+      "same_slot_rng": true,
+      "same_episode_starts": true
+    },
+    {
+      "rank": 2,
+      "end_of_rollout_slots": {
+        "count": 256,
+        "original_observation": "a0a03f234f0e18c687557dc644f5066f2917faf69f0a746ddf19155fc0e27a1c",
+        "shared_observation": "a0a03f234f0e18c687557dc644f5066f2917faf69f0a746ddf19155fc0e27a1c",
+        "same_visible_observation": 256,
+        "same_legal_mask": 256,
+        "same_current_seed_and_action_history": 256,
+        "same_last_completed_seed_actions_and_outcome": 256
+      },
+      "same_slot_rng": true,
+      "same_episode_starts": true
+    },
+    {
+      "rank": 3,
+      "end_of_rollout_slots": {
+        "count": 256,
+        "original_observation": "92c841a5323701e84b94b42977cd32c7c807cbb107a2e530bd83789dc3602c81",
+        "shared_observation": "92c841a5323701e84b94b42977cd32c7c807cbb107a2e530bd83789dc3602c81",
+        "same_visible_observation": 256,
+        "same_legal_mask": 256,
+        "same_current_seed_and_action_history": 256,
+        "same_last_completed_seed_actions_and_outcome": 256
+      },
+      "same_slot_rng": true,
+      "same_episode_starts": true
+    }
+  ]
+}

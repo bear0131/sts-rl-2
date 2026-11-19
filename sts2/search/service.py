@@ -5,6 +5,7 @@ import sys, os, time, queue, pickle, multiprocessing as mp, collections, json, i
 import numpy as np
 import torch
 from .worker import run_worker
+from .dispatch import RootQueue, search_slots
 
 
 class ArenaProxy:
@@ -115,7 +116,9 @@ class GpuService:
         self.requests = {}
         self.replies = {}
         self.ready_roots = {}
-        self.outstanding = set()
+        physical_slots = search_slots(capacity, calibrated=split_id is not None)
+        self.root_queue = RootQueue(physical_slots)
+        self.outstanding = self.root_queue.outstanding
         self.counts = collections.Counter()
         self.status = {}
         self.cancelled = []
@@ -132,6 +135,7 @@ class GpuService:
                     split_id=split_id,
                     registry=registry,
                     capacity=capacity,
+                    search_slots=physical_slots,
                     policy_path=str(policy_path),
                     budget_cap=budget_cap,
                     frame=frame,
@@ -282,14 +286,12 @@ class GpuService:
         for i, r in rows.items():
             m, ep, rev = r["mirror"]
             self.arena.validate(m, ep, rev)
-        if rows:
-            self.send("submit", rows)
-            self.outstanding.update(rows)
+        self.root_queue.submit(rows, self.send)
 
     def receive(self, timeout=0.0):
         self.poll(timeout)
         out, self.ready_roots = self.ready_roots, {}
-        self.outstanding.difference_update(out)
+        self.root_queue.complete(out, self.send)
         return out
 
     def statistics(self):

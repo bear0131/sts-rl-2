@@ -110,8 +110,7 @@ def train(
 ):
     os.environ["STS_FULL480_ARTIFACT_DIR"] = str(kernels.resolve())
     os.environ["STS_FULL480_RUN_DIR"] = str(output.resolve() / "search")
-    from .search.service import GpuService
-    from .search.split_service import SplitService
+    from .search.split_service import search_service_type
     from .search.support import state_digest
 
     rank = 0 if exchange is None else exchange.rank
@@ -119,14 +118,10 @@ def train(
     source = source.resolve()
     generation = Generation(source)
     meta = generation.meta
-    if (
-        not 1 <= slots <= meta["slots_per_rank"]
-        or not 1 <= microbatch <= group
-        or slots * horizon % group
-    ):
-        raise ValueError("unsupported slot count or incomplete optimizer group")
-    if world == 4 and (slots, horizon, group) != (128, 768, 12288):
-        raise ValueError("the four-rank run requires the qualified production geometry")
+    if not 1 <= slots <= meta["slots_per_rank"]:
+        raise ValueError("resume requires a saved environment for every requested slot")
+    if horizon < 1 or not 1 <= microbatch <= group:
+        raise ValueError("expected a positive horizon and a microbatch within the optimizer group")
     output.mkdir(parents=True, exist_ok=True)
     if (output / f"round-{meta['round'] + 1}").exists():
         raise FileExistsError(output)
@@ -204,12 +199,7 @@ def train(
                     if key in values:
                         values[key] = values[key].cpu()
             torch.cuda.empty_cache()
-            kind = (
-                SplitService
-                if os.environ.get("STS_FULL480_MPS_PLANS") and slots == 128
-                else GpuService
-            )
-            service = kind(
+            service = search_service_type(slots)(
                 slots,
                 source,
                 expected_digest=state_digest(policy.state_dict()),

@@ -11,8 +11,8 @@ from .service import GpuService, ArenaProxy
 
 class SplitService:
     def __init__(self, capacity, policy_path, **options):
-        if capacity != 128:
-            raise ValueError("dual MPS collection requires 128 environments")
+        if capacity < 2:
+            raise ValueError("two search owners require at least two games")
         registry = Path(os.environ["STS_FULL480_RUN_DIR"]) / (
             "owners-" + uuid.uuid4().hex
         )
@@ -31,7 +31,7 @@ class SplitService:
             for i in range(2):
                 self.owners.append(
                     GpuService(
-                        capacity // 2,
+                        (capacity + 1 - i) // 2,
                         policy_path,
                         split_id=i,
                         registry=str(registry),
@@ -80,7 +80,7 @@ class SplitService:
             pool=dict(
                 shards=pools,
                 counts=dict(pc),
-                capacity=128,
+                capacity=self.capacity,
                 pending=sum((p["pending"] for p in pools)),
                 active=sum((p["active"] for p in pools)),
             ),
@@ -188,3 +188,11 @@ class SplitService:
                 errors.append(e)
         if errors:
             raise errors[0]
+
+
+def search_service_type(capacity):
+    if capacity < 1:
+        raise ValueError("search needs at least one environment")
+    if os.getenv("STS_FULL480_MPS_PLANS") and capacity > 1:
+        return SplitService
+    return GpuService

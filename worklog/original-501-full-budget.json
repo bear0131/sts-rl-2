@@ -39,6 +39,18 @@
     "boss": 1024
   },
   "anchor_inference_batch": 256,
+  "sampling_timing": {
+    "evidence": "original-501-sampling-time.json",
+    "legacy_collector_commit": "c206215979308690ab21f762497d1305aa0ecf43",
+    "half_environment_rounds": [502, 563],
+    "half_environment_median_second_slowest_seconds": 167.95186947495677,
+    "maximum_sampling_seconds_per_rank": 335.90373894991353,
+    "checked_before_optimizer": true,
+    "logical_environments_per_rank": 256,
+    "mps_search_owners_per_rank": 2,
+    "concurrent_roots_per_owner": 64,
+    "first_parallel_round": 519
+  },
   "first_completed_round": {
     "round": 502,
     "game_wins": 166,

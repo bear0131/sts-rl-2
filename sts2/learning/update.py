@@ -57,8 +57,8 @@ def context_chunks(ids, widths, microbatch, device):
 def update(core, adam, batch, state, *, group, microbatch, exchange=None):
     horizon, slots = batch.values.shape
     total = horizon * slots
-    if not 1 <= microbatch <= group or total % group:
-        raise ValueError("every optimizer group must be complete")
+    if total < 1 or not 1 <= microbatch <= group:
+        raise ValueError("expected positive rollout rows and a microbatch within the optimizer group")
     moments = rollout_advantage_moments(
         batch.advantages,
         average=None if exchange is None else exchange.scalars,
@@ -73,6 +73,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
     history = []
     for start in range(0, total, group):
         group_indices = permutation[start : start + group]
+        group_rows = len(group_indices)
         # SB3 flattens environment-major when it shuffles the rollout.
         indices = (group_indices % horizon, group_indices // horizon)
         # Both optimizer group membership and its denominator survive phase packing.
@@ -80,7 +81,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
         count = float(batch.searched[indices].sum())
         if exchange:
             count = exchange.scalars(dict(count=count))["count"]
-        scale = group / (count or 1.0)
+        scale = group_rows / (count or 1.0)
         adam.zero_grad(set_to_none=True)
         batch_loss = 0.0
         rows = tuple(index[order] for index in indices)
@@ -111,7 +112,7 @@ def update(core, adam, batch, state, *, group, microbatch, exchange=None):
             )
             if not torch.isfinite(value):
                 raise FloatingPointError("nonfinite PPO objective")
-            weighted = value * ((part.stop - part.start) / group)
+            weighted = value * ((part.stop - part.start) / group_rows)
             weighted.backward()
             batch_loss += float(weighted.detach())
         if exchange:

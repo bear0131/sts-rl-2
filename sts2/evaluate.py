@@ -58,14 +58,13 @@ class FrozenStreams(GameRandomStreams):
 def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_actions,
                     seconds, upper_temperature=DEFAULT_SEARCH_UPPER_TEMPERATURE, action_value_tolerance=None):
     from .learning.collect import collect
-    from .search.service import GpuService
-    from .search.split_service import SplitService
+    from .search.split_service import search_service_type
     from .search.support import state_digest
     from .session import Session
     from .train import full_search_config
 
-    if min(max_actions, seconds, games) < 1 or games > 128 or min(seed, policy_seed) < 0:
-        raise ValueError("expected nonnegative seeds, 1–128 games and positive budgets")
+    if min(max_actions, seconds, games) < 1 or min(seed, policy_seed) < 0:
+        raise ValueError("expected nonnegative seeds and positive game count and budgets")
     generation = Generation(checkpoint)
     model = generation.rank(rank)["model"]
     cfg = full_search_config(model["deck_search_config"], action_value_tolerance)
@@ -89,8 +88,7 @@ def evaluate_search(checkpoint, kernels, *, seed, policy_seed, games, rank, max_
         starts = np.ones(games, bool)
         with tempfile.TemporaryDirectory(prefix="sts2-frozen-") as runtime:
             os.environ["STS_FULL480_RUN_DIR"] = runtime
-            service_type = SplitService if games == 128 and os.getenv("STS_FULL480_MPS_PLANS") else GpuService
-            service = service_type(
+            service = search_service_type(games)(
                 games, generation.root.resolve(), expected_digest=digest, frozen_policy=policy,
                 prototypes=obs[0], budget_cap=1024, frame=min(games * 1024, 32768), tile=16384,
             )

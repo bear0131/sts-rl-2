@@ -163,6 +163,7 @@ def run_worker(commands, responses, settings, replay=None):
             engine = BattlePool(
                 arena,
                 settings["budget_cap"],
+                search_slots=settings["search_slots"],
                 net=policy.core.combat if deck else policy.small_playout,
                 flat=flat,
                 frame=settings["frame"],
