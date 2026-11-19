@@ -1,0 +1,112 @@
+{
+  "format": "sts2.storage-reserve/1",
+  "date": "2026-11-19",
+  "minimum_free_fraction": 0.25,
+  "measurements": "Linux statvfs, bytes available in the training container divided by filesystem capacity",
+  "archived_closed_inodes": 189,
+  "archived_path_count": 203,
+  "original_paths_linked_to_identical_local_basis": 32,
+  "independent_reconstructions": 326,
+  "raw_snapshot_format": "sts2.zip-snapshot/1",
+  "recipe_total_bytes": 194707251,
+  "recipe_registry_sha256": "d5601eb9bd4880031fca1980386d55377f4c9dd520beef8be3d9f073b1844c6b",
+  "recovery_receipts_sha256": "c2a1fdb3dd9bca4965f460d80adcd386cbf0301189dc8ee3879bfd9f2bf00764",
+  "ranks": [
+    {
+      "rank": 0,
+      "trained_round_during_verification": 530,
+      "archived_inodes": 48,
+      "volumes": {
+        "system": {
+          "total_bytes": 32212254720,
+          "free_before": 66093056,
+          "free_after": 8536403968
+        },
+        "data": {
+          "total_bytes": 53687091200,
+          "free_before": 673193984,
+          "free_after": 14813999104
+        }
+      },
+      "recovered_other_rank_snapshot": {
+        "source_rank": 1,
+        "size": 470277335,
+        "sha256": "e07f3e53fe2995cfad2d8289912effe31975db60ed374a17347869756fe67bf5"
+      },
+      "original_501_manifest": "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+      "training_default_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777"
+    },
+    {
+      "rank": 1,
+      "trained_round_during_verification": 530,
+      "archived_inodes": 47,
+      "volumes": {
+        "system": {
+          "total_bytes": 32212254720,
+          "free_before": 36900864,
+          "free_after": 8477446144
+        },
+        "data": {
+          "total_bytes": 53687091200,
+          "free_before": 1010204672,
+          "free_after": 14541955072
+        }
+      },
+      "recovered_other_rank_snapshot": {
+        "source_rank": 0,
+        "size": 470262743,
+        "sha256": "a2c26b235c5d976d3d4430958129422c01c37e6de21e2349b55a3c55004bed1e"
+      },
+      "original_501_manifest": "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c",
+      "training_default_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777"
+    },
+    {
+      "rank": 2,
+      "trained_round_during_verification": 530,
+      "archived_inodes": 47,
+      "volumes": {
+        "system": {
+          "total_bytes": 32212254720,
+          "free_before": 60841984,
+          "free_after": 8513355776
+        },
+        "data": {
+          "total_bytes": 53687091200,
+          "free_before": 1034899456,
+          "free_after": 14706266112
+        }
+      },
+      "recovered_other_rank_snapshot": {
+        "source_rank": 0,
+        "size": 476199495,
+        "sha256": "b62d6a17a7054cecce0dccf2838840731a4e66648b41f2831fc868903ed07ff8"
+      },
+      "original_501_manifest": "e272ee52dba76100d33e312bf02954020942de0b0d6c70d0523ee236efdccc82",
+      "training_default_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777"
+    },
+    {
+      "rank": 3,
+      "trained_round_during_verification": 530,
+      "archived_inodes": 47,
+      "volumes": {
+        "system": {
+          "total_bytes": 32212254720,
+          "free_before": 92446720,
+          "free_after": 8550862848
+        },
+        "data": {
+          "total_bytes": 53687091200,
+          "free_before": 780640256,
+          "free_after": 14443200512
+        }
+      },
+      "recovered_other_rank_snapshot": {
+        "source_rank": 0,
+        "size": 470262743,
+        "sha256": "a2c26b235c5d976d3d4430958129422c01c37e6de21e2349b55a3c55004bed1e"
+      },
+      "original_501_manifest": "c639b12785ddba5f22b3231aaab61348fa8fbf23a7c95ab842bebfd125888a3f",
+      "training_default_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777"
+    }
+  ]
+}
