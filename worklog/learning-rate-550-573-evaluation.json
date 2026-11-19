@@ -1,0 +1,482 @@
+{
+  "format": "sts2.paired-whole-game-evaluation/1",
+  "training_run": "combat49-from501-full-budget-half-lr-20261119",
+  "training_windows": [
+    {
+      "first": 538,
+      "last": 549,
+      "mean_round_win": 0.4925,
+      "natural_wins": 7566,
+      "natural_games": 17052,
+      "full_rate": 0.44370161857846585,
+      "all_reward": 0.7628218426884493,
+      "full_floor": 42.49753694581281,
+      "act_clear": [
+        0.9620833333333333,
+        0.7470833333333333,
+        0.4925
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.9213964177624633,
+          "policy": 0.92116004337029
+        },
+        "potion": {
+          "observed": 0.7041422175255152,
+          "policy": 0.999867420926704
+        },
+        "relic": {
+          "observed": 1.0,
+          "policy": 0.9999990785174566
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5454098333843449,
+          "mse": 0.054424108316500984
+        },
+        "combat": {
+          "explained": 0.8286822350383979,
+          "mse": 0.013860003638377734
+        },
+        "upper": {
+          "explained": 0.29244775598414485,
+          "mse": 0.14914804030452797
+        },
+        "anchor": {
+          "explained": 0.26944183838025215,
+          "mse": 0.15268627173348884
+        }
+      },
+      "update": {
+        "policy_loss": 0.0030549437118073306,
+        "value_loss": 0.053662288933992386,
+        "approx_kl": 9.408113934720556e-05,
+        "clip_fraction": 0.000926759507921007
+      },
+      "median_wall": 404.13387771043926,
+      "slowest": 327.042
+    },
+    {
+      "first": 550,
+      "last": 561,
+      "mean_round_win": 0.49375,
+      "natural_wins": 7680,
+      "natural_games": 17085,
+      "full_rate": 0.4495171202809482,
+      "all_reward": 0.7699294342853746,
+      "full_floor": 42.65267778753292,
+      "act_clear": [
+        0.959375,
+        0.7527083333333334,
+        0.49374999999999997
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.9311334641054909,
+          "policy": 0.9313431887896793
+        },
+        "potion": {
+          "observed": 0.7001040005546696,
+          "policy": 0.9998525633336242
+        },
+        "relic": {
+          "observed": 0.999990226357559,
+          "policy": 0.9999990837210212
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5478269729316869,
+          "mse": 0.0554229107995828
+        },
+        "combat": {
+          "explained": 0.8231771940307513,
+          "mse": 0.01472815627557219
+        },
+        "upper": {
+          "explained": 0.29918358223700015,
+          "mse": 0.15007104770787374
+        },
+        "anchor": {
+          "explained": 0.27331683488996283,
+          "mse": 0.15419264949870154
+        }
+      },
+      "update": {
+        "policy_loss": -0.0021733963448140356,
+        "value_loss": 0.054298005170292325,
+        "approx_kl": 5.0121835859802864e-05,
+        "clip_fraction": 0.0004783206515842014
+      },
+      "median_wall": 400.4590878356248,
+      "slowest": 322.056
+    },
+    {
+      "first": 562,
+      "last": 573,
+      "mean_round_win": 0.49666666666666665,
+      "natural_wins": 7686,
+      "natural_games": 17051,
+      "full_rate": 0.4507653510058061,
+      "all_reward": 0.7719173233401817,
+      "full_floor": 42.74412057943815,
+      "act_clear": [
+        0.9641666666666667,
+        0.7556249999999999,
+        0.49666666666666665
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.9157758311656081,
+          "policy": 0.9153812434125663
+        },
+        "potion": {
+          "observed": 0.6906508203647143,
+          "policy": 0.9997676009792276
+        },
+        "relic": {
+          "observed": 1.0,
+          "policy": 0.9999990300669453
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5551370041987385,
+          "mse": 0.054030617905987635
+        },
+        "combat": {
+          "explained": 0.8337370050503649,
+          "mse": 0.013667687657287745
+        },
+        "upper": {
+          "explained": 0.30602089776648245,
+          "mse": 0.14778458549139029
+        },
+        "anchor": {
+          "explained": 0.280207761314451,
+          "mse": 0.1518636100916079
+        }
+      },
+      "update": {
+        "policy_loss": 0.0016471310777382718,
+        "value_loss": 0.053382361928621926,
+        "approx_kl": 5.515373353167282e-05,
+        "clip_fraction": 0.0005730523003472222
+      },
+      "median_wall": 402.6190352216363,
+      "slowest": 325.205
+    },
+    {
+      "first": 539,
+      "last": 550,
+      "mean_round_win": 0.4952083333333333,
+      "natural_wins": 7622,
+      "natural_games": 17048,
+      "full_rate": 0.4470905678085406,
+      "all_reward": 0.766998591751965,
+      "full_floor": 42.57361567339277,
+      "act_clear": [
+        0.9633333333333334,
+        0.7508333333333334,
+        0.4952083333333333
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.9223235279710003,
+          "policy": 0.9220801946102399
+        },
+        "potion": {
+          "observed": 0.7035504232315587,
+          "policy": 0.9998711262228503
+        },
+        "relic": {
+          "observed": 1.0,
+          "policy": 0.9999990876356382
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5464841163014076,
+          "mse": 0.054411394314633474
+        },
+        "combat": {
+          "explained": 0.8304469530694705,
+          "mse": 0.013741264575488743
+        },
+        "upper": {
+          "explained": 0.2925890068110414,
+          "mse": 0.1493318510788396
+        },
+        "anchor": {
+          "explained": 0.2699332263941482,
+          "mse": 0.152795458933477
+        }
+      },
+      "update": {
+        "policy_loss": 0.001008561657120784,
+        "value_loss": 0.05364277048243417,
+        "approx_kl": 9.382703259082821e-05,
+        "clip_fraction": 0.0009213553534613715
+      },
+      "median_wall": 402.86120230692904,
+      "slowest": 322.752
+    },
+    {
+      "first": 551,
+      "last": 573,
+      "mean_round_win": 0.49543478260869567,
+      "natural_wins": 14711,
+      "natural_games": 32703,
+      "full_rate": 0.4498364064458918,
+      "all_reward": 0.7705320152919839,
+      "full_floor": 42.694920955264045,
+      "act_clear": [
+        0.961413043478261,
+        0.7539130434782608,
+        0.4954347826086956
+      ],
+      "pickups": {
+        "gold": {
+          "observed": 0.9232260002364587,
+          "policy": 0.9232530892665705
+        },
+        "potion": {
+          "observed": 0.6949952990525783,
+          "policy": 0.9998069527558122
+        },
+        "relic": {
+          "observed": 0.9999949380672528,
+          "policy": 0.9999990558309036
+        }
+      },
+      "value": {
+        "all": {
+          "explained": 0.5515645644878352,
+          "mse": 0.05475478802902111
+        },
+        "combat": {
+          "explained": 0.8276925382401165,
+          "mse": 0.014275619683445068
+        },
+        "upper": {
+          "explained": 0.3032198834173693,
+          "mse": 0.14884417012462892
+        },
+        "anchor": {
+          "explained": 0.27699021443163396,
+          "mse": 0.15301783880207698
+        }
+      },
+      "update": {
+        "policy_loss": 0.00010573284943466601,
+        "value_loss": 0.05386092243851095,
+        "approx_kl": 5.148887093114815e-05,
+        "clip_fraction": 0.0005137125651041666
+      },
+      "median_wall": 402.2850817479193,
+      "slowest": 325.205
+    }
+  ],
+  "training_551_to_573": {
+    "rounds": 23,
+    "learning_rate": 1e-05,
+    "real_actions": 18087936,
+    "optimizer_updates": 368,
+    "sum_round_max_wall_seconds": 9235.252564548748,
+    "rank_iteration_gpu_hours": 10.258467038796839
+  },
+  "protocol": {
+    "release": "01f32973cc4c",
+    "game_seed_start": 2030119000,
+    "policy_rng_seed": 2030126341,
+    "blocks": 2,
+    "ranks": 4,
+    "games_per_rank_per_block": 128,
+    "upper_temperature": 1.0,
+    "search_budget": [
+      256,
+      256,
+      1024
+    ],
+    "action_value_tolerance": 0.005,
+    "action_selection": "search-filter-policy-rank-v1",
+    "max_actions_per_slot": 2304,
+    "hardware": "4 x RTX 5090",
+    "prior_published_evaluation_seeds_checked": 12800,
+    "shared_prior_seeds": 0
+  },
+  "arms": {
+    "round-550": {
+      "natural": 1024,
+      "wins": 459,
+      "environment_actions": 570966,
+      "search_roots": 364702,
+      "search_leaves": 164988905,
+      "updates": 0,
+      "unfinished": 0,
+      "search_simulator_transitions": 3206672139,
+      "reached_act_2": 971,
+      "reached_act_3": 707,
+      "mean_final_floor": 42.6240234375,
+      "process_gpu_hours": 0.3955045555555555
+    },
+    "round-573": {
+      "natural": 1024,
+      "wins": 454,
+      "environment_actions": 571912,
+      "search_roots": 365679,
+      "search_leaves": 164776474,
+      "updates": 0,
+      "unfinished": 0,
+      "search_simulator_transitions": 3178499769,
+      "reached_act_2": 967,
+      "reached_act_3": 728,
+      "mean_final_floor": 42.87109375,
+      "process_gpu_hours": 0.3934125277777778
+    }
+  },
+  "checkpoints": {
+    "round-550": {
+      "original_archive_sha256": "61bc405c53975f406bac4375d48cffd6e4dec6384a9e7ef881bbf6231000aa6d",
+      "original_rank_manifests": [
+        "881c260ae9f871a809d000b0564d07b3c51c7aafc554e2f8d63764c3bd259e60",
+        "fb00d42bedf199948f92b33d9bd0b0387b3620b23f8b0c2cade0b39d0b8ce57f",
+        "f4f33cff54784eee9f29c5f1491c18d4a9b0b239187f65c63ab8c5b944d3aeda",
+        "199897ecd5a051e4f3c2ed1ec02c2b2e70d541875d62a0232920fe2137db9a56"
+      ],
+      "policy_file_sha256": "d445ae23264049fbb022a2ab91dc4a1f3dde8b480b8ea642745f1c3db10d9a59",
+      "parameter_digest": "3690ef2e2c54407fa482d9f607525294c8619b66282c2c01728fa2ee85006e8b",
+      "evaluation_manifest": "c43fc4d5d16f56f1c32e2ad881530436117dd8ecf7a275856da8afe36c8146eb",
+      "receipts": [
+        {
+          "rank": 0,
+          "block": 0,
+          "sha256": "6986b5258a190897960a6d8426d8343dfc14c74b9f01eed2fec6d8c2741ea446",
+          "seconds": 179.9475
+        },
+        {
+          "rank": 1,
+          "block": 0,
+          "sha256": "d3a08ff9463772b6a15df9c6691a82c942d4cde1b2f4afec594a96a33ac9a9a6",
+          "seconds": 165.3289
+        },
+        {
+          "rank": 2,
+          "block": 0,
+          "sha256": "02983bfc588a7c9a69169f12816480dd36918a60e077a4569b78d5ea356b0c48",
+          "seconds": 182.038
+        },
+        {
+          "rank": 3,
+          "block": 0,
+          "sha256": "9e730054da091dfad7e48509559a531eba9a3da3f00c8f2b6979c9dfe167c695",
+          "seconds": 190.0986
+        },
+        {
+          "rank": 0,
+          "block": 1,
+          "sha256": "f0dc3d43d20a31068564d169d914e5f496221655a4597a2ffeccc8cedb0374eb",
+          "seconds": 175.2084
+        },
+        {
+          "rank": 1,
+          "block": 1,
+          "sha256": "e854717a728c9daa1873e8ab5740f166c4c8f360dbc28c7ff3cd491029d26a08",
+          "seconds": 175.7477
+        },
+        {
+          "rank": 2,
+          "block": 1,
+          "sha256": "111889fff26dab75506df4b57a60e1b209d2db56cc1eddc34bfd2681d24cb9e4",
+          "seconds": 176.1763
+        },
+        {
+          "rank": 3,
+          "block": 1,
+          "sha256": "b60b587b01099e7ff65dee75899db102d20a06404c76b747e03a1a57d937947e",
+          "seconds": 179.271
+        }
+      ]
+    },
+    "round-573": {
+      "original_archive_sha256": "3a86a682d34b4eb0b19ff0fbe18495bc7988b0d7f521dbe94405d326244722c9",
+      "original_rank_manifests": [
+        "06ede0a565db969bb7fb3c8745af67ed2ade787d72741a25344b27f5a96ac7b0",
+        "37f2eaebefd6f2da2e316622dafc3fe92f735b1e3ad42da1241e80b5a6cb2190",
+        "e383960e492fed1492002e2b8f2afa24881c39520fe71bacb80e9d622be7d43a",
+        "3551cd42d6aeab978ab86ddc6bb022f8950ad00f1676ec53fa313aa3521b903b"
+      ],
+      "policy_file_sha256": "f0b0f054edf86c60282fa38d492e1ba0d534eed2938d85d77b25a91763e1af18",
+      "parameter_digest": "d881a755e6a08a3a56ce5a08bf3f753da844b496f7bcc8c1085985babd5e26b4",
+      "evaluation_manifest": "46e0e0345ec341041f3b661f642d29b68b24f30167a88a8ad755e2dd3ba1dfb7",
+      "receipts": [
+        {
+          "rank": 0,
+          "block": 0,
+          "sha256": "96e8f2f8c90bb4fd4affa63da9ad9dbc96e77f548f9230795440ed9ac6a8d066",
+          "seconds": 186.7415
+        },
+        {
+          "rank": 1,
+          "block": 0,
+          "sha256": "5e8349195a3862b404c5970230b6ec9089158e602827c609645138e77653112d",
+          "seconds": 166.3829
+        },
+        {
+          "rank": 2,
+          "block": 0,
+          "sha256": "060d16171e7badeefa0e94cdfff8bd0ad4ef102d99db50793a0416b3d4b81e3d",
+          "seconds": 183.9452
+        },
+        {
+          "rank": 3,
+          "block": 0,
+          "sha256": "4df219afa0cd2aa5e03737573737a60f0a8bc73e8dc24a4d50a7e7c412286fed",
+          "seconds": 183.3233
+        },
+        {
+          "rank": 0,
+          "block": 1,
+          "sha256": "25671660a0566b82d26e535b52dbc574e61d2c2540100b26719a9d384d7b622c",
+          "seconds": 171.4191
+        },
+        {
+          "rank": 1,
+          "block": 1,
+          "sha256": "1775b7cead7612a6ad03ab5756840abac4ec146f7ec2a9075f2af81d17b4e0ae",
+          "seconds": 166.1927
+        },
+        {
+          "rank": 2,
+          "block": 1,
+          "sha256": "bbd8476161fc6f37cbb60cc3bc42cb0e601c900723347025bdce1e503be1facd",
+          "seconds": 175.9798
+        },
+        {
+          "rank": 3,
+          "block": 1,
+          "sha256": "0c1f495c06d4a68df474a2ac727881d5a3abc911d1f3f84ecce057e1da82a6f8",
+          "seconds": 182.3006
+        }
+      ]
+    }
+  },
+  "paired_result": {
+    "games": 1024,
+    "before_wins": 459,
+    "after_wins": 454,
+    "gained": 124,
+    "lost": 129,
+    "delta_percentage_points": -0.48828125,
+    "paired_95pct_interval": [
+      -3.515625,
+      2.5390625
+    ],
+    "mcnemar_p": 0.8015050364897169
+  },
+  "four_card_wall_seconds": 735.310359954834,
+  "allocated_process_gpu_hours": 0.7889170732100804,
+  "paired_outcomes_file": "learning-rate-550-573-seeds-20261119.json.gz",
+  "paired_outcomes_sha256": "b4da14affe584096b0cde2d92cceab8a5d3b7b7be5cc21d3ce5665dfaddeff11"
+}
