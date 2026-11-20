@@ -1,0 +1,784 @@
+{
+  "format": "sts2.independent-upper-directions/1",
+  "donor": "b16384-lr1.76777e-5",
+  "samples": {
+    "half_a": {
+      "games": 491,
+      "first_seed": 2035410000,
+      "last_seed": 2035410510,
+      "raw_gradient_l2": 1.1548205614089966,
+      "max_value_error": 1.6093254089355469e-06,
+      "max_action_probability_error": 3.0994415283203125e-06
+    },
+    "half_b": {
+      "games": 487,
+      "first_seed": 2035410512,
+      "last_seed": 2035411023,
+      "raw_gradient_l2": 1.3244572877883911,
+      "max_value_error": 1.8477439880371094e-06,
+      "max_action_probability_error": 4.410743713378906e-06
+    },
+    "quarter_0": {
+      "games": 248,
+      "first_seed": 2035410000,
+      "last_seed": 2035410255,
+      "raw_gradient_l2": 1.8577497005462646,
+      "max_value_error": 1.6093254089355469e-06,
+      "max_action_probability_error": 3.0994415283203125e-06
+    },
+    "quarter_1": {
+      "games": 243,
+      "first_seed": 2035410256,
+      "last_seed": 2035410510,
+      "raw_gradient_l2": 2.0855932235717773,
+      "max_value_error": 1.9073486328125e-06,
+      "max_action_probability_error": 1.6689300537109375e-06
+    },
+    "quarter_2": {
+      "games": 244,
+      "first_seed": 2035410512,
+      "last_seed": 2035410767,
+      "raw_gradient_l2": 2.073822021484375,
+      "max_value_error": 1.7881393432617188e-06,
+      "max_action_probability_error": 2.562999725341797e-06
+    },
+    "quarter_3": {
+      "games": 243,
+      "first_seed": 2035410768,
+      "last_seed": 2035411023,
+      "raw_gradient_l2": 2.1099202632904053,
+      "max_value_error": 1.8477439880371094e-06,
+      "max_action_probability_error": 4.112720489501953e-06
+    },
+    "same_data_repeat": {
+      "games": 491,
+      "first_seed": 2035410000,
+      "last_seed": 2035410510,
+      "raw_gradient_l2": 1.1548205614089966,
+      "max_value_error": 1.6093254089355469e-06,
+      "max_action_probability_error": 3.0994415283203125e-06
+    }
+  },
+  "paired": {
+    "half_a vs half_b": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 1.133193065774289,
+          "second_l2": 1.3087792390075352,
+          "dot": -0.492761030899669,
+          "cosine": -0.33225081091222847
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.21047584910546463,
+          "second_l2": 0.18141161095921396,
+          "dot": -0.013770255769029684,
+          "cosine": -0.360640633094048
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.07199983864945808,
+          "second_l2": 0.09150886617466282,
+          "dot": 0.00596451630250644,
+          "cosine": 0.905275011141202
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 1.1548205852603886,
+          "second_l2": 1.3244573007977767,
+          "dot": -0.5005667703661922,
+          "cosine": -0.32727251776383137
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.021924842364303775,
+          "second_l2": 0.02171482179914189,
+          "dot": 1.7626437329935734e-05,
+          "cosine": 0.037023015763782044
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.005309891534389534,
+          "second_l2": 0.0052809598276149,
+          "dot": -1.3051203000859257e-05,
+          "cosine": -0.46542749036142145
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0018938806288501901,
+          "second_l2": 0.0023104395325123394,
+          "dot": 3.762335564452368e-06,
+          "cosine": 0.8598254961681479
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.022638030935637606,
+          "second_l2": 0.022466867901484756,
+          "dot": 8.337569893528845e-06,
+          "cosine": 0.016392995012952587
+        }
+      }
+    },
+    "half_a vs same_data_repeat": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 1.133193065774289,
+          "second_l2": 1.133193065774289,
+          "dot": 1.2841265243189324,
+          "cosine": 1.0000000000000002
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.21047584910546463,
+          "second_l2": 0.21047584910546463,
+          "dot": 0.04430008305666632,
+          "cosine": 1.0000000000000002
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.07199983864945808,
+          "second_l2": 0.07199983864945808,
+          "dot": 0.005183976765547998,
+          "cosine": 1.0000000000000002
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 1.1548205852603886,
+          "second_l2": 1.1548205852603886,
+          "dot": 1.3336105841411465,
+          "cosine": 1.0000000000000002
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.021924842364303775,
+          "second_l2": 0.021924842364303775,
+          "dot": 0.00048069871269956955,
+          "cosine": 1.0
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.005309891534389534,
+          "second_l2": 0.005309891534389534,
+          "dot": 2.8194948106981638e-05,
+          "cosine": 0.9999999999999999
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0018938806288501901,
+          "second_l2": 0.0018938806288501901,
+          "dot": 3.586783836333992e-06,
+          "cosine": 1.0
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.022638030935637606,
+          "second_l2": 0.022638030935637606,
+          "dot": 0.0005124804446428852,
+          "cosine": 0.9999999999999998
+        }
+      }
+    },
+    "quarter_0 vs quarter_1": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 1.8449801656392149,
+          "second_l2": 2.051791880810157,
+          "dot": -1.2277947166650356,
+          "cosine": -0.3243401786921302
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.21060509372062783,
+          "second_l2": 0.3417816538284224,
+          "dot": 0.012750566657655745,
+          "cosine": 0.1771380535515522
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.05410903120328654,
+          "second_l2": 0.1517728993462187,
+          "dot": -0.0024102887172252315,
+          "cosine": -0.2934979546271781
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 1.8577497421237708,
+          "second_l2": 2.085593352988097,
+          "dot": -1.2174544387246051,
+          "cosine": -0.31422148279720125
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.016732854037246583,
+          "second_l2": 0.020339716877602675,
+          "dot": 2.5565719213396504e-05,
+          "cosine": 0.07511783954174539
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.004355501534417679,
+          "second_l2": 0.004217839106945072,
+          "dot": 3.151116948079618e-07,
+          "cosine": 0.01715285203428116
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0008979623362312548,
+          "second_l2": 0.0020649123677314086,
+          "dot": -4.5396034588211756e-08,
+          "cosine": -0.024482635769665757
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.017313726756692332,
+          "second_l2": 0.020874820058614168,
+          "dot": 2.5835434873616253e-05,
+          "cosine": 0.07148295155857119
+        }
+      }
+    },
+    "quarter_0 vs quarter_2": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 1.8449801656392149,
+          "second_l2": 2.0644201204664583,
+          "dot": -1.7675074494500083,
+          "cosine": -0.4640571495130638
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.21060509372062783,
+          "second_l2": 0.17367272779985832,
+          "dot": -0.02229104402346952,
+          "cosine": -0.6094385374581217
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.05410903120328654,
+          "second_l2": 0.09351522101769588,
+          "dot": 0.0029736685242210013,
+          "cosine": 0.5876794345695916
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 1.8577497421237708,
+          "second_l2": 2.073822014236077,
+          "dot": -1.7868248249492569,
+          "cosine": -0.463792036782295
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.016732854037246583,
+          "second_l2": 0.01888606488479825,
+          "dot": 2.6457156294244658e-06,
+          "cosine": 0.008372047097470676
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.004355501534417679,
+          "second_l2": 0.0047171385872681925,
+          "dot": -1.2708936439143686e-05,
+          "cosine": -0.6185750527028584
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0008979623362312548,
+          "second_l2": 0.0013007288010773049,
+          "dot": 6.009288657083546e-07,
+          "cosine": 0.5144914810675346
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.017313726756692332,
+          "second_l2": 0.019509657575115358,
+          "dot": -9.462291944010865e-06,
+          "cosine": -0.028012775271602064
+        }
+      }
+    },
+    "quarter_0 vs quarter_3": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 1.8449801656392149,
+          "second_l2": 2.0679814782932,
+          "dot": -0.15157364747917082,
+          "cosine": -0.039726962026894616
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.21060509372062783,
+          "second_l2": 0.33679454107314316,
+          "dot": 0.011050908274042794,
+          "cosine": 0.1557987825403495
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.05410903120328654,
+          "second_l2": 0.24856669133669337,
+          "dot": -0.005037748421940604,
+          "cosine": -0.37456206098121225
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 1.8577497421237708,
+          "second_l2": 2.109920225388265,
+          "dot": -0.14556048762706864,
+          "cosine": -0.03713558389600793
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.016732854037246583,
+          "second_l2": 0.023722109375296316,
+          "dot": -7.840248240928016e-06,
+          "cosine": -0.019751791251087423
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.004355501534417679,
+          "second_l2": 0.004913642068279449,
+          "dot": -3.65628652508158e-06,
+          "cosine": -0.1708435288876305
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0008979623362312548,
+          "second_l2": 0.0032062035827400506,
+          "dot": -2.9491604214911013e-07,
+          "cosine": -0.10243519079035408
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.017313726756692332,
+          "second_l2": 0.024436900233103666,
+          "dot": -1.1791450808158706e-05,
+          "cosine": -0.027869589283147467
+        }
+      }
+    },
+    "quarter_1 vs quarter_2": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 2.051791880810157,
+          "second_l2": 2.0644201204664583,
+          "dot": 1.1076202381444011,
+          "cosine": 0.26149265365103824
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.3417816538284224,
+          "second_l2": 0.17367272779985832,
+          "dot": -0.00239265727333737,
+          "cosine": -0.04030882342838678
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.1517728993462187,
+          "second_l2": 0.09351522101769588,
+          "dot": -0.011116367338660713,
+          "cosine": -0.7832246625734839
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 2.085593352988097,
+          "second_l2": 2.073822014236077,
+          "dot": 1.0941112135324031,
+          "cosine": 0.25296495225468724
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.020339716877602675,
+          "second_l2": 0.01888606488479825,
+          "dot": 5.727883426168052e-05,
+          "cosine": 0.14911035007711987
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.004217839106945072,
+          "second_l2": 0.0047171385872681925,
+          "dot": 2.3918204633613603e-06,
+          "cosine": 0.12021535194353475
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0020649123677314086,
+          "second_l2": 0.0013007288010773049,
+          "dot": -8.51014168283914e-07,
+          "cosine": -0.3168461311186812
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.020874820058614168,
+          "second_l2": 0.019509657575115358,
+          "dot": 5.8819640556757966e-05,
+          "cosine": 0.14442752825915656
+        }
+      }
+    },
+    "quarter_1 vs quarter_3": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 2.051791880810157,
+          "second_l2": 2.0679814782932,
+          "dot": -1.4052262805493267,
+          "cosine": -0.33118168522417446
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.3417816538284224,
+          "second_l2": 0.33679454107314316,
+          "dot": -0.05638944353554027,
+          "cosine": -0.48987358082291144
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.1517728993462187,
+          "second_l2": 0.24856669133669337,
+          "dot": 0.037409283846201985,
+          "cosine": 0.9916130466941641
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 2.085593352988097,
+          "second_l2": 2.109920225388265,
+          "dot": -1.4242064402386652,
+          "cosine": -0.3236512405904925
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.020339716877602675,
+          "second_l2": 0.023722109375296316,
+          "dot": 8.20405833583607e-05,
+          "cosine": 0.17003194879411973
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.004217839106945072,
+          "second_l2": 0.004913642068279449,
+          "dot": -6.85285440975828e-06,
+          "cosine": -0.3306571961104499
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0020649123677314086,
+          "second_l2": 0.0032062035827400506,
+          "dot": 6.521305598418906e-06,
+          "cosine": 0.98501270418432
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.020874820058614168,
+          "second_l2": 0.024436900233103666,
+          "dot": 8.170903454702132e-05,
+          "cosine": 0.16017739365282527
+        }
+      }
+    },
+    "quarter_2 vs quarter_3": {
+      "gradient": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 2.0644201204664583,
+          "second_l2": 2.0679814782932,
+          "dot": -0.3963689859754522,
+          "cosine": -0.09284423405195011
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.17367272779985832,
+          "second_l2": 0.33679454107314316,
+          "dot": -0.00675254348200621,
+          "cosine": -0.11544382829624339
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.09351522101769588,
+          "second_l2": 0.24856669133669337,
+          "dot": -0.018408819117234385,
+          "cosine": -0.7919553451131803
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 2.073822014236077,
+          "second_l2": 2.109920225388265,
+          "dot": -0.42153034857469285,
+          "cosine": -0.09633660384516789
+        }
+      },
+      "adam_step": {
+        "encoders": {
+          "parameters": 37193610,
+          "first_l2": 0.01888606488479825,
+          "second_l2": 0.023722109375296316,
+          "dot": 2.839233604753923e-05,
+          "cosine": 0.06337330332141886
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0,
+          "second_l2": 0.0,
+          "dot": 0.0,
+          "cosine": null
+        },
+        "upper_actor_head": {
+          "parameters": 618166,
+          "first_l2": 0.0047171385872681925,
+          "second_l2": 0.004913642068279449,
+          "dot": 6.870101181420699e-06,
+          "cosine": 0.296401897906513
+        },
+        "upper_value_head": {
+          "parameters": 263169,
+          "first_l2": 0.0013007288010773049,
+          "second_l2": 0.0032062035827400506,
+          "dot": -1.3038374725224701e-06,
+          "cosine": -0.3126407665691605
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.019509657575115358,
+          "second_l2": 0.024436900233103666,
+          "dot": 3.3958599756437455e-05,
+          "cosine": 0.07122853493204588
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "format": "sts2.ppo-sampling-and-loss-study/1",
+  "pilot": {
+    "parent": "combat49-pair512-b16384-20261120/526",
+    "policy_member_sha256": "13ed60694f063127f156e5ad568c72a9c23dd4f27c97af6a0f3936f10893758a",
+    "adam_member_sha256": "bfd75bec57cbcd90c09e865adf9bcdb32191c9c42510ccfc35d8ca333eb4e565",
+    "optimizer": {
+      "name": "Adam",
+      "step": 8616,
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "eps": 1e-05,
+      "weight_decay": 0,
+      "learning_rate": 1.767766952966369e-05,
+      "max_grad_norm": 1
+    },
+    "game_seeds": [
+      2035410000,
+      2035411023
+    ],
+    "selection_seed": 2035420157,
+    "observation": "one actual upper decision with at least two legal actions before a uniformly sampled combat search root, per eligible completed game",
+    "returns": "realized full remaining strategic return; no truncated upper labels",
+    "action": "actually taken, legal upper action, T=1",
+    "objective": "per-split normalized (G-V), native masked PPO actor + 0.5 value MSE + 0.016 entropy loss; one fresh Adam step per split from identical saved moments",
+    "training_precision": "FP32 on the local workstation; upper-only diagnostic",
+    "input_archive": "independent-upper-inputs-20261121.zip",
+    "input_sha256": "49dcb0cecb552512364d349aaa10d4fac1529936e8d884b6fe8977afdf5574e6",
+    "contrast": "baseline actor coefficient 1 and candidate 0.5; untouched value coefficient, entropy, clips, optimizer and sampled data",
+    "heldout_evaluation": "train on one half, evaluate on the other, reverse. The 95% intervals resample game seeds within each held-out half, conditional on these two fitted updates. The policy surrogate estimates one decision under the frozen continuation and is not a whole-game win rate."
+  },
+  "full_round": {
+    "parent_round": 501,
+    "world_size": 2,
+    "environments_per_rank": 256,
+    "steps": 768,
+    "global_batch": 16384,
+    "epochs": 1,
+    "learning_rate": 6.25e-06,
+    "optimizer_steps": 24,
+    "shuffle_base": 2035610191,
+    "wave_seeds": [
+      [
+        2035611000,
+        2035611000
+      ],
+      [
+        2035612000,
+        2035613000
+      ],
+      [
+        2035614000,
+        2035615000
+      ]
+    ],
+    "source_501_physical_shards": [
+      [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ]
+    ],
+    "controls": "exact saved optimizer, common shuffle per logical rank; wave zero repeats the same states and sampling streams. Later pairs start on disjoint original environment shards and independent per-slot search and action streams. Compare first synchronized gradient, first real Adam displacement and full-round displacement in whole model and component groups. Separate within-shard and across-shard pairs."
+  },
+  "training_followup": {
+    "parent_round": 501,
+    "end_round": 526,
+    "geometry": [
+      512,
+      768,
+      1
+    ],
+    "basis": "fastest trained candidate consistent with the leading confirmed full-game win rate on the predeclared second set of seeds; existing matched coefficient-1 control retains all 25 rounds",
+    "arms": [
+      {
+        "actor": 0.5,
+        "value": 0.5
+      },
+      {
+        "actor": 1.0,
+        "value": 1.0
+      }
+    ],
+    "entropy": 0.016,
+    "search": "same objectives, interventions apply to every phase. Compare upper/combat/exit errors, upper policy KL, training rewards and independent natural wins.",
+    "next_parameters": "After isolating these coefficients, measure phase-specific gradient contributions on shared representations and vary combat/upper value weighting and Adam moment settings separately; tune reuse epochs last."
+  }
+}

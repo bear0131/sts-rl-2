@@ -1,0 +1,165 @@
+{
+  "games": 978,
+  "baseline": {
+    "policy_surrogate_gain": -0.0015643034872126324,
+    "value_mse_change": -0.0020745739533415044,
+    "kl": 0.001164929593896053,
+    "total_variation": 0.005445502753476033
+  },
+  "actor_half": {
+    "policy_surrogate_gain": -0.001043668743029132,
+    "value_mse_change": -0.0020511173946584794,
+    "kl": 0.0005432747081260474,
+    "total_variation": 0.003571633439172434
+  },
+  "half_minus_baseline": {
+    "policy_surrogate_gain": {
+      "estimate": 0.0005206347441835009,
+      "ci95": [
+        -0.00010258633894043175,
+        0.0012373311480436892
+      ]
+    },
+    "value_mse_change": {
+      "estimate": 2.3456558683022666e-05,
+      "ci95": [
+        -0.0005881984760817372,
+        0.0006501126037854119
+      ]
+    },
+    "kl": {
+      "estimate": -0.0006216548857700054,
+      "ci95": [
+        -0.0008117268399892974,
+        -0.00045744649943259844
+      ]
+    },
+    "total_variation": {
+      "estimate": -0.0018738693143035964,
+      "ci95": [
+        -0.002249319382962844,
+        -0.0015280265617395221
+      ]
+    }
+  },
+  "adam_cosine": {
+    "base": {
+      "encoders": {
+        "parameters": 37193610,
+        "first_l2": 0.021924842364303775,
+        "second_l2": 0.02171482179914189,
+        "dot": 1.7626437329935734e-05,
+        "cosine": 0.037023015763782044
+      },
+      "combat": {
+        "parameters": 329075,
+        "first_l2": 0.0,
+        "second_l2": 0.0,
+        "dot": 0.0,
+        "cosine": null
+      },
+      "anchor": {
+        "parameters": 237185,
+        "first_l2": 0.0,
+        "second_l2": 0.0,
+        "dot": 0.0,
+        "cosine": null
+      },
+      "upper_actor_head": {
+        "parameters": 618166,
+        "first_l2": 0.005309891534389534,
+        "second_l2": 0.0052809598276149,
+        "dot": -1.3051203000859257e-05,
+        "cosine": -0.46542749036142145
+      },
+      "upper_value_head": {
+        "parameters": 263169,
+        "first_l2": 0.0018938806288501901,
+        "second_l2": 0.0023104395325123394,
+        "dot": 3.762335564452368e-06,
+        "cosine": 0.8598254961681479
+      },
+      "all": {
+        "parameters": 38641205,
+        "first_l2": 0.022638030935637606,
+        "second_l2": 0.022466867901484756,
+        "dot": 8.337569893528845e-06,
+        "cosine": 0.016392995012952587
+      }
+    },
+    "actor_half": {
+      "encoders": {
+        "parameters": 37193610,
+        "first_l2": 0.01678338505310507,
+        "second_l2": 0.020465460422661067,
+        "dot": 0.00011974228120384022,
+        "cosine": 0.34861530480688535
+      },
+      "combat": {
+        "parameters": 329075,
+        "first_l2": 0.0,
+        "second_l2": 0.0,
+        "dot": 0.0,
+        "cosine": null
+      },
+      "anchor": {
+        "parameters": 237185,
+        "first_l2": 0.0,
+        "second_l2": 0.0,
+        "dot": 0.0,
+        "cosine": null
+      },
+      "upper_actor_head": {
+        "parameters": 618166,
+        "first_l2": 0.003126470856134449,
+        "second_l2": 0.0038003457062187867,
+        "dot": -4.749647075939674e-06,
+        "cosine": -0.3997457460501776
+      },
+      "upper_value_head": {
+        "parameters": 263169,
+        "first_l2": 0.0021672397123763615,
+        "second_l2": 0.0029464939769199843,
+        "dot": 5.508360585850709e-06,
+        "cosine": 0.862600795565073
+      },
+      "all": {
+        "parameters": 38641205,
+        "first_l2": 0.017209118566212215,
+        "second_l2": 0.02102283340927925,
+        "dot": 0.00012050099471375126,
+        "cosine": 0.33307401814331794
+      }
+    }
+  },
+  "additive_cosine_contributions": {
+    "base": {
+      "encoders": {
+        "norm_product_weight": 0.9360769868985089,
+        "contribution": 0.034656393042057095
+      },
+      "upper_actor_head": {
+        "norm_product_weight": 0.05513372462552799,
+        "contribution": -0.025660751086737193
+      },
+      "upper_value_head": {
+        "norm_product_weight": 0.008603319034617293,
+        "contribution": 0.007397353057632685
+      }
+    },
+    "actor_half": {
+      "encoders": {
+        "norm_product_weight": 0.9494043178229667,
+        "contribution": 0.33097687564282663
+      },
+      "upper_actor_head": {
+        "norm_product_weight": 0.032841850059183816,
+        "contribution": -0.013128389853576504
+      },
+      "upper_value_head": {
+        "norm_product_weight": 0.01765072839295712,
+        "contribution": 0.015225532354067832
+      }
+    }
+  }
+}

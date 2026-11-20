@@ -18,7 +18,7 @@ def parameter_names(state):
     return aliases
 
 
-def compare(first, second, other_start, other_end):
+def compare(first, second, other_start, other_end, *, group_for=None):
     states = (first, second, other_start, other_end)
     names = parameter_names(first)
     for state in states[1:]:
@@ -32,7 +32,7 @@ def compare(first, second, other_start, other_end):
         tensors = [state[name] for state in states]
         if any(t.shape != tensors[0].shape for t in tensors):
             raise ValueError(f"shape changed for {name}")
-        group = name.removeprefix("core.").split(".")[0]
+        group = group_for(name) if group_for else name.removeprefix("core.").split(".")[0]
         gram = grams.setdefault(group, torch.zeros(3, dtype=torch.float64))
         vectors = [t.flatten() for t in tensors]
         size = vectors[0].numel()
