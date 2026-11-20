@@ -1,0 +1,180 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "iteration_steps": 786432,
+  "scopes": {
+    "legacy_last_400": "每台最近 100 个完成局，四台按局数加权"
+  },
+  "win_trend": {
+    "metric": "mean_of_round_last_400_win_rates",
+    "rounds_per_window": 12,
+    "maximum_windows": 3,
+    "minimum_first_window_rounds": 2,
+    "requires_same_training_source": true
+  },
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "anchor_inference_batch": 256,
+  "episode_return": {
+    "metric": "game/episode_return_mean",
+    "numerator": "game/episode_return_sum",
+    "denominator": "game/episode_return_games",
+    "scope": "complete natural episodes ending this round across all ranks, undiscounted reward since reset",
+    "strategic_reward_units": "one unit = .002; terminal floor + 50*act1 cleared + 100*act2 cleared + 500*victory",
+    "historical_sample": {
+      "metric": "game/episode_return_window_mean",
+      "denominator": "game/episode_return_window_games",
+      "scope": "most recent finished episodes on each rank; shown separately when whole-round coverage is unavailable"
+    },
+    "original_windows_restored_before_230": 207,
+    "original_229_checkpoint_window": {
+      "games": 400,
+      "reward_units": 21277,
+      "rank_manifest_sha256": [
+        "52a4b1d11391c20bd96cf0050e6b0af4264f993ff550e438bc3e6ac599e10657",
+        "9d28ebc427f1c3ba9198ed50496616009c829243818b47b1657c998631cfb785",
+        "9799912de0dc451f741835918c0bf3810eb8a66f9a529bd61447a1f3c431fc4c",
+        "90ff12abc92b724651df0ecb23cd42f0714ac2dd818a56059277c8d072242d77"
+      ]
+    }
+  },
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "parent_manifest_sha256": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c",
+    "e272ee52dba76100d33e312bf02954020942de0b0d6c70d0523ee236efdccc82",
+    "c639b12785ddba5f22b3231aaab61348fa8fbf23a7c95ab842bebfd125888a3f"
+  ],
+  "sampling_limit_seconds": 335.90373894991353,
+  "continuous": true,
+  "parent_round": 501,
+  "first_new_round": 502,
+  "parent_adam_step": 8016,
+  "target_round": null,
+  "comparison_window": {
+    "first_round": 502,
+    "rounds": 12,
+    "first_post_update_sampling_round": 503,
+    "win_rate": "sum of recent-400 training wins divided by sum of window game counts for the same rounds",
+    "mean_completed_game_reward": "sum of available undiscounted episode rewards divided by natural episodes with a recorded reward"
+  },
+  "run_id": "combat49-from501-batch-half-20261120",
+  "learning_rate": 1.767766952966369e-05,
+  "adam_updates_per_round": 32,
+  "ppo": {
+    "physical_batch": 1536,
+    "gradient_accumulation": 4,
+    "epochs": 1,
+    "global_actions_per_round": 786432,
+    "global_samples_per_optimizer_step": 24576,
+    "world_size": 4
+  },
+  "batch_reference": {
+    "run_id": "combat49-from501-full-budget-half-lr-20261119",
+    "parent_round": 501,
+    "learning_rate": 2.5e-05,
+    "physical_batch": 1536,
+    "gradient_accumulation": 8,
+    "global_samples_per_optimizer_step": 49152,
+    "adam_updates_per_round": 16
+  },
+  "learning_rate_choice": "Divide the reference learning rate 0.000025 by sqrt(2) for half the effective batch. Inherit the round-501 Adam moments, betas and epsilon.",
+  "comparison_runs": [
+    "combat49-from501-full-budget-half-lr-20261119",
+    "combat49-from550-half-lr-20261120",
+    "combat49-original501-full-budget-to563-20261119",
+    "combat49-from501-batch4-20261120"
+  ],
+  "first_completed_round": {
+    "round": 502,
+    "parent_adam_step": 8016,
+    "adam_step": 8048,
+    "adam_slots": 302,
+    "optimizer_learning_rate": 1.767766952966369e-05,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "adam_epsilon": 1e-05,
+    "weight_decay": 0,
+    "policy_sha256": "bbb35a7513a5ca3db52dff04543e3bddbe5f9bd0345cce46a7dd12d496f39dc5",
+    "optimizer_sha256": "c8be8d05983802ad63afaef387cf9beca4647919bcb717f26419322c95b1bf49",
+    "distinct_parameter_count": 38641205,
+    "parameter_l2_from_501": 0.13768660309457265,
+    "baseline_parameter_l2_from_501": 0.09637307376143324,
+    "rank_sampling_seconds": [
+      295.6530531658791,
+      295.1405073918868,
+      287.42599664628506,
+      291.8287016004324
+    ],
+    "rank_update_seconds": [
+      109.6330855297856,
+      109.6355871479027,
+      109.63814445119351,
+      109.63640023954213
+    ],
+    "rank_iteration_wall_seconds": [
+      407.25795745290816,
+      413.18328690482304,
+      411.0982578061521,
+      410.7203529383987
+    ],
+    "natural_episodes": 1496,
+    "summed_episode_rewards": 1030.3082275390625,
+    "mean_episode_reward": 0.6887087082480364,
+    "last_400_wins": 165,
+    "explained_variance": 0.5693017888710197,
+    "approx_kl": 0.00017280162622531256,
+    "numeric_curves_validated": 64,
+    "work": {
+      "actions": 786432,
+      "game_transitions": 744721,
+      "action_prefixes": 41711,
+      "roots": 498321,
+      "simulations": 225040596,
+      "tree_transitions": 0,
+      "playout_transitions": 4258803820,
+      "optimizer_updates": 32
+    }
+  },
+  "previous_run": {
+    "run_id": "combat49-from501-batch4-20261120",
+    "final_saved_round": 551,
+    "archived_rounds": [
+      550,
+      551
+    ]
+  }
+}

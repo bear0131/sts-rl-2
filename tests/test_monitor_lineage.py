@@ -18,29 +18,32 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
-    def test_fourfold_update_batch_uses_the_original_501_fork(self):
+    def test_scaled_update_batches_use_the_original_501_fork(self):
         worklog = Path(__file__).resolve().parents[1] / 'worklog'
         baseline = json.loads((worklog / 'continuous-half-rate-501.json').read_bytes())
-        path = worklog / 'continuous-batch4-501.json'
-        trial = json.loads(path.read_bytes())
-        for field in ('history_sha256', 'parent_manifest_sha256', 'parent_model', 'parent_adam',
-                      'environments_per_rank', 'rollout_steps', 'iteration_steps', 'search_budget'):
-            self.assertEqual(trial[field], baseline[field], field)
-        base_ppo, new_ppo = baseline['ppo'], trial['ppo']
-        self.assertEqual(new_ppo['physical_batch'], base_ppo['physical_batch'])
-        self.assertEqual(new_ppo['epochs'], base_ppo['epochs'])
-        base_batch = base_ppo['global_actions_per_round'] // baseline['adam_updates_per_round']
-        actual_batch = new_ppo['world_size'] * new_ppo['physical_batch'] * new_ppo['gradient_accumulation']
-        self.assertEqual(actual_batch, 4 * base_batch)
-        self.assertEqual(actual_batch, new_ppo['global_samples_per_optimizer_step'])
-        self.assertEqual(actual_batch * trial['adam_updates_per_round'], trial['iteration_steps'])
-        self.assertEqual(trial['learning_rate'], 2 * baseline['learning_rate_schedule'][0]['learning_rate'])
-        config = dict(format='original_ppo', run_id=trial['run_id'], iteration_steps=trial['iteration_steps'],
-                      sts2_lineage=str(path))
-        state = dict(rows=[])
-        initialise(state, config)
-        self.assertEqual([r['rollout_round'] for r in state['rows']], list(range(1, 502)))
-        self.assertEqual(trial['first_new_round'], 502)
+        base_batch = baseline['ppo']['global_actions_per_round'] // baseline['adam_updates_per_round']
+        base_lr = baseline['learning_rate_schedule'][0]['learning_rate']
+        for filename, factor in (('continuous-batch4-501.json', 4), ('continuous-half-batch-501.json', 0.5)):
+            with self.subTest(filename=filename):
+                path = worklog / filename
+                trial = json.loads(path.read_bytes())
+                for field in ('history_sha256', 'parent_manifest_sha256', 'parent_model', 'parent_adam',
+                              'environments_per_rank', 'rollout_steps', 'iteration_steps', 'search_budget'):
+                    self.assertEqual(trial[field], baseline[field], field)
+                ppo = trial['ppo']
+                self.assertEqual(ppo['physical_batch'], baseline['ppo']['physical_batch'])
+                self.assertEqual(ppo['epochs'], baseline['ppo']['epochs'])
+                actual_batch = ppo['world_size'] * ppo['physical_batch'] * ppo['gradient_accumulation']
+                self.assertEqual(actual_batch, factor * base_batch)
+                self.assertEqual(actual_batch, ppo['global_samples_per_optimizer_step'])
+                self.assertEqual(actual_batch * trial['adam_updates_per_round'], trial['iteration_steps'])
+                self.assertAlmostEqual(trial['learning_rate'] / base_lr, factor ** 0.5, places=14)
+                config = dict(format='original_ppo', run_id=trial['run_id'], iteration_steps=trial['iteration_steps'],
+                              sts2_lineage=str(path))
+                state = dict(rows=[])
+                initialise(state, config)
+                self.assertEqual([r['rollout_round'] for r in state['rows']], list(range(1, 502)))
+                self.assertEqual(trial['first_new_round'], 502)
 
     def test_terminal_evidence_must_join_same_round_before_using_all_games(self):
         workers = {}
