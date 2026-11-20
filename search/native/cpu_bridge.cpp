@@ -76,6 +76,8 @@ PYBIND11_MODULE(gpu_search_bridge,m){
  py::class_<CpuSearchState>(m,"State")
  .def(py::init<const sts::BattleContext&>())
  .def(py::init<py::array_t<unsigned long long,py::array::c_style>>())
+ .def("battle_copy",[](const CpuSearchState &source){return source.state;},
+      "Return an independent native battle for whole-game continuation.")
  .def("root_plan",&CpuSearchState::root_plan)
  .def("snapshot",&CpuSearchState::snapshot).def("actions",&CpuSearchState::actions).def("step",&CpuSearchState::step);
 }

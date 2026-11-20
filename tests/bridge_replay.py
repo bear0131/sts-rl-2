@@ -19,10 +19,14 @@ def main():
         assert snapshot["words"].tolist() == expected["words"], turn
         assert snapshot["queue_size"] == expected["queue"], turn
         assert state.actions() == expected["legal"], turn
+        decoded = gpu_search_bridge.State(snapshot["words"]).battle_copy()
+        assert gpu_search_bridge.State(decoded).snapshot()["words"].tolist() == expected["words"], turn
         plan = state.root_plan(3, 256, 1.0, 16, False)
         assert plan["action_bits"] == expected["legal"]
         assert plan["eligible"] and len(plan["semantic"]) == len(expected["legal"])
         if turn < len(spec["actions"]):
+            decoded.execute(sts.Action(spec["actions"][turn]))
+            assert gpu_search_bridge.State(combat).snapshot()["words"].tolist() == expected["words"], turn
             combat.execute(sts.Action(spec["actions"][turn]))
 
 

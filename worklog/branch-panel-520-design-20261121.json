@@ -1,0 +1,33 @@
+{
+  "format": "sts2.search-branch-distribution.design/1",
+  "policy": "8a983b52778a63dd9a637461c5dc75c3ef2ca60572c9e840f1eadc2688036370",
+  "training_round": 520,
+  "frozen_runtime": "01f32973cc4c",
+  "learning_rate_at_checkpoint": 0.0000025,
+  "budgets_normal_elite_boss": [256, 256, 1024],
+  "action_value_tolerance": 0.005,
+  "upper_temperature": 1,
+  "scout_game_count": 512,
+  "scout_game_seed_first": 2035310010,
+  "scout_policy_seed": 2035321117,
+  "root_selection_seed": 2035321151,
+  "continuation_seed": 2035321201,
+  "replicates_per_live_exit": 4,
+  "sampling": "One reservoir-sampled searched decision per fresh game. Uniform alternate visited action distinct from the factual choice and uniform paired search world, selected independently of leaf outcomes and scores. Games without a searched decision have no root. Do not select by immediate damage or lethal availability.",
+  "arms": {
+    "natural": "Factual action and subsequent factual normal full-budget decisions in the original game to the first exit of that fight.",
+    "forced": "Chosen alternative in the original hidden game, followed by the normal full-budget rule starting from the post-root sampler states until exit.",
+    "search_chosen": "Exact native leaf for the factual first action in the sampled search world, scored by the search anchor.",
+    "search_alternate": "Exact native leaf for the alternative first action in the same sampled search world, scored by the search anchor."
+  },
+  "target": "Undiscounted remaining strategic reward from the pre-reward exit to the natural end under the frozen normal full-search policy. Four independent policy/search streams paired across arms by game and replicate; outer game stays the same. Death and cutoff are counted separately from live learned anchor predictions.",
+  "primary": "On roots where natural and search_alternate are both live, compare their squared error against the expected remaining return. Estimate each squared error by the mean cross-product of residuals from distinct replicates to remove continuation variance. Report alternative minus natural with a paired percentile bootstrap 95% interval resampling entire game roots within physical shard.",
+  "secondary": [
+    "Repeat the marginal error contrast for forced versus natural, search_chosen versus natural, search_alternate versus search_chosen, and search_alternate versus forced (same alternative first action). On four-way live roots compare (search_alternate minus forced) minus (search_chosen minus natural) to isolate any excess simulated-branch penalty specific to unchosen actions.",
+    "Estimate corrected explained variance across matched game roots for each arm.",
+    "Within each root compare the predicted between-branch difference against the observed paired remaining reward difference. Report squared-error improvement versus predicting equal value, single-world ties, and a sensitivity analysis with absolute predicted difference at least 0.02.",
+    "Show mean calibration error, native death/escape/cutoff counts, transport equivalence on factual exits, and native search versus reconstructed anchor values."
+  ],
+  "bootstrap_seed": 2026112137,
+  "bootstrap_draws": 10000
+}

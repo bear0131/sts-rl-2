@@ -753,6 +753,7 @@ class SlayTheSpireEnv(gym.Env):
         branch._episode_action_journal = copy.deepcopy(
             self._episode_action_journal
         )
+        branch._sequential_rewards = copy.deepcopy(self._sequential_rewards)
         branch._np_random = copy.deepcopy(self._np_random)
         branch._invalidate_backend_cache()
         return branch
