@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -24,6 +25,10 @@ class FrozenCohorts(unittest.TestCase):
             first = write(100, 73, "base")
             second = write(228, 27, "base")
             self.assertEqual(load([first, second])[0], {73: 1, 27: 1})
+            captured = first.with_suffix(".json.gz")
+            captured.write_bytes(gzip.compress(json.dumps({"rollout": json.loads(first.read_bytes()),
+                                                          "roots": []}).encode()))
+            self.assertEqual(load([captured, second]), load([first, second]))
             self.assertEqual(load([first, write(228, 27, "base", combat_exit_evaluator="learned")])[0],
                              {73: 1, 27: 1})
             with self.assertRaisesRegex(ValueError, "mixed evaluations"):

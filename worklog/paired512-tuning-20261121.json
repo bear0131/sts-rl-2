@@ -1,0 +1,162 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 394002432,
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "parent_adam_step": 8016,
+  "source_rank_natural_games": [
+    352413,
+    352260
+  ],
+  "source_rank_manifests": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c"
+  ],
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "world_size": 2,
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "epochs": 1,
+  "physical_batch_per_rank": 1024,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "sampling_runtime": {
+    "launcher": "sampling-mps-bounded-v1",
+    "workers_per_gpu": 2,
+    "sms_per_worker": 102
+  },
+  "sampling_limit_seconds": 335.90373894991353,
+  "target_round": 526,
+  "metrics_window_per_rank": 200,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": [
+      "logged episode reward sum",
+      "terminal prefix plus checkpoint episode rewards"
+    ],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
+  "scopes": {
+    "legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"
+  },
+  "arms": {
+    "combat49-pair512-b16384-lr625em8-20261121": {
+      "physical_ranks": [
+        0,
+        1
+      ],
+      "global_batch": 16384,
+      "gradient_accumulation": 8,
+      "learning_rate": 6.25e-06,
+      "optimizer_steps_per_round": 24
+    },
+    "combat49-pair512-b8192-lr125em7-20261121": {
+      "physical_ranks": [
+        2,
+        3
+      ],
+      "global_batch": 8192,
+      "gradient_accumulation": 4,
+      "learning_rate": 1.25e-05,
+      "optimizer_steps_per_round": 48
+    }
+  },
+  "comparison": {
+    "training_windows": [
+      [
+        503,
+        514
+      ],
+      [
+        515,
+        526
+      ]
+    ],
+    "common_parent_round": 501,
+    "end_round": 526,
+    "goal": "Select general whole-game PPO hyperparameters by frozen, full-budget win rate on paired fresh games; track recent-400 wins, natural-game return, critic diagnostics, action distribution and work per GPU-hour over the complete curve.",
+    "design": "The 16384 arm completes the factorial comparison of rates 6.25e-6 and 1.767766952966369e-5 at batch sizes 2048 and 16384. The 8192 arm uses 1.25e-5, halfway in update scale under the square-root rule between the two endpoints.",
+    "epochs": "Keep one pass per sample during the learning-rate and batch-size comparisons.",
+    "screen": {
+      "game_seed": 2035410000,
+      "policy_seed": 2035420071,
+      "selection_seed": 2035420113,
+      "games_per_policy": 1024,
+      "policies": [
+        "original-501",
+        "batch2048-lr2.5e-6-526",
+        "batch2048-lr6.25e-6-526",
+        "batch16384-lr1.76776695e-5-526"
+      ],
+      "incumbent_selection": "Rank trained checkpoints by natural wins. Among the leader and candidates whose paired 95% interval versus the leader contains zero, carry the fastest by sustained training actions per GPU-hour to a separate confirmation. Include original 501 as an untrained reference."
+    },
+    "confirmation": {
+      "game_seed": 2035510000,
+      "policy_seed": 2035520071,
+      "games_per_policy": 1024,
+      "arms": [
+        "two new endpoints",
+        "screen incumbent",
+        "original 501"
+      ],
+      "new_seeds": true,
+      "interval": "paired resampling over game seeds; report uncertainty and GPU efficiency if win rates cannot be separated"
+    },
+    "critic_diagnostic": {
+      "donor_policies": [
+        "batch2048-lr6.25e-6-526",
+        "batch16384-lr1.76776695e-5-526"
+      ],
+      "critics": [
+        "original-501",
+        "batch2048-lr2.5e-6-526",
+        "batch2048-lr6.25e-6-526",
+        "batch16384-lr1.76776695e-5-526"
+      ],
+      "selection_seed": 2035420157,
+      "kinds": [
+        "one random legal upper choice before the selected searched root",
+        "one randomly selected searched combat root",
+        "the live combat exit before rewards if reached"
+      ],
+      "target": "realized terminal strategic return from the exact same state under the donor policy",
+      "pairing": "compare squared error and legal upper probabilities on identical observation digests per game and phase; bootstrap game seeds within each donor"
+    }
+  },
+  "paired_parent_manifest_sha256": [
+    "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+    "09c4ac4ed6d914e986bef41a02448fdd9fd9e135b25ecf622898d2d6a03cc024"
+  ]
+}

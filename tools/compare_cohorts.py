@@ -1,6 +1,7 @@
 """Compare frozen whole-game policies on the same seeds using only natural outcomes."""
 
 import argparse
+import gzip
 import json
 import math
 from pathlib import Path
@@ -13,7 +14,11 @@ def load(files):
     spec = None
     batches = set()
     for path in files:
-        data = json.loads(path.read_text())
+        raw = path.read_bytes()
+        if path.suffix == ".gz":
+            raw = gzip.decompress(raw)
+        data = json.loads(raw)
+        data = data.get("rollout", data)
         seeds = data["game_seeds"]
         first = data["first_completed"]
         batch = (data["rank"], data.get("seed"))
