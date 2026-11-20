@@ -1,10 +1,28 @@
 import copy
 import unittest
 
-from tools.compare_frozen_values import join_scores, summarize
+from tools.compare_frozen_values import join_scores, paired_tail_substitution, summarize
 
 
 class CriticComparison(unittest.TestCase):
+    def test_tail_substitution_preserves_the_observed_prefix_and_upper_prediction(self):
+        def row(seed, kind, step, realized, prediction):
+            return dict(seed=seed, kind=kind, step=step, target=realized, predictions={"A": prediction})
+        records = [row(1, "upper", 3, .25, .875), row(1, "combat", 8, 0., .5),
+                   row(2, "upper", 2, 1.25, .875), row(2, "combat", 10, 1., .5),
+                   row(3, "combat", 2, 0., 0.)]
+        result = paired_tail_substitution(records, "A", "combat", 2)
+        self.assertEqual(result["games"], 2)
+        self.assertEqual(result["example"]["observed_prefix"], .25)
+        self.assertEqual(result["example"]["substituted_target"], .75)
+        self.assertEqual(result["mean_absolute_label_change"], .5)
+        self.assertEqual(result["tail_bias"], 0.)
+        self.assertEqual(result["upper_vs_truncated_mse"], .125**2)
+        self.assertEqual(result["upper_vs_terminal_mse"], (.625**2 + .375**2) / 2)
+        self.assertIsNone(result["estimated_and_full_label_correlation"])
+        with self.assertRaisesRegex(ValueError, "must follow"):
+            paired_tail_substitution([records[0], dict(records[1], step=1)], "A", "combat")
+
     def test_estimates_use_identical_game_returns_and_legal_distributions(self):
         block = dict(format="sts2.frozen-trajectory-values/1", donor="A", critic="A", selection_seed=10,
                      observations=[dict(kind="upper", step=5, seed=i, digest=str(i), legal=[1, 7],

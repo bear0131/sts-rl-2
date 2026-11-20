@@ -56,6 +56,8 @@ def assess(config, page, state, now):
         return {"lineage": "8773 reports a different run"}
     rows = [r for r in page["rows"] if r["rollout_round"] >= first]
     n = rows[-1]["rollout_round"] if rows else first - 1
+    if config.get("target_step") and rows and n >= config["target_min_round"] and rows[-1]["global_timesteps"] >= config["target_step"]:
+        target = n
     if state.get("round") != n:
         state.update(round=n, moved_at=now)
     issues = {}
@@ -83,7 +85,14 @@ def assess(config, page, state, now):
                    or not math.isfinite(r[k])]
         if missing:
             issues["curves"] = {"round": n, "missing": missing}
-        if r.get("training_games") != config["win_window"] or r.get("optimizer_steps") != config["optimizer_steps"]:
+        expected_steps = config.get("optimizer_steps")
+        if config.get("collection_unit") == "games":
+            expected_steps = r.get("episode_rollout/assigned_updates")
+            if (not expected_steps or r.get("episode_rollout/training_rows_global") != r.get("transitions_global")
+                    or r.get("episode_rollout/completed_games_global") != config["games_per_round"]
+                    or r.get("episode_rollout/censored_games_global") != 0 or r.get("episode_rollout/tail_bootstraps_global") != 0):
+                issues["complete_games"] = "incomplete games, inconsistent action counts or a bootstrapped rollout tail"
+        if r.get("training_games") != config["win_window"] or r.get("optimizer_steps") != expected_steps:
             issues["counts"] = {"training_games": r.get("training_games"), "optimizer_steps": r.get("optimizer_steps")}
         limit = config["sampling_limit"]
         if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",

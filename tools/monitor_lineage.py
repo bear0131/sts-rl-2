@@ -203,9 +203,10 @@ def initialise(state, config):
                         'sts2/slot_games':sample['games'], 'training_floor_scope':'latest_natural_per_slot'})
 
 
-def original_metric_row(row, source, iteration_steps, step_offset=0):
+def original_metric_row(row, source, iteration_steps, step_offset=0, *, expected_step=None):
     number = row['rollout_round']
-    if step_offset + number * iteration_steps != row['global_timesteps']:
+    step = step_offset + number * iteration_steps if expected_step is None else expected_step
+    if step != row['global_timesteps']:
         raise ValueError('original PPO report is on a different step axis')
     result = dict(row, training_source=source, training_win_scope='legacy_last_400',
                   training_win_rate=row.get('game/win_rate'))
@@ -398,6 +399,8 @@ def original_continuation(state, rows, config):
     """Preserve every measured metric and attach only the fork loaded by this trainer."""
     last = state['rows'][-1]['rollout_round']
     result = []
+    whole_games = config.get('rollout_mode') == 'complete_games'
+    steps = {r['rollout_round']: r['global_timesteps'] for r in state['rows']} if whole_games else {}
     for row in rows:
         n = row['rollout_round']
         if row.get('training_source', config['run_id']) != config['run_id']:
@@ -406,13 +409,27 @@ def original_continuation(state, rows, config):
             raise ValueError('original training report outside the registered fork')
         size = config['iteration_steps']
         offset = state.get('history_step', state['history_through'] * size) - state['history_through'] * size
-        item = original_metric_row(row, config['run_id'], size, offset)
+        expected = None
+        if whole_games:
+            actions = row['transitions_global']
+            groups = row['ppo_game_update']['global_batch_sizes']
+            if (n-1 not in steps or actions <= 0 or sum(groups) != actions or len(groups) != row['optimizer_steps']
+                    or row['games_per_rollout_global'] != row['episode_rollout/completed_games_global']
+                    or row['episode_rollout/censored_games_global'] or row['ppo_game_collection_rank']['rollout_tail_bootstraps']):
+                raise ValueError('incomplete whole-game PPO collection or update')
+            expected = steps[n-1] + actions
+            if n in steps and steps[n] != expected:
+                raise ValueError('replayed whole-game round changed step')
+            steps[n] = expected
+        item = original_metric_row(row, config['run_id'], size, offset, expected_step=expected)
         if n <= last:
             continue
         if n != last + 1:
             raise ValueError('gap in the original training reports')
         result.append(item)
         last = n
+    if whole_games:
+        state['original_complete_game_steps'] = {str(steps[n]): n for n in steps if n >= state['history_through']}
     return result
 
 
@@ -422,6 +439,9 @@ def expected_original_ranks(state):
 
 def original_saved_round(state, step, iteration_steps):
     boundary = state['history_through']
+    if state.get('rollout_mode') == 'complete_games':
+        known = state.get('original_complete_game_steps', {})
+        return max((n for s,n in known.items() if int(s) <= step), default=boundary)
     parent_step = state.get('history_step', boundary * iteration_steps)
     return boundary + max(0, step - parent_step) // iteration_steps
 

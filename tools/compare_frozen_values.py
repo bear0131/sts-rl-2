@@ -56,6 +56,52 @@ def join_scores(critic_blocks, donor_digest, critic_digests):
     return [joined[k] for k in sorted(joined)]
 
 
+def paired_tail_substitution(rows, critic, cutoff_kind, example_seed=None):
+    """Replace a later realized tail with its frozen V on the same factual game."""
+    games = {}
+    for r in rows:
+        kind = r["kind"]
+        if kind not in ("upper", cutoff_kind):
+            continue
+        states = games.setdefault(r["seed"], {})
+        if kind in states:
+            raise ValueError("duplicate state of the same kind in a game")
+        states[kind] = r
+    pairs = []
+    example = None
+    for seed, states in sorted(games.items()):
+        if "upper" not in states or cutoff_kind not in states:
+            continue
+        upper, cut = states["upper"], states[cutoff_kind]
+        if upper["step"] >= cut["step"]:
+            raise ValueError("the cutoff must follow the upper state in the same game")
+        actual = upper["target"]
+        prefix = actual - cut["target"]
+        substituted = prefix + cut["predictions"][critic]
+        prediction = upper["predictions"][critic]
+        pairs.append((actual, substituted, prediction))
+        if seed == example_seed:
+            example = dict(seed=seed, upper_step=upper["step"], cutoff_step=cut["step"],
+                           observed_prefix=prefix, observed_tail=cut["target"], estimated_tail=cut["predictions"][critic],
+                           terminal_target=actual, substituted_target=substituted, upper_value=prediction)
+    if not pairs:
+        raise ValueError("no paired observations")
+    actual, substituted, prediction = np.asarray(pairs, dtype=np.float64).T
+    change = substituted - actual
+    correlation = None
+    if actual.std() and substituted.std():
+        correlation = float(np.corrcoef(actual, substituted)[0, 1])
+    result = dict(games=len(pairs), tail_bias=float(change.mean()),
+                  mean_absolute_label_change=float(np.abs(change).mean()),
+                  label_rmse=float(np.sqrt(np.mean(change**2))),
+                  upper_vs_terminal_mse=float(np.mean((prediction-actual)**2)),
+                  upper_vs_truncated_mse=float(np.mean((prediction-substituted)**2)),
+                  estimated_and_full_label_correlation=correlation)
+    if example is not None:
+        result["example"] = example
+    return result
+
+
 def summarize(rows, candidate, reference, draws=10000):
     result = {}
     for kind in ("upper", "combat", "anchor"):
@@ -97,11 +143,20 @@ def summarize(rows, candidate, reference, draws=10000):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("panel", type=Path)
-    p.add_argument("candidate")
-    p.add_argument("reference")
+    p.add_argument("candidate", nargs="?")
+    p.add_argument("reference", nargs="?")
+    p.add_argument("--tail-substitution", action="store_true",
+                   help="Pair an upper decision with a later real cutoff and score both targets.")
+    p.add_argument("--example-seed", type=int)
     args = p.parse_args()
     panel = json.loads(gzip.decompress(args.panel.read_bytes()))
     if panel["format"] != "sts2.frozen-critic-comparison/1":
         raise ValueError("unsupported frozen critic comparison")
-    print(json.dumps({name: summarize(rows, args.candidate, args.reference)
-                      for name, rows in panel["donors"].items()}, indent=2, allow_nan=False))
+    if args.tail_substitution:
+        scores = {name: {kind: paired_tail_substitution(rows, name, kind, args.example_seed)
+                         for kind in ("combat", "anchor")} for name, rows in panel["donors"].items()}
+    else:
+        if not args.candidate or not args.reference:
+            p.error("specify a candidate and reference or select --tail-substitution")
+        scores = {name: summarize(rows, args.candidate, args.reference) for name, rows in panel["donors"].items()}
+    print(json.dumps(scores, indent=2, allow_nan=False))

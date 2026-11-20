@@ -1,0 +1,143 @@
+{
+  "format": "sts2.whole-game-label-examples/1",
+  "source": "tuning-critic-panel-20261121.json.gz",
+  "comparison": "One real upper state per eligible completed game. Substitute its later sampled combat root or live exit as a hypothetical cutoff at the same frozen policy. G_cut = G_upper_to_terminal - G_cut_to_terminal + V(cut). These selected cuts do not estimate the frequency or error of the true 768-step boundary.",
+  "donors": {
+    "b2048-lr6.25e-6": {
+      "combat": {
+        "games": 978,
+        "tail_bias": 0.05719213675224581,
+        "mean_absolute_label_change": 0.4366070982082185,
+        "label_rmse": 0.5009789143095895,
+        "upper_vs_terminal_mse": 0.32161820057581286,
+        "upper_vs_truncated_mse": 0.07924302694543917,
+        "estimated_and_full_label_correlation": 0.46979935189646466,
+        "example": {
+          "seed": 2035410001,
+          "upper_step": 152,
+          "cutoff_step": 404,
+          "observed_prefix": 0.2400000000000002,
+          "observed_tail": 1.024,
+          "estimated_tail": 0.4679180383682251,
+          "terminal_target": 1.2640000000000002,
+          "substituted_target": 0.7079180383682253,
+          "upper_value": 1.067442774772644
+        }
+      },
+      "anchor": {
+        "games": 927,
+        "tail_bias": 0.07197186443617938,
+        "mean_absolute_label_change": 0.44728994205198636,
+        "label_rmse": 0.5156700452013239,
+        "upper_vs_terminal_mse": 0.3233585630828337,
+        "upper_vs_truncated_mse": 0.08549108876826246,
+        "estimated_and_full_label_correlation": 0.428802706366802,
+        "example": {
+          "seed": 2035410001,
+          "upper_step": 152,
+          "cutoff_step": 413,
+          "observed_prefix": 0.2400000000000002,
+          "observed_tail": 1.024,
+          "estimated_tail": 0.6073834896087646,
+          "terminal_target": 1.2640000000000002,
+          "substituted_target": 0.8473834896087649,
+          "upper_value": 1.067442774772644
+        }
+      },
+      "selection": {
+        "fresh_games": 1024,
+        "exclusions": {
+          "no searched decision": 46
+        },
+        "root_selection_seed": 2035420113,
+        "upper_selection_seed": 2035420157,
+        "cut_steps": {
+          "minimum": 2,
+          "median": 247.0,
+          "maximum": 941,
+          "exactly_768": 0,
+          "at_or_after_768": 4
+        },
+        "median_prefix_actions": 114.0,
+        "example_game": {
+          "seed": 2035410001,
+          "searched_decisions": 364,
+          "act": 3,
+          "floor": 39,
+          "encounter": "Sphere And Two Shapes",
+          "game_steps": 574,
+          "game_win": true
+        }
+      }
+    },
+    "b16384-lr1.76777e-5": {
+      "combat": {
+        "games": 978,
+        "tail_bias": 0.06098253621432188,
+        "mean_absolute_label_change": 0.44027399250462745,
+        "label_rmse": 0.49748241234981033,
+        "upper_vs_terminal_mse": 0.29034323635420206,
+        "upper_vs_truncated_mse": 0.0443060818486625,
+        "estimated_and_full_label_correlation": 0.47854583717343957,
+        "example": {
+          "seed": 2035410001,
+          "upper_step": 132,
+          "cutoff_step": 405,
+          "observed_prefix": 0.23600000000000004,
+          "observed_tail": 0.028000000000000025,
+          "estimated_tail": 0.5212349891662598,
+          "terminal_target": 0.26400000000000007,
+          "substituted_target": 0.7572349891662598,
+          "upper_value": 0.9019209742546082
+        }
+      },
+      "anchor": {
+        "games": 936,
+        "tail_bias": 0.06136410588892093,
+        "mean_absolute_label_change": 0.43660409809559836,
+        "label_rmse": 0.4934823706101845,
+        "upper_vs_terminal_mse": 0.2892807342514559,
+        "upper_vs_truncated_mse": 0.04822189148155839,
+        "estimated_and_full_label_correlation": 0.4849701101260296,
+        "example": {
+          "seed": 2035410001,
+          "upper_step": 132,
+          "cutoff_step": 413,
+          "observed_prefix": 0.23600000000000004,
+          "observed_tail": 0.028000000000000025,
+          "estimated_tail": 0.5642277002334595,
+          "terminal_target": 0.26400000000000007,
+          "substituted_target": 0.8002277002334595,
+          "upper_value": 0.9019209742546082
+        }
+      },
+      "selection": {
+        "fresh_games": 1024,
+        "exclusions": {
+          "no searched decision": 46
+        },
+        "root_selection_seed": 2035420113,
+        "upper_selection_seed": 2035420157,
+        "cut_steps": {
+          "minimum": 2,
+          "median": 256.0,
+          "maximum": 828,
+          "exactly_768": 0,
+          "at_or_after_768": 5
+        },
+        "median_prefix_actions": 116.0,
+        "example_game": {
+          "seed": 2035410001,
+          "searched_decisions": 400,
+          "act": 3,
+          "floor": 36,
+          "encounter": "Orb Walker",
+          "game_steps": 650,
+          "game_win": false
+        }
+      }
+    }
+  },
+  "reproduce": "python -m tools.compare_frozen_values worklog/tuning-critic-panel-20261121.json.gz --tail-substitution --example-seed 2035410001",
+  "cutoff_selection": "One uniform reservoir draw per game among real decisions that invoked combat search. A second independent reservoir draw among earlier noncombat decisions with at least two legal moves. Values, return and win/loss do not enter either draw."
+}

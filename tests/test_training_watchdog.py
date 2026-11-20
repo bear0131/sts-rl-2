@@ -73,6 +73,29 @@ class TrainingWatchdogTest(unittest.TestCase):
         debounce({}, state, 310, 120)
         self.assertFalse(state["notified"])
 
+    def test_whole_game_watch_uses_actual_actions_and_the_natural_game_endpoint(self):
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=2, stall_seconds=1000,
+                 numeric_keys=["game/floor_mean"], win_window=400, optimizer_steps=24, sampling_limit=335.9,
+                 trend_window=12, collection_unit="games", games_per_round=512, target_step=1000, target_min_round=2)
+        ranks = [dict(rank=i, alive=True, saved_round=2) for i in range(2)]
+        page = dict(run_id="run", rows=rows([160, 162]), ranks=ranks, updated_at=20)
+        row = page["rows"][-1]
+        row.update(optimizer_steps=17, global_timesteps=1010, transitions_global=510)
+        row.update({"episode_rollout/assigned_updates": 17, "episode_rollout/training_rows_global": 510,
+                    "episode_rollout/completed_games_global": 512, "episode_rollout/censored_games_global": 0,
+                    "episode_rollout/tail_bootstraps_global": 0})
+        self.assertEqual(assess(c, page, {}, 20), {})
+        for k in ("episode_rollout/censored_games_global", "episode_rollout/tail_bootstraps_global",
+                  "episode_rollout/training_rows_global", "episode_rollout/completed_games_global"):
+            row[k] += 1
+            self.assertIn("complete_games", assess(c, page, {}, 20))
+            row[k] -= 1
+        for rank in ranks:
+            rank["alive"] = False
+        self.assertEqual(set(assess(c, page, {}, 20)), {"finished"})
+        row["global_timesteps"] = 999
+        self.assertEqual(set(assess(c, page, {}, 20)), {"trainer"})
+
     def test_low_disk_reaches_waiter_without_invoking_an_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

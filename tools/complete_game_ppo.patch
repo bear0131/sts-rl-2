@@ -1,0 +1,203 @@
+--- a/rl/algorithms/full480.py
++++ b/rl/algorithms/full480.py
+@@ -22,0 +23,2 @@
++    game_config = getattr(model, 'ppo_game_config', None)
++    natural_ppo = bool(game_config and game_config['mode'] == 'games')
+@@ -28 +30 @@
+-        if (not isinstance(rollout_buffer, SearchRolloutBuffer) or n_rollout_steps != rollout_buffer.buffer_size
++        if (not isinstance(rollout_buffer, SearchRolloutBuffer) or (not natural_ppo and n_rollout_steps != rollout_buffer.buffer_size)
+@@ -50,0 +53,5 @@
++    if game_config:
++        import complete_game_ppo
++        session = complete_game_ppo.begin(model, env)
++        if natural_ppo:
++            complete_game_ppo.reserve(rollout_buffer, game_config['max_actions'], vec.num_envs)
+@@ -53,2 +60,2 @@
+-    active = np.ones(vec.num_envs, dtype=bool) if fixed else vec.episode_rollout_active
+-    if fixed and getattr(vec, 'episode_rollout_active', None) is not None:
++    active = np.ones(vec.num_envs, dtype=bool) if fixed and not natural_ppo else vec.episode_rollout_active
++    if fixed and not natural_ppo and getattr(vec, 'episode_rollout_active', None) is not None:
+@@ -111,0 +119,2 @@
++            if natural_ppo and np.any(slot_steps[active] >= rollout_buffer.buffer_size):
++                raise TimeoutError('a whole game exceeded its action budget')
+@@ -206 +215 @@
+-                assert (positions < n_rollout_steps).all()
++                assert (positions < rollout_buffer.buffer_size).all()
+@@ -241 +250,2 @@
+-                active[indices] = slot_steps[indices] < n_rollout_steps
++                if not natural_ppo:
++                    active[indices] = slot_steps[indices] < n_rollout_steps
+@@ -290,2 +300,7 @@
+-        assert (slot_steps == n_rollout_steps).all()
+-        rollout_buffer.pos, rollout_buffer.full = n_rollout_steps, True
++        if natural_ppo:
++            if (not vec.episode_rollout_finished.all() or vec.episode_rollout_censored.any()
++                    or not np.array_equal(vec.episode_rollout_action_counts, slot_steps)):
++                raise ValueError('PPO requires one natural finish and every played action from each slot')
++        else:
++            assert (slot_steps == n_rollout_steps).all()
++        rollout_buffer.pos, rollout_buffer.full = rollout_buffer.buffer_size, True
+@@ -343,2 +358,26 @@
+-        apply_room_returns(model, rollout_buffer)
+-        stats.update(fixed_steps=n_rollout_steps, real_rows=int(slot_steps.sum()))
++        if natural_ppo:
++            offsets = complete_game_ppo.compact(rollout_buffer, slot_steps)
++            prior_slot_actions = getattr(model, 'ppo_game_slot_actions', [0] * vec.num_envs)
++            shadow = complete_game_ppo.offset_diagnostic(rollout_buffer, offsets, n_rollout_steps,
++                prior_slot_actions, combat)
++            model.ppo_game_slot_actions = (slot_steps + prior_slot_actions).tolist()
++            terminals = full_seeded.terminals
++            if set(terminals) != set(range(vec.num_envs)):
++                raise ValueError('missing natural terminal record for a game')
++            model.ppo_game_result = dict(**model.ppo_game_start, natural_games=vec.num_envs, unfinished=0,
++                censored=0, rollout_tail_bootstraps=0, rows=int(offsets[-1]),
++                wins=sum(t['win'] for t in terminals.values()), floor_sum=sum(t['floor'] for t in terminals.values()),
++                reward_sum=float(rollout_buffer.rewards.sum(dtype=np.float64)),
++                game_lengths=slot_steps.tolist(), hypothetical_cuts=shadow)
++        apply_room_returns(model, rollout_buffer, complete=natural_ppo)
++        if game_config and not natural_ppo:
++            done = model._last_episode_starts.astype(bool)
++            at_anchor = model._last_obs['combat_exit_anchor'].any(axis=-1)
++            in_combat = model._last_obs['phase'][:, 0] == combat
++            actual_cuts = dict(terminal=int(done.sum()), anchor=int((~done & at_anchor).sum()),
++                combat=int((~done & ~at_anchor & in_combat).sum()), upper=int((~done & ~at_anchor & ~in_combat).sum()))
++            model.ppo_game_result = dict(**model.ppo_game_start,
++                rollout_tail_bootstraps=int((~done).sum()), rows=int(slot_steps.sum()), actual_cuts=actual_cuts)
++        stats.update(real_rows=int(slot_steps.sum()))
++        if not natural_ppo:
++            stats['fixed_steps'] = n_rollout_steps
+--- a/rl/algorithms/packed_ppo.py
++++ b/rl/algorithms/packed_ppo.py
+@@ -215 +215,5 @@
+-    if total % effective:
++    groups = None
++    if (getattr(model, 'ppo_game_config', None) or {}).get('mode') == 'games':
++        from complete_game_ppo import native_groups
++        groups = native_groups(model, total, effective, average)
++    if groups is None and total % effective:
+@@ -229,0 +234,3 @@
++    if config.prefetch_groups and not isinstance(model.rollout_buffer, SharedRolloutBuffer):
++        raise ValueError('packed group prefetch requires SharedRolloutBuffer')
++    options = {} if groups is None else dict(group_sizes=groups[0])
+@@ -231,5 +238,2 @@
+-        if not isinstance(model.rollout_buffer, SharedRolloutBuffer):
+-            raise ValueError('packed group prefetch requires SharedRolloutBuffer')
+-        batches = model.rollout_buffer.get(effective, prefetch=True)
+-    else:
+-        batches = model.rollout_buffer.get(effective)
++        options['prefetch'] = True
++    batches = model.rollout_buffer.get(effective, **options)
+@@ -237 +241,2 @@
+-        for batch in batches:
++        for group_index, batch in enumerate(batches):
++            rank_weight = 1. if groups is None else groups[1][group_index]
+@@ -261 +266 @@
+-                            pre_normalized_advantages=advantages, backward_scale=scale * weight,
++                            pre_normalized_advantages=advantages, backward_scale=scale * weight * rank_weight,
+--- a/rl/algorithms/room_returns.py
++++ b/rl/algorithms/room_returns.py
+@@ -90 +90 @@
+-def apply_room_returns(model, buffer):
++def apply_room_returns(model, buffer, *, complete=False):
+@@ -92,2 +92,8 @@
+-    with torch.no_grad(), full_precision(model.device):
+-        last_values = model.policy.predict_values(obs_as_tensor(model._last_obs, model.device))
++    if complete:
++        last_values = np.zeros(buffer.n_envs)
++        last_dones = np.ones(buffer.n_envs, dtype=bool)
++        last_obs = {k: v[-1] for k, v in buffer.observations.items()}
++    else:
++        last_dones, last_obs = model._last_episode_starts, model._last_obs
++        with torch.no_grad(), full_precision(model.device):
++            last_values = model.policy.predict_values(obs_as_tensor(last_obs, model.device)).flatten().cpu().numpy()
+@@ -100,3 +106,3 @@
+-        last_values=last_values.flatten().cpu().numpy(), last_dones=model._last_episode_starts,
+-        last_acts=ids(model._last_obs, 'act', encode.ACT_SCALE),
+-        last_floors=ids(model._last_obs, 'floor', encode.FLOOR_SCALE),
++        last_values=last_values, last_dones=last_dones,
++        last_acts=ids(last_obs, 'act', encode.ACT_SCALE),
++        last_floors=ids(last_obs, 'floor', encode.FLOOR_SCALE),
+@@ -111,3 +117,3 @@
+-            last_values=last_values.flatten().cpu().numpy(), last_dones=model._last_episode_starts,
+-            last_phases=model._last_obs['phase'][:, 0],
+-            last_anchors=model._last_obs['combat_exit_anchor'].any(axis=-1))
++            last_values=last_values, last_dones=last_dones,
++            last_phases=last_obs['phase'][:, 0],
++            last_anchors=last_obs['combat_exit_anchor'].any(axis=-1))
+--- a/rl/algorithms/shared_buffer.py
++++ b/rl/algorithms/shared_buffer.py
+@@ -83 +83 @@
+-    def get(self, batch_size=None, *, prefetch=False):
++    def get(self, batch_size=None, *, prefetch=False, group_sizes=None):
+@@ -88,0 +89,7 @@
++        if group_sizes is None:
++            spans = [slice(i, min(i+batch_size, len(indices))) for i in range(0, len(indices), batch_size)]
++        else:
++            offsets = np.r_[0, np.cumsum(group_sizes)]
++            if offsets[-1] != len(indices) or np.any(np.diff(offsets) <= 0):
++                raise ValueError('optimizer groups must cover every sampled row exactly once')
++            spans = [slice(a,b) for a,b in zip(offsets[:-1],offsets[1:])]
+@@ -90 +97 @@
+-            yield from self._prefetched_samples(indices, batch_size)
++            yield from self._prefetched_samples(indices, spans)
+@@ -110,2 +117,2 @@
+-        for start in range(0, len(indices), batch_size):
+-            yield self._get_samples(indices[start:start + batch_size], device_storage=storage)
++        for span in spans:
++            yield self._get_samples(indices[span], device_storage=storage)
+@@ -113 +120 @@
+-    def _prefetched_samples(self, indices, batch_size):
++    def _prefetched_samples(self, indices, spans):
+@@ -128,2 +135,2 @@
+-            pending = worker.submit(prepare, indices[:batch_size])
+-            for start in range(0, len(indices), batch_size):
++            pending = worker.submit(prepare, indices[spans[0]])
++            for i, span in enumerate(spans):
+@@ -132,2 +139,2 @@
+-                    for offset in range(start, len(indices), batch_size):
+-                        yield self._get_samples(indices[offset:offset + batch_size])
++                    for rest in spans[i:]:
++                        yield self._get_samples(indices[rest])
+@@ -136,3 +143,2 @@
+-                following = start + batch_size
+-                if following < len(indices):
+-                    pending = worker.submit(prepare, indices[following:following + batch_size])
++                if i+1 < len(spans):
++                    pending = worker.submit(prepare, indices[spans[i+1]])
+--- a/rl/training/distributed_sb3.py
++++ b/rl/training/distributed_sb3.py
+@@ -3322,0 +3323,3 @@
++        if 'STS_PPO_COLLECTION_UNIT' in os.environ:
++            from complete_game_ppo import configure
++            configure(model, args.rank, args.world_size)
+@@ -3807,0 +3811,2 @@
++            if getattr(model, 'ppo_game_config', None):
++                actual_rollout_size = model.ppo_game_result['rows']
+@@ -4047,0 +4053,23 @@
++            if getattr(model, 'ppo_game_config', None):
++                record['ppo_game_collection_rank'] = model.ppo_game_result
++                if model.ppo_game_config['mode'] == 'games':
++                    from complete_game_ppo import distributed_cut_metrics
++                    record['ppo_game_update'] = model.ppo_game_update
++                    record.update(distributed_cut_metrics(model.ppo_game_result['hypothetical_cuts'],
++                        lambda data: average_scalar_dict(data, ring_transport), args.world_size))
++                    complete_metrics = average_scalar_dict({k: float(model.ppo_game_result[k])
++                        for k in ('wins','floor_sum','reward_sum')}, ring_transport)
++                    record['episode_rollout/wins_global'] = int(round(complete_metrics['wins'] * args.world_size))
++                    for key, source in (('win_rate','wins'),('floor_mean','floor_sum'),('reward_mean','reward_sum')):
++                        record['episode_rollout/'+key] = complete_metrics[source] / args.n_envs
++                    record['games_per_rollout_global'] = args.n_envs * args.world_size
++                    record['episode_rollout/completed_games_global'] = args.n_envs * args.world_size
++                    record['episode_rollout/censored_games_global'] = 0
++                    groups = model.ppo_game_update['global_batch_sizes']
++                    record['episode_rollout/assigned_updates'] = len(groups)
++                    record['episode_rollout/training_rows_global'] = sum(groups)
++                    record['episode_rollout/tail_bootstraps_global'] = 0
++                else:
++                    actual_cuts = average_scalar_dict(model.ppo_game_result['actual_cuts'], ring_transport)
++                    for kind, count in actual_cuts.items():
++                        record['episode_rollout/cuts/actual/'+kind+'/count'] = int(round(count * args.world_size))
+@@ -4106,0 +4135,3 @@
++            if os.environ.get('STS_PPO_MATCH_STEP') and (getattr(model,'ppo_game_config',None) or {}).get('mode') == 'games':
++                stop_requested |= (global_timesteps >= int(os.environ['STS_PPO_MATCH_STEP'])
++                                   and record['rollout_round'] >= int(os.environ['STS_PPO_MATCH_MIN_ROUND']))
