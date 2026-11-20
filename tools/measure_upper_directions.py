@@ -1,6 +1,7 @@
 """Measure gradient and Adam-step agreement for disjoint frozen-policy upper decisions."""
 import argparse
 import gzip
+import hashlib
 from itertools import combinations
 import json
 from pathlib import Path
@@ -25,7 +26,27 @@ def group_for(name):
     return name.split(".")[0]
 
 
-def measure(layout_path, weights_path, adam_path, files, panel_path, donor, device, actor_scale=1., heldout=False):
+def partition_games(seeds, first_seed, split_seed, heldout):
+    """Keep each game in one fold, optionally shuffling game identities before splitting."""
+    if split_seed is None:
+        block = (seeds - first_seed) // 256
+        halves = [np.flatnonzero(block // 2 == i) for i in range(2)]
+        quarters = [np.flatnonzero(block == i) for i in range(4)] if not heldout else []
+    else:
+        order = np.random.default_rng(split_seed).permutation(np.argsort(seeds))
+        halves = np.array_split(order, 2)
+        quarters = [part for half in halves for part in np.array_split(half, 2)] if not heldout else []
+        # Preserve the native game order within a fold when comparing coefficients.
+        halves = [ids[np.argsort(seeds[ids])] for ids in halves]
+        quarters = [ids[np.argsort(seeds[ids])] for ids in quarters]
+    groups = dict(zip(("half_a", "half_b"), halves))
+    groups.update({f"quarter_{i}": ids for i, ids in enumerate(quarters)})
+    groups["same_data_repeat"] = groups["half_a"]
+    return groups
+
+
+def measure(layout_path, weights_path, adam_path, files, panel_path, donor, device, actor_scale=1.,
+            heldout=False, split_seed=None):
     from rl.algorithms.ppo import masked_categorical_statistics, ppo_loss_components
     from sts2.decision.deck_latent import DeckLatentCore
     torch.set_num_threads(2)
@@ -69,15 +90,9 @@ def measure(layout_path, weights_path, adam_path, files, panel_path, donor, devi
         raise ValueError("expected the eight registered 128-game blocks")
     obs = {k: np.concatenate(v) for k, v in obs.items()}
     zero = {k: torch.zeros_like(state[k]) for k, _ in core.named_parameters()}
-    groups, directions, reports, validation = {}, {}, {}, {}
-    partitions = [("half_a", 2, 0), ("half_b", 2, 1)]
-    if not heldout:
-        partitions.extend((f"quarter_{i}", 4, i) for i in range(4))
-    partitions.append(("same_data_repeat", 2, 0))
-    for label, count, index in partitions:
-        # The registered screen contains eight consecutive 128-game blocks.
-        ids = np.flatnonzero((seeds - first_seed) // (1024 // count) == index)
-        groups[label] = ids
+    groups = partition_games(seeds, first_seed, split_seed, heldout)
+    directions, reports, validation = {}, {}, {}
+    for label, ids in groups.items():
         core.load_state_dict(state)
         core._actor_context = None
         optimizer = torch.optim.Adam(core.parameters())
@@ -127,6 +142,7 @@ def measure(layout_path, weights_path, adam_path, files, panel_path, donor, devi
                  for k, p in core.named_parameters()}
         directions[label] = gradients, delta
         reports[label] = dict(games=len(samples), first_seed=int(seeds[ids].min()), last_seed=int(seeds[ids].max()),
+                              game_seeds_sha256=hashlib.sha256(np.sort(seeds[ids]).astype("<i8").tobytes()).hexdigest(),
                               raw_gradient_l2=float(norm), max_value_error=max_value_error,
                               max_action_probability_error=max_prob_error)
         if heldout and label != "same_data_repeat":
@@ -162,7 +178,7 @@ def measure(layout_path, weights_path, adam_path, files, panel_path, donor, devi
         comparisons[a+" vs "+b] = {kind: compare(zero, left, zero, right, group_for=group_for)
                                     for kind, left, right in zip(("gradient", "adam_step"),
                                                                  directions[a], directions[b])}
-    result = dict(format="sts2.independent-upper-directions/1", donor=donor, actor_scale=actor_scale,
+    result = dict(format="sts2.independent-upper-directions/1", donor=donor, actor_scale=actor_scale, split_seed=split_seed,
                   samples=reports, paired=comparisons)
     if heldout:
         result["validation"] = validation
@@ -176,11 +192,12 @@ if __name__ == "__main__":
     p.add_argument("--donor", required=True)
     p.add_argument("--device", default="cpu")
     p.add_argument("--actor-scale", type=float, default=1.)
+    p.add_argument("--split-seed", type=int, help="shuffle whole game seeds into balanced folds")
     p.add_argument("--heldout", action="store_true")
     p.add_argument("blocks", nargs="+", type=Path)
     args = p.parse_args()
     if args.actor_scale <= 0 or not np.isfinite(args.actor_scale):
         p.error("expected a positive finite actor scale")
     result = measure(args.layout, args.weights, args.adam, args.blocks, args.panel, args.donor, args.device,
-                     args.actor_scale, args.heldout)
+                     args.actor_scale, args.heldout, args.split_seed)
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False)+"\n", encoding="utf-8", newline="\n")

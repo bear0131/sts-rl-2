@@ -29,7 +29,13 @@
     "input_archive": "independent-upper-inputs-20261121.zip",
     "input_sha256": "49dcb0cecb552512364d349aaa10d4fac1529936e8d884b6fe8977afdf5574e6",
     "contrast": "baseline actor coefficient 1 and candidate 0.5; untouched value coefficient, entropy, clips, optimizer and sampled data",
-    "heldout_evaluation": "train on one half, evaluate on the other, reverse. The 95% intervals resample game seeds within each held-out half, conditional on these two fitted updates. The policy surrogate estimates one decision under the frozen continuation and is not a whole-game win rate."
+    "heldout_evaluation": "train on one half, evaluate on the other, reverse. The 95% intervals resample game seeds within each held-out half, conditional on these two fitted updates. The policy surrogate estimates one decision under the frozen continuation and is not a whole-game win rate.",
+    "split_sensitivity": {
+      "split_seeds": [2026112160, 2026112161, 2026112162, 2026112163, 2026112164, 2026112165, 2026112166, 2026112167],
+      "arms": [1.0, 0.5],
+      "sample": "Shuffle the same 978 unique natural games into two halves of 489. Pair arms on the same membership and Adam state. Each seed contributes one held-out prediction per split and arm.",
+      "report": "Report every split, median paired change and number with increasing full-update cosine. Compare encoder and actor-head cosines, held-out policy KL, value MSE change and one-decision surrogate. Splits share the same games and are descriptive sensitivity checks."
+    }
   },
   "full_round": {
     "parent_round": 501,
@@ -109,6 +115,15 @@
       }
     ],
     "entropy": 0.016,
+    "schedule": "Deferred before native training at the user's request. The fixed-step versus complete-games comparison takes priority. The loss and RNG studies retain their configuration for a future resumption.",
+    "primary_evaluation": {
+      "round": 526,
+      "games_per_policy": 2048,
+      "first_game_seed": 2035710000,
+      "policy_seed": 2035720071,
+      "comparison": "actor 0.5 versus actor 1 at matched batch, learning rate and value 0.5",
+      "criterion": "Compare paired natural full-game victories on fixed new seeds, report the win-rate difference with its 95% paired interval, and inspect the two full training windows, game returns, phase errors and GPU efficiency. If the interval spans zero, keep the matched control as the reference and report the ambiguity."
+    },
     "search": "same objectives, interventions apply to every phase. Compare upper/combat/exit errors, upper policy KL, training rewards and independent natural wins.",
     "next_parameters": "After isolating these coefficients, measure phase-specific gradient contributions on shared representations and vary combat/upper value weighting and Adam moment settings separately; tune reuse epochs last."
   }
