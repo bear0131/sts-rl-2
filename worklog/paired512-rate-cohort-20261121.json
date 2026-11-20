@@ -1,0 +1,191 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 394002432,
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "parent_adam_step": 8016,
+  "source_rank_natural_games": [
+    352413,
+    352260
+  ],
+  "source_rank_manifests": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c"
+  ],
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "world_size": 2,
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "epochs": 1,
+  "physical_batch_per_rank": 1024,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "sampling_runtime": {
+    "launcher": "sampling-mps-bounded-v1",
+    "workers_per_gpu": 2,
+    "sms_per_worker": 102
+  },
+  "sampling_limit_seconds": 335.90373894991353,
+  "target_round": null,
+  "metrics_window_per_rank": 200,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": [
+      "logged episode reward sum",
+      "terminal prefix plus checkpoint episode rewards"
+    ],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
+  "scopes": {
+    "legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"
+  },
+  "arms": {
+    "combat49-pair512-games-b16384-lr25em6-20261121": {
+      "physical_ranks": [
+        0,
+        1
+      ],
+      "collection_unit": "games",
+      "global_batch": 16384,
+      "gradient_accumulation": 8,
+      "learning_rate": 2.5e-05,
+      "optimizer_steps_per_round": null,
+      "target_round": null
+    },
+    "combat49-pair512-steps-b16384-lr25em6-20261121": {
+      "physical_ranks": [
+        2,
+        3
+      ],
+      "collection_unit": "steps",
+      "global_batch": 16384,
+      "gradient_accumulation": 8,
+      "learning_rate": 2.5e-05,
+      "optimizer_steps_per_round": 24,
+      "target_round": 526
+    }
+  },
+  "comparison": {
+    "parent_round": 501,
+    "policy_coefficient": 1.0,
+    "value_coefficient": 0.5,
+    "entropy": 0.016,
+    "gamma": 1.0,
+    "room_lambda": 1.0,
+    "fresh_game_seed": 2035910000,
+    "first_source": "Both restore the original 501 policy, Adam and random streams, then reset to the same 512 new game starts. First-round observation and engine-seed hashes must match per logical rank. Later fixed rounds continue live slots; each game arm round opens a new nonoverlapping cohort.",
+    "fixed_actions_per_round": 393216,
+    "games_per_round": 512,
+    "matched_round": 526,
+    "matched_added_actions": 9830400,
+    "matched_global_step": 403832832,
+    "cohort_safety_round": 561,
+    "scope": "Full budget and all searched actions/teachers, combat-to-exit anchors and global PPO objectives are preserved. Whole-game upper and exit targets at lambda 1 use terminal returns. Every natural action gets one optimizer exposure; ranks share the same global action-weighted Adam groups including the final partial group.",
+    "primary_evaluation": "Use the same 2048 frozen seeds as the baseline. Pair the new and reference rates within each collection mode at equal rounds and matched real actions. Quantify action overshoot and GPU hours. A leading tuning score requires separate fresh-seed confirmation before promotion.",
+    "evaluation_games": 2048,
+    "evaluation_first_seed": 2036010000,
+    "evaluation_policy_seed": 2036020071,
+    "metrics": [
+      "recent 400 natural completions (200 per rank)",
+      "natural completed-game mean reward and floor; complete cohort also reports the win rate, reward and floor over all 512 games",
+      "gold/potion/relic pickup and expected acceptance",
+      "pre-update MSE and explained variance by phase",
+      "updated loss, KL, Adam steps and true action counts",
+      "Fixed arm: phase counts at each real 768-step boundary. Whole-game arm: counts, MAE, signed error and MSE against observed remaining return at multiples of 768 actions from game start, and on a continuous per-slot 768-action clock across rounds. Terminal hits have zero continuation. Later slot-grid states belong to the whole-game policy.",
+      "rollout seconds on slowest GPU, actions/GPU-hour and disk free space"
+    ],
+    "native_files": {
+      "rl/algorithms/full480.py": {
+        "base": "9a7da44423e63ca2bf1e3cdca8b5daf40800b6bde50fddec8b264ab4ae665ff2",
+        "with_cohort": "5dec6d242295c578ee99defaf2755591e65ee283c799412d57f1c33fdfcbad8d"
+      },
+      "rl/algorithms/packed_ppo.py": {
+        "base": "2df3de9fe7d4bd6fae81d7cf5c6414400665a1c1bac3cca3aa0d023bf57beed6",
+        "with_cohort": "c3fa76363a7af96df8b99bf539186fb490fa8b7e0459a91570a8ca2badd458aa"
+      },
+      "rl/algorithms/room_returns.py": {
+        "base": "41f6d40e6cb085dafe91b4ed43f039d4ae7d83464d6d2bc67e33d655ea9cbc4b",
+        "with_cohort": "3672794e7d0f83a5ae2fcfac93d76a3765ac72f237bd78a6ecbef2c9632cc778"
+      },
+      "rl/algorithms/shared_buffer.py": {
+        "base": "1b81abfd4dab7a5600855f7d18d1b18b8d01b41a123af32e9c638f14cc386954",
+        "with_cohort": "7758e9188e639cef5cfed138119d1bc7d0a7e9c6660a7bdf4740f0acfc926f46"
+      },
+      "rl/training/distributed_sb3.py": {
+        "base": "b8110622ea7a60513efd0676674641f9d7922bdf16a61fa8b1286da89df6b5cb",
+        "with_cohort": "8b94738d4077a66858498be865fe758bb1d5c04a7c29fc1f81f1ff7fa932f914"
+      }
+    },
+    "overlay_patch_sha256": "ed39bc0756f0fae5027b6779a08faa000a15bc9baa42379a4ef974fb5b747578",
+    "native_parent_adam_member_sha256": "36837175e6b0eafb63d3a1156731f5d79514a23b4deb5840655ab5caed32f603",
+    "deploy": {
+      "native_base": "e25274e71d60 with the recorded live native fixes",
+      "patch": "tools/complete_game_ppo.patch",
+      "helper": "tools/complete_game_ppo.py",
+      "apply": "Verify base byte hashes, normalize the five working files to LF, then git apply --unidiff-zero",
+      "probe": "tests/test_complete_game_native.py"
+    },
+    "helper_sha256": "f1e3dd985d5e470f8f1d01adf9710389086843f8d55193f7bd56e891a0922a99",
+    "learning_rate": 2.5e-05,
+    "model_selection_goal": "Find PPO hyperparameters at exactly 512 environments. Cross LR 0.000025 and 0.00001767766952966369 with both collection methods from the identical 501 parent and starting games. Keep one exposure per real sample. Preserve the ongoing 8192 and 16384 lower-rate comparisons for independent ranking.",
+    "queue": {
+      "local_directory": "rate-cohort-next",
+      "remote_directory": "rate-cohort-tuning-20261121",
+      "prior_local": "full-game-next",
+      "prior_remote": "whole-game-tuning-20261121",
+      "prior_phase": "frozen-result",
+      "prior_jobs_by_pair": [
+        16,
+        16
+      ],
+      "prior_names": [
+        "combat49-pair512-games-b16384-20261121",
+        "combat49-pair512-stepsfresh-b16384-20261121"
+      ],
+      "reader_port": 18783,
+      "ring_port": 29740,
+      "ssh_directory": "/tmp/c49ratecohort21g",
+      "reuse_parent": true,
+      "result_file": "worklog/rate-cohort-comparison-20261121.json",
+      "raw_file": "worklog/rate-cohort-results-20261121.json.gz",
+      "reference_raw": "worklog/whole-game-cohort-results-20261121.json.gz"
+    },
+    "handoff": "Each pair begins its own frozen evaluation as soon as its native checkpoint is finalized, then begins this learning-rate arm when its own preceding evaluation finishes. Preserve the 400-game monitor and wake this chat before the final queued pair runs out of work."
+  },
+  "paired_parent_manifest_sha256": [
+    "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+    "09c4ac4ed6d914e986bef41a02448fdd9fd9e135b25ecf622898d2d6a03cc024"
+  ]
+}

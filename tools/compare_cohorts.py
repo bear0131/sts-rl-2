@@ -10,14 +10,18 @@ import numpy as np
 
 
 def load(files):
+    def read(path):
+        raw = path.read_bytes()
+        return json.loads(gzip.decompress(raw) if path.suffix == ".gz" else raw)
+    return load_blocks((path, read(path)) for path in files)
+
+
+def load_blocks(blocks):
+    """Validate both individual evaluations and blocks saved in a combined study archive."""
     outcomes = {}
     spec = None
     batches = set()
-    for path in files:
-        raw = path.read_bytes()
-        if path.suffix == ".gz":
-            raw = gzip.decompress(raw)
-        data = json.loads(raw)
+    for path, data in blocks:
         data = data.get("rollout", data)
         seeds = data["game_seeds"]
         first = data["first_completed"]

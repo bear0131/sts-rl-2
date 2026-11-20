@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.compare_cohorts import compare, load
+from tools.compare_cohorts import compare, load, load_blocks
 
 
 class FrozenCohorts(unittest.TestCase):
@@ -29,6 +29,11 @@ class FrozenCohorts(unittest.TestCase):
             captured.write_bytes(gzip.compress(json.dumps({"rollout": json.loads(first.read_bytes()),
                                                           "roots": []}).encode()))
             self.assertEqual(load([captured, second]), load([first, second]))
+            blocks = [(p.stem, json.loads(p.read_bytes())) for p in (first, second)]
+            self.assertEqual(load_blocks(reversed(blocks)), load([first, second]))
+            self.assertEqual(set(load_blocks(blocks)[0]), {73, 27})
+            with self.assertRaisesRegex(ValueError, "repeated batch"):
+                load_blocks([blocks[0], blocks[0]])
             self.assertEqual(load([first, write(228, 27, "base", combat_exit_evaluator="learned")])[0],
                              {73: 1, 27: 1})
             with self.assertRaisesRegex(ValueError, "mixed evaluations"):
