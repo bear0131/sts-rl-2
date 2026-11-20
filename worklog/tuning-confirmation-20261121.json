@@ -1,0 +1,213 @@
+{
+  "cohorts": {
+    "b16384-lr6.25e-6": {
+      "natural_games": 1024,
+      "wins": 433,
+      "win_rate": 0.4228515625,
+      "floor": 42.330078125,
+      "strategic_return": 0.7397382812500001,
+      "environment_actions": 553268,
+      "search_roots": 350154,
+      "search_leaves": 158756217,
+      "simulator_transitions": 3020065911,
+      "updates": 0,
+      "seconds": 1291.6625216456596,
+      "training_run": "combat49-pair512-b16384-lr625em8-20261121"
+    },
+    "parent501": {
+      "natural_games": 1024,
+      "wins": 406,
+      "win_rate": 0.396484375,
+      "floor": 41.771484375,
+      "strategic_return": 0.7075664062500001,
+      "environment_actions": 545236,
+      "search_roots": 347299,
+      "search_leaves": 158378071,
+      "simulator_transitions": 3023497830,
+      "updates": 0,
+      "seconds": 1297.4182370628696
+    },
+    "b8192-lr1.25e-5": {
+      "natural_games": 1024,
+      "wins": 440,
+      "win_rate": 0.4296875,
+      "floor": 42.1083984375,
+      "strategic_return": 0.7454472656250001,
+      "environment_actions": 551906,
+      "search_roots": 351168,
+      "search_leaves": 159521955,
+      "simulator_transitions": 3046542103,
+      "updates": 0,
+      "seconds": 1344.9124719491228,
+      "training_run": "combat49-pair512-b8192-lr125em7-20261121"
+    },
+    "b16384-lr1.76777e-5": {
+      "natural_games": 1024,
+      "wins": 431,
+      "win_rate": 0.4208984375,
+      "floor": 42.5478515625,
+      "strategic_return": 0.742712890625,
+      "environment_actions": 556857,
+      "search_roots": 350544,
+      "search_leaves": 159246477,
+      "simulator_transitions": 3032026325,
+      "updates": 0,
+      "seconds": 1310.5822368636727
+    }
+  },
+  "specs": {
+    "b16384-lr6.25e-6": {
+      "model_digest": "49b7d66514a67b72dfe379b6fc4f9476adb0c7c763686796ab6be78f2f9e04df",
+      "tolerance": 0.005,
+      "search_budget": [
+        256,
+        256,
+        1024
+      ],
+      "action_selection": "search-filter-policy-rank-v1",
+      "value_mix": 0.0,
+      "boss_tolerance": 0.005,
+      "upper_temperature": 1.0,
+      "anchor_target": "strategic-return",
+      "combat_exit_evaluator": "learned"
+    },
+    "parent501": {
+      "model_digest": "757e38e1521f4fff3bf199ba51f8136c13e415b4c7f69d33ae9fcdd1e8b49ced",
+      "tolerance": 0.005,
+      "search_budget": [
+        256,
+        256,
+        1024
+      ],
+      "action_selection": "search-filter-policy-rank-v1",
+      "value_mix": 0.0,
+      "boss_tolerance": 0.005,
+      "upper_temperature": 1.0,
+      "anchor_target": "strategic-return",
+      "combat_exit_evaluator": "learned"
+    },
+    "b8192-lr1.25e-5": {
+      "model_digest": "57a409f1ed05a17be79ce89753520e1ef1c6c81e9818d519ea00d9f0322a8f64",
+      "tolerance": 0.005,
+      "search_budget": [
+        256,
+        256,
+        1024
+      ],
+      "action_selection": "search-filter-policy-rank-v1",
+      "value_mix": 0.0,
+      "boss_tolerance": 0.005,
+      "upper_temperature": 1.0,
+      "anchor_target": "strategic-return",
+      "combat_exit_evaluator": "learned"
+    },
+    "b16384-lr1.76777e-5": {
+      "model_digest": "7a70ec39cba9a2d3e5ee95ea23d078df366c50acbf4c56311f4996a15a163a43",
+      "tolerance": 0.005,
+      "search_budget": [
+        256,
+        256,
+        1024
+      ],
+      "action_selection": "search-filter-policy-rank-v1",
+      "value_mix": 0.0,
+      "boss_tolerance": 0.005,
+      "upper_temperature": 1.0,
+      "anchor_target": "strategic-return",
+      "combat_exit_evaluator": "learned"
+    }
+  },
+  "paired": {
+    "b16384-lr6.25e-6 -> parent501": {
+      "games": 1024,
+      "before_wins": 433,
+      "after_wins": 406,
+      "gained": 123,
+      "lost": 150,
+      "delta_percentage_points": -2.63671875,
+      "paired_95pct_interval": [
+        -5.859375,
+        0.48828125
+      ],
+      "mcnemar_p": 0.11541788065178886
+    },
+    "b16384-lr6.25e-6 -> b8192-lr1.25e-5": {
+      "games": 1024,
+      "before_wins": 433,
+      "after_wins": 440,
+      "gained": 146,
+      "lost": 139,
+      "delta_percentage_points": 0.68359375,
+      "paired_95pct_interval": [
+        -2.5390625,
+        3.90625
+      ],
+      "mcnemar_p": 0.722351368327175
+    },
+    "b16384-lr6.25e-6 -> b16384-lr1.76777e-5": {
+      "games": 1024,
+      "before_wins": 433,
+      "after_wins": 431,
+      "gained": 133,
+      "lost": 135,
+      "delta_percentage_points": -0.1953125,
+      "paired_95pct_interval": [
+        -3.3203125,
+        2.9296875
+      ],
+      "mcnemar_p": 0.9513068870401552
+    },
+    "parent501 -> b8192-lr1.25e-5": {
+      "games": 1024,
+      "before_wins": 406,
+      "after_wins": 440,
+      "gained": 158,
+      "lost": 124,
+      "delta_percentage_points": 3.3203125,
+      "paired_95pct_interval": [
+        0.09765625,
+        6.54296875
+      ],
+      "mcnemar_p": 0.04920748817504785
+    },
+    "parent501 -> b16384-lr1.76777e-5": {
+      "games": 1024,
+      "before_wins": 406,
+      "after_wins": 431,
+      "gained": 152,
+      "lost": 127,
+      "delta_percentage_points": 2.44140625,
+      "paired_95pct_interval": [
+        -0.78125,
+        5.6640625
+      ],
+      "mcnemar_p": 0.1506331446907518
+    },
+    "b8192-lr1.25e-5 -> b16384-lr1.76777e-5": {
+      "games": 1024,
+      "before_wins": 440,
+      "after_wins": 431,
+      "gained": 137,
+      "lost": 146,
+      "delta_percentage_points": -0.87890625,
+      "paired_95pct_interval": [
+        -4.1015625,
+        2.34375
+      ],
+      "mcnemar_p": 0.6344722831590175
+    }
+  },
+  "raw_sha256": "834aea7554dc9fe792a2db9bd2115ee66c76ec0e6e2abcc615987c6d7bb92565",
+  "incumbent": {
+    "name": "combat49-pair512-b16384-20261120",
+    "label": "b16384-lr1.76777e-5",
+    "rank": 3,
+    "policy_member": "13ed60694f063127f156e5ad568c72a9c23dd4f27c97af6a0f3936f10893758a",
+    "top_by_count": "b16384-lr1.76777e-5",
+    "eligible": [
+      "b2048-lr2.5e-6",
+      "b2048-lr6.25e-6",
+      "b16384-lr1.76777e-5"
+    ]
+  }
+}
