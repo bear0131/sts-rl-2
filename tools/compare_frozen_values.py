@@ -72,7 +72,12 @@ def summarize(rows, candidate, reference, draws=10000):
         stats = {}
         for name, values in predictions.items():
             error = values - target
+            pred_var = float(values.var())
+            covariance = float(np.mean((values - values.mean()) * (target - target.mean())))
             stats[name] = dict(mse=float(np.mean(error**2)), mean_error=float(error.mean()),
+                               prediction_std=float(np.sqrt(pred_var)),
+                               return_correlation=covariance / np.sqrt(variance * pred_var) if variance * pred_var > 0 else None,
+                               calibration_slope=covariance / pred_var if pred_var > 0 else None,
                                residual_variance=float(error.var()),
                                explained_variance=float(1 - error.var() / variance) if variance > 0 else None)
         delta = (predictions[candidate] - target)**2 - (predictions[reference] - target)**2

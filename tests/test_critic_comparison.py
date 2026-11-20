@@ -21,6 +21,8 @@ class CriticComparison(unittest.TestCase):
         self.assertEqual(summary["games"], 2)
         self.assertEqual(summary["values"]["a"]["explained_variance"], 1)
         self.assertEqual(summary["values"]["b"]["explained_variance"], 0)
+        self.assertEqual(summary["values"]["a"]["calibration_slope"], 1)
+        self.assertIsNone(summary["values"]["b"]["return_correlation"])
         self.assertEqual(summary["candidate_minus_reference_squared_error"]["estimate"], 0.25)
         self.assertAlmostEqual(summary["action_total_variation"]["estimate"], 0.3)
         self.assertEqual(summary["same_most_probable_action"]["estimate"], 0)
