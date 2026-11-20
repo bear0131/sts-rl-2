@@ -2780,5 +2780,214 @@
         "transitions_global": 0
       }
     }
+  },
+  "paired_512_from_501": {
+    "cross_arm_501_502": {
+      "arms": [
+        "combat49-pair512-b2048-20261120",
+        "combat49-pair512-b16384-20261120"
+      ],
+      "rounds": [
+        501,
+        502
+      ],
+      "parent": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+      "endpoints": [
+        {
+          "round": 502,
+          "step": 394395648,
+          "manifest_sha256": "bfdc60f5bff55215fac2dcab8f0328e3ced1dc6d8db505b594597af5cd843cf2",
+          "policy_sha256": "4bfaf06ee9effa0071874ab0a92075d525b27209088b745b4b651c2dccc6a256"
+        },
+        {
+          "round": 502,
+          "step": 394395648,
+          "manifest_sha256": "7f03af871b44530cfd9f27856cb9d38e7f3f77a4ee3866d2b8c846cc62fd1243",
+          "policy_sha256": "4ed3dadb65b687b85efb9c1f97852d91cfe76e1784f6da073d134dd660f204bd"
+        }
+      ],
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.7749103660876381,
+          "second_l2": 0.11495342366141295,
+          "dot": 0.05170432352331563,
+          "cosine": 0.5804348490910081
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.08235265801208971,
+          "second_l2": 0.01198245278684186,
+          "dot": 0.000598661335987319,
+          "cosine": 0.6066774645172663
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.12000489369976704,
+          "second_l2": 0.01939400441782788,
+          "dot": 0.001773264682490432,
+          "cosine": 0.7619160420360611
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.07663406885796852,
+          "second_l2": 0.01603407302736296,
+          "dot": 0.0007663638555200874,
+          "cosine": 0.6236907047232867
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.3612999701691712,
+          "second_l2": 0.06111152157980905,
+          "dot": 0.009252504989166549,
+          "cosine": 0.41905237380111326
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.8706777011142514,
+          "second_l2": 0.1331379200726607,
+          "dot": 0.06409511838648002,
+          "cosine": 0.5529244112269975
+        }
+      }
+    },
+    "consecutive_501_502_503": [
+      {
+        "run_id": "combat49-pair512-b2048-20261120",
+        "through": 503,
+        "states": [
+          {
+            "round": 501,
+            "step": 394002432,
+            "manifest_sha256": "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+            "policy_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10"
+          },
+          {
+            "round": 502,
+            "step": 394395648,
+            "manifest_sha256": "bfdc60f5bff55215fac2dcab8f0328e3ced1dc6d8db505b594597af5cd843cf2",
+            "policy_sha256": "4bfaf06ee9effa0071874ab0a92075d525b27209088b745b4b651c2dccc6a256"
+          },
+          {
+            "round": 503,
+            "step": 394788864,
+            "manifest_sha256": "715e61fda7a180186bd8eb800c7e3c4bd98c6d44f430eed50c98395f92f91383",
+            "policy_sha256": "4d92f36a27e50976f1392f5eda8e5cc89425aa2660932922d24282a438f1e47c"
+          }
+        ],
+        "groups": {
+          "context": {
+            "parameters": 25425280,
+            "first_l2": 0.7749103660876384,
+            "second_l2": 1.0219845143381587,
+            "dot": 0.05821161378127652,
+            "cosine": 0.07350448743991933
+          },
+          "combat": {
+            "parameters": 329075,
+            "first_l2": 0.08235265801208971,
+            "second_l2": 0.08581747157296529,
+            "dot": 0.0008836839390411929,
+            "cosine": 0.1250384628036255
+          },
+          "anchor": {
+            "parameters": 237185,
+            "first_l2": 0.12000489369976705,
+            "second_l2": 0.1207451212654515,
+            "dot": -0.0011905248321518467,
+            "cosine": -0.08216179330633538
+          },
+          "upper_tokenizer": {
+            "parameters": 78408,
+            "first_l2": 0.07663406885796852,
+            "second_l2": 0.059639894798117855,
+            "dot": -0.0003366789400476285,
+            "cosine": -0.07366432228057722
+          },
+          "overworld": {
+            "parameters": 12571257,
+            "first_l2": 0.36129997016917126,
+            "second_l2": 0.40392587107633676,
+            "dot": -0.00382070455438937,
+            "cosine": -0.02618025426499136
+          },
+          "all": {
+            "parameters": 38641205,
+            "first_l2": 0.8706777011142518,
+            "second_l2": 1.1104545900935776,
+            "dot": 0.05374738939372887,
+            "cosine": 0.055590316814224085
+          }
+        }
+      },
+      {
+        "run_id": "combat49-pair512-b16384-20261120",
+        "through": 503,
+        "states": [
+          {
+            "round": 501,
+            "step": 394002432,
+            "manifest_sha256": "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+            "policy_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10"
+          },
+          {
+            "round": 502,
+            "step": 394395648,
+            "manifest_sha256": "7f03af871b44530cfd9f27856cb9d38e7f3f77a4ee3866d2b8c846cc62fd1243",
+            "policy_sha256": "4ed3dadb65b687b85efb9c1f97852d91cfe76e1784f6da073d134dd660f204bd"
+          },
+          {
+            "round": 503,
+            "step": 394788864,
+            "manifest_sha256": "60a33f7add76bd51e00b67110d139c5db0cfa01bab8ce1e5e81fd373901e0ccf",
+            "policy_sha256": "fa9bd81bc732464679e0bd0979d36b4c1f90e6ad8c0af119b4ae84c1d8053772"
+          }
+        ],
+        "groups": {
+          "context": {
+            "parameters": 25425280,
+            "first_l2": 0.11495342366141295,
+            "second_l2": 0.12033650282166575,
+            "dot": 0.0026895295285272293,
+            "cosine": 0.19442719934851607
+          },
+          "combat": {
+            "parameters": 329075,
+            "first_l2": 0.01198245278684186,
+            "second_l2": 0.016220103813280557,
+            "dot": 3.0199947086143983e-05,
+            "cosine": 0.1553841892355858
+          },
+          "anchor": {
+            "parameters": 237185,
+            "first_l2": 0.01939400441782788,
+            "second_l2": 0.023728914479587807,
+            "dot": 7.917741539725451e-06,
+            "cosine": 0.017205050812204786
+          },
+          "upper_tokenizer": {
+            "parameters": 78408,
+            "first_l2": 0.01603407302736296,
+            "second_l2": 0.016015033358995737,
+            "dot": 6.35919096709225e-05,
+            "cosine": 0.24764534114922906
+          },
+          "overworld": {
+            "parameters": 12571257,
+            "first_l2": 0.06111152157980906,
+            "second_l2": 0.06537150767444952,
+            "dot": 3.271323249105526e-05,
+            "cosine": 0.008188641570281796
+          },
+          "all": {
+            "parameters": 38641205,
+            "first_l2": 0.13313792007266073,
+            "second_l2": 0.14084368061990682,
+            "dot": 0.0028239523593150766,
+            "cosine": 0.15059766284548604
+          }
+        }
+      }
+    ]
   }
 }

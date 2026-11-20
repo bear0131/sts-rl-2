@@ -28,7 +28,7 @@ class MonitorLineage(unittest.TestCase):
             folder = Path(tmp)
             dest = folder / 'observed-episodes'
             dest.mkdir()
-            info = base64.b64encode(pickle.dumps([{'l': 45}])).decode()
+            info = base64.b64encode(pickle.dumps([{'l': 45, 'r': 1.402}])).decode()
             for number, step in ((501, 394002432), (502, 394395648)):
                 generation = folder / f'step-{step:012d}'
                 generation.mkdir()
@@ -45,6 +45,7 @@ class MonitorLineage(unittest.TestCase):
                 self.assertEqual(observed, number)
                 record = json.loads((dest / f'round-{number}-checkpoint.json').read_bytes())
                 self.assertEqual((record['step'], record['rank'], record['lengths']), (step, 1, [45]))
+                self.assertEqual(record['rewards'], [1.402])
             self.assertFalse((dest / 'round-501-work.json').exists())
             work = json.loads((dest / 'round-502-work.json').read_bytes())
             self.assertEqual((work['real_actions'], work['game_transitions'], work['search']['chains']), (8, 9, 3))
@@ -198,6 +199,32 @@ class MonitorLineage(unittest.TestCase):
         self.assertNotIn('game/episode_return_mean', native_row(items,'main'))
         empty = [dict(rank=i, report=dict(report(1,games=0,wins=0),natural_episode_return_sum=0.)) for i in range(4)]
         self.assertIsNone(native_row(empty, 'main')['game/episode_return_mean'])
+
+    def test_checkpoint_reward_tail_can_be_shorter_than_win_window_and_cross_rounds(self):
+        workers = {}
+        exec(compile(ORIGINAL_EPISODE_PREFIX_READER, '<worker>', 'exec'), workers)
+        read = workers['read_original_episode_prefixes']
+        rows = [dict(rollout_round=n, global_timesteps=n*10, completed_full_games_global=count)
+                for n, count in enumerate((0, 3, 4, 4), 1)]
+        rows[1].update({'game/episode_return_window_games': 3, 'game/episode_return_window_sum': 1.8})
+        state = dict(original_rank_count=1, rows=rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            for n, count, lengths, rewards in ((1,0,[],[]), (2,3,[7,8],[.3,1.4]),
+                                                (3,4,[8,5],[1.4,.4]), (4,4,[8,5],[1.4,.4])):
+                saved = dict(rank=0, round=n, step=n*10, lengths=lengths, rewards=rewards,
+                             totals=dict(natural=count, censored=0, start_step=0))
+                (dest / f'round-{n}-checkpoint.json').write_text(json.dumps(saved))
+            trace = dict(rank=0, round=2, lengths=[3,7], floors=[5,50], wins=[0,0])
+            (dest / 'round-2-prefix.json').write_text(json.dumps(trace))
+            reports, seen = read(dest, 0, [])
+            self.assertEqual(seen, [2,3,4])
+            add_original_episode_returns(state, [dict(rank=0, original_episode_prefixes=reports)])
+        self.assertAlmostEqual(rows[1]['game/episode_return_sum'], .01+.3+1.4)
+        self.assertEqual(rows[1]['game/episode_return_games'], 3)
+        self.assertEqual(rows[2]['game/episode_return_mean'], .4)
+        self.assertEqual(rows[3]['game/episode_return_games'], 0)
+        self.assertIsNone(rows[3]['game/episode_return_mean'])
 
     def test_rolling_trend_keeps_windows_on_their_own_fork(self):
         def point(n, source, wins):

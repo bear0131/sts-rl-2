@@ -236,8 +236,9 @@ def original_metric_row(row, source, iteration_steps, step_offset=0):
 
 
 def read_original_episode_prefixes(directory, rank, seen):
-    """Read events preceding the logger's window. This function also runs on the training host."""
+    """Join the terminal trace to the checkpoint's recent episodes on the training host."""
     import json
+    from math import isfinite
     from pathlib import Path
 
     directory = Path(directory)
@@ -249,18 +250,37 @@ def read_original_episode_prefixes(directory, rank, seen):
             continue
         prior = directory / f'round-{number - 1}-checkpoint.json'
         prefix = directory / f'round-{number}-prefix.json'
-        if not prior.is_file() or not prefix.is_file():
+        if not prior.is_file():
             continue
-        start, end, trace = [json.loads(p.read_bytes()) for p in (prior, path, prefix)]
-        if (start['rank'], end['rank'], trace['rank']) != (rank, rank, rank):
+        start, end = [json.loads(p.read_bytes()) for p in (prior, path)]
+        if (start['rank'], end['rank']) != (rank, rank):
             raise ValueError('episode evidence belongs to a different rank')
-        if (start['round'], end['round'], trace['round']) != (number-1, number, number):
+        if (start['round'], end['round']) != (number-1, number):
             raise ValueError('episode evidence belongs to a different round')
         if any(start['totals'][k] != end['totals'][k] for k in ('start_step', 'censored')):
             continue
         games = end['totals']['natural'] - start['totals']['natural']
-        window = len(end['lengths'])
+        if games < 0:
+            raise ValueError('natural game counter moved backwards')
+        window = min(games, len(end['lengths']))
         before = games - window
+        record = dict(step=end['step'], round=number, start_natural=start['totals']['natural'],
+                      games=games, window=window, before_units=0)
+        if 'rewards' in end:
+            if len(end['rewards']) != len(end['lengths']) or not all(isfinite(v) for v in end['rewards']):
+                raise ValueError('invalid checkpoint episode rewards')
+            record['window_reward_sum'] = sum(end['rewards'][-window:]) if window else 0.0
+            if before == 0:
+                result.append(record)
+                seen.add(number)
+                continue
+        elif games < len(end['lengths']):
+            continue
+        if not prefix.is_file():
+            continue
+        trace = json.loads(prefix.read_bytes())
+        if (trace['rank'], trace['round']) != (rank, number):
+            raise ValueError('terminal trace belongs to a different rank or round')
         lengths, floors, wins = (trace[k] for k in ('lengths', 'floors', 'wins'))
         if not (len(lengths) == len(floors) == len(wins) and 0 <= before < len(lengths) <= games):
             continue
@@ -273,8 +293,8 @@ def read_original_episode_prefixes(directory, rank, seen):
                 break
             units += floor + 50 * (floor > 17) + 100 * (floor > 34) + 500 * win
         else:
-            result.append(dict(step=end['step'], round=number, start_natural=start['totals']['natural'],
-                               games=games, window=window, before_units=units))
+            record['before_units'] = units
+            result.append(record)
             seen.add(number)
     return result, sorted(seen)
 
@@ -343,12 +363,20 @@ def add_original_episode_returns(state, ranks):
     by_round = {r['rollout_round']: r for r in state['rows']}
     for step, parts in list(waiting.items()):
         row = rows.get(step)
-        if row is None or 'game/episode_return_window_sum' not in row or set(parts) != expected_original_ranks(state):
+        if row is None or set(parts) != expected_original_ranks(state):
             continue
         games = sum(p['games'] for p in parts.values())
         n = row['rollout_round']
-        if any(p['round'] != n for p in parts.values()) or sum(p['window'] for p in parts.values()) != row['game/episode_return_window_games']:
-            raise ValueError('reward windows do not match the recorded round')
+        if any(p['round'] != n for p in parts.values()):
+            raise ValueError('reward evidence belongs to a different round')
+        window_games = sum(p['window'] for p in parts.values())
+        if all('window_reward_sum' in p for p in parts.values()):
+            window_sum = sum(p['window_reward_sum'] for p in parts.values())
+        elif window_games == row.get('game/episode_return_window_games') and 'game/episode_return_window_sum' in row:
+            window_sum = row['game/episode_return_window_sum']
+        else:
+            # Older observer records contain lengths only and need a matching logger window.
+            continue
         previous = by_round.get(n - 1, {})
         old_count, new_count = (item.get('completed_full_games_global') for item in (previous, row))
         if n - 1 == state.get('history_through') and all('start_natural' in p for p in parts.values()):
@@ -356,12 +384,12 @@ def add_original_episode_returns(state, ranks):
             old_count = sum(p['start_natural'] for p in parts.values())
         if old_count is not None and new_count is not None and games != new_count - old_count:
             raise ValueError('reward denominator differs from the complete-game counter')
-        units = round(row['game/episode_return_window_sum'] * 500) + sum(p['before_units'] for p in parts.values())
+        total = window_sum + sum(p['before_units'] for p in parts.values()) / 500
         if row.get('game/episode_return_source') == 'episode_rewards':
-            if row['game/episode_return_games'] != games or abs(row['game/episode_return_sum'] - units/500) > 1e-5 * games:
+            if row['game/episode_return_games'] != games or abs(row['game/episode_return_sum'] - total) > 1e-5 * games:
                 raise ValueError('logged episode rewards disagree with terminal trajectories')
         else:
-            row.update({'game/episode_return_mean': units / (500 * games), 'game/episode_return_sum': units / 500,
+            row.update({'game/episode_return_mean': total / games if games else None, 'game/episode_return_sum': total,
                         'game/episode_return_games': games, 'game/episode_return_source': 'terminal_trajectories'})
         del waiting[step]
 

@@ -33,6 +33,11 @@
   "sampling_limit_seconds": 335.90373894991353,
   "target_round": 526,
   "metrics_window_per_rank": 200,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": ["logged episode reward sum", "terminal prefix plus checkpoint episode rewards"],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
   "scopes": {"legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"},
   "comparison": {
     "first_parent_rollout": 502,

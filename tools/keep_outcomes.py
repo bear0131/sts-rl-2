@@ -25,14 +25,16 @@ def checkpoint(path, dest, *, include_work=True):
     assert int(path.name.split('-')[1]) == saved['global_step']
     record = dest / f'round-{number}-checkpoint.json'
     counts_file = dest / f'round-{number}-work.json'
-    if not record.exists() or (include_work and not counts_file.exists()):
+    if (not record.exists() or 'rewards' not in json.loads(record.read_bytes())
+            or (include_work and not counts_file.exists())):
         with zipfile.ZipFile(path / 'model.zip') as archive:
             model = json.loads(archive.read('data'))
         assert model['ppo_rollouts_completed'] == number
         info = pickle.loads(base64.b64decode(model['ep_info_buffer'][':serialized:']))
         write_record(record, dict(round=number, rank=saved['rank'], step=saved['global_step'],
             manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
-            totals=model['pure_rl_game_totals'], lengths=[int(e['l']) for e in info]))
+            totals=model['pure_rl_game_totals'], lengths=[int(e['l']) for e in info],
+            rewards=[float(e['r']) for e in info]))
         if not include_work:
             return manifest.stat().st_mtime_ns, number
         search = model['deck_search_last_stats']
