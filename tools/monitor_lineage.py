@@ -273,7 +273,8 @@ def read_original_episode_prefixes(directory, rank, seen):
                 break
             units += floor + 50 * (floor > 17) + 100 * (floor > 34) + 500 * win
         else:
-            result.append(dict(step=end['step'], round=number, games=games, window=window, before_units=units))
+            result.append(dict(step=end['step'], round=number, start_natural=start['totals']['natural'],
+                               games=games, window=window, before_units=units))
             seen.add(number)
     return result, sorted(seen)
 
@@ -350,6 +351,9 @@ def add_original_episode_returns(state, ranks):
             raise ValueError('reward windows do not match the recorded round')
         previous = by_round.get(n - 1, {})
         old_count, new_count = (item.get('completed_full_games_global') for item in (previous, row))
+        if n - 1 == state.get('history_through') and all('start_natural' in p for p in parts.values()):
+            # A fork can retain fewer ranks than the history drawn before it.
+            old_count = sum(p['start_natural'] for p in parts.values())
         if old_count is not None and new_count is not None and games != new_count - old_count:
             raise ValueError('reward denominator differs from the complete-game counter')
         units = round(row['game/episode_return_window_sum'] * 500) + sum(p['before_units'] for p in parts.values())

@@ -1,11 +1,15 @@
+import base64
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import pickle
 import tempfile
 import unittest
+import zipfile
 
+from tools.keep_outcomes import checkpoint
 from tools.monitor_lineage import (ORIGINAL_EPISODE_PREFIX_READER, add_original_card_limits, add_original_directions,
     add_original_episode_returns, add_original_rank_times, completed_rows, initialise, native_row,
     chart_snapshot, original_continuation, original_metric_row, original_saved_round, read_controls, rolling_win_windows)
@@ -19,6 +23,32 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_outcome_observer_reads_round_from_manifest_when_rank_count_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            dest = folder / 'observed-episodes'
+            dest.mkdir()
+            info = base64.b64encode(pickle.dumps([{'l': 45}])).decode()
+            for number, step in ((501, 394002432), (502, 394395648)):
+                generation = folder / f'step-{step:012d}'
+                generation.mkdir()
+                (generation / 'manifest.json').write_text(json.dumps(dict(rollout_round=number, rank=1, global_step=step)))
+                data = dict(ppo_rollouts_completed=number, pure_rl_game_totals={'natural': number},
+                            ep_info_buffer={':serialized:': info}, deck_search_last_stats={'chains': 3},
+                            _independent_rollout_diagnostic={'real_rows': 8, 'simulator_transitions': 9,
+                                                             'selection_prefix_decisions': 1},
+                            _small_playout_stats={tier+'/'+key: 1 for tier in ('common', 'elite', 'boss')
+                                                  for key in ('decisions', 'simulations', 'tree_transitions', 'playout_transitions')})
+                with zipfile.ZipFile(generation / 'model.zip', 'w') as archive:
+                    archive.writestr('data', json.dumps(data))
+                _, observed = checkpoint(generation, dest, include_work=number != 501)
+                self.assertEqual(observed, number)
+                record = json.loads((dest / f'round-{number}-checkpoint.json').read_bytes())
+                self.assertEqual((record['step'], record['rank'], record['lengths']), (step, 1, [45]))
+            self.assertFalse((dest / 'round-501-work.json').exists())
+            work = json.loads((dest / 'round-502-work.json').read_bytes())
+            self.assertEqual((work['real_actions'], work['game_transitions'], work['search']['chains']), (8, 9, 3))
+
     def test_direction_observer_can_arrive_before_the_matching_training_row(self):
         workers = {}
         exec(compile(ORIGINAL_EPISODE_PREFIX_READER, '<worker>', 'exec'), workers)
@@ -149,6 +179,7 @@ class MonitorLineage(unittest.TestCase):
                 self.assertEqual(read(root,rank,[]), ([], []))
                 prefix(35,9)
                 parts, seen = read(root,rank,[])
+                self.assertEqual(parts[0]['start_natural'], 5)
                 self.assertEqual(read(root,rank,seen), ([], [2]))
                 add_original_episode_returns(state, [dict(rank=rank,original_episode_prefixes=parts)])
                 if rank < 3:
@@ -178,6 +209,21 @@ class MonitorLineage(unittest.TestCase):
         self.assertEqual(rolling_win_windows(rows,2), [dict(first=502,last=503,rate=.35),
                                                       dict(first=504,last=505,rate=.3)])
         self.assertEqual(rolling_win_windows(rows+[point(507,'new',200)]), [])
+
+    def test_fork_reward_denominator_uses_the_ranks_restored_from_parent(self):
+        row = {'rollout_round': 502, 'global_timesteps': 30, 'completed_full_games_global': 107,
+               'game/episode_return_window_games': 4, 'game/episode_return_window_sum': 2}
+        prior = dict(rollout_round=501, global_timesteps=20, completed_full_games_global=200)
+        state = dict(rows=[prior, row], history_through=501, original_rank_count=2)
+        reports = [
+            dict(rank=i, original_episode_prefixes=[dict(step=30, round=502, start_natural=50,
+                 games=3+i, window=2, before_units=250)])
+            for i in range(2)
+        ]
+        add_original_episode_returns(state, reports)
+        self.assertEqual(row['game/episode_return_games'], 7)
+        self.assertAlmostEqual(row['game/episode_return_mean'], 3/7)
+        self.assertEqual(prior['completed_full_games_global'], 200)
 
     def test_card_limit_uses_four_complete_checkpoint_counts(self):
         state = dict(rows=[dict(global_timesteps=123)])

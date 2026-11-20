@@ -11,6 +11,7 @@
   "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
   "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
   "parent_adam_step": 8016,
+  "source_rank_natural_games": [352413, 352260],
   "source_rank_manifests": [
     "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
     "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c"
@@ -19,7 +20,7 @@
     {"round": 500, "source": "combat49-original-resume465-20261117", "by_rank": [0, 0, 0, 0]},
     {"round": 501, "source": "combat49-original-resume465-20261117", "by_rank": [0, 0, 0, 0]}
   ],
-  "reference": {"run_id": "combat49-from501-batch-half-20261120", "stop_after_round": 551, "global_batch": 24576, "iteration_steps": 786432},
+  "reference": {"run_id": "combat49-from501-batch-half-20261120", "stop_after_round": 551, "verified_final_round": 551, "global_batch": 24576, "iteration_steps": 786432},
   "world_size": 2,
   "environments_per_rank": 256,
   "rollout_steps": 768,
@@ -28,6 +29,7 @@
   "physical_batch_per_rank": 1024,
   "learning_rate": 0.00001767766952966369,
   "search_budget": {"common": 256, "elite": 256, "boss": 1024},
+  "sampling_runtime": {"launcher": "sampling-mps-bounded-v1", "workers_per_gpu": 2, "sms_per_worker": 102},
   "sampling_limit_seconds": 335.90373894991353,
   "target_round": 526,
   "metrics_window_per_rank": 200,

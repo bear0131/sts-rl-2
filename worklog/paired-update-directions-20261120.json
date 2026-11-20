@@ -484,6 +484,1078 @@
           "policy_sha256": "426910e093dcb6938f657fd1453a381e520feb89539c1b83ab9ea4fcb62809bd"
         }
       ]
+    },
+    {
+      "through": 536,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.1455010272476584,
+          "second_l2": 0.14110841481156933,
+          "dot": 0.004068111227572514,
+          "cosine": 0.19814076983531642
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013964984958055074,
+          "second_l2": 0.012986278952934171,
+          "dot": 7.169206471154514e-05,
+          "cosine": 0.3953173617576308
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.018521601347996842,
+          "second_l2": 0.018665752100906288,
+          "dot": 4.3162196520993913e-05,
+          "cosine": 0.12484740267761765
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.014801767301582348,
+          "second_l2": 0.01377590375241467,
+          "dot": 4.294340074443268e-05,
+          "cosine": 0.2106021311200572
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.05974473518105755,
+          "second_l2": 0.06264728303758013,
+          "dot": 9.103356080478328e-05,
+          "cosine": 0.024322020457568847
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1596782550900452,
+          "second_l2": 0.1566623632828137,
+          "dot": 0.004316942450354269,
+          "cosine": 0.17257020191428654
+        }
+      },
+      "states": [
+        {
+          "round": 534,
+          "step": 419954688,
+          "manifest_sha256": "783622ac03b5477b38cc31cdc7bff7a6c920d6570de5085300f05c792234af23",
+          "policy_sha256": "b28810c548c1264ca24caa251a4e91407fcefc324834a1ed3e6908af256925eb"
+        },
+        {
+          "round": 535,
+          "step": 420741120,
+          "manifest_sha256": "44087a35312eb8413884845cf5c01ce6c0057af20cee44ceac5a76a8dab302ea",
+          "policy_sha256": "426910e093dcb6938f657fd1453a381e520feb89539c1b83ab9ea4fcb62809bd"
+        },
+        {
+          "round": 536,
+          "step": 421527552,
+          "manifest_sha256": "a85c10de5d1384643fbd31b22a9ee931c5127d60990765233adff65dc659a25e",
+          "policy_sha256": "5529c0ec079234659edcb6fdb6df30dfd65a6de3d99d7493f7bfd88ec4e7111f"
+        }
+      ]
+    },
+    {
+      "through": 537,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14110841481156933,
+          "second_l2": 0.13667350204839673,
+          "dot": 0.003782600698652926,
+          "cosine": 0.19613417031685026
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.012986278952934171,
+          "second_l2": 0.014324247668224663,
+          "dot": 6.057615176912636e-05,
+          "cosine": 0.3256455376862957
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.018665752100906288,
+          "second_l2": 0.016760184390328097,
+          "dot": 6.939374127048532e-05,
+          "cosine": 0.22181760740774933
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.01377590375241467,
+          "second_l2": 0.014002067578822382,
+          "dot": 6.424827593732223e-05,
+          "cosine": 0.33308050075591716
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06264728303758013,
+          "second_l2": 0.058827378216840503,
+          "dot": 0.00043119962991277955,
+          "cosine": 0.11700290514018352
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1566623632828137,
+          "second_l2": 0.15107101753341257,
+          "dot": 0.004408018497542639,
+          "cosine": 0.18625055700195997
+        }
+      },
+      "states": [
+        {
+          "round": 535,
+          "step": 420741120,
+          "manifest_sha256": "44087a35312eb8413884845cf5c01ce6c0057af20cee44ceac5a76a8dab302ea",
+          "policy_sha256": "426910e093dcb6938f657fd1453a381e520feb89539c1b83ab9ea4fcb62809bd"
+        },
+        {
+          "round": 536,
+          "step": 421527552,
+          "manifest_sha256": "a85c10de5d1384643fbd31b22a9ee931c5127d60990765233adff65dc659a25e",
+          "policy_sha256": "5529c0ec079234659edcb6fdb6df30dfd65a6de3d99d7493f7bfd88ec4e7111f"
+        },
+        {
+          "round": 537,
+          "step": 422313984,
+          "manifest_sha256": "a221d2fdd36b61c7602975fa30bb07d06c15045262f67dadbba71afadeb64d18",
+          "policy_sha256": "c6ff22ad87b0bdae3efc3a4ae958de14dff82558d7fcf6ac9a37f252e02e83e7"
+        }
+      ]
+    },
+    {
+      "through": 538,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.13667350204839673,
+          "second_l2": 0.13578288530904797,
+          "dot": 0.003213701038751119,
+          "cosine": 0.17317137986845538
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.014324247668224663,
+          "second_l2": 0.017072950112645036,
+          "dot": 5.674943605163343e-05,
+          "cosine": 0.2320497780407806
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.016760184390328097,
+          "second_l2": 0.0208803897379052,
+          "dot": 8.535604954547945e-05,
+          "cosine": 0.24390287181859896
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.014002067578822382,
+          "second_l2": 0.013503704274359136,
+          "dot": 1.2761591277739082e-05,
+          "cosine": 0.06749315706995312
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.058827378216840503,
+          "second_l2": 0.0638829445486718,
+          "dot": 0.0007502396692921855,
+          "cosine": 0.1996345038191267
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15107101753341257,
+          "second_l2": 0.15306158524379584,
+          "dot": 0.004118807784918156,
+          "cosine": 0.1781247072436549
+        }
+      },
+      "states": [
+        {
+          "round": 536,
+          "step": 421527552,
+          "manifest_sha256": "a85c10de5d1384643fbd31b22a9ee931c5127d60990765233adff65dc659a25e",
+          "policy_sha256": "5529c0ec079234659edcb6fdb6df30dfd65a6de3d99d7493f7bfd88ec4e7111f"
+        },
+        {
+          "round": 537,
+          "step": 422313984,
+          "manifest_sha256": "a221d2fdd36b61c7602975fa30bb07d06c15045262f67dadbba71afadeb64d18",
+          "policy_sha256": "c6ff22ad87b0bdae3efc3a4ae958de14dff82558d7fcf6ac9a37f252e02e83e7"
+        },
+        {
+          "round": 538,
+          "step": 423100416,
+          "manifest_sha256": "5749826e21cbbe43122e05334debb510a7e5b4c645ec54a125b756b7a049d4d0",
+          "policy_sha256": "83d12e30b71d1539afe1ba90c6c20016bcad79f98c38377a21f858f5c6da4613"
+        }
+      ]
+    },
+    {
+      "through": 539,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.13578288530904797,
+          "second_l2": 0.14819359717018318,
+          "dot": 0.003248039904206008,
+          "cosine": 0.16141611234146427
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.017072950112645036,
+          "second_l2": 0.016524195949730456,
+          "dot": 7.035337105073858e-05,
+          "cosine": 0.24937677500469607
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.0208803897379052,
+          "second_l2": 0.02301964994633504,
+          "dot": 3.4589452700701523e-06,
+          "cosine": 0.0071962521891500925
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.013503704274359136,
+          "second_l2": 0.014426069185564008,
+          "dot": 3.3328643411123076e-05,
+          "cosine": 0.17108688044818313
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.0638829445486718,
+          "second_l2": 0.05791086761496857,
+          "dot": -0.0002076068577344107,
+          "cosine": -0.05611729100476218
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15306158524379584,
+          "second_l2": 0.16225312212016296,
+          "dot": 0.003147574006203529,
+          "cosine": 0.12674086906361526
+        }
+      },
+      "states": [
+        {
+          "round": 537,
+          "step": 422313984,
+          "manifest_sha256": "a221d2fdd36b61c7602975fa30bb07d06c15045262f67dadbba71afadeb64d18",
+          "policy_sha256": "c6ff22ad87b0bdae3efc3a4ae958de14dff82558d7fcf6ac9a37f252e02e83e7"
+        },
+        {
+          "round": 538,
+          "step": 423100416,
+          "manifest_sha256": "5749826e21cbbe43122e05334debb510a7e5b4c645ec54a125b756b7a049d4d0",
+          "policy_sha256": "83d12e30b71d1539afe1ba90c6c20016bcad79f98c38377a21f858f5c6da4613"
+        },
+        {
+          "round": 539,
+          "step": 423886848,
+          "manifest_sha256": "a2d65254730ea9f6209513d55cd8ee37c0c815bd6c0e64a0d738b65c7864580f",
+          "policy_sha256": "9d3dcf2ba4015ef2b430d74ff330fcc7ee77b5703eb2a4d0e414e6d331c78fd1"
+        }
+      ]
+    },
+    {
+      "through": 540,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14819359717018318,
+          "second_l2": 0.140003707251246,
+          "dot": 0.0030394645067642395,
+          "cosine": 0.14649678725286394
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.016524195949730456,
+          "second_l2": 0.016614031548313743,
+          "dot": 7.485243396610849e-05,
+          "cosine": 0.2726531751894568
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.02301964994633504,
+          "second_l2": 0.022945324729629485,
+          "dot": -8.803864524740354e-05,
+          "cosine": -0.1666788239268389
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.014426069185564008,
+          "second_l2": 0.013717089513396443,
+          "dot": 5.2669871967101076e-05,
+          "cosine": 0.2661658169232907
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.05791086761496857,
+          "second_l2": 0.06086989555810592,
+          "dot": 0.0005185020497535015,
+          "cosine": 0.14709159234789038
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.16225312212016296,
+          "second_l2": 0.15587448394558476,
+          "dot": 0.0035974502172035467,
+          "cosine": 0.14224162387328523
+        }
+      },
+      "states": [
+        {
+          "round": 538,
+          "step": 423100416,
+          "manifest_sha256": "5749826e21cbbe43122e05334debb510a7e5b4c645ec54a125b756b7a049d4d0",
+          "policy_sha256": "83d12e30b71d1539afe1ba90c6c20016bcad79f98c38377a21f858f5c6da4613"
+        },
+        {
+          "round": 539,
+          "step": 423886848,
+          "manifest_sha256": "a2d65254730ea9f6209513d55cd8ee37c0c815bd6c0e64a0d738b65c7864580f",
+          "policy_sha256": "9d3dcf2ba4015ef2b430d74ff330fcc7ee77b5703eb2a4d0e414e6d331c78fd1"
+        },
+        {
+          "round": 540,
+          "step": 424673280,
+          "manifest_sha256": "d0a220c5c1085df28c48d1a23f76cfa7a38484d3b88a81007b67164adf7a1e9e",
+          "policy_sha256": "bd158062ec6a0fe0d81b3198ba6c24b3456af41ef07d443539cad59f7255992c"
+        }
+      ]
+    },
+    {
+      "through": 541,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.140003707251246,
+          "second_l2": 0.14059715047813265,
+          "dot": 0.003624515307948394,
+          "cosine": 0.18413395596019883
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.016614031548313743,
+          "second_l2": 0.014972202393450398,
+          "dot": 3.627091130233477e-05,
+          "cosine": 0.145813504257348
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.022945324729629485,
+          "second_l2": 0.02033123275963806,
+          "dot": 0.00013814424856798763,
+          "cosine": 0.29612487316363495
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.013717089513396443,
+          "second_l2": 0.013185053785810301,
+          "dot": 1.0594828488410926e-05,
+          "cosine": 0.05858009237372206
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06086989555810592,
+          "second_l2": 0.05418218430398225,
+          "dot": -7.539564155747866e-05,
+          "cosine": -0.02286057634131548
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15587448394558476,
+          "second_l2": 0.15334483796950293,
+          "dot": 0.0037341296547496483,
+          "cosine": 0.15622308279966973
+        }
+      },
+      "states": [
+        {
+          "round": 539,
+          "step": 423886848,
+          "manifest_sha256": "a2d65254730ea9f6209513d55cd8ee37c0c815bd6c0e64a0d738b65c7864580f",
+          "policy_sha256": "9d3dcf2ba4015ef2b430d74ff330fcc7ee77b5703eb2a4d0e414e6d331c78fd1"
+        },
+        {
+          "round": 540,
+          "step": 424673280,
+          "manifest_sha256": "d0a220c5c1085df28c48d1a23f76cfa7a38484d3b88a81007b67164adf7a1e9e",
+          "policy_sha256": "bd158062ec6a0fe0d81b3198ba6c24b3456af41ef07d443539cad59f7255992c"
+        },
+        {
+          "round": 541,
+          "step": 425459712,
+          "manifest_sha256": "c97bf195caf767f390c92650057a5da92c0a763cd7c804a1cd3161e8853316a6",
+          "policy_sha256": "ba50f2f90fbfde8597c6ada0975d3a245fb0af28ea90b3e23c59b3caedd0fcc8"
+        }
+      ]
+    },
+    {
+      "through": 542,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14059715047813265,
+          "second_l2": 0.13753700291923776,
+          "dot": 0.002860319184316926,
+          "cosine": 0.14791711367320337
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.014972202393450398,
+          "second_l2": 0.013264864112410416,
+          "dot": 3.9182772931639704e-05,
+          "cosine": 0.1972907268374428
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.02033123275963806,
+          "second_l2": 0.01877671737903955,
+          "dot": 6.100842360097618e-05,
+          "cosine": 0.15981090892590655
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.013185053785810301,
+          "second_l2": 0.013466285197766624,
+          "dot": 5.1271626641420134e-05,
+          "cosine": 0.28876688119023863
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.05418218430398225,
+          "second_l2": 0.060388721935942566,
+          "dot": 0.0005471391167469568,
+          "cosine": 0.16721892126727472
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15334483796950293,
+          "second_l2": 0.15255519486908217,
+          "dot": 0.003558921124237919,
+          "cosine": 0.1521325696592726
+        }
+      },
+      "states": [
+        {
+          "round": 540,
+          "step": 424673280,
+          "manifest_sha256": "d0a220c5c1085df28c48d1a23f76cfa7a38484d3b88a81007b67164adf7a1e9e",
+          "policy_sha256": "bd158062ec6a0fe0d81b3198ba6c24b3456af41ef07d443539cad59f7255992c"
+        },
+        {
+          "round": 541,
+          "step": 425459712,
+          "manifest_sha256": "c97bf195caf767f390c92650057a5da92c0a763cd7c804a1cd3161e8853316a6",
+          "policy_sha256": "ba50f2f90fbfde8597c6ada0975d3a245fb0af28ea90b3e23c59b3caedd0fcc8"
+        },
+        {
+          "round": 542,
+          "step": 426246144,
+          "manifest_sha256": "4ff74b08205752e6cf32420afb6edd987d66f849821850383ddaa0a4634d8eb7",
+          "policy_sha256": "0523be50da6ee53fcf86adcbc28b53af3f08a77ec00f618e51d1e833dd0bddc2"
+        }
+      ]
+    },
+    {
+      "through": 543,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.13753700291923776,
+          "second_l2": 0.133989200890398,
+          "dot": 0.0023125999025357803,
+          "cosine": 0.12549058667143628
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013264864112410416,
+          "second_l2": 0.013118730028197967,
+          "dot": 6.904000558602606e-05,
+          "cosine": 0.3967402089632473
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.01877671737903955,
+          "second_l2": 0.017514304783326013,
+          "dot": 9.156562853931178e-05,
+          "cosine": 0.27843248817613636
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.013466285197766624,
+          "second_l2": 0.01242177689482024,
+          "dot": 2.2374304673365993e-05,
+          "cosine": 0.1337574605618619
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.060388721935942566,
+          "second_l2": 0.06390779010645993,
+          "dot": 0.00021951996666213304,
+          "cosine": 0.05688062890938975
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15255519486908217,
+          "second_l2": 0.15056714144314307,
+          "dot": 0.0027150998079966174,
+          "cosine": 0.11820302548719733
+        }
+      },
+      "states": [
+        {
+          "round": 541,
+          "step": 425459712,
+          "manifest_sha256": "c97bf195caf767f390c92650057a5da92c0a763cd7c804a1cd3161e8853316a6",
+          "policy_sha256": "ba50f2f90fbfde8597c6ada0975d3a245fb0af28ea90b3e23c59b3caedd0fcc8"
+        },
+        {
+          "round": 542,
+          "step": 426246144,
+          "manifest_sha256": "4ff74b08205752e6cf32420afb6edd987d66f849821850383ddaa0a4634d8eb7",
+          "policy_sha256": "0523be50da6ee53fcf86adcbc28b53af3f08a77ec00f618e51d1e833dd0bddc2"
+        },
+        {
+          "round": 543,
+          "step": 427032576,
+          "manifest_sha256": "a188d7049ee83051b79916c05bdde89a72b5556949b9214029080ca991ce5ac4",
+          "policy_sha256": "8f1be5a9c47dd415ff6fc045f65102479e19775f0d5d85511c4608253b29eaad"
+        }
+      ]
+    },
+    {
+      "through": 544,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.133989200890398,
+          "second_l2": 0.14288704714653447,
+          "dot": 0.004695109072212441,
+          "cosine": 0.2452353244579032
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013118730028197967,
+          "second_l2": 0.013291859175566112,
+          "dot": 5.986444239705811e-05,
+          "cosine": 0.34331392224546486
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.017514304783326013,
+          "second_l2": 0.01927134572460481,
+          "dot": 6.751615525464766e-05,
+          "cosine": 0.20003351087944232
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.01242177689482024,
+          "second_l2": 0.015300770408558829,
+          "dot": 2.7882972488171675e-05,
+          "cosine": 0.14670403095267484
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06390779010645993,
+          "second_l2": 0.05888388946406173,
+          "dot": 0.0006611323218243302,
+          "cosine": 0.17568638260838407
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15056714144314307,
+          "second_l2": 0.15705474377473466,
+          "dot": 0.005511504964176649,
+          "cosine": 0.23307137538805353
+        }
+      },
+      "states": [
+        {
+          "round": 542,
+          "step": 426246144,
+          "manifest_sha256": "4ff74b08205752e6cf32420afb6edd987d66f849821850383ddaa0a4634d8eb7",
+          "policy_sha256": "0523be50da6ee53fcf86adcbc28b53af3f08a77ec00f618e51d1e833dd0bddc2"
+        },
+        {
+          "round": 543,
+          "step": 427032576,
+          "manifest_sha256": "a188d7049ee83051b79916c05bdde89a72b5556949b9214029080ca991ce5ac4",
+          "policy_sha256": "8f1be5a9c47dd415ff6fc045f65102479e19775f0d5d85511c4608253b29eaad"
+        },
+        {
+          "round": 544,
+          "step": 427819008,
+          "manifest_sha256": "66d441acf50ba81591e68df9d3f7996832ac7607caba745fee5c45b2b3962300",
+          "policy_sha256": "a571a4222d4a65bdad7e8afa6cedbc24ff367fae8de137e08f0e0272bad0cf64"
+        }
+      ]
+    },
+    {
+      "through": 545,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14288704714653447,
+          "second_l2": 0.14158993550119886,
+          "dot": 0.003267157663182818,
+          "cosine": 0.16148970732908255
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013291859175566112,
+          "second_l2": 0.01330803042765396,
+          "dot": 4.643190682136673e-05,
+          "cosine": 0.2624925625726295
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.01927134572460481,
+          "second_l2": 0.016462023101980115,
+          "dot": 4.776397581183164e-05,
+          "cosine": 0.15055847954757054
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.015300770408558829,
+          "second_l2": 0.012747563908051348,
+          "dot": 2.5813397481830038e-05,
+          "cosine": 0.13234412666928544
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.05888388946406173,
+          "second_l2": 0.06195211530800885,
+          "dot": 0.0003138349695364442,
+          "cosine": 0.08602975883733324
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15705474377473466,
+          "second_l2": 0.15651318375917672,
+          "dot": 0.0037010019128342906,
+          "cosine": 0.15056267602215373
+        }
+      },
+      "states": [
+        {
+          "round": 543,
+          "step": 427032576,
+          "manifest_sha256": "a188d7049ee83051b79916c05bdde89a72b5556949b9214029080ca991ce5ac4",
+          "policy_sha256": "8f1be5a9c47dd415ff6fc045f65102479e19775f0d5d85511c4608253b29eaad"
+        },
+        {
+          "round": 544,
+          "step": 427819008,
+          "manifest_sha256": "66d441acf50ba81591e68df9d3f7996832ac7607caba745fee5c45b2b3962300",
+          "policy_sha256": "a571a4222d4a65bdad7e8afa6cedbc24ff367fae8de137e08f0e0272bad0cf64"
+        },
+        {
+          "round": 545,
+          "step": 428605440,
+          "manifest_sha256": "4711faf1ae7d06f9c73a91509d253216c7c4cb9570075cf156343d6b19430721",
+          "policy_sha256": "759181b717ce20918a49aeee487818e471d32475cb896a9d2182e945e63cd51a"
+        }
+      ]
+    },
+    {
+      "through": 546,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14158993550119886,
+          "second_l2": 0.1538634849066787,
+          "dot": 0.0032953296447328527,
+          "cosine": 0.15126237555967495
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.01330803042765396,
+          "second_l2": 0.013287659261385872,
+          "dot": 4.950270600535185e-05,
+          "cosine": 0.27994110446951914
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.016462023101980115,
+          "second_l2": 0.019332208363601732,
+          "dot": 9.777123432752351e-05,
+          "cosine": 0.3072178346935133
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.012747563908051348,
+          "second_l2": 0.013965528310086309,
+          "dot": 3.4534167000249375e-05,
+          "cosine": 0.19398333314989688
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06195211530800885,
+          "second_l2": 0.06278786696651108,
+          "dot": 0.0002479113234527452,
+          "cosine": 0.06373301951083905
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.15651318375917672,
+          "second_l2": 0.16840908638096777,
+          "dot": 0.003725049075518722,
+          "cosine": 0.14132388022915676
+        }
+      },
+      "states": [
+        {
+          "round": 544,
+          "step": 427819008,
+          "manifest_sha256": "66d441acf50ba81591e68df9d3f7996832ac7607caba745fee5c45b2b3962300",
+          "policy_sha256": "a571a4222d4a65bdad7e8afa6cedbc24ff367fae8de137e08f0e0272bad0cf64"
+        },
+        {
+          "round": 545,
+          "step": 428605440,
+          "manifest_sha256": "4711faf1ae7d06f9c73a91509d253216c7c4cb9570075cf156343d6b19430721",
+          "policy_sha256": "759181b717ce20918a49aeee487818e471d32475cb896a9d2182e945e63cd51a"
+        },
+        {
+          "round": 546,
+          "step": 429391872,
+          "manifest_sha256": "7c18021a85e0f8b053d2ebc7823f09aac5e2a74c5eed63d06da00b38ffbb8d17",
+          "policy_sha256": "eb9c16dc47aff2f6888142a0dd11086c2e6346027a554f68a386dc46e5651402"
+        }
+      ]
+    },
+    {
+      "through": 547,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.1538634849066787,
+          "second_l2": 0.15145205689691407,
+          "dot": 0.0028870220061793512,
+          "cosine": 0.12389088453143454
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013287659261385872,
+          "second_l2": 0.016353413214820846,
+          "dot": 6.858893378863528e-05,
+          "cosine": 0.31564372386071193
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.019332208363601732,
+          "second_l2": 0.021332841256526347,
+          "dot": 8.822616254658171e-05,
+          "cosine": 0.2139277978999076
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.013965528310086309,
+          "second_l2": 0.015033945667752655,
+          "dot": 3.767941356211938e-05,
+          "cosine": 0.17946253122521375
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06278786696651108,
+          "second_l2": 0.06579518643773791,
+          "dot": -0.0002712862184310802,
+          "cosine": -0.06566861858292945
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.16840908638096777,
+          "second_l2": 0.1679740332875131,
+          "dot": 0.0028102302976456073,
+          "cosine": 0.09934230705459479
+        }
+      },
+      "states": [
+        {
+          "round": 545,
+          "step": 428605440,
+          "manifest_sha256": "4711faf1ae7d06f9c73a91509d253216c7c4cb9570075cf156343d6b19430721",
+          "policy_sha256": "759181b717ce20918a49aeee487818e471d32475cb896a9d2182e945e63cd51a"
+        },
+        {
+          "round": 546,
+          "step": 429391872,
+          "manifest_sha256": "7c18021a85e0f8b053d2ebc7823f09aac5e2a74c5eed63d06da00b38ffbb8d17",
+          "policy_sha256": "eb9c16dc47aff2f6888142a0dd11086c2e6346027a554f68a386dc46e5651402"
+        },
+        {
+          "round": 547,
+          "step": 430178304,
+          "manifest_sha256": "9b4c5b1e00f54891a1516b961e2f9ffb3a68f59758979aeba5d1d08233667b53",
+          "policy_sha256": "5313649faafc93224339927f4ca920b3e4e891ff620f097ee15f90e93b8cfca5"
+        }
+      ]
+    },
+    {
+      "through": 548,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.15145205689691407,
+          "second_l2": 0.1416363420014329,
+          "dot": 0.0046809167593468955,
+          "cosine": 0.21821321119616502
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.016353413214820846,
+          "second_l2": 0.01314426138809231,
+          "dot": 6.522854121601025e-05,
+          "cosine": 0.3034541411060079
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.021332841256526347,
+          "second_l2": 0.019981276965825284,
+          "dot": 1.6987867260420564e-05,
+          "cosine": 0.03985354125756696
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.015033945667752655,
+          "second_l2": 0.012344034908864739,
+          "dot": 1.211253741876794e-05,
+          "cosine": 0.06526870772983166
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06579518643773791,
+          "second_l2": 0.059857220822087366,
+          "dot": -0.0005849578301991082,
+          "cosine": -0.14852989986822743
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1679740332875131,
+          "second_l2": 0.1561029740092923,
+          "dot": 0.004190287875042986,
+          "cosine": 0.15980506230215194
+        }
+      },
+      "states": [
+        {
+          "round": 546,
+          "step": 429391872,
+          "manifest_sha256": "7c18021a85e0f8b053d2ebc7823f09aac5e2a74c5eed63d06da00b38ffbb8d17",
+          "policy_sha256": "eb9c16dc47aff2f6888142a0dd11086c2e6346027a554f68a386dc46e5651402"
+        },
+        {
+          "round": 547,
+          "step": 430178304,
+          "manifest_sha256": "9b4c5b1e00f54891a1516b961e2f9ffb3a68f59758979aeba5d1d08233667b53",
+          "policy_sha256": "5313649faafc93224339927f4ca920b3e4e891ff620f097ee15f90e93b8cfca5"
+        },
+        {
+          "round": 548,
+          "step": 430964736,
+          "manifest_sha256": "718f013c11811647137afd68ccbe5cd4b88b04f024fa03f503692266603c5672",
+          "policy_sha256": "d18a5c422f64a1b777e80bedb4d91862d32506b4a05bc1eafceb0ae5a32c114d"
+        }
+      ]
+    },
+    {
+      "through": 549,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.1416363420014329,
+          "second_l2": 0.14942165216526582,
+          "dot": 0.003211317667572199,
+          "cosine": 0.15173823660187047
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.01314426138809231,
+          "second_l2": 0.017662476546367403,
+          "dot": 6.17178377460856e-05,
+          "cosine": 0.26584158477646114
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.019981276965825284,
+          "second_l2": 0.02053327388901874,
+          "dot": -6.851330815353894e-05,
+          "cosine": -0.1669911663250902
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.012344034908864739,
+          "second_l2": 0.014261859123399214,
+          "dot": 8.444703836174106e-06,
+          "cosine": 0.047967947912740616
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.059857220822087366,
+          "second_l2": 0.05853112112913305,
+          "dot": 0.0003019913050247792,
+          "cosine": 0.08619678098006493
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1561029740092923,
+          "second_l2": 0.16336982988434265,
+          "dot": 0.003514958206025699,
+          "cosine": 0.1378278975897168
+        }
+      },
+      "states": [
+        {
+          "round": 547,
+          "step": 430178304,
+          "manifest_sha256": "9b4c5b1e00f54891a1516b961e2f9ffb3a68f59758979aeba5d1d08233667b53",
+          "policy_sha256": "5313649faafc93224339927f4ca920b3e4e891ff620f097ee15f90e93b8cfca5"
+        },
+        {
+          "round": 548,
+          "step": 430964736,
+          "manifest_sha256": "718f013c11811647137afd68ccbe5cd4b88b04f024fa03f503692266603c5672",
+          "policy_sha256": "d18a5c422f64a1b777e80bedb4d91862d32506b4a05bc1eafceb0ae5a32c114d"
+        },
+        {
+          "round": 549,
+          "step": 431751168,
+          "manifest_sha256": "8bc0c6267f37c4e1487f60b6364ab1db43607e25d81ede4ad9a73cc0d2648f19",
+          "policy_sha256": "91030326036df440db1c165bb4de11c3579e9b4bd8895ed8ad3882a7c1ee433a"
+        }
+      ]
+    },
+    {
+      "through": 550,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14942165216526582,
+          "second_l2": 0.13285416975765488,
+          "dot": 0.003038936430364086,
+          "cosine": 0.15308508920283334
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.017662476546367403,
+          "second_l2": 0.016104962998419844,
+          "dot": 2.741160857322984e-05,
+          "cosine": 0.09636585790924997
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.02053327388901874,
+          "second_l2": 0.01963610103849357,
+          "dot": 7.563665374434172e-06,
+          "cosine": 0.018759395888560033
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.014261859123399214,
+          "second_l2": 0.012794760418755454,
+          "dot": 3.387885405401339e-05,
+          "cosine": 0.18566088298531092
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.05853112112913305,
+          "second_l2": 0.07168491838279864,
+          "dot": 0.00014357562324070756,
+          "cosine": 0.03421890217463799
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.16336982988434265,
+          "second_l2": 0.1536151364185575,
+          "dot": 0.003251366181606471,
+          "cosine": 0.12955674150964572
+        }
+      },
+      "states": [
+        {
+          "round": 548,
+          "step": 430964736,
+          "manifest_sha256": "718f013c11811647137afd68ccbe5cd4b88b04f024fa03f503692266603c5672",
+          "policy_sha256": "d18a5c422f64a1b777e80bedb4d91862d32506b4a05bc1eafceb0ae5a32c114d"
+        },
+        {
+          "round": 549,
+          "step": 431751168,
+          "manifest_sha256": "8bc0c6267f37c4e1487f60b6364ab1db43607e25d81ede4ad9a73cc0d2648f19",
+          "policy_sha256": "91030326036df440db1c165bb4de11c3579e9b4bd8895ed8ad3882a7c1ee433a"
+        },
+        {
+          "round": 550,
+          "step": 432537600,
+          "manifest_sha256": "9cfcdd64274f4550b556d4a94a0bddbdb084c181569bdfee78c4c585a6637c75",
+          "policy_sha256": "96b13c4ac9952805ddfdf8739136bed968e72fb7468b66834949f1923b21f153"
+        }
+      ]
+    },
+    {
+      "through": 551,
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.13285416975765488,
+          "second_l2": 0.14542884826530666,
+          "dot": 0.003456925786263988,
+          "cosine": 0.1789222297362633
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.016104962998419844,
+          "second_l2": 0.01282192096141496,
+          "dot": 8.385944099359015e-05,
+          "cosine": 0.40610574779790753
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.01963610103849357,
+          "second_l2": 0.01992807049340371,
+          "dot": 0.00013389640911993142,
+          "cosine": 0.3421751144512499
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.012794760418755454,
+          "second_l2": 0.01495966001182668,
+          "dot": 3.7125298826667385e-05,
+          "cosine": 0.19396174223321544
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.07168491838279864,
+          "second_l2": 0.06345099662825426,
+          "dot": 0.0005251712687275911,
+          "cosine": 0.11546084071423049
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1536151364185575,
+          "second_l2": 0.16112386526921643,
+          "dot": 0.004236978203931768,
+          "cosine": 0.17118367561384792
+        }
+      },
+      "states": [
+        {
+          "round": 549,
+          "step": 431751168,
+          "manifest_sha256": "8bc0c6267f37c4e1487f60b6364ab1db43607e25d81ede4ad9a73cc0d2648f19",
+          "policy_sha256": "91030326036df440db1c165bb4de11c3579e9b4bd8895ed8ad3882a7c1ee433a"
+        },
+        {
+          "round": 550,
+          "step": 432537600,
+          "manifest_sha256": "9cfcdd64274f4550b556d4a94a0bddbdb084c181569bdfee78c4c585a6637c75",
+          "policy_sha256": "96b13c4ac9952805ddfdf8739136bed968e72fb7468b66834949f1923b21f153"
+        },
+        {
+          "round": 551,
+          "step": 433324032,
+          "manifest_sha256": "3467bd1e1eabe2da2a09febb8c45f5f32acbccd90deb63d0ada203d56527c17a",
+          "policy_sha256": "565d7e295c6591a762dc3676fe3fd5817205dcbb8e1e3f7adbe59a6a884686b2"
+        }
+      ]
     }
   ],
   "matched_intervals": {
@@ -932,6 +2004,63 @@
         }
       },
       "run_id": "combat49-from501-batch-half-20261120"
+    },
+    "current_eleven_rounds": {
+      "run_id": "combat49-from501-batch-half-20261120",
+      "rounds": [
+        527,
+        538,
+        549
+      ],
+      "sha256": [
+        "d934b872f4c22fa0b55f260e7c669f51a71fc59af42da97d8567022fafbb69f3",
+        "83d12e30b71d1539afe1ba90c6c20016bcad79f98c38377a21f858f5c6da4613",
+        "91030326036df440db1c165bb4de11c3579e9b4bd8895ed8ad3882a7c1ee433a"
+      ],
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.4998545703827864,
+          "second_l2": 0.49999201297538515,
+          "dot": -0.01221229644880889,
+          "cosine": -0.0488641787246141
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.08673765287715941,
+          "second_l2": 0.08471511116944082,
+          "dot": 0.00570779520331449,
+          "cosine": 0.7767832123181546
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.05986039293516289,
+          "second_l2": 0.05893756077586633,
+          "dot": 0.00012724791829370443,
+          "cosine": 0.03606774288052608
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.05774514331693002,
+          "second_l2": 0.0556876398112268,
+          "dot": 0.0003024334673740519,
+          "cosine": 0.0940493012699217
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.21239498689871697,
+          "second_l2": 0.1857176223334707,
+          "dot": 0.002605059047604104,
+          "cosine": 0.0660419966390256
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.556244020766021,
+          "second_l2": 0.5461084577652867,
+          "dot": -0.0034697608122225393,
+          "cosine": -0.011422345158147712
+        }
+      }
     }
   },
   "identical_rounds_532_534": {
@@ -1035,6 +2164,620 @@
         "second_l2": 0.056209810116110856,
         "dot": 0.0038522417630596595,
         "cosine": 0.49774823827374504
+      }
+    }
+  },
+  "reference_summary": {
+    "context": {
+      "count": 23,
+      "mean": 0.17665962261236967,
+      "minimum": 0.12389088453143454,
+      "maximum": 0.27049227120537966
+    },
+    "combat": {
+      "count": 23,
+      "mean": 0.28540189219371614,
+      "minimum": 0.09636585790924997,
+      "maximum": 0.4320449130251015
+    },
+    "anchor": {
+      "count": 23,
+      "mean": 0.1463293070330598,
+      "minimum": -0.1669911663250902,
+      "maximum": 0.3588531673167938
+    },
+    "upper_tokenizer": {
+      "count": 23,
+      "mean": 0.1644807548207578,
+      "minimum": -0.06721611667053319,
+      "maximum": 0.33308050075591716
+    },
+    "overworld": {
+      "count": 23,
+      "mean": 0.09055393839952598,
+      "minimum": -0.14852989986822743,
+      "maximum": 0.3666524107454615
+    },
+    "all": {
+      "count": 23,
+      "mean": 0.16389878030836333,
+      "minimum": 0.09934230705459479,
+      "maximum": 0.26305733536442627
+    }
+  },
+  "within_window_directions": {
+    "run_id": "combat49-from501-batch-half-20261120",
+    "checkpoint_sha256": [
+      "d934b872f4c22fa0b55f260e7c669f51a71fc59af42da97d8567022fafbb69f3",
+      "83d12e30b71d1539afe1ba90c6c20016bcad79f98c38377a21f858f5c6da4613",
+      "91030326036df440db1c165bb4de11c3579e9b4bd8895ed8ad3882a7c1ee433a"
+    ],
+    "windows": [
+      {
+        "start": 527,
+        "end": 538,
+        "updates": 11,
+        "adjacent": 10,
+        "other": 45,
+        "groups": {
+          "context": {
+            "net_l2": 0.4998545703827864,
+            "path_l2": 1.5839436051816618,
+            "net_to_uncorrelated_rms": 1.045608355247465,
+            "consecutive_cosine": 0.19039069800445835,
+            "other_cosine": -0.031359775166392496,
+            "all_pairs_cosine": 0.009350088989090725
+          },
+          "combat": {
+            "net_l2": 0.08673765287715941,
+            "path_l2": 0.1547604422364075,
+            "net_to_uncorrelated_rms": 1.8518310539839224,
+            "consecutive_cosine": 0.2976593023451922,
+            "other_cosine": 0.23365914292371487,
+            "all_pairs_cosine": 0.24495851340259908
+          },
+          "anchor": {
+            "net_l2": 0.05986039293516289,
+            "path_l2": 0.21772919463801116,
+            "net_to_uncorrelated_rms": 0.9084157330388748,
+            "consecutive_cosine": 0.16569349571113773,
+            "other_cosine": -0.05820832293391189,
+            "all_pairs_cosine": -0.01762346591727459
+          },
+          "upper_tokenizer": {
+            "net_l2": 0.05774514331693002,
+            "path_l2": 0.16120015120186573,
+            "net_to_uncorrelated_rms": 1.185135612288614,
+            "consecutive_cosine": 0.17223991038718214,
+            "other_cosine": 0.01145223301721141,
+            "all_pairs_cosine": 0.04067628111909298
+          },
+          "overworld": {
+            "net_l2": 0.21239498689871697,
+            "path_l2": 0.6619964871904533,
+            "net_to_uncorrelated_rms": 1.0624786293511848,
+            "consecutive_cosine": 0.1454229408407906,
+            "other_cosine": -0.016349665584858144,
+            "all_pairs_cosine": 0.01292955418500256
+          },
+          "all": {
+            "net_l2": 0.556244020766021,
+            "path_l2": 1.7455160748311245,
+            "net_to_uncorrelated_rms": 1.0561069310113702,
+            "consecutive_cosine": 0.1841474267040956,
+            "other_cosine": -0.02712175597280139,
+            "all_pairs_cosine": 0.011555484575082977
+          }
+        }
+      },
+      {
+        "start": 538,
+        "end": 549,
+        "updates": 11,
+        "adjacent": 10,
+        "other": 45,
+        "groups": {
+          "context": {
+            "net_l2": 0.49999201297538515,
+            "path_l2": 1.5811711773272223,
+            "net_to_uncorrelated_rms": 1.0478921353817816,
+            "consecutive_cosine": 0.1650145510627899,
+            "other_cosine": -0.024393976422039228,
+            "all_pairs_cosine": 0.00982589261329967
+          },
+          "combat": {
+            "net_l2": 0.08471511116944082,
+            "path_l2": 0.1615417240459895,
+            "net_to_uncorrelated_rms": 1.7278699011895549,
+            "consecutive_cosine": 0.273260723067242,
+            "other_cosine": 0.18608572003940965,
+            "all_pairs_cosine": 0.20145443313303366
+          },
+          "anchor": {
+            "net_l2": 0.05893756077586633,
+            "path_l2": 0.21950019889952518,
+            "net_to_uncorrelated_rms": 0.8863902239372808,
+            "consecutive_cosine": 0.11520227732490225,
+            "other_cosine": -0.05159135720485574,
+            "all_pairs_cosine": -0.021652712428081092
+          },
+          "upper_tokenizer": {
+            "net_l2": 0.0556876398112268,
+            "path_l2": 0.15086997690407072,
+            "net_to_uncorrelated_rms": 1.2212664753750175,
+            "consecutive_cosine": 0.1524934271014203,
+            "other_cosine": 0.02682756158108937,
+            "all_pairs_cosine": 0.04940933396175319
+          },
+          "overworld": {
+            "net_l2": 0.1857176223334707,
+            "path_l2": 0.6650668596469992,
+            "net_to_uncorrelated_rms": 0.9249990930974975,
+            "consecutive_cosine": 0.051003987693952306,
+            "other_cosine": -0.029166621516459053,
+            "all_pairs_cosine": -0.014477429156281255
+          },
+          "all": {
+            "net_l2": 0.5461084577652867,
+            "path_l2": 1.744018631443503,
+            "net_to_uncorrelated_rms": 1.0378494117651922,
+            "consecutive_cosine": 0.14814221006486666,
+            "other_cosine": -0.023300207484705113,
+            "all_pairs_cosine": 0.007724471667703235
+          }
+        }
+      },
+      {
+        "start": 527,
+        "end": 549,
+        "updates": 22,
+        "adjacent": 21,
+        "other": 210,
+        "groups": {
+          "context": {
+            "net_l2": 0.6895085290800397,
+            "path_l2": 3.165114782508884,
+            "net_to_uncorrelated_rms": 1.0208541435303649,
+            "consecutive_cosine": 0.17706667433045736,
+            "other_cosine": -0.015498992073354187,
+            "all_pairs_cosine": 0.002010673725771354
+          },
+          "combat": {
+            "net_l2": 0.16160340619466626,
+            "path_l2": 0.316302166282397,
+            "net_to_uncorrelated_rms": 2.3833117102527495,
+            "consecutive_cosine": 0.2826107350134012,
+            "other_cosine": 0.21979012925616387,
+            "all_pairs_cosine": 0.2254386146784395
+          },
+          "anchor": {
+            "net_l2": 0.08550671639788564,
+            "path_l2": 0.4372293935375363,
+            "net_to_uncorrelated_rms": 0.9134091595869622,
+            "consecutive_cosine": 0.13266723537112152,
+            "other_cosine": -0.022059352209966458,
+            "all_pairs_cosine": -0.007959942641006044
+          },
+          "upper_tokenizer": {
+            "net_l2": 0.08390757855632484,
+            "path_l2": 0.31207012810593643,
+            "net_to_uncorrelated_rms": 1.2573645509704352,
+            "consecutive_cosine": 0.1634471722546344,
+            "other_cosine": 0.014367958986751472,
+            "all_pairs_cosine": 0.02783899046277958
+          },
+          "overworld": {
+            "net_l2": 0.29122634461894414,
+            "path_l2": 1.3270633468374526,
+            "net_to_uncorrelated_rms": 1.02788771762085,
+            "consecutive_cosine": 0.09027214110089307,
+            "other_cosine": -0.006077543803803724,
+            "all_pairs_cosine": 0.002700875661315691
+          },
+          "all": {
+            "net_l2": 0.7750498930109495,
+            "path_l2": 3.4895347062746276,
+            "net_to_uncorrelated_rms": 1.0410307398912009,
+            "consecutive_cosine": 0.16440708093820686,
+            "other_cosine": -0.012053919085731432,
+            "all_pairs_cosine": 0.003993824609717519
+          }
+        }
+      }
+    ],
+    "method": "Pairwise cosines weighted by the product of both displacement lengths. Total pairwise dot is (squared endpoint displacement minus sum of squared one-round lengths) / 2. Subtract observed adjacent dots to obtain the nonconsecutive-pair result."
+  },
+  "same_training_rounds_first_and_last": {
+    "current": {
+      "ranges": [
+        [
+          501,
+          502
+        ],
+        [
+          550,
+          551
+        ]
+      ],
+      "runs": [
+        "combat49-from501-batch-half-20261120",
+        "combat49-from501-batch-half-20261120"
+      ],
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.11798788439892062,
+          "second_l2": 0.14542884826530664,
+          "dot": 0.0008880496038595595,
+          "cosine": 0.05175463453470361
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013903191317086862,
+          "second_l2": 0.01282192096141496,
+          "dot": 1.9372362590802744e-05,
+          "cosine": 0.10867133310022255
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.020630996920804754,
+          "second_l2": 0.01992807049340371,
+          "dot": 2.6554177261716715e-05,
+          "cosine": 0.06458733796471983
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.016511348569282495,
+          "second_l2": 0.01495966001182668,
+          "dot": -2.295761781591217e-05,
+          "cosine": -0.0929442553889541
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06438088545886166,
+          "second_l2": 0.06345099662825425,
+          "dot": -0.00028697390926531164,
+          "cosine": -0.07025011191996623
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.13768660309457215,
+          "second_l2": 0.1611238652692164,
+          "dot": 0.0006240446166308552,
+          "cosine": 0.028129634147650757
+        }
+      }
+    },
+    "large": {
+      "ranges": [
+        [
+          501,
+          502
+        ],
+        [
+          550,
+          551
+        ]
+      ],
+      "runs": [
+        "combat49-from501-batch4-20261120",
+        "combat49-from501-batch4-20261120"
+      ],
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.04520779412353552,
+          "second_l2": 0.02878273298566612,
+          "dot": 3.670176893492371e-05,
+          "cosine": 0.028206009728446276
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.006249010747060087,
+          "second_l2": 0.004059709988334179,
+          "dot": 1.1278394951876389e-05,
+          "cosine": 0.4445708847793722
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.011726097528337372,
+          "second_l2": 0.0036285990158974606,
+          "dot": -3.307572620073018e-06,
+          "cosine": -0.07773505457015165
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.00514361355287986,
+          "second_l2": 0.003967928408529712,
+          "dot": 1.7734836491979208e-06,
+          "cosine": 0.08689504832031902
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.030212412098853426,
+          "second_l2": 0.018436362161788917,
+          "dot": 1.1284536220073554e-05,
+          "cosine": 0.020259236962581854
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.056209810116110856,
+          "second_l2": 0.034838737057298216,
+          "dot": 5.7730611135998556e-05,
+          "cosine": 0.029480282017532982
+        }
+      }
+    },
+    "cross_last": {
+      "ranges": [
+        [
+          550,
+          551
+        ],
+        [
+          550,
+          551
+        ]
+      ],
+      "runs": [
+        "combat49-from501-batch-half-20261120",
+        "combat49-from501-batch4-20261120"
+      ],
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.14542884826530664,
+          "second_l2": 0.02878273298566612,
+          "dot": 0.00019834510002730973,
+          "cosine": 0.04738478151627612
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.01282192096141496,
+          "second_l2": 0.004059709988334179,
+          "dot": 1.0805149736418252e-05,
+          "cosine": 0.20757865042430806
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.01992807049340371,
+          "second_l2": 0.0036285990158974606,
+          "dot": 6.683972383923981e-06,
+          "cosine": 0.09243371702294917
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.01495966001182668,
+          "second_l2": 0.003967928408529712,
+          "dot": 3.358744993180999e-07,
+          "cosine": 0.0056583718023113265
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06345099662825425,
+          "second_l2": 0.018436362161788917,
+          "dot": -9.614678385513013e-05,
+          "cosine": -0.08219039786446915
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.1611238652692164,
+          "second_l2": 0.034838737057298216,
+          "dot": 0.00012002331279183993,
+          "cosine": 0.02138175430828579
+        }
+      }
+    }
+  },
+  "matched_consecutive_replay": {
+    "current": {
+      "run_id": "combat49-from501-batch-half-20261120",
+      "rounds": [
+        501,
+        502,
+        503
+      ],
+      "policy_sha256": [
+        "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+        "bbb35a7513a5ca3db52dff04543e3bddbe5f9bd0345cce46a7dd12d496f39dc5",
+        "8462d94b0c2924ec5b0eb0222666eef02548b3335821c6998f6c697a3e9034fe"
+      ],
+      "last_checkpoint": "diagnostic replay from archival round 502",
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.11798788439892062,
+          "second_l2": 0.12400998994456808,
+          "dot": 0.0026668835305150547,
+          "cosine": 0.18226780481491298
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.013903191317086862,
+          "second_l2": 0.014198780660695354,
+          "dot": 7.398348476695851e-05,
+          "cosine": 0.3747738103378041
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.020630996920804754,
+          "second_l2": 0.02347407481407947,
+          "dot": 6.567677141611907e-05,
+          "cosine": 0.13561355370870878
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.016511348569282495,
+          "second_l2": 0.01503806408720208,
+          "dot": 7.717998148359611e-05,
+          "cosine": 0.31083519931353915
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.06438088545886166,
+          "second_l2": 0.060726635688538144,
+          "dot": 0.0005584857399943938,
+          "cosine": 0.14284857805942702
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.13768660309457215,
+          "second_l2": 0.14158030519891757,
+          "dot": 0.003442209508176122,
+          "cosine": 0.17658051139328915
+        }
+      },
+      "archive_run_id": "combat49-direction503-current-20261120",
+      "rank_policy_hashes": [
+        "8462d94b0c2924ec5b0eb0222666eef02548b3335821c6998f6c697a3e9034fe",
+        "8462d94b0c2924ec5b0eb0222666eef02548b3335821c6998f6c697a3e9034fe",
+        "8462d94b0c2924ec5b0eb0222666eef02548b3335821c6998f6c697a3e9034fe",
+        "8462d94b0c2924ec5b0eb0222666eef02548b3335821c6998f6c697a3e9034fe"
+      ],
+      "sampling_sec": [
+        297.2341983388178,
+        298.05120970401913,
+        299.34781447425485,
+        300.45213060453534
+      ],
+      "original_metrics": {
+        "game/win_rate": 0.455,
+        "game/episodes_window": 400.0,
+        "game/floor_mean": 44.36,
+        "game/episode_return_mean": 0.7007131145760945,
+        "pure_rl/approx_kl": 0.0002678103434542815,
+        "pure_rl/value_pre/all/explained_variance": 0.5407776507674569,
+        "loss_mean": 0.048199982282337385,
+        "optimizer_steps": 32,
+        "transitions_global": 786432
+      },
+      "replay_metrics": {
+        "game/win_rate": 0.4575,
+        "game/episodes_window": 400.0,
+        "game/floor_mean": 44.5125,
+        "game/episode_return_mean": null,
+        "pure_rl/approx_kl": 0.00026992174874370295,
+        "pure_rl/value_pre/all/explained_variance": 0.5408139757360422,
+        "optimizer_steps": 32,
+        "transitions_global": 786432,
+        "rollout_sec": 297.2341983388178,
+        "iteration_wall_sec": 409.6717525869608,
+        "loss_mean": 0.04822206300927441
+      },
+      "metric_difference": {
+        "game/win_rate": 0.0025000000000000022,
+        "game/episodes_window": 0.0,
+        "game/floor_mean": 0.1525000000000034,
+        "pure_rl/approx_kl": 2.1114052894214428e-06,
+        "pure_rl/value_pre/all/explained_variance": 3.6324968585299544e-05,
+        "loss_mean": 2.2080726937025175e-05,
+        "optimizer_steps": 0,
+        "transitions_global": 0
+      }
+    },
+    "large": {
+      "run_id": "combat49-from501-batch4-20261120",
+      "rounds": [
+        501,
+        502,
+        503
+      ],
+      "policy_sha256": [
+        "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+        "489ad5d543e688531ac8dd9779e0ced93aa0b2574001e1d1dafbb362cdbe0312",
+        "51f84265c873ea410d625acb834dfb353dd1184065de1417f71b4cfc39497fd5"
+      ],
+      "last_checkpoint": "diagnostic replay from archival round 502",
+      "groups": {
+        "context": {
+          "parameters": 25425280,
+          "first_l2": 0.04520779412353552,
+          "second_l2": 0.0789455197361479,
+          "dot": 0.001489260751229948,
+          "cosine": 0.4172822767203885
+        },
+        "combat": {
+          "parameters": 329075,
+          "first_l2": 0.006249010747060087,
+          "second_l2": 0.015584654415962807,
+          "dot": 4.13245001324328e-05,
+          "cosine": 0.42432552870082574
+        },
+        "anchor": {
+          "parameters": 237185,
+          "first_l2": 0.011726097528337372,
+          "second_l2": 0.006714491761929562,
+          "dot": 1.8654276391944652e-06,
+          "cosine": 0.02369254749582339
+        },
+        "upper_tokenizer": {
+          "parameters": 78408,
+          "first_l2": 0.00514361355287986,
+          "second_l2": 0.004495423274768812,
+          "dot": 1.8519318076113605e-05,
+          "cosine": 0.8009143392478333
+        },
+        "overworld": {
+          "parameters": 12571257,
+          "first_l2": 0.030212412098853426,
+          "second_l2": 0.05081614075591479,
+          "dot": 4.9723946037775e-05,
+          "cosine": 0.032387580633900015
+        },
+        "all": {
+          "parameters": 38641205,
+          "first_l2": 0.056209810116110856,
+          "second_l2": 0.09551361123442462,
+          "dot": 0.001600693943115464,
+          "cosine": 0.2981473255536997
+        }
+      },
+      "archive_run_id": "combat49-direction503-large-20261120",
+      "rank_policy_hashes": [
+        "51f84265c873ea410d625acb834dfb353dd1184065de1417f71b4cfc39497fd5",
+        "51f84265c873ea410d625acb834dfb353dd1184065de1417f71b4cfc39497fd5",
+        "51f84265c873ea410d625acb834dfb353dd1184065de1417f71b4cfc39497fd5",
+        "51f84265c873ea410d625acb834dfb353dd1184065de1417f71b4cfc39497fd5"
+      ],
+      "sampling_sec": [
+        289.6427327739075,
+        298.9531575490255,
+        292.6269965162501,
+        293.1584663875401
+      ],
+      "original_metrics": {
+        "game/win_rate": 0.395,
+        "game/episodes_window": 400.0,
+        "game/floor_mean": 42.98,
+        "game/episode_return_mean": 0.6925220699100704,
+        "pure_rl/approx_kl": 0.0001615787041373551,
+        "pure_rl/value_pre/all/explained_variance": 0.5206240731970893,
+        "loss_mean": 0.11924819739212467,
+        "optimizer_steps": 4,
+        "transitions_global": 786432
+      },
+      "replay_metrics": {
+        "game/win_rate": 0.39,
+        "game/episodes_window": 400.0,
+        "game/floor_mean": 42.765,
+        "game/episode_return_mean": null,
+        "pure_rl/approx_kl": 0.0001615787138386319,
+        "pure_rl/value_pre/all/explained_variance": 0.5206240731970893,
+        "optimizer_steps": 4,
+        "transitions_global": 786432,
+        "rollout_sec": 289.6427327739075,
+        "iteration_wall_sec": 352.84278614399955,
+        "loss_mean": 0.1192481960156376
+      },
+      "metric_difference": {
+        "game/win_rate": -0.0050000000000000044,
+        "game/episodes_window": 0.0,
+        "game/floor_mean": -0.2149999999999963,
+        "pure_rl/approx_kl": 9.701276809876216e-12,
+        "pure_rl/value_pre/all/explained_variance": 0.0,
+        "loss_mean": -1.3764870632204662e-09,
+        "optimizer_steps": 0,
+        "transitions_global": 0
       }
     }
   }
