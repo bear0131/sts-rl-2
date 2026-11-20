@@ -1,0 +1,129 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 394002432,
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "source_rank_natural_games": [
+    352413,
+    352260
+  ],
+  "source_rank_manifests": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c"
+  ],
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "world_size": 2,
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "physical_batch_per_rank": 1024,
+  "epochs": 1,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "sampling_runtime": {
+    "launcher": "sampling-mps-bounded-v1",
+    "workers_per_gpu": 2,
+    "sms_per_worker": 102
+  },
+  "sampling_limit_seconds": 335.90373894991353,
+  "target_round": 526,
+  "metrics_window_per_rank": 200,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": [
+      "logged episode reward sum",
+      "terminal prefix plus checkpoint episode rewards"
+    ],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
+  "scopes": {
+    "legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"
+  },
+  "status": "staged on four machines; each two-GPU arm launches from original 501 when its preceding cohort has saved 526 and both trainers exit successfully; promotion requires matched fresh whole-game evaluation",
+  "baseline": {
+    "run_id": "combat49-pair512-b2048-20261120",
+    "learning_rate": 1.767766952966369e-05,
+    "global_batch": 2048,
+    "unchanged_execution": "packed"
+  },
+  "arms": {
+    "combat49-pair512-b2048-lr25em7-20261120": {
+      "physical_ranks": [
+        0,
+        1
+      ],
+      "global_batch": 2048,
+      "gradient_accumulation": 1,
+      "learning_rate": 2.5e-06,
+      "optimizer_steps_per_round": 192
+    },
+    "combat49-pair512-b2048-lr625em8-20261120": {
+      "physical_ranks": [
+        2,
+        3
+      ],
+      "global_batch": 2048,
+      "gradient_accumulation": 1,
+      "learning_rate": 6.25e-06,
+      "optimizer_steps_per_round": 192
+    }
+  },
+  "rationale": {
+    "lower": "close to scaling the original rate by the observed 6.54-fold first-round weight displacement ratio",
+    "higher": "original learning rate divided by sqrt(8) for eight times as many optimizer steps"
+  },
+  "comparison": {
+    "screen_windows": [
+      [
+        503,
+        514
+      ],
+      [
+        515,
+        526
+      ]
+    ],
+    "fixed_policy_evaluation": "paired full games on the same fresh seeds for the shortlisted policies and their common parent or incumbent; report paired uncertainty",
+    "primary": "pooled natural-game return and recent-400 win trajectory; select for paired held-out whole-game win rate",
+    "secondary": [
+      "pre-update MSE and explained variance by phase",
+      "policy KL and clipping",
+      "reward uptake",
+      "update direction",
+      "game actions per GPU-hour"
+    ],
+    "selection": "value diagnostics and speed inform the analysis; whole-game performance determines which policy to advance",
+    "epochs": "hold at one through the batch and learning-rate screens; compare reuse last"
+  }
+}

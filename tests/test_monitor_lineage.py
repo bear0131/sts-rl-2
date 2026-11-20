@@ -23,6 +23,21 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_learning_rate_screen_reuses_the_small_batch_fork(self):
+        root = Path(__file__).resolve().parents[1] / 'worklog'
+        initial = json.loads((root / 'paired512-501.json').read_bytes())
+        trial = json.loads((root / 'paired512-lr-20261120.json').read_bytes())
+        for field in ('parent_step', 'parent_policy_member_sha256', 'parent_adam', 'source_rank_manifests',
+                      'epochs', 'iteration_steps', 'physical_batch_per_rank', 'search_budget', 'sampling_runtime'):
+            self.assertEqual(trial[field], initial[field])
+        self.assertEqual(sorted(arm['learning_rate'] for arm in trial['arms'].values()), [2.5e-6, 6.25e-6])
+        for name, arm in trial['arms'].items():
+            self.assertEqual((arm['global_batch'], arm['optimizer_steps_per_round']), (2048, 192))
+            state = dict(rows=[])
+            initialise(state, dict(format='original_ppo', run_id=name, iteration_steps=393216,
+                                   ports=[1,2], sts2_lineage=root / 'paired512-lr-20261120.json'))
+            self.assertEqual((state['rows'][-1]['rollout_round'], state['history_step']), (501, 394002432))
+
     def test_outcome_observer_reads_round_from_manifest_when_rank_count_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

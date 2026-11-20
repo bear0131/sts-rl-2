@@ -1,0 +1,318 @@
+{
+  "format": "stsrl.frozen-ppo-execution/1",
+  "parent": "combat49-pair512-b2048-20261120",
+  "checkpoint_round": 506,
+  "policy_member_sha256": "2f3bb186b326c55b4751006a57354c0dfc99bf5c9f8a3fdebb38156b50ee97ca",
+  "adam_member_sha256": "f293b8e63f1c63c86ba13be5b3579443415e46b1b167686e462ebbfcc1e8f21f",
+  "rank_manifests": [
+    "58db1112df158bf7ed51fb3ea7efac5bf2e8f91c08b149c3a1ee0d318053b553",
+    "1cb4e930326fe21310f8539561befa4817858699411ba2ce4d8c8c74bb378380"
+  ],
+  "physical_ranks": [
+    0,
+    1
+  ],
+  "environments_per_rank": 256,
+  "steps_per_environment": 768,
+  "samples_per_rank": 196608,
+  "global_batch": 2048,
+  "optimizer_steps": 192,
+  "epochs": 1,
+  "learning_rate": 1.767766952966369e-05,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "report": "one report per rank, same frozen rollout and permutation on both paths",
+  "controls": {
+    "packed": "production deck-latent-448 and early upper-gradient ring",
+    "mixed": "mixed eager_actor_critic, shared context before routing, single full gradient ring"
+  },
+  "qualification": "one common global batch before either timed full pass; compare pre-clip synchronized gradients, first weight displacement and losses",
+  "heldout": {
+    "unit": "whole environment slot for the entire rollout",
+    "slots_per_rank": 32,
+    "split_seed_base": 20261120,
+    "training_slots_per_rank": 224,
+    "training_steps": 168,
+    "heldout_total_actions": 49152,
+    "advantage_moments": "training slots only",
+    "targets": "fixed rollout returns",
+    "metrics": [
+      "stored pre-update MSE",
+      "recomputed frozen pre-update MSE",
+      "frozen post-update MSE",
+      "paired per-slot MSE"
+    ],
+    "targets_by_phase": {
+      "combat": "reward to combat end plus the collecting network value at the combat exit, with terminal and rollout-cutoff handling",
+      "anchor_and_upper": "strategic lambda=1 returns; unfinished rollout tails bootstrap with the collecting network"
+    }
+  },
+  "holdout_result": {
+    "phases": {
+      "all": {
+        "actions": 49152,
+        "stored_mse": 0.1263888311143435,
+        "before": 0.1263967380416124,
+        "after": 0.104846603072425,
+        "reduction_fraction": 0.17049597405031647,
+        "initial_value_recompute_rmse": 0.00011589332254797868
+      },
+      "combat": {
+        "actions": 34046,
+        "stored_mse": 0.07035356750751713,
+        "before": 0.0703559885729913,
+        "after": 0.027666608228688473,
+        "reduction_fraction": 0.6067625686193641,
+        "initial_value_recompute_rmse": 0.00011418227421130591
+      },
+      "anchor": {
+        "actions": 1596,
+        "stored_mse": 0.23133145186430729,
+        "before": 0.23134051444129636,
+        "after": 0.2588709300057133,
+        "reduction_fraction": -0.11900386592856371,
+        "initial_value_recompute_rmse": 8.278807613355276e-05
+      },
+      "upper": {
+        "actions": 13510,
+        "stored_mse": 0.2552036469575017,
+        "before": 0.2552252420589905,
+        "after": 0.28114914035327815,
+        "reduction_fraction": -0.10157262692808344,
+        "initial_value_recompute_rmse": 0.00012328971562933393
+      }
+    },
+    "slot_mse_lower": 39,
+    "slots": 64,
+    "mse_reduction": 0.02155013496918739,
+    "paired_slot_95pct_ci": [
+      0.005466086283744657,
+      0.037391793721159784
+    ],
+    "bootstrap_replicates": 20000,
+    "bootstrap_seed": 20261120,
+    "slot_values": [
+      [
+        [5, 0.19139693307705707, 0.2008826839046245],
+        [7, 0.14720246526844255, 0.12318149259866178],
+        [18, 0.08916091590632817, 0.05491511459451603],
+        [24, 0.1501731324066378, 0.11384946266619815],
+        [29, 0.1636119069341405, 0.08083333707363428],
+        [30, 0.13912116824448098, 0.029788479534869818],
+        [41, 0.19982810939516862, 0.21657704663626964],
+        [49, 0.09496036244537326, 0.03070819870023007],
+        [64, 0.11924289026766531, 0.062466842665264484],
+        [65, 0.17038951351519874, 0.09075399427286346],
+        [81, 0.013481677401245173, 0.02136213113547213],
+        [89, 0.19244406103150472, 0.20185010393342398],
+        [90, 0.0960773484793331, 0.05659708325892664],
+        [101, 0.042655283873233474, 0.036799386479035794],
+        [105, 0.05685789883831593, 0.03437054780768826],
+        [117, 0.35897435177796505, 0.15608891290393978],
+        [129, 0.24285563058796636, 0.2267259716919445],
+        [162, 0.11504612734642335, 0.07787568576248155],
+        [163, 0.055730296279653514, 0.14046716808619597],
+        [174, 0.0755690499822952, 0.01903818639882873],
+        [188, 0.07748684359597657, 0.12864934862242638],
+        [192, 0.24430700113174106, 0.10432667664855672],
+        [193, 0.22578277749573508, 0.10388453658772435],
+        [200, 0.1429425267078306, 0.12069726946684356],
+        [206, 0.18215818367166184, 0.13830799209151523],
+        [210, 0.11391053247680138, 0.1477100092251105],
+        [219, 0.12352523726788113, 0.17799548590887904],
+        [223, 0.07429260017185609, 0.10036397021197861],
+        [226, 0.12725347474192902, 0.22578366497395544],
+        [230, 0.2399294270638025, 0.11404736376311682],
+        [236, 0.22260083269878095, 0.26005585263214065],
+        [239, 0.04588580943437751, 0.06514698172784751]
+      ],
+      [
+        [1, 0.07294299080644398, 0.0756441618677441],
+        [8, 0.05194932918982426, 0.11922015106750668],
+        [22, 0.06515241051661246, 0.03658308624862575],
+        [23, 0.1195568224936963, 0.12450431792552097],
+        [26, 0.08775881328128844, 0.28301650968734526],
+        [28, 0.06285554166633676, 0.07109406541384104],
+        [34, 0.12779493766380676, 0.10346114931425258],
+        [39, 0.25514213471707964, 0.055996674640796607],
+        [46, 0.11302453151916651, 0.07885654128193041],
+        [55, 0.05285613474695581, 0.031449113706162234],
+        [60, 0.08331202887202306, 0.13310667962297199],
+        [72, 0.13355497157665194, 0.0886410057499701],
+        [85, 0.1174024312113771, 0.10141125004283592],
+        [88, 0.06022135547948294, 0.042096159754923416],
+        [99, 0.07195749581120846, 0.10795574352013926],
+        [119, 0.08742223046519293, 0.029749748379340663],
+        [121, 0.14396875331569178, 0.020258617158643567],
+        [124, 0.06114550301145822, 0.04009049827001896],
+        [130, 0.2619930015939059, 0.16935004288591915],
+        [144, 0.14261539170463258, 0.08000118664599506],
+        [153, 0.07750750648714604, 0.11417798522169453],
+        [156, 0.03396365086637778, 0.038335388508897776],
+        [159, 0.025060763330348224, 0.04029840458445033],
+        [169, 0.09368536597718245, 0.055300574295796406],
+        [179, 0.06703921002247305, 0.0647333178931468],
+        [181, 0.06871193128672055, 0.07752194720134258],
+        [182, 0.2159551820551593, 0.20692433931268192],
+        [191, 0.06015496910543281, 0.06173619279459763],
+        [196, 0.16378509638165528, 0.15335197699259198],
+        [211, 0.21013379213213476, 0.15349130025182925],
+        [234, 0.3126037056556002, 0.23311954641794785],
+        [250, 0.05330888220332366, 0.056603938010574666]
+      ]
+    ],
+    "mean_training_minibatch_mse": 0.04470150772319962,
+    "slot_values_columns": [
+      "environment_slot",
+      "pre_update_mse",
+      "post_update_mse"
+    ],
+    "slot_values_order": "outer array is logical rank 0, then rank 1",
+    "confidence_interval": "paired absolute MSE decrease; resample the 32 whole slots independently within each of the two ranks (same rollout)"
+  },
+  "holdout_execution": {
+    "native_source_commit": "e25274e71d60eef027a1939c60c3e3b1c14c463e",
+    "diagnostic_source_sha256": "16dcf13f86bcff86f107b6be13b4f54db94784e91c01d73ef71f228b2d043948",
+    "sample_order_sha256_by_rank": [
+      "3fe4b0360921f5c6a1e4f6d4d34fdbdc17c4e81921423e8dba547788f353dc94",
+      "a6753cfdd6b6816fbddcd5ad8e9c77bd6146b61981390ca2e75cef1030f4a3c2"
+    ],
+    "qualification": {
+      "stored_first_global_batch_mse": 0.12772818103240877,
+      "packed_first_mse": 0.12773431316236383,
+      "mixed_first_mse": 0.127734308498475,
+      "gradient": {
+        "max_abs": 1.816079020500183e-08,
+        "relative_l2": 1.1025926821540988e-06,
+        "cosine": 0.9999999999993737,
+        "first_l2": 0.7348475265039704,
+        "second_l2": 0.7348474589774197
+      },
+      "weight_step": {
+        "max_abs": 5.960464477539063e-08,
+        "relative_l2": 1.831947149164148e-05,
+        "cosine": 0.999999999832202,
+        "first_l2": 0.017959689221999135,
+        "second_l2": 0.017959687768555922
+      }
+    },
+    "holdout_raw_reports": "runs/local/high-temperature-research/paired512-501/unified-holdout-raw.json",
+    "completed_before": "The original 900-second per-iteration timer interrupted the later packed timing pass; both rank holdout results were already atomically persisted."
+  },
+  "official_round_507": {
+    "run_id": "combat49-pair512-b2048-20261120",
+    "rollout_parent_round": 506,
+    "metrics": {
+      "optimizer_steps": 192,
+      "training_wins": 156,
+      "training_games": 400,
+      "game/episode_return_games": 793.0,
+      "game/episode_return_mean": 0.6461514139836854,
+      "pure_rl/learning_rate": 1.767767025739886e-05,
+      "pure_rl/value_loss": 0.0447273850440979,
+      "pure_rl/value_pre/all/mse": 0.12370222806930542,
+      "pure_rl/value_pre/all/explained_variance": 0.20108571354138038,
+      "monitor/slowest/rollout_sec": 298.40239740302786,
+      "monitor/slowest/update_sec": 298.48736382694915
+    }
+  },
+  "timing_result": {
+    "packed": {
+      "seconds": 304.42806830629706,
+      "seconds_by_rank": [
+        304.42806830629706,
+        304.3487774929963
+      ],
+      "samples": 393216,
+      "shared_adam_steps": 192,
+      "chunks_by_rank": [
+        1898,
+        1904
+      ],
+      "mean_value_loss": 0.044727392014371134,
+      "mean_policy_loss": -0.006869082994682437,
+      "approx_kl": 0.0009385531574513918,
+      "peak_allocated_gib_by_rank": [
+        13.105868816375732,
+        13.095069408416748
+      ],
+      "oom_or_overflow_retries": 0
+    },
+    "mixed": {
+      "seconds": 276.67277445294894,
+      "seconds_by_rank": [
+        276.66758346231654,
+        276.67277445294894
+      ],
+      "samples": 393216,
+      "shared_adam_steps": 192,
+      "chunks_by_rank": [
+        192,
+        192
+      ],
+      "mean_value_loss": 0.04472738431613266,
+      "mean_policy_loss": -0.006869083354935676,
+      "approx_kl": 0.0009385420015755044,
+      "peak_allocated_gib_by_rank": [
+        23.810874938964844,
+        23.350014686584473
+      ],
+      "oom_or_overflow_retries": 0
+    },
+    "mixed_time_reduction_fraction": 0.09117192776528882,
+    "mixed_speedup": 1.1003181245723481,
+    "final_weight_displacement_comparison": {
+      "max_abs": 2.041831612586975e-05,
+      "relative_l2": 0.00012742351085233625,
+      "cosine": 0.9999999918817043,
+      "first_l2": 1.0182408009934645,
+      "second_l2": 1.018241104951208
+    },
+    "run_id": "combat49-frozen-timing2048-20261120",
+    "raw_reports": "runs/local/high-temperature-research/paired512-501/unified-timing/unified-rank-results.json",
+    "frozen_parent_round": 506,
+    "diagnostic_code_sha256": "bcc737e7cb3312705ba8bb5444aeb702d200e594d67cf229e0721015cbb685d6",
+    "rank_targets_sha256": [
+      "d10ba076abc39a5aae89c83278a4f5993622b089fabfa00574ae86be7cb9cfe6",
+      "c8318ee1cee6a71a95aeba180fffae194f64a6454a42d20d028eb5b3fbdb758d"
+    ],
+    "rank_permutations_sha256": [
+      "3fe4b0360921f5c6a1e4f6d4d34fdbdc17c4e81921423e8dba547788f353dc94",
+      "a6753cfdd6b6816fbddcd5ad8e9c77bd6146b61981390ca2e75cef1030f4a3c2"
+    ],
+    "rank_collection_seconds": [
+      297.8896574443206,
+      291.4612049011048
+    ],
+    "diagnostic_only_iteration_budget_seconds": 1800,
+    "sampling_limit_seconds": 335.90373894991353,
+    "first_synchronized_gradient": {
+      "max_abs": 1.792795956134796e-08,
+      "relative_l2": 1.0914740906333001e-06,
+      "cosine": 0.9999999999993855,
+      "first_l2": 0.7348474704647525,
+      "second_l2": 0.7348474003010942
+    },
+    "first_adam_displacement": {
+      "max_abs": 5.960464477539063e-08,
+      "relative_l2": 1.8224835046053643e-05,
+      "cosine": 0.9999999998339308,
+      "first_l2": 0.01795968903759684,
+      "second_l2": 0.01795968763762288
+    },
+    "timing_scope": "One paired complete PPO update pass including forward/backward, gradient communication and Adam, on a single frozen rollout. Sampling is shared and timed independently. This compares the two full execution paths, including their different synchronization strategy."
+  },
+  "resumed_training": {
+    "run_id": "combat49-pair512-b2048-20261120",
+    "checkpoint": 507,
+    "remaining_rounds": 19,
+    "target_round": 526,
+    "diagnostic_exit_codes": [
+      0,
+      0
+    ]
+  }
+}
