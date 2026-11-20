@@ -86,7 +86,8 @@ def assess(config, page, state, now):
         if r.get("training_games") != config["win_window"] or r.get("optimizer_steps") != config["optimizer_steps"]:
             issues["counts"] = {"training_games": r.get("training_games"), "optimizer_steps": r.get("optimizer_steps")}
         limit = config["sampling_limit"]
-        if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec")) > limit:
+        if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",
+                                         "monitor/slowest/rollout_sec")) > limit:
             issues["sampling"] = {"seconds_limit": limit}
         if not missing and "lineage" not in issues and "counts" not in issues:
             since = (len(rows) // config["trend_window"]) * config["trend_window"]

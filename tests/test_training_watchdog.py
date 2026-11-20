@@ -40,6 +40,9 @@ class TrainingWatchdogTest(unittest.TestCase):
         page = dict(run_id="run", rows=rows([160, 162]), ranks=machines, updated_at=20)
         state = {}
         self.assertEqual(assess(config, page, state, 20), {})
+        page["rows"][-1]["monitor/slowest/rollout_sec"] = 350
+        self.assertIn("sampling", assess(config, page, state, 20))
+        page["rows"][-1]["monitor/slowest/rollout_sec"] = 300
         machines[0].update(alive=False, connection_error="read timeout")
         self.assertEqual(set(assess(config, page, state, 20)), {"connection"})
         machines[0]["connection_error"] = "SSH exit 1: IndentationError: unexpected indent"

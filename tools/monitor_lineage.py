@@ -121,6 +121,9 @@ def native_row(records, source):
 
 def initialise(state, config):
     settings = json.loads(Path(config['sts2_lineage']).read_bytes())
+    if 'arms' in settings:
+        settings.update(settings['arms'][config['run_id']])
+        settings['run_id'] = config['run_id']
     original = config.get('format') == 'original_ppo'
     prefix = []
     for archive in (settings, *settings.get('history_continuations', ())):
@@ -132,28 +135,43 @@ def initialise(state, config):
             source = settings['legacy_history'] if archive is settings else archive['run_id']
             if any(row.get('training_source', source) != source for row in rows):
                 raise ValueError('historical report belongs to a different training branch')
-            rows = [original_metric_row(row, source, config['iteration_steps']) for row in rows]
+            size = archive.get('history_iteration_steps', config['iteration_steps'])
+            offset = prefix[-1]['global_timesteps'] - prefix[-1]['rollout_round'] * size if prefix else 0
+            rows = [original_metric_row(row, source, size, offset) for row in rows]
         prefix.extend(rows)
     if [r['rollout_round'] for r in prefix] != list(range(1, settings['history_through'] + 1)):
         raise ValueError('incomplete main curve history')
     if original:
         if settings['run_id'] != config['run_id'] or settings['iteration_steps'] != config['iteration_steps']:
             raise ValueError('original training source differs from monitor configuration')
+        if 'world_size' in settings and 'ports' in config and len(config['ports']) != settings['world_size']:
+            raise ValueError('monitor rank count differs from training configuration')
         boundary = settings['history_through']
-        if prefix[-1]['global_timesteps'] != boundary * config['iteration_steps']:
+        fork_step = prefix[-1]['global_timesteps']
+        if settings.get('parent_step', fork_step) != fork_step:
             raise ValueError('original checkpoint is on a different step axis')
         state.update(mainline=True, original_mainline=True, training_curve_scopes=settings['scopes'],
-                     history_through=boundary, target_round=settings['target_round'])
+                     history_through=boundary, history_step=fork_step, target_round=settings['target_round'],
+                     original_rank_count=len(config.get('ports', ())) or settings.get('world_size', 4))
+        state['live_comparisons'] = config.get('live_comparisons', [])
         tail = [r for r in state['rows'] if r['rollout_round'] > boundary]
         state['rows'] = prefix
         state['rows'].extend(original_continuation(state, tail, config))
         for sample in settings.get('checkpoint_card_limits', []):
-            step = sample['round'] * config['iteration_steps']
-            source = prefix[sample['round'] - 1]['training_source'] if 1 <= sample['round'] <= boundary else config['run_id']
-            if sample['source'] != source or len(sample['by_rank']) != 4:
+            number = sample['round']
+            historical = 1 <= number <= boundary
+            source = prefix[number - 1]['training_source'] if historical else config['run_id']
+            values = sample['by_rank']
+            count = settings.get('history_world_size', 4) if historical else state['original_rank_count']
+            if sample['source'] != source or len(values) != count:
                 raise ValueError('card limit checkpoint belongs to a different training run')
-            for rank, value in enumerate(sample['by_rank']):
-                state.setdefault('original_pending_card_limits', {}).setdefault(str(step), {})[str(rank)] = value
+            if any(type(v) is not int or v < 0 for v in values):
+                raise ValueError('invalid per-rank card limit count')
+            if historical:
+                prefix[number - 1]['small_playout/turn_card_limit_decisions_global'] = sum(values)
+            else:
+                step = fork_step + (number - boundary) * config['iteration_steps']
+                state.setdefault('original_pending_card_limits', {})[str(step)] = {str(i): v for i, v in enumerate(values)}
         add_original_card_limits(state, [])
         return
     legacy = next((x for x in state.get('comparisons', []) if x['run_id'] == settings['legacy_history']), None)
@@ -185,9 +203,9 @@ def initialise(state, config):
                         'sts2/slot_games':sample['games'], 'training_floor_scope':'latest_natural_per_slot'})
 
 
-def original_metric_row(row, source, iteration_steps):
+def original_metric_row(row, source, iteration_steps, step_offset=0):
     number = row['rollout_round']
-    if number * iteration_steps != row['global_timesteps']:
+    if step_offset + number * iteration_steps != row['global_timesteps']:
         raise ValueError('original PPO report is on a different step axis')
     result = dict(row, training_source=source, training_win_scope='legacy_last_400',
                   training_win_rate=row.get('game/win_rate'))
@@ -260,8 +278,57 @@ def read_original_episode_prefixes(directory, rank, seen):
     return result, sorted(seen)
 
 
+def read_original_directions(directory, run_id, seen):
+    """Read completed three-checkpoint measurements from the CPU observer on one rank."""
+    import json
+    from pathlib import Path
+    from math import isfinite
+
+    seen = set(seen)
+    reports = []
+    for path in sorted(Path(directory).glob('directions-*.json')):
+        n = int(path.stem.split('-')[-1])
+        if n in seen:
+            continue
+        data = json.loads(path.read_bytes())
+        states = data['states']
+        if (data['run_id'] != run_id or data['through'] != n
+                or [r['round'] for r in states] != [n-2, n-1, n]):
+            raise ValueError('update directions belong to a different run or interval')
+        fields = {}
+        for name, group in data['groups'].items():
+            cosine = group['cosine']
+            if cosine is not None and (not isfinite(cosine) or abs(cosine) > 1 + 1e-12):
+                raise ValueError('invalid update direction cosine')
+            fields['ppo/update_cosine/' + name] = cosine
+        fields['ppo/update_l2'] = data['groups']['all']['second_l2']
+        reports.append(dict(step=states[-1]['step'], round=n, run_id=run_id, fields=fields))
+        seen.add(n)
+    return reports, sorted(seen)
+
+
 # Keep the worker code paired with the loaded provider during a live source update.
-ORIGINAL_EPISODE_PREFIX_READER = inspect.getsource(read_original_episode_prefixes)
+ORIGINAL_EPISODE_PREFIX_READER = (inspect.getsource(read_original_episode_prefixes)
+                                  + '\n' + inspect.getsource(read_original_directions))
+
+
+def add_original_directions(state, ranks):
+    pending = state.setdefault('original_pending_directions', {})
+    for rank in ranks:
+        for record in rank.pop('original_directions', []):
+            key = str(record['step'])
+            if key in pending and pending[key] != record:
+                raise ValueError('conflicting direction measurements for one checkpoint')
+            pending[key] = record
+    if pending:
+        for row in state['rows']:
+            key = str(row['global_timesteps'])
+            record = pending.get(key)
+            if record is not None:
+                if (row['training_source'], row['rollout_round']) != (record['run_id'], record['round']):
+                    raise ValueError('directions and training row have different provenance')
+                row.update(record['fields'])
+                del pending[key]
 
 
 def add_original_episode_returns(state, ranks):
@@ -275,7 +342,7 @@ def add_original_episode_returns(state, ranks):
     by_round = {r['rollout_round']: r for r in state['rows']}
     for step, parts in list(waiting.items()):
         row = rows.get(step)
-        if row is None or 'game/episode_return_window_sum' not in row or set(parts) != {'0', '1', '2', '3'}:
+        if row is None or 'game/episode_return_window_sum' not in row or set(parts) != expected_original_ranks(state):
             continue
         games = sum(p['games'] for p in parts.values())
         n = row['rollout_round']
@@ -305,7 +372,9 @@ def original_continuation(state, rows, config):
             raise ValueError('report belongs to a different training branch')
         if n <= state['history_through'] or (state['target_round'] is not None and n > state['target_round']):
             raise ValueError('original training report outside the registered fork')
-        item = original_metric_row(row, config['run_id'], config['iteration_steps'])
+        size = config['iteration_steps']
+        offset = state.get('history_step', state['history_through'] * size) - state['history_through'] * size
+        item = original_metric_row(row, config['run_id'], size, offset)
         if n <= last:
             continue
         if n != last + 1:
@@ -315,8 +384,18 @@ def original_continuation(state, rows, config):
     return result
 
 
+def expected_original_ranks(state):
+    return {str(i) for i in range(state.get('original_rank_count', 4))}
+
+
+def original_saved_round(state, step, iteration_steps):
+    boundary = state['history_through']
+    parent_step = state.get('history_step', boundary * iteration_steps)
+    return boundary + max(0, step - parent_step) // iteration_steps
+
+
 def add_original_rank_times(state, ranks):
-    """Summarize only rounds for which all four original logs reported their own timers."""
+    """Publish timers once every rank in the active run has reported."""
     waiting = state.setdefault('original_pending_times', {})
     for machine in ranks:
         for sample in machine.pop('original_times', []):
@@ -327,15 +406,17 @@ def add_original_rank_times(state, ranks):
     rows = {str(r['global_timesteps']): r for r in state['rows']}
     for key in list(waiting):
         timers = waiting[key]
-        if set(timers) != {'0', '1', '2', '3'} or key not in rows:
+        if set(timers) != expected_original_ranks(state) or key not in rows:
             continue
         for field in ('rollout_sec','update_sec','checkpoint_sec','iteration_wall_sec'):
-            rows[key]['monitor/second_slowest/' + field] = sorted(v[field] for v in timers.values())[-2]
+            times = sorted(v[field] for v in timers.values())
+            rows[key]['monitor/second_slowest/' + field] = times[max(0, len(times) - 2)]
+            rows[key]['monitor/slowest/' + field] = times[-1]
         del waiting[key]
 
 
 def add_original_card_limits(state, ranks):
-    """Sum the existing card-limit counters only after receiving all four checkpoints."""
+    """Sum the card-limit counters once every rank has reported."""
     waiting = state.setdefault('original_pending_card_limits', {})
     for machine in ranks:
         for sample in machine.pop('original_card_limits', []):
@@ -344,7 +425,7 @@ def add_original_card_limits(state, ranks):
         return
     rows = {str(row['global_timesteps']): row for row in state['rows']}
     for step, counts in list(waiting.items()):
-        if set(counts) == {'0', '1', '2', '3'} and step in rows:
+        if set(counts) == expected_original_ranks(state) and step in rows:
             if any(type(v) is not int or v < 0 for v in counts.values()):
                 raise ValueError('invalid per-rank card limit count')
             rows[step]['small_playout/turn_card_limit_decisions_global'] = sum(counts.values())
@@ -538,7 +619,7 @@ def chart_snapshot(state, page, history_cache):
     prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
     def project(rows):
         return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
-    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'search_budget_records')}
+    result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'live_comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'original_pending_directions', 'search_budget_records')}
     result['rows'] = state['rows']
     result['training_win_windows'] = (rolling_win_windows(state['rows']) if state.get('original_mainline')
                                       else win_windows(state['rows']))
@@ -550,4 +631,24 @@ def chart_snapshot(state, page, history_cache):
             entry = rows, project(rows)
             history_cache[history['run_id']] = entry
         result['comparisons'].append(dict(history, rows=entry[1]))
+    for ref in state.get('live_comparisons', []):
+        path = Path(ref['state_file'])
+        name = ref['run_id']
+        entry = history_cache.get(('live', name))
+        if not path.is_file():
+            continue
+        version = path.stat().st_mtime_ns
+        if entry is None or entry[0] != version:
+            other = json.loads(path.read_bytes())
+            if other['run_id'] != name:
+                raise ValueError('live comparison belongs to a different training run')
+            rows = [r for r in other['rows'] if r['rollout_round'] > ref['branch_round']]
+            if any(r['training_source'] != name for r in rows):
+                raise ValueError('live comparison contains a different training branch')
+            info = {key: other[key] for key in ('run_id', 'label', 'iteration_steps', 'rollout_mode', 'updated_at')}
+            info.update(branch_round=ref['branch_round'], branch_step=ref['branch_step'],
+                        default_visible=True, original_mainline=True, rows=project(rows))
+            entry = version, info
+            history_cache[('live', name)] = entry
+        result['comparisons'].append(entry[1])
     return result

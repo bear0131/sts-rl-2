@@ -1,0 +1,46 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 394002432,
+  "parent_model": "3d211c9b31dee110160a7ac339cbeab010ad8921f30cf895b4e3f18b3fd77e67",
+  "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "parent_adam_step": 8016,
+  "source_rank_manifests": [
+    "1ad8c5892f255c6e4644dd963d05da67974da59717c93b7c234f393822d54b1c",
+    "14df7a2bd0d0238a3ee5c7aa202d98a0b21ff4e8c7a4e7f6b2e5feeecec0436c"
+  ],
+  "checkpoint_card_limits": [
+    {"round": 500, "source": "combat49-original-resume465-20261117", "by_rank": [0, 0, 0, 0]},
+    {"round": 501, "source": "combat49-original-resume465-20261117", "by_rank": [0, 0, 0, 0]}
+  ],
+  "reference": {"run_id": "combat49-from501-batch-half-20261120", "stop_after_round": 551, "global_batch": 24576, "iteration_steps": 786432},
+  "world_size": 2,
+  "environments_per_rank": 256,
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "epochs": 1,
+  "physical_batch_per_rank": 1024,
+  "learning_rate": 0.00001767766952966369,
+  "search_budget": {"common": 256, "elite": 256, "boss": 1024},
+  "sampling_limit_seconds": 335.90373894991353,
+  "target_round": 526,
+  "metrics_window_per_rank": 200,
+  "scopes": {"legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"},
+  "comparison": {
+    "first_parent_rollout": 502,
+    "post_update_rounds": [[503, 514], [515, 526]],
+    "reference_equal_post_update_actions": [503, 514],
+    "post_update_actions_per_arm": 9437184,
+    "measures": ["training_wins/training_games", "game/episode_return_sum/game/episode_return_games", "game/floor_mean", "pure_rl/value_pre/all/explained_variance", "pure_rl/approx_kl", "pure_rl/clip_fraction", "monitor/slowest/rollout_sec", "monitor/slowest/update_sec", "monitor/slowest/iteration_wall_sec"]
+  },
+  "arms": {
+    "combat49-pair512-b2048-20261120": {"physical_ranks": [0, 1], "global_batch": 2048, "gradient_accumulation": 1, "optimizer_steps_per_round": 192},
+    "combat49-pair512-b16384-20261120": {"physical_ranks": [2, 3], "global_batch": 16384, "gradient_accumulation": 8, "optimizer_steps_per_round": 24}
+  }
+}

@@ -1,13 +1,14 @@
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
-from tools.monitor_lineage import (ORIGINAL_EPISODE_PREFIX_READER, add_original_card_limits,
+from tools.monitor_lineage import (ORIGINAL_EPISODE_PREFIX_READER, add_original_card_limits, add_original_directions,
     add_original_episode_returns, add_original_rank_times, completed_rows, initialise, native_row,
-    original_continuation, original_metric_row, read_controls, rolling_win_windows)
+    chart_snapshot, original_continuation, original_metric_row, original_saved_round, read_controls, rolling_win_windows)
 
 
 def report(number, *, games=12, wins=4):
@@ -18,6 +19,81 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_direction_observer_can_arrive_before_the_matching_training_row(self):
+        workers = {}
+        exec(compile(ORIGINAL_EPISODE_PREFIX_READER, '<worker>', 'exec'), workers)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'directions-7.json'
+            states = [dict(round=n, step=n*8) for n in (5, 6, 7)]
+            sample = dict(run_id='pair', through=7, states=states, groups={'all': dict(cosine=-.2, second_l2=.03)})
+            path.write_text(json.dumps(sample))
+            read = workers['read_original_directions']
+            items, seen = read(tmp, 'pair', [])
+            self.assertEqual(read(tmp, 'pair', seen), ([], [7]))
+            state = dict(rows=[])
+            add_original_directions(state, [dict(original_directions=items)])
+            row = dict(global_timesteps=56, training_source='wrong', rollout_round=7)
+            state['rows'].append(row)
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                add_original_directions(state, [])
+            row['training_source'] = 'pair'
+            add_original_directions(state, [])
+            self.assertEqual(row['ppo/update_cosine/all'], -.2)
+            with self.assertRaisesRegex(ValueError, 'different run'):
+                read(tmp, 'wrong', [])
+
+    def test_paired_forks_keep_historical_actions_and_measure_both_ranks(self):
+        path = Path(__file__).resolve().parents[1] / 'worklog/paired512-501.json'
+        plan = json.loads(path.read_bytes())
+        for name, arm in plan['arms'].items():
+            with self.subTest(name=name):
+                size = plan['iteration_steps']
+                batch = plan['world_size'] * plan['physical_batch_per_rank'] * arm['gradient_accumulation']
+                self.assertEqual((batch, size // batch), (arm['global_batch'], arm['optimizer_steps_per_round']))
+                config = dict(format='original_ppo', run_id=name, iteration_steps=size, sts2_lineage=path, ports=[1, 2])
+                s = dict(rows=[])
+                initialise(s, config)
+                start = s['rows'][-1]['global_timesteps']
+                self.assertEqual((len(s['rows']), start), (501, 394002432))
+                self.assertEqual(s['rows'][-1]['small_playout/turn_card_limit_decisions_global'], 0)
+                records = [dict(rollout_round=502, global_timesteps=start + size,
+                                **{'game/episodes_window': 400, 'game/win_rate': .42})]
+                s['rows'].extend(original_continuation(s, records, config))
+                row = s['rows'][-1]
+                self.assertEqual((original_saved_round(s, 0, size), original_saved_round(s, start + size, size)),
+                                 (501, 502))
+                self.assertEqual((row['training_wins'], row['training_games']), (168, 400))
+                for rank, seconds in enumerate((3, 5)):
+                    timing = dict(global_timesteps=start + size, rollout_sec=seconds,
+                                  update_sec=seconds, checkpoint_sec=seconds, iteration_wall_sec=seconds * 3)
+                    add_original_rank_times(s, [dict(rank=rank, original_times=[timing])])
+                    add_original_card_limits(s, [dict(rank=rank, original_card_limits=[dict(step=start+size,count=rank+1)])])
+                self.assertEqual(row['monitor/slowest/iteration_wall_sec'], 15)
+                self.assertEqual(row['monitor/second_slowest/rollout_sec'], 3)
+                self.assertEqual(row['small_playout/turn_card_limit_decisions_global'], 3)
+                with self.assertRaisesRegex(ValueError, 'different step axis'):
+                    original_continuation(s, [dict(records[0], rollout_round=503, global_timesteps=503 * size)], config)
+
+    def test_live_comparison_projects_only_its_own_tail_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'peer.json'
+            page = Path(tmp) / 'page.html'
+            page.write_text("'upper/reward_gold_pickup_rate'")
+            peer = dict(run_id='other', label='peer', iteration_steps=16, rollout_mode='fixed_steps',
+                        updated_at=10, rows=[dict(rollout_round=1, training_source='parent')])
+            target = dict(run_id='other', state_file=str(path), branch_round=1, branch_step=32)
+            state = dict(rows=[], ranks=[], live_comparisons=[target])
+            cache = {}
+            self.assertFalse(chart_snapshot(state, page, cache)['comparisons'])
+            for n in (2, 3):
+                peer['rows'].append(dict(rollout_round=n, training_source='other', **{'upper/reward_gold_pickup_rate': .75}))
+                path.write_text(json.dumps(peer))
+                os.utime(path, (n, n))
+                curve, = chart_snapshot(state, page, cache)['comparisons']
+                self.assertEqual([r['rollout_round'] for r in curve['rows']], list(range(2, n + 1)))
+                self.assertEqual(curve['rows'][-1]['upper/reward_gold_pickup_rate'], .75)
+                self.assertTrue(curve['default_visible'])
+
     def test_scaled_update_batches_use_the_original_501_fork(self):
         worklog = Path(__file__).resolve().parents[1] / 'worklog'
         baseline = json.loads((worklog / 'continuous-half-rate-501.json').read_bytes())
