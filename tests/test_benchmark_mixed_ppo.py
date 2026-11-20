@@ -1,4 +1,6 @@
 from contextlib import nullcontext
+import gzip
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from tools.benchmark_mixed_ppo import distance, mixed_chunks, value_on_slots
+from tools.benchmark_mixed_ppo import anchor_tracking, distance, mixed_chunks, observed_combat_exits, value_on_slots
 
 try:
     import torch
@@ -17,6 +19,59 @@ except ImportError:
 
 
 class FrozenPPOBenchmark(unittest.TestCase):
+    def test_paired_report_scores_both_checkpoints_on_identical_exits(self):
+        root = Path(__file__).resolve().parents[1] / 'worklog'
+        report = json.loads((root / 'paired-combat-holdout-20261121.json').read_bytes())
+        descriptor = report['slot_records']
+        raw = (root / descriptor['path']).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), descriptor['sha256'])
+        for name, ranks in json.loads(gzip.decompress(raw)).items():
+            result = report['experiments'][name]['result']
+            self.assertEqual([r['rank'] for r in ranks], [0, 1])
+            for batch, arm in result['arms'].items():
+                fits = [r['fits'][batch] for r in ranks]
+                self.assertEqual(sum(f['fit_rows'] for f in fits), int(batch) * arm['steps'])
+                cells = [f['holdout_after']['anchor_tracking'] for f in fits]
+                columns = cells[0]['columns']
+                totals = np.sum([row for c in cells for row in c['by_slot'].values()], axis=0)
+                n = totals[columns.index('n')]
+                self.assertEqual(n, result['exit_counts']['actions'])
+                spent = arm['tracking']
+                for key, col in [('new_value_old_target', 'current_value_reference_anchor'),
+                                 ('new_value_new_target', 'current_value_current_anchor')]:
+                    self.assertAlmostEqual(spent[key], totals[columns.index(col)] / n)
+            # The retrospective comparison scores the earlier policy as the alternative.
+            historical = [r['holdout_previous']['anchor_tracking'] for r in ranks]
+            totals = np.sum([row for c in historical for row in c['by_slot'].values()], axis=0)
+            idx = historical[0]['columns'].index('reference_value_current_anchor')
+            self.assertAlmostEqual(result['actual_previous_to_parent']['new_value_old_target'], totals[idx] / totals[0])
+
+    def test_combat_tracking_uses_the_same_reached_exit_and_observed_rewards(self):
+        phase = np.array([0, 0, 0, 3, 0, 0, 0, 0])[:, None, None]
+        anchor = np.array([0, 0, 1, 0, 0, 0, 1, 0], dtype=bool)[:, None, None]
+        starts = np.array([1, 0, 0, 0, 0, 1, 0, 0])[:, None]
+        rewards = np.array([.1, 0, 0, .2, .4, .2, 0, 0])[:, None]
+        values = np.array([0, 0, .3, 0, 0, 0, .5, 0])[:, None]
+        targets = np.array([.4, .3, .6, .6, .4, .7, .9, 0])[:, None]
+        buffer = SimpleNamespace(buffer_size=8, returns=targets, rewards=rewards, values=values,
+            episode_starts=starts, observations={'phase': phase, 'combat_exit_anchor': anchor})
+        order = np.array([7, 6, 2, 1, 3, 4, 5, 0])
+        exits = observed_combat_exits(buffer, order, 0)
+        np.testing.assert_equal(order[exits['reached']], [1, 5, 0])
+        np.testing.assert_equal(order[exits['exit_rows']], [2, 6, 2])
+        np.testing.assert_allclose(exits['strategic'], [.6, 1.1, .7])
+        np.testing.assert_allclose(exits['realized'][exits['reached']], [.6, np.nan, .7], equal_nan=True)
+        old = values[order, 0].copy()
+        new = old.copy()
+        new[exits['reached']] = targets[order[exits['reached']], 0]
+        new[np.unique(exits['exit_rows'])] += .2
+        result = anchor_tracking(new, old, targets[order, 0], exits, np.zeros(8, dtype=int))
+        row = dict(zip(result['columns'], result['by_slot']['0']))
+        self.assertEqual(result['unique_exits'], 2)
+        self.assertEqual(row['n'], 3)
+        self.assertAlmostEqual(row['current_value_reference_anchor'], 0.)
+        self.assertAlmostEqual(row['current_value_current_anchor'], 3*.2**2)
+
     def test_report_weights_phases_by_actions_and_pairs_the_same_slots(self):
         path = Path(__file__).resolve().parents[1] / 'worklog' / 'mixed-ppo-2048-20261120.json'
         spec = json.loads(path.read_bytes())
