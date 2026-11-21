@@ -1,0 +1,364 @@
+{
+ "format": "stsrl-private-combat-windowed-training-v1",
+ "contract": "combat-private-512-20261121.json",
+ "contract_sha256": "152973f27da4ee15b546be2bffbbc5742577149e60ef6acf934073aeb9766a87",
+ "reference_file": "training-sample-progress-20261121.json",
+ "reference_sha256": "3f4bdb016e187295c58477b9a64ef73cd2a6f0f789bd2a6755c1d696ec81ead1",
+ "windows": "All naturally completed training games in 503-514 and 515-526, count-weighted. Collection 502 precedes the first private-combat update. Fixed 768 steps per slot can cross policy updates.",
+ "intervals": "Descriptive conditional paired-time block bootstrap. Each complete window has four nonoverlapping 3-round blocks. All 256 resamplings of four blocks align the two runs by round, not by game seed. One trajectory per training setting.",
+ "search_metric": "KL(combat policy || fixed search teacher) on a uniformly drawn sample of up to 4,096 fit rows per physical rank and round. Upper logits/values and combat-exit values are checked bitwise on the same fixed observations before and after the native optimizer.",
+ "arms": {
+  "combat49-combat-private-b16384-20261121": {
+   "reference": "combat49-pair512-b16384-lr625em8-20261121",
+   "through_round": 502,
+   "rounds": [
+    {
+     "round": 502,
+     "games": 735,
+     "wins": 288,
+     "reward_sum": 512.4120921660215,
+     "mean_floor": 41.30068027210884,
+     "sampled_rows": 393216,
+     "game_actions": 393216,
+     "simulator_transitions": 372582,
+     "selection_prefix_decisions": 20634,
+     "search_roots": 249809,
+     "search_leaves": 113162270,
+     "search_transitions": 2171780365,
+     "synchronous_adam_steps": 24,
+     "slowest_sampling_seconds": 294.8938100608066,
+     "fixed_fit_sample": {
+      "before": {
+       "counts": {
+        "upper": 2219,
+        "anchor": 301,
+        "combat": 5672,
+        "teacher": 5135
+       },
+       "teacher_kl": 0.0017858977508550511,
+       "combat_value_mse": 0.010406895161210601
+      },
+      "after": {
+       "counts": {
+        "upper": 2219,
+        "anchor": 301,
+        "combat": 5672,
+        "teacher": 5135
+       },
+       "teacher_kl": 0.0017954782801039876,
+       "combat_value_mse": 0.009479964059318008
+      }
+     }
+    }
+   ],
+   "windows": [],
+   "growth": null,
+   "rank_records": {
+    "0": {
+     "records": [
+      {
+       "round": 502,
+       "rank": 0,
+       "optimizer_steps": 24,
+       "learning_rates": [
+        6.25e-06
+       ],
+       "private_parameters": 182643,
+       "frozen_parameters": 38458562,
+       "before": {
+        "combat": "19417f15e129b23553be4a2e5c249422c716a33027828ed23f02fac1d9306ed2",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "after": {
+        "combat": "20e94eb6c00525704f04a013037ed6dbe66257d2b396e376f10363054054d6bf",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "fixed_training_sample": {
+        "before": {
+         "counts": {
+          "upper": 1100,
+          "anchor": 146,
+          "combat": 2850,
+          "teacher": 2598
+         },
+         "upper_fingerprint": "0d0ddd83cf424525a88c52456c40b805e624f465e854b3342c5e5d9dcdbf2f22",
+         "anchor_fingerprint": "813f40c6e313bf7279450232a2d3fe9e2ca7268b080afea49001380ed5749e8a",
+         "combat_search_kl_sum": 4.658614951006449,
+         "combat_value_squared_error": 32.51549076944957
+        },
+        "after": {
+         "counts": {
+          "upper": 1100,
+          "anchor": 146,
+          "combat": 2850,
+          "teacher": 2598
+         },
+         "upper_fingerprint": "0d0ddd83cf424525a88c52456c40b805e624f465e854b3342c5e5d9dcdbf2f22",
+         "anchor_fingerprint": "813f40c6e313bf7279450232a2d3fe9e2ca7268b080afea49001380ed5749e8a",
+         "combat_search_kl_sum": 4.676158504918586,
+         "combat_value_squared_error": 29.534206964556006
+        }
+       },
+       "natural_games": 375,
+       "reward_sum": 267.9560482185334,
+       "wins": 151,
+       "floor_sum": 15728.0,
+       "sampled_rows": 196608,
+       "game_actions": 196608,
+       "selection_prefix_decisions": 10370,
+       "sampling_seconds": 294.8938100608066,
+       "simulator_transitions": 186238,
+       "search_roots": 125533,
+       "search_leaves": 56665608,
+       "search_transitions": 1068245669
+      }
+     ],
+     "native_sampling_seconds": [
+      295.48197345482185
+     ],
+     "returncode": null
+    },
+    "1": {
+     "records": [
+      {
+       "round": 502,
+       "rank": 1,
+       "optimizer_steps": 24,
+       "learning_rates": [
+        6.25e-06
+       ],
+       "private_parameters": 182643,
+       "frozen_parameters": 38458562,
+       "before": {
+        "combat": "19417f15e129b23553be4a2e5c249422c716a33027828ed23f02fac1d9306ed2",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "after": {
+        "combat": "20e94eb6c00525704f04a013037ed6dbe66257d2b396e376f10363054054d6bf",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "fixed_training_sample": {
+        "before": {
+         "counts": {
+          "upper": 1119,
+          "anchor": 155,
+          "combat": 2822,
+          "teacher": 2537
+         },
+         "upper_fingerprint": "ccbe4fef0087955ab2f7395c7a685e3c9c4a8fecf691e67258ed9982c8d6444c",
+         "anchor_fingerprint": "385e53c06fcd2cc3091e405df42bc842bc75470d9cedbfd0b0b5120ece22666f",
+         "combat_search_kl_sum": 4.511969999634239,
+         "combat_value_squared_error": 26.51241858493696
+        },
+        "after": {
+         "counts": {
+          "upper": 1119,
+          "anchor": 155,
+          "combat": 2822,
+          "teacher": 2537
+         },
+         "upper_fingerprint": "ccbe4fef0087955ab2f7395c7a685e3c9c4a8fecf691e67258ed9982c8d6444c",
+         "anchor_fingerprint": "385e53c06fcd2cc3091e405df42bc842bc75470d9cedbfd0b0b5120ece22666f",
+         "combat_search_kl_sum": 4.5436224634153906,
+         "combat_value_squared_error": 24.236149179895733
+        }
+       },
+       "natural_games": 360,
+       "reward_sum": 244.45604394748807,
+       "wins": 137,
+       "floor_sum": 14628.0,
+       "sampled_rows": 196608,
+       "game_actions": 196608,
+       "selection_prefix_decisions": 10264,
+       "sampling_seconds": 293.48118625511415,
+       "simulator_transitions": 186344,
+       "search_roots": 124276,
+       "search_leaves": 56496662,
+       "search_transitions": 1103534696
+      }
+     ],
+     "native_sampling_seconds": [
+      294.13659048313275
+     ],
+     "returncode": null
+    }
+   }
+  },
+  "combat49-combat-private-b8192-20261121": {
+   "reference": "combat49-pair512-b8192-lr125em7-20261121",
+   "through_round": 502,
+   "rounds": [
+    {
+     "round": 502,
+     "games": 735,
+     "wins": 288,
+     "reward_sum": 512.4120921660215,
+     "mean_floor": 41.30068027210884,
+     "sampled_rows": 393216,
+     "game_actions": 393216,
+     "simulator_transitions": 372582,
+     "selection_prefix_decisions": 20634,
+     "search_roots": 249809,
+     "search_leaves": 113162270,
+     "search_transitions": 2171780410,
+     "synchronous_adam_steps": 48,
+     "slowest_sampling_seconds": 300.462543675676,
+     "fixed_fit_sample": {
+      "before": {
+       "counts": {
+        "upper": 2219,
+        "anchor": 301,
+        "combat": 5672,
+        "teacher": 5135
+       },
+       "teacher_kl": 0.0017858973240276281,
+       "combat_value_mse": 0.010406895291334027
+      },
+      "after": {
+       "counts": {
+        "upper": 2219,
+        "anchor": 301,
+        "combat": 5672,
+        "teacher": 5135
+       },
+       "teacher_kl": 0.0018219496771977757,
+       "combat_value_mse": 0.009439458215879468
+      }
+     }
+    }
+   ],
+   "windows": [],
+   "growth": null,
+   "rank_records": {
+    "0": {
+     "records": [
+      {
+       "round": 502,
+       "rank": 0,
+       "optimizer_steps": 48,
+       "learning_rates": [
+        1.25e-05
+       ],
+       "private_parameters": 182643,
+       "frozen_parameters": 38458562,
+       "before": {
+        "combat": "19417f15e129b23553be4a2e5c249422c716a33027828ed23f02fac1d9306ed2",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "after": {
+        "combat": "06c47a4865bb2dd11eed632df2e5b32b06ceb947a25999f7a05e57b224603e4a",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "fixed_training_sample": {
+        "before": {
+         "counts": {
+          "upper": 1100,
+          "anchor": 146,
+          "combat": 2850,
+          "teacher": 2598
+         },
+         "upper_fingerprint": "0d0ddd83cf424525a88c52456c40b805e624f465e854b3342c5e5d9dcdbf2f22",
+         "anchor_fingerprint": "813f40c6e313bf7279450232a2d3fe9e2ca7268b080afea49001380ed5749e8a",
+         "combat_search_kl_sum": 4.658615524174772,
+         "combat_value_squared_error": 32.515491760510145
+        },
+        "after": {
+         "counts": {
+          "upper": 1100,
+          "anchor": 146,
+          "combat": 2850,
+          "teacher": 2598
+         },
+         "upper_fingerprint": "0d0ddd83cf424525a88c52456c40b805e624f465e854b3342c5e5d9dcdbf2f22",
+         "anchor_fingerprint": "813f40c6e313bf7279450232a2d3fe9e2ca7268b080afea49001380ed5749e8a",
+         "combat_search_kl_sum": 4.775437070074194,
+         "combat_value_squared_error": 29.437221957190552
+        }
+       },
+       "natural_games": 375,
+       "reward_sum": 267.9560482185334,
+       "wins": 151,
+       "floor_sum": 15728.0,
+       "sampled_rows": 196608,
+       "game_actions": 196608,
+       "selection_prefix_decisions": 10370,
+       "sampling_seconds": 292.1855657780543,
+       "simulator_transitions": 186238,
+       "search_roots": 125533,
+       "search_leaves": 56665608,
+       "search_transitions": 1068245754
+      }
+     ],
+     "native_sampling_seconds": [
+      292.7816420625895
+     ],
+     "returncode": null
+    },
+    "1": {
+     "records": [
+      {
+       "round": 502,
+       "rank": 1,
+       "optimizer_steps": 48,
+       "learning_rates": [
+        1.25e-05
+       ],
+       "private_parameters": 182643,
+       "frozen_parameters": 38458562,
+       "before": {
+        "combat": "19417f15e129b23553be4a2e5c249422c716a33027828ed23f02fac1d9306ed2",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "after": {
+        "combat": "06c47a4865bb2dd11eed632df2e5b32b06ceb947a25999f7a05e57b224603e4a",
+        "frozen": "110cba968dca933abb23e1ede2d40a52c3408752c6b70a7da5df32bd9591aceb"
+       },
+       "fixed_training_sample": {
+        "before": {
+         "counts": {
+          "upper": 1119,
+          "anchor": 155,
+          "combat": 2822,
+          "teacher": 2537
+         },
+         "upper_fingerprint": "ccbe4fef0087955ab2f7395c7a685e3c9c4a8fecf691e67258ed9982c8d6444c",
+         "anchor_fingerprint": "385e53c06fcd2cc3091e405df42bc842bc75470d9cedbfd0b0b5120ece22666f",
+         "combat_search_kl_sum": 4.5119672347070985,
+         "combat_value_squared_error": 26.51241833193646
+        },
+        "after": {
+         "counts": {
+          "upper": 1119,
+          "anchor": 155,
+          "combat": 2822,
+          "teacher": 2537
+         },
+         "upper_fingerprint": "ccbe4fef0087955ab2f7395c7a685e3c9c4a8fecf691e67258ed9982c8d6444c",
+         "anchor_fingerprint": "385e53c06fcd2cc3091e405df42bc842bc75470d9cedbfd0b0b5120ece22666f",
+         "combat_search_kl_sum": 4.580274522336385,
+         "combat_value_squared_error": 24.103385043277786
+        }
+       },
+       "natural_games": 360,
+       "reward_sum": 244.45604394748807,
+       "wins": 137,
+       "floor_sum": 14628.0,
+       "sampled_rows": 196608,
+       "game_actions": 196608,
+       "selection_prefix_decisions": 10264,
+       "sampling_seconds": 300.462543675676,
+       "simulator_transitions": 186344,
+       "search_roots": 124276,
+       "search_leaves": 56496662,
+       "search_transitions": 1103534656
+      }
+     ],
+     "native_sampling_seconds": [
+      301.0238716099411
+     ],
+     "returncode": null
+    }
+   }
+  }
+ }
+}
