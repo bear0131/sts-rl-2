@@ -8,7 +8,7 @@
     "relative_weights": "Upper versus ordinary combat per row: 1, 2, or 0.5. Scale their combined weight to preserve its original total; keep synthetic combat-exit anchors at 1. This changes the entire loss for the indicated rows.",
     "attribution": "Four optimizer steps on the equal-weight path. For each, run all eight subsets of the three class gradients from the same pre-step Adam state, using native clipping and optimizer. Shapley allocation of displacement projected onto the joint update. The empty subset is the update from historical optimizer state with a zero current gradient. Aggregation weights each step by squared displacement.",
     "heldout": "One-pass held-out value MSE by row type, upper clipped surrogate gain relative to rollout, upper approximate KL and ordinary combat search-target loss. Bootstrap paired environment slots within rank 20,000 times. Intervals are per metric in one rollout; only subsequent realized returns can measure strength after reweighting.",
-    "counter_units": "Rollout rows, main simulator transitions, searched roots, simulated leaves and search steps are separate counters. Main-path mirrored combat actions are a subset. Three one-pass fit trajectories are disposable. Counterfactual Adam copies used for attribution are discarded."
+    "counter_units": "Rollout rows, main simulator transitions, searched roots, simulated leaves and search steps are separate counters. Main-path mirrored combat actions are a subset. Three one-pass fit trajectories are disposable. Counterfactual Adam copies used for attribution are discarded. The last collection-progress.json heartbeat precedes sampler drain. Its counters are lower bounds. collection_slowest_seconds uses the final per-rank SAMPLING_LIMIT record."
   },
   "arms": {
     "b16384": {
@@ -25,18 +25,7 @@
       "fit_exposures_per_sample": 1,
       "training_optimizer_steps_per_full_rollout": 24,
       "rollout_rows": 393216,
-      "rollout_counters": {
-        "rollout_simulator_transitions": 362600,
-        "mirrored_combat_actions": 266337,
-        "collector_upper_rows": 139484,
-        "search_roots": 242849,
-        "search_simulations": 109859840,
-        "search_steps": 2119939822,
-        "search_atomic_steps": 2123609615,
-        "terminal_search_leaves": 109859839,
-        "cut_leaves": 1
-      },
-      "collection_slowest_seconds": 273.13955918326974,
+      "collection_slowest_seconds": 299.2421850999817,
       "probe_slowest_seconds": 729.6854061032645,
       "fit_rows": 344064,
       "holdout_rows": 49152,
@@ -387,6 +376,18 @@
             }
           }
         }
+      },
+      "last_collector_snapshot_slowest_seconds": 273.13955918326974,
+      "last_collector_snapshot_counters": {
+        "rollout_simulator_transitions": 362600,
+        "mirrored_combat_actions": 266337,
+        "collector_upper_rows": 139484,
+        "search_roots": 242849,
+        "search_simulations": 109859840,
+        "search_steps": 2119939822,
+        "search_atomic_steps": 2123609615,
+        "terminal_search_leaves": 109859839,
+        "cut_leaves": 1
       }
     },
     "b8192": {
@@ -403,18 +404,7 @@
       "fit_exposures_per_sample": 1,
       "training_optimizer_steps_per_full_rollout": 48,
       "rollout_rows": 393216,
-      "rollout_counters": {
-        "rollout_simulator_transitions": 364620,
-        "mirrored_combat_actions": 266803,
-        "collector_upper_rows": 139245,
-        "search_roots": 244625,
-        "search_simulations": 109896603,
-        "search_steps": 2072315623,
-        "search_atomic_steps": 2075723478,
-        "terminal_search_leaves": 109896603,
-        "cut_leaves": 0
-      },
-      "collection_slowest_seconds": 273.1677481709048,
+      "collection_slowest_seconds": 298.1785317957401,
       "probe_slowest_seconds": 827.500709538348,
       "fit_rows": 344064,
       "holdout_rows": 49152,
@@ -765,6 +755,18 @@
             }
           }
         }
+      },
+      "last_collector_snapshot_slowest_seconds": 273.1677481709048,
+      "last_collector_snapshot_counters": {
+        "rollout_simulator_transitions": 364620,
+        "mirrored_combat_actions": 266803,
+        "collector_upper_rows": 139245,
+        "search_roots": 244625,
+        "search_simulations": 109896603,
+        "search_steps": 2072315623,
+        "search_atomic_steps": 2075723478,
+        "terminal_search_leaves": 109896603,
+        "cut_leaves": 0
       }
     }
   },
