@@ -240,5 +240,32 @@
         }
       }
     }
-  ]
+  ],
+  "stopped": {
+    "round": 560,
+    "step": 417202176,
+    "reason": "user switched all four GPUs to the new round-501 two-epoch cohort",
+    "returncode_by_rank": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "final_manifest_sha256_by_rank": [
+      "098480671c21e905b943cf626333be123a626df29480c47c3c938a99c4f9de21",
+      "5113acc1021b2dd014a46238259d206cfe04fff92e3071d1ddca5d2b4cfff7e0",
+      "509f6d04bebc5dac780cfd806cd99dc8b5adbd6c337eb3ef41dad6062173e17d",
+      "d41dfa5fe14d4bddf0797f3cda19b94c73e75d10e926f11e4226ae71acc4e3b0"
+    ],
+    "partial_window": {
+      "first": 551,
+      "last": 560,
+      "natural_endings": 7156,
+      "wins": 2890,
+      "win_rate": 0.4038569032979318,
+      "episode_reward_sum": 5139.850891113281,
+      "mean_episode_reward": 0.7182575308990052
+    },
+    "successor": "combat49-512-b49152-lr25em6-ep2-20261121"
+  }
 }

@@ -1,0 +1,276 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 501,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 394002432,
+  "parent_policy_member_sha256": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+  "parent_adam": "486646328cec7ae9085057b60ec49f486e7d549fdff7620f11aa21704d96f2e9",
+  "parent_adam_step": 8016,
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "sampling_runtime": {
+    "launcher": "sampling-mps-bounded-v1",
+    "workers_per_gpu": 2,
+    "sms_per_worker": 102
+  },
+  "sampling_limit_seconds": 335.90373894991353,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": [
+      "logged episode reward sum",
+      "terminal prefix plus checkpoint episode rewards"
+    ],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
+  "scopes": {
+    "legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"
+  },
+  "run_id": "combat49-512-b49152-lr25em6-ep2-20261121",
+  "parent_run": "combat49-original-resume465-20261117",
+  "parent_round": 501,
+  "source_pool": "The same 512 game slots used by the fixed-step tuning arms from 501, repartitioned onto four ranks with their action journals and per-slot random streams.",
+  "source_rank_natural_games": [
+    176206,
+    176130,
+    176207,
+    176130
+  ],
+  "source_rank_manifests": [
+    "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+    "09c4ac4ed6d914e986bef41a02448fdd9fd9e135b25ecf622898d2d6a03cc024",
+    "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",
+    "09c4ac4ed6d914e986bef41a02448fdd9fd9e135b25ecf622898d2d6a03cc024"
+  ],
+  "projected_rank_manifests": [
+    "c6d4362a2320f47bae92cff67e843a43cc6d5c7c600cfdaf2d1b985152deb154",
+    "3c846702290d16182975d49bbd1e7e026b756241271a97df3bc038eba29fab0f",
+    "064c2c04bfe29c7455af2151c0928cdcd3f1a620de66943ddb91c5ce9fe4571e",
+    "0f72e9e156314ba6eaa9f48b593c5964a0a8a7da5c862885e17ef130a87d91a5"
+  ],
+  "parent_optimizer_member_sha256": "36837175e6b0eafb63d3a1156731f5d79514a23b4deb5840655ab5caed32f603",
+  "parent_projection": [
+    {
+      "rank": 0,
+      "source_rank": 0,
+      "source_slot_start": 0,
+      "slot_count": 128,
+      "slot_identity_sha256": "f14fb674ecf4b860427f1a58dd45fe3c4fff009b804a0c821935700e316201d8",
+      "observation_sha256": "270c9030fb85566e9a30eead8aed7e646a5fb713656c11a014baa008fe9e6ac7"
+    },
+    {
+      "rank": 1,
+      "source_rank": 1,
+      "source_slot_start": 0,
+      "slot_count": 128,
+      "slot_identity_sha256": "97c3b709a1219b25cb3e0897b38900a45c20afd4d1fb52dcda1624ce956c4d28",
+      "observation_sha256": "1e23903f83e319f3c90f01c666fa1e759b14fa3ab193784a5a43142fcbadd80b"
+    },
+    {
+      "rank": 2,
+      "source_rank": 0,
+      "source_slot_start": 128,
+      "slot_count": 128,
+      "slot_identity_sha256": "300cf333f0f9e263ca70f36b2df00241a07cbe7c88da40b1ebda518afdee82e5",
+      "observation_sha256": "dc931cd3ec3e4cef1c306416d5986202d9c52871daed562fff01ce90cef5168e"
+    },
+    {
+      "rank": 3,
+      "source_rank": 1,
+      "source_slot_start": 128,
+      "slot_count": 128,
+      "slot_identity_sha256": "764cd46a62292b984dfa42c082d4c1fe436826c3cbdd0e8eff8e7790745c2f86",
+      "observation_sha256": "0371aca5cdd47cfb5f07525c49e8760e9f240bd589535a7dfe46f03d93c3247f"
+    }
+  ],
+  "world_size": 4,
+  "environments_per_rank": 128,
+  "total_environments": 512,
+  "global_batch": 49152,
+  "gradient_accumulation": 8,
+  "physical_batch_per_rank": 1536,
+  "epochs": 2,
+  "learning_rate": 2.5e-05,
+  "beta1": 0.9,
+  "beta2": 0.999,
+  "optimizer_steps_per_epoch": 8,
+  "optimizer_steps_per_round": 16,
+  "unique_rollout_rows_per_round": 393216,
+  "training_row_visits_per_rank": 196608,
+  "global_training_row_visits_per_round": 786432,
+  "target_round": null,
+  "metrics_window_per_rank": 100,
+  "ppo_config_sha256": "6c0d5135318af2085e31c8c20eb2adf7a97e3e4e2d4952dcab4e8911f41b41ab",
+  "deck_training_schedule_sha256": "ed4a3bedd23a4ef7923fc7ca0dddf521d766aa5438fc2488101f37cee6dcf00b",
+  "historical_reference": {
+    "run_id": "combat49-from550-half-lr-20261120",
+    "first_round": 502,
+    "last_round": 582,
+    "environments": 1024,
+    "epochs": 1,
+    "learning_rate": 2.5e-05,
+    "global_batch": 49152,
+    "unique_rollout_rows_per_round": 786432,
+    "optimizer_steps_per_round": 16
+  },
+  "review": {
+    "windows": [
+      [
+        503,
+        526
+      ],
+      [
+        527,
+        550
+      ],
+      [
+        551,
+        574
+      ],
+      [
+        575,
+        582
+      ]
+    ],
+    "first_round": 502,
+    "automatic_stop": false,
+    "source": "all natural training endings, wins and complete game reward; round 502 is collected by the parent policy before the first two-epoch update"
+  },
+  "verified_first_update": {
+    "round": 502,
+    "step": 394395648,
+    "parent_adam_step": 8016,
+    "adam_state": {
+      "steps": [
+        8032
+      ],
+      "groups": [
+        {
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "lr": 2.5e-05,
+          "eps": 1e-05,
+          "weight_decay": 0
+        }
+      ]
+    },
+    "policy_member_sha256": "1db7b4d45555e26ef1dbf56dd8c040fbe51ac4b9a03aba953b27e4849d0e45b4",
+    "optimizer_member_sha256": "5833d349ac5b43e9d22afcf15970a666990e3dea97fe3fc6c64f7e0069f76994",
+    "manifest_sha256_by_rank": [
+      "32410d3d5e2f67467d1ebb077457bf8e4306fd9e09a199e48dfe370d35369398",
+      "575f17dbd9544b09c5ccb3ad8f1d7b86b16677804ce91cd89bb78200ae12fb5d",
+      "baa4141101384eedf4c5fc986787cb6f119abd7792ba2ed2e221d46717c1ae7b",
+      "c147865719a055d09665df5f31ce3f1da366c2f53c5293d804ef21bd5e57d671"
+    ],
+    "game_actions_by_rank": [
+      98304,
+      98304,
+      98304,
+      98304
+    ],
+    "accepted_backward_rows_by_rank": [
+      196608,
+      196608,
+      196608,
+      196608
+    ],
+    "sampling_seconds_by_rank": [
+      163.53955757804215,
+      172.0959647251293,
+      168.68205880746245,
+      166.84882591478527
+    ],
+    "global_work": {
+      "rollout_game_actions": 393216,
+      "rollout_simulator_transitions": 372582,
+      "search_leaves": 113162270,
+      "search_simulator_transitions": 2171780439,
+      "local_accepted_backward_rows": 786432
+    },
+    "verified_monitor_numerics": 69,
+    "row": {
+      "rollout_round": 502,
+      "global_timesteps": 394395648,
+      "transitions_global": 393216,
+      "optimizer_steps": 16,
+      "pure_rl/epochs": 2.0,
+      "pure_rl/learning_rate": 2.499999936844688e-05,
+      "pure_rl/effective_batch_size_global": 49152.0,
+      "pure_rl/backward_rows": 196608.0,
+      "training_wins": 162,
+      "training_games": 400,
+      "game/round_completed_wins": 288,
+      "game/round_completed_games": 735,
+      "game/episode_return_sum": 512.412109375,
+      "game/episode_return_mean": 0.6971593324829932,
+      "pure_rl/value_pre/all/explained_variance": 0.5688192613353235,
+      "pure_rl/value_pre/combat/explained_variance": 0.8724565296989126,
+      "pure_rl/value_pre/upper/explained_variance": 0.29660305194156045,
+      "pure_rl/value_pre/anchor/explained_variance": 0.27488476664845674
+    },
+    "archived_ranks": 4
+  },
+  "native_epoch_implementation_sha256": {
+    "rl/training/distributed_sb3.py": "b8110622ea7a60513efd0676674641f9d7922bdf16a61fa8b1286da89df6b5cb",
+    "rl/training/ppo_overlap.py": "4544af4e814df142cca4b5c9b34b764e1dc74a34abc78624ff5797806381b09d",
+    "rl/algorithms/packed_ppo.py": "2df3de9fe7d4bd6fae81d7cf5c6414400665a1c1bac3cca3aa0d023bf57beed6",
+    "rl/algorithms/shared_buffer.py": "1b81abfd4dab7a5600855f7d18d1b18b8d01b41a123af32e9c638f14cc386954"
+  },
+  "first_rollout_after_update": {
+    "round": 503,
+    "global_step": 394788864,
+    "natural_games": 727,
+    "wins": 277,
+    "win_rate": 0.3810178817056396,
+    "episode_reward_sum": 505.6160888671875,
+    "episode_reward_mean": 0.6954829282904917,
+    "accepted_backward_rows_by_rank": [
+      196608,
+      196608,
+      196608,
+      196608
+    ],
+    "sync_adam_steps": 16,
+    "saved_adam_step": 8048,
+    "policy_member_sha256": "44286060891807fc74cd9f61d664d7553e4feb9d0ae07114dd9f65669ef2ef5b",
+    "optimizer_member_sha256": "fb24327877b7ab6a3ed297fdf411f61ef18ffa2ed4743fc7209f68a16af6e793",
+    "sampling_seconds_by_rank": [
+      158.73032960528508,
+      167.93178851692937,
+      169.9114660071209,
+      175.2593030873686
+    ]
+  }
+}
