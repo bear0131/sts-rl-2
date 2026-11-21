@@ -198,5 +198,47 @@
       "wins": 180,
       "games": 400
     }
-  }
+  },
+  "completed_windows": [
+    {
+      "start": 527,
+      "end": 550,
+      "win": 0.4213248111563045,
+      "floor": 42.86802083333333,
+      "explained": 0.5667907329203464,
+      "games": 17210,
+      "wins": 7251,
+      "mean_reward": 0.7376448742668689,
+      "step": 413270016,
+      "actions": 9437184,
+      "adam_steps": 1152,
+      "checkpoint": {
+        "policy_member_sha256": "84562a251f6a1b24d57dbc9c679c2fa3d14049eed745e9dbd065b7302bf8335e",
+        "optimizer_member_sha256": "7734d13b77aa7e10531fba28cacff7d194b18da5bd5b7a83fe378ea0bedbdf34",
+        "manifest_sha256_by_rank": [
+          "cc7b9534afc3fec7b546073e37fa39d754691a33eb8b0eb39549492f64373360",
+          "02db0c49132604438f6b6faf0d65eeeddc02b46409883232be9ee91a28eff368",
+          "9a526a5a8f7b7d84341f12fd279dea5eeca195a24adb3162cf74d47b2bdf3280",
+          "5d8a5f4f325d3c658c20e2b6a50fdc6e13240f4b152d3be7fddf519c003dcbd6"
+        ],
+        "optimizer": {
+          "groups": [
+            {
+              "lr": 1.25e-05,
+              "betas": [
+                0.9,
+                0.999
+              ],
+              "eps": 1e-05,
+              "weight_decay": 0,
+              "amsgrad": false
+            }
+          ],
+          "steps": [
+            10368
+          ]
+        }
+      }
+    }
+  ]
 }
