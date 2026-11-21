@@ -113,10 +113,8 @@
     "matched_global_step": 403832832,
     "cohort_safety_round": 561,
     "scope": "Full budget and all searched actions/teachers, combat-to-exit anchors and global PPO objectives are preserved. Whole-game upper and exit targets at lambda 1 use terminal returns. Every natural action gets one optimizer exposure; ranks share the same global action-weighted Adam groups including the final partial group.",
-    "primary_evaluation": "Matched cumulative actions: freeze the control at 526 and the game cohort at the first naturally saved round at or after 526 reaching 9830400 additional real actions. Report overshoot, actions and GPU hours. Also compare at equal 25 rollout updates, the same original 501, and both full training curves.",
+    "primary_evaluation": "Freeze the complete-game checkpoints at 526 and at matched actions. Evaluate new policies on the two archived 1024-seed panels and reuse the existing per-seed original fixed-step 526 and parent 501 outcomes. Compare the independently retrained fixed-step 526 directly on already completed shared extra blocks only. Report training actions and GPU hours.",
     "evaluation_games": 2048,
-    "evaluation_first_seed": 2036010000,
-    "evaluation_policy_seed": 2036020071,
     "metrics": [
       "recent 400 natural completions (200 per rank)",
       "natural completed-game mean reward and floor; complete cohort also reports the win rate, reward and floor over all 512 games",
@@ -157,7 +155,32 @@
       "apply": "Verify base byte hashes, normalize the five working files to LF, then git apply --unidiff-zero",
       "probe": "tests/test_complete_game_native.py"
     },
-    "helper_sha256": "f1e3dd985d5e470f8f1d01adf9710389086843f8d55193f7bd56e891a0922a99"
+    "helper_sha256": "f1e3dd985d5e470f8f1d01adf9710389086843f8d55193f7bd56e891a0922a99",
+    "evaluation_panels": [
+      {
+        "name": "confirmation",
+        "first_seed": 2035510000,
+        "policy_seed": 2035520071,
+        "games": 1024,
+        "existing_outcomes": "worklog/tuning-confirmation-games-20261121.json.gz",
+        "sha256": "834aea7554dc9fe792a2db9bd2115ee66c76ec0e6e2abcc615987c6d7bb92565"
+      },
+      {
+        "name": "screen",
+        "first_seed": 2035410000,
+        "policy_seed": 2035420071,
+        "games": 1024,
+        "existing_outcomes": "worklog/tuning-screen-games-20261121.json.gz",
+        "sha256": "82aed43b22eab5f6339b5ffadaceb1bd80f533028cab1925bf8440468c98c8c5"
+      }
+    ],
+    "cached_baselines": [
+      "parent501",
+      "b16384-lr1.76777e-5"
+    ],
+    "status": "stopped_by_user",
+    "stopped_at": 1795229646.832458,
+    "stop_reason": "Training reward did not improve in the complete-game collection comparison. Stop long-running benchmarks and measure upper, combat and anchor contributions from native PPO training samples."
   },
   "paired_parent_manifest_sha256": [
     "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",

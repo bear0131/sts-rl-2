@@ -113,10 +113,8 @@
     "matched_global_step": 403832832,
     "cohort_safety_round": 561,
     "scope": "Full budget and all searched actions/teachers, combat-to-exit anchors and global PPO objectives are preserved. Whole-game upper and exit targets at lambda 1 use terminal returns. Every natural action gets one optimizer exposure; ranks share the same global action-weighted Adam groups including the final partial group.",
-    "primary_evaluation": "Use the same 2048 frozen seeds as the baseline. Pair the new and reference rates within each collection mode at equal rounds and matched real actions. Quantify action overshoot and GPU hours. A leading tuning score requires separate fresh-seed confirmation before promotion.",
+    "primary_evaluation": "Use the same two archived panels and their measured reference outcomes. Compare each new learning-rate checkpoint within collection mode at matched actions and rounds. Distinguish the archived fixed-step reference from the fresh-start fixed-step replication. Report action overshoot and GPU hours.",
     "evaluation_games": 2048,
-    "evaluation_first_seed": 2036010000,
-    "evaluation_policy_seed": 2036020071,
     "metrics": [
       "recent 400 natural completions (200 per rank)",
       "natural completed-game mean reward and floor; complete cohort also reports the win rate, reward and floor over all 512 games",
@@ -165,10 +163,10 @@
       "remote_directory": "rate-cohort-tuning-20261121",
       "prior_local": "full-game-next",
       "prior_remote": "whole-game-tuning-20261121",
-      "prior_phase": "frozen-result",
+      "prior_phase": "archived-panels",
       "prior_jobs_by_pair": [
         16,
-        16
+        1
       ],
       "prior_names": [
         "combat49-pair512-games-b16384-20261121",
@@ -177,12 +175,36 @@
       "reader_port": 18783,
       "ring_port": 29740,
       "ssh_directory": "/tmp/c49ratecohort21g",
-      "reuse_parent": true,
       "result_file": "worklog/rate-cohort-comparison-20261121.json",
       "raw_file": "worklog/rate-cohort-results-20261121.json.gz",
       "reference_raw": "worklog/whole-game-cohort-results-20261121.json.gz"
     },
-    "handoff": "Each pair begins its own frozen evaluation as soon as its native checkpoint is finalized, then begins this learning-rate arm when its own preceding evaluation finishes. Preserve the 400-game monitor and wake this chat before the final queued pair runs out of work."
+    "handoff": "Each pair begins its own frozen evaluation as soon as its native checkpoint is finalized, then begins this learning-rate arm when its own preceding evaluation finishes. Preserve the 400-game monitor and wake this chat before the final queued pair runs out of work.",
+    "evaluation_panels": [
+      {
+        "name": "confirmation",
+        "first_seed": 2035510000,
+        "policy_seed": 2035520071,
+        "games": 1024,
+        "existing_outcomes": "worklog/tuning-confirmation-games-20261121.json.gz",
+        "sha256": "834aea7554dc9fe792a2db9bd2115ee66c76ec0e6e2abcc615987c6d7bb92565"
+      },
+      {
+        "name": "screen",
+        "first_seed": 2035410000,
+        "policy_seed": 2035420071,
+        "games": 1024,
+        "existing_outcomes": "worklog/tuning-screen-games-20261121.json.gz",
+        "sha256": "82aed43b22eab5f6339b5ffadaceb1bd80f533028cab1925bf8440468c98c8c5"
+      }
+    ],
+    "cached_baselines": [
+      "parent501",
+      "b16384-lr1.76777e-5"
+    ],
+    "status": "stopped_by_user",
+    "stopped_at": 1795229646.832458,
+    "stop_reason": "Training reward did not improve in the complete-game collection comparison. Stop long-running benchmarks and measure upper, combat and anchor contributions from native PPO training samples."
   },
   "paired_parent_manifest_sha256": [
     "4a8d9bc0709b325b5b12369dfc01443907d1e9b3a8bf8df440cd7e85377f1529",

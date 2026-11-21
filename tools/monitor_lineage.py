@@ -267,11 +267,18 @@ def read_original_episode_prefixes(directory, rank, seen):
         before = games - window
         record = dict(step=end['step'], round=number, start_natural=start['totals']['natural'],
                       games=games, window=window, before_units=0)
+        tail_wins = None
         if 'rewards' in end:
             if len(end['rewards']) != len(end['lengths']) or not all(isfinite(v) for v in end['rewards']):
                 raise ValueError('invalid checkpoint episode rewards')
-            record['window_reward_sum'] = sum(end['rewards'][-window:]) if window else 0.0
+            tail = end['rewards'][-window:] if window else []
+            record['window_reward_sum'] = sum(tail)
+            # A0 gives 1 for victory. All other strategic rewards combined are at most .402.
+            if all(-1e-5 <= v <= .40201 or .99999 <= v <= 1.40201 for v in tail):
+                tail_wins = [int(v > .5) for v in tail]
             if before == 0:
+                if tail_wins is not None:
+                    record['natural_wins'] = sum(tail_wins)
                 result.append(record)
                 seen.add(number)
                 continue
@@ -295,6 +302,10 @@ def read_original_episode_prefixes(directory, rank, seen):
             units += floor + 50 * (floor > 17) + 100 * (floor > 34) + 500 * win
         else:
             record['before_units'] = units
+            if tail_wins is not None and wins[before:] == tail_wins[:len(wins)-before]:
+                record['natural_wins'] = sum(wins[:before]) + sum(tail_wins)
+            elif len(wins) == games and all(w in (0, 1) for w in wins):
+                record['natural_wins'] = sum(wins)
             result.append(record)
             seen.add(number)
     return result, sorted(seen)
@@ -392,6 +403,12 @@ def add_original_episode_returns(state, ranks):
         else:
             row.update({'game/episode_return_mean': total / games if games else None, 'game/episode_return_sum': total,
                         'game/episode_return_games': games, 'game/episode_return_source': 'terminal_trajectories'})
+        if all('natural_wins' in p for p in parts.values()):
+            wins = sum(p['natural_wins'] for p in parts.values())
+            if not 0 <= wins <= games:
+                raise ValueError('round wins exceed the natural episode count')
+            row.update({'game/round_completed_wins': wins, 'game/round_completed_games': games,
+                        'game/round_win_rate': wins / games if games else None})
         del waiting[step]
 
 
@@ -659,6 +676,32 @@ def rolling_win_windows(rows, width=12):
     return windows[::-1]
 
 
+def cohort_win_windows(rows, width=12):
+    """Aggregate all recorded natural outcomes, stopping at the last gap or fork."""
+    recent = []
+    for row in reversed(rows):
+        games = row.get('episode_rollout/completed_games_global')
+        wins = row.get('episode_rollout/wins_global')
+        excluded = row.get('episode_rollout/censored_games_global', 0)
+        if (not isinstance(games, int) or games <= 0 or not isinstance(wins, int) or not 0 <= wins <= games
+                or not isinstance(excluded, int) or excluded < 0 or row.get('games_per_rollout_global') != games + excluded
+                or row.get('training_source') != rows[-1].get('training_source')
+                or (recent and row['rollout_round'] != recent[-1][0] - 1)):
+            break
+        recent.append((row['rollout_round'], wins, games))
+        if len(recent) == 3 * width:
+            break
+    windows = []
+    for start in range(0, len(recent), width):
+        part = recent[start:start + width]
+        if len(part) < width and (windows or len(part) < 2):
+            break
+        wins = sum(r[1] for r in part)
+        games = sum(r[2] for r in part)
+        windows.append(dict(first=part[-1][0], last=part[0][0], wins=wins, games=games, rate=wins/games))
+    return windows[::-1]
+
+
 def chart_snapshot(state, page, history_cache):
     """Project the fields used by the plots. The full monitor API remains available."""
     fields = history_cache.get('fields')
@@ -673,8 +716,15 @@ def chart_snapshot(state, page, history_cache):
         return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
     result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'live_comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'original_pending_directions', 'search_budget_records')}
     result['rows'] = state['rows']
-    result['training_win_windows'] = (rolling_win_windows(state['rows']) if state.get('original_mainline')
-                                      else win_windows(state['rows']))
+    if state.get('original_mainline') and state.get('rollout_mode') == 'complete_games':
+        result['training_win_windows'] = cohort_win_windows(state['rows'])
+        result['training_win_window_scope'] = 'complete_cohort'
+    elif state.get('original_mainline'):
+        result['training_win_windows'] = rolling_win_windows(state['rows'])
+        result['training_win_window_scope'] = 'legacy_last_400'
+    else:
+        result['training_win_windows'] = win_windows(state['rows'])
+        result['training_win_window_scope'] = 'round_natural_games'
     result['ranks'] = [{k:v for k,v in r.items() if k != 'cursor'} for r in state['ranks']]
     result['comparisons'] = []
     for history in state.get('comparisons', []):

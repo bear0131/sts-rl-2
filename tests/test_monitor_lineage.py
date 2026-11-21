@@ -237,9 +237,13 @@ class MonitorLineage(unittest.TestCase):
             add_original_episode_returns(state, [dict(rank=0, original_episode_prefixes=reports)])
         self.assertAlmostEqual(rows[1]['game/episode_return_sum'], .01+.3+1.4)
         self.assertEqual(rows[1]['game/episode_return_games'], 3)
+        self.assertEqual(rows[1]['game/round_completed_wins'], 1)
+        self.assertEqual(rows[1]['game/round_win_rate'], 1/3)
         self.assertEqual(rows[2]['game/episode_return_mean'], .4)
+        self.assertEqual(rows[2]['game/round_win_rate'], 0)
         self.assertEqual(rows[3]['game/episode_return_games'], 0)
         self.assertIsNone(rows[3]['game/episode_return_mean'])
+        self.assertIsNone(rows[3]['game/round_win_rate'])
 
     def test_rolling_trend_keeps_windows_on_their_own_fork(self):
         def point(n, source, wins):
@@ -251,6 +255,29 @@ class MonitorLineage(unittest.TestCase):
         self.assertEqual(rolling_win_windows(rows,2), [dict(first=502,last=503,rate=.35),
                                                       dict(first=504,last=505,rate=.3)])
         self.assertEqual(rolling_win_windows(rows+[point(507,'new',200)]), [])
+
+    def test_complete_game_trend_counts_all_games_and_keeps_rolling_history_separate(self):
+        from tools.monitor_lineage import cohort_win_windows
+
+        def point(n, won, played):
+            return dict(rollout_round=n, training_source='games', training_win_scope='legacy_last_400',
+                        training_wins=180, training_games=400, games_per_rollout_global=played,
+                        **{'episode_rollout/wins_global': won, 'episode_rollout/completed_games_global': played})
+
+        history = dict(rollout_round=501, training_source='old', training_win_scope='legacy_last_400',
+                       training_wins=160, training_games=400)
+        rows = [history, point(502, 197, 512), point(503, 120, 256)]
+        state = dict(rows=rows, ranks=[], original_mainline=True, rollout_mode='complete_games')
+        snapshot = chart_snapshot(state, Path(__file__), {})
+        self.assertEqual(snapshot['training_win_window_scope'], 'complete_cohort')
+        self.assertEqual(snapshot['training_win_windows'], [dict(first=502, last=503, wins=317, games=768, rate=317/768)])
+        self.assertEqual(snapshot['rows'][0], history)
+        self.assertEqual(cohort_win_windows(rows + [point(505, 100, 512)]), [])
+        self.assertEqual(cohort_win_windows(rows + [dict(point(504, 11, 512), games_per_rollout_global=513)]), [])
+        state['rollout_mode'] = 'fixed_steps'
+        snapshot = chart_snapshot(state, Path(__file__), {})
+        self.assertEqual(snapshot['training_win_window_scope'], 'legacy_last_400')
+        self.assertEqual(snapshot['training_win_windows'][0]['rate'], .45)
 
     def test_fork_reward_denominator_uses_the_ranks_restored_from_parent(self):
         row = {'rollout_round': 502, 'global_timesteps': 30, 'completed_full_games_global': 107,

@@ -1,0 +1,941 @@
+{
+  "format": "stsrl.natural-training-outcomes/1",
+  "denominator": "Every natural game that finished in the round on both participating ranks. Fixed-step play can cross policy updates. Successive windows use disjoint completions. Each run has 512 environments.",
+  "source": "Workstation and remote rank-matched observed-episodes prefix and checkpoint counters, read by tools.monitor_lineage.read_original_episode_prefixes. Each measured reward includes the win bonus, act clears, and floor.",
+  "runs": {
+    "combat49-pair512-b16384-lr625em8-20261121": {
+      "rows": [
+        {
+          "round": 502,
+          "games": 735,
+          "wins": 288,
+          "reward_sum": 512.4120263577253
+        },
+        {
+          "round": 503,
+          "games": 715,
+          "wins": 286,
+          "reward_sum": 512.6320276035145
+        },
+        {
+          "round": 504,
+          "games": 739,
+          "wins": 283,
+          "reward_sum": 511.70402638747544
+        },
+        {
+          "round": 505,
+          "games": 739,
+          "wins": 291,
+          "reward_sum": 520.1060260042101
+        },
+        {
+          "round": 506,
+          "games": 745,
+          "wins": 304,
+          "reward_sum": 536.1400270803645
+        },
+        {
+          "round": 507,
+          "games": 749,
+          "wins": 297,
+          "reward_sum": 530.6780269128681
+        },
+        {
+          "round": 508,
+          "games": 751,
+          "wins": 269,
+          "reward_sum": 497.8880261177123
+        },
+        {
+          "round": 509,
+          "games": 719,
+          "wins": 281,
+          "reward_sum": 510.6760286127478
+        },
+        {
+          "round": 510,
+          "games": 717,
+          "wins": 296,
+          "reward_sum": 523.3740295967161
+        },
+        {
+          "round": 511,
+          "games": 742,
+          "wins": 280,
+          "reward_sum": 507.0540260538012
+        },
+        {
+          "round": 512,
+          "games": 722,
+          "wins": 304,
+          "reward_sum": 533.0820273051113
+        },
+        {
+          "round": 513,
+          "games": 729,
+          "wins": 313,
+          "reward_sum": 546.2160282363445
+        },
+        {
+          "round": 514,
+          "games": 724,
+          "wins": 296,
+          "reward_sum": 523.4440279139578
+        },
+        {
+          "round": 515,
+          "games": 726,
+          "wins": 278,
+          "reward_sum": 500.7320270415023
+        },
+        {
+          "round": 516,
+          "games": 739,
+          "wins": 285,
+          "reward_sum": 513.9320257696212
+        },
+        {
+          "round": 517,
+          "games": 739,
+          "wins": 292,
+          "reward_sum": 522.6980273866207
+        },
+        {
+          "round": 518,
+          "games": 739,
+          "wins": 276,
+          "reward_sum": 503.61802707286176
+        },
+        {
+          "round": 519,
+          "games": 726,
+          "wins": 318,
+          "reward_sum": 555.7540283822716
+        },
+        {
+          "round": 520,
+          "games": 722,
+          "wins": 297,
+          "reward_sum": 521.6640268267319
+        },
+        {
+          "round": 521,
+          "games": 727,
+          "wins": 314,
+          "reward_sum": 545.4200277002603
+        },
+        {
+          "round": 522,
+          "games": 721,
+          "wins": 295,
+          "reward_sum": 523.3360284793005
+        },
+        {
+          "round": 523,
+          "games": 723,
+          "wins": 272,
+          "reward_sum": 499.81802798797935
+        },
+        {
+          "round": 524,
+          "games": 732,
+          "wins": 297,
+          "reward_sum": 528.4720278459265
+        },
+        {
+          "round": 525,
+          "games": 718,
+          "wins": 280,
+          "reward_sum": 506.19202780059726
+        },
+        {
+          "round": 526,
+          "games": 711,
+          "wins": 293,
+          "reward_sum": 522.9420279196203
+        }
+      ],
+      "windows": [
+        {
+          "first": 503,
+          "last": 514,
+          "games": 8791,
+          "wins": 3500,
+          "win_rate": 0.39813445569332273,
+          "mean_return": 0.7112949980462773
+        },
+        {
+          "first": 515,
+          "last": 526,
+          "games": 8723,
+          "wins": 3497,
+          "win_rate": 0.4008941877794337,
+          "mean_return": 0.7158750808452703
+        }
+      ]
+    },
+    "combat49-pair512-games-b16384-20261121": {
+      "rows": [
+        {
+          "round": 502,
+          "games": 512,
+          "wins": 197,
+          "reward_sum": 358.2860349647999
+        },
+        {
+          "round": 503,
+          "games": 512,
+          "wins": 219,
+          "reward_sum": 385.58403505897525
+        },
+        {
+          "round": 504,
+          "games": 512,
+          "wins": 222,
+          "reward_sum": 387.46603499674796
+        },
+        {
+          "round": 505,
+          "games": 512,
+          "wins": 189,
+          "reward_sum": 343.13403465342526
+        },
+        {
+          "round": 506,
+          "games": 512,
+          "wins": 221,
+          "reward_sum": 382.69003547859194
+        },
+        {
+          "round": 507,
+          "games": 512,
+          "wins": 207,
+          "reward_sum": 364.72003497099877
+        },
+        {
+          "round": 508,
+          "games": 512,
+          "wins": 204,
+          "reward_sum": 367.2100352420807
+        },
+        {
+          "round": 509,
+          "games": 512,
+          "wins": 187,
+          "reward_sum": 345.40403427362446
+        },
+        {
+          "round": 510,
+          "games": 512,
+          "wins": 206,
+          "reward_sum": 367.52203485584255
+        },
+        {
+          "round": 511,
+          "games": 512,
+          "wins": 187,
+          "reward_sum": 346.7620347044468
+        },
+        {
+          "round": 512,
+          "games": 512,
+          "wins": 192,
+          "reward_sum": 350.1800344629288
+        },
+        {
+          "round": 513,
+          "games": 512,
+          "wins": 200,
+          "reward_sum": 359.6960352973938
+        },
+        {
+          "round": 514,
+          "games": 512,
+          "wins": 197,
+          "reward_sum": 355.2360346598625
+        },
+        {
+          "round": 515,
+          "games": 512,
+          "wins": 194,
+          "reward_sum": 351.35203468537327
+        },
+        {
+          "round": 516,
+          "games": 512,
+          "wins": 214,
+          "reward_sum": 374.02403537988664
+        },
+        {
+          "round": 517,
+          "games": 512,
+          "wins": 211,
+          "reward_sum": 370.74003491020204
+        },
+        {
+          "round": 518,
+          "games": 512,
+          "wins": 191,
+          "reward_sum": 346.8060350782871
+        },
+        {
+          "round": 519,
+          "games": 512,
+          "wins": 213,
+          "reward_sum": 376.50803538489345
+        },
+        {
+          "round": 520,
+          "games": 512,
+          "wins": 210,
+          "reward_sum": 369.9280349559784
+        },
+        {
+          "round": 521,
+          "games": 512,
+          "wins": 195,
+          "reward_sum": 356.6460347056389
+        },
+        {
+          "round": 522,
+          "games": 512,
+          "wins": 206,
+          "reward_sum": 366.554034927845
+        },
+        {
+          "round": 523,
+          "games": 512,
+          "wins": 219,
+          "reward_sum": 383.7580355741978
+        },
+        {
+          "round": 524,
+          "games": 512,
+          "wins": 189,
+          "reward_sum": 348.3980344274044
+        },
+        {
+          "round": 525,
+          "games": 512,
+          "wins": 209,
+          "reward_sum": 366.5360350444317
+        },
+        {
+          "round": 526,
+          "games": 512,
+          "wins": 186,
+          "reward_sum": 343.6160339882374
+        },
+        {
+          "round": 527,
+          "games": 512,
+          "wins": 208,
+          "reward_sum": 363.94003515005113
+        },
+        {
+          "round": 528,
+          "games": 512,
+          "wins": 212,
+          "reward_sum": 372.09403493213654
+        },
+        {
+          "round": 529,
+          "games": 512,
+          "wins": 213,
+          "reward_sum": 373.9000350430012
+        },
+        {
+          "round": 530,
+          "games": 512,
+          "wins": 206,
+          "reward_sum": 360.3260354967117
+        },
+        {
+          "round": 531,
+          "games": 512,
+          "wins": 181,
+          "reward_sum": 336.84203469395635
+        },
+        {
+          "round": 532,
+          "games": 512,
+          "wins": 213,
+          "reward_sum": 375.9060346741676
+        },
+        {
+          "round": 533,
+          "games": 512,
+          "wins": 200,
+          "reward_sum": 358.020034979105
+        },
+        {
+          "round": 534,
+          "games": 512,
+          "wins": 226,
+          "reward_sum": 386.5520354561806
+        },
+        {
+          "round": 535,
+          "games": 512,
+          "wins": 198,
+          "reward_sum": 358.0040349402427
+        },
+        {
+          "round": 536,
+          "games": 512,
+          "wins": 206,
+          "reward_sum": 364.03403438711166
+        },
+        {
+          "round": 537,
+          "games": 512,
+          "wins": 208,
+          "reward_sum": 366.67403512048725
+        }
+      ],
+      "windows": [
+        {
+          "first": 503,
+          "last": 514,
+          "games": 6144,
+          "wins": 2431,
+          "win_rate": 0.3956705729166667,
+          "mean_return": 0.708919990015449
+        },
+        {
+          "first": 515,
+          "last": 526,
+          "games": 6144,
+          "wins": 2437,
+          "win_rate": 0.3966471354166667,
+          "mean_return": 0.7087998728942669
+        },
+        {
+          "first": 526,
+          "last": 537,
+          "games": 6144,
+          "wins": 2457,
+          "win_rate": 0.39990234375,
+          "mean_return": 0.7096205108823875
+        }
+      ]
+    },
+    "combat49-pair512-b8192-lr125em7-20261121": {
+      "rows": [
+        {
+          "round": 502,
+          "games": 735,
+          "wins": 288,
+          "reward_sum": 512.4120263577253
+        },
+        {
+          "round": 503,
+          "games": 737,
+          "wins": 282,
+          "reward_sum": 510.7480272477418
+        },
+        {
+          "round": 504,
+          "games": 742,
+          "wins": 268,
+          "reward_sum": 498.2180271040871
+        },
+        {
+          "round": 505,
+          "games": 749,
+          "wins": 290,
+          "reward_sum": 518.1780272772834
+        },
+        {
+          "round": 506,
+          "games": 734,
+          "wins": 277,
+          "reward_sum": 503.2120284557566
+        },
+        {
+          "round": 507,
+          "games": 719,
+          "wins": 292,
+          "reward_sum": 517.8500269870087
+        },
+        {
+          "round": 508,
+          "games": 728,
+          "wins": 300,
+          "reward_sum": 528.7580275955945
+        },
+        {
+          "round": 509,
+          "games": 740,
+          "wins": 294,
+          "reward_sum": 521.592026097171
+        },
+        {
+          "round": 510,
+          "games": 747,
+          "wins": 293,
+          "reward_sum": 523.3360286693796
+        },
+        {
+          "round": 511,
+          "games": 745,
+          "wins": 282,
+          "reward_sum": 509.5160267043412
+        },
+        {
+          "round": 512,
+          "games": 737,
+          "wins": 303,
+          "reward_sum": 533.1940257684141
+        },
+        {
+          "round": 513,
+          "games": 716,
+          "wins": 287,
+          "reward_sum": 513.1360272780285
+        },
+        {
+          "round": 514,
+          "games": 728,
+          "wins": 318,
+          "reward_sum": 545.8620278620199
+        },
+        {
+          "round": 515,
+          "games": 720,
+          "wins": 293,
+          "reward_sum": 516.5560278565288
+        },
+        {
+          "round": 516,
+          "games": 769,
+          "wins": 280,
+          "reward_sum": 514.7600253124311
+        },
+        {
+          "round": 517,
+          "games": 749,
+          "wins": 275,
+          "reward_sum": 501.51802699331193
+        },
+        {
+          "round": 518,
+          "games": 716,
+          "wins": 330,
+          "reward_sum": 561.1440286701843
+        },
+        {
+          "round": 519,
+          "games": 743,
+          "wins": 294,
+          "reward_sum": 524.3180269034804
+        },
+        {
+          "round": 520,
+          "games": 721,
+          "wins": 302,
+          "reward_sum": 529.952027217865
+        },
+        {
+          "round": 521,
+          "games": 723,
+          "wins": 303,
+          "reward_sum": 528.4160274882092
+        },
+        {
+          "round": 522,
+          "games": 754,
+          "wins": 337,
+          "reward_sum": 569.3120271255896
+        },
+        {
+          "round": 523,
+          "games": 721,
+          "wins": 289,
+          "reward_sum": 513.830027902767
+        },
+        {
+          "round": 524,
+          "games": 728,
+          "wins": 320,
+          "reward_sum": 552.4560293624327
+        },
+        {
+          "round": 525,
+          "games": 714,
+          "wins": 293,
+          "reward_sum": 516.8940271402225
+        },
+        {
+          "round": 526,
+          "games": 750,
+          "wins": 311,
+          "reward_sum": 545.1560280490146
+        }
+      ],
+      "windows": [
+        {
+          "first": 503,
+          "last": 514,
+          "games": 8822,
+          "wins": 3486,
+          "win_rate": 0.39514849240535027,
+          "mean_return": 0.7054636507647729
+        },
+        {
+          "first": 515,
+          "last": 526,
+          "games": 8808,
+          "wins": 3627,
+          "win_rate": 0.41178474114441416,
+          "mean_return": 0.7236957686219387
+        }
+      ]
+    },
+    "combat49-pair512-stepsfresh-b16384-20261121": {
+      "rows": [
+        {
+          "round": 502,
+          "games": 547,
+          "wins": 177,
+          "reward_sum": 335.4840314508155
+        },
+        {
+          "round": 503,
+          "games": 694,
+          "wins": 263,
+          "reward_sum": 476.4200269286856
+        },
+        {
+          "round": 504,
+          "games": 737,
+          "wins": 313,
+          "reward_sum": 545.4000274500623
+        },
+        {
+          "round": 505,
+          "games": 738,
+          "wins": 290,
+          "reward_sum": 516.5840271274894
+        },
+        {
+          "round": 506,
+          "games": 718,
+          "wins": 318,
+          "reward_sum": 546.7080277630314
+        },
+        {
+          "round": 507,
+          "games": 747,
+          "wins": 299,
+          "reward_sum": 531.4020284959375
+        },
+        {
+          "round": 508,
+          "games": 741,
+          "wins": 270,
+          "reward_sum": 497.20002632340044
+        },
+        {
+          "round": 509,
+          "games": 755,
+          "wins": 310,
+          "reward_sum": 547.4480280458927
+        },
+        {
+          "round": 510,
+          "games": 728,
+          "wins": 278,
+          "reward_sum": 502.98402626781166
+        },
+        {
+          "round": 511,
+          "games": 756,
+          "wins": 298,
+          "reward_sum": 531.9440268932879
+        },
+        {
+          "round": 512,
+          "games": 751,
+          "wins": 273,
+          "reward_sum": 506.6360249429196
+        },
+        {
+          "round": 513,
+          "games": 728,
+          "wins": 286,
+          "reward_sum": 511.8720261862129
+        },
+        {
+          "round": 514,
+          "games": 749,
+          "wins": 294,
+          "reward_sum": 528.4100262124241
+        },
+        {
+          "round": 515,
+          "games": 728,
+          "wins": 307,
+          "reward_sum": 537.0920298102201
+        },
+        {
+          "round": 516,
+          "games": 723,
+          "wins": 294,
+          "reward_sum": 521.5840281570927
+        },
+        {
+          "round": 517,
+          "games": 762,
+          "wins": 320,
+          "reward_sum": 556.5620258502737
+        },
+        {
+          "round": 518,
+          "games": 741,
+          "wins": 298,
+          "reward_sum": 524.1320275605395
+        },
+        {
+          "round": 519,
+          "games": 748,
+          "wins": 275,
+          "reward_sum": 502.756025916934
+        },
+        {
+          "round": 520,
+          "games": 741,
+          "wins": 296,
+          "reward_sum": 527.6880271688476
+        },
+        {
+          "round": 521,
+          "games": 736,
+          "wins": 323,
+          "reward_sum": 556.3400289884955
+        },
+        {
+          "round": 522,
+          "games": 727,
+          "wins": 306,
+          "reward_sum": 533.6060271916092
+        },
+        {
+          "round": 523,
+          "games": 739,
+          "wins": 282,
+          "reward_sum": 507.5940259254873
+        },
+        {
+          "round": 524,
+          "games": 743,
+          "wins": 291,
+          "reward_sum": 522.6960281033367
+        },
+        {
+          "round": 525,
+          "games": 718,
+          "wins": 306,
+          "reward_sum": 531.7820265744031
+        },
+        {
+          "round": 526,
+          "games": 764,
+          "wins": 301,
+          "reward_sum": 536.6040284947902
+        }
+      ],
+      "windows": [
+        {
+          "first": 503,
+          "last": 514,
+          "games": 8842,
+          "wins": 3492,
+          "win_rate": 0.39493327301515496,
+          "mean_return": 0.7060629181901329
+        },
+        {
+          "first": 515,
+          "last": 526,
+          "games": 8870,
+          "wins": 3599,
+          "win_rate": 0.405749718151071,
+          "mean_return": 0.7168473877950428
+        }
+      ]
+    },
+    "combat49-pair512-b16384-20261120": {
+      "rows": [
+        {
+          "round": 502,
+          "games": 735,
+          "wins": 288,
+          "reward_sum": 512.4120263577253
+        },
+        {
+          "round": 503,
+          "games": 735,
+          "wins": 283,
+          "reward_sum": 511.4780276449993
+        },
+        {
+          "round": 504,
+          "games": 733,
+          "wins": 287,
+          "reward_sum": 519.1420281590969
+        },
+        {
+          "round": 505,
+          "games": 744,
+          "wins": 290,
+          "reward_sum": 515.3740264128298
+        },
+        {
+          "round": 506,
+          "games": 752,
+          "wins": 301,
+          "reward_sum": 531.9080270332843
+        },
+        {
+          "round": 507,
+          "games": 744,
+          "wins": 283,
+          "reward_sum": 512.5860275419727
+        },
+        {
+          "round": 508,
+          "games": 732,
+          "wins": 273,
+          "reward_sum": 500.1860271997824
+        },
+        {
+          "round": 509,
+          "games": 744,
+          "wins": 298,
+          "reward_sum": 531.9060279913397
+        },
+        {
+          "round": 510,
+          "games": 758,
+          "wins": 287,
+          "reward_sum": 516.5500260610133
+        },
+        {
+          "round": 511,
+          "games": 726,
+          "wins": 260,
+          "reward_sum": 483.2080272596031
+        },
+        {
+          "round": 512,
+          "games": 746,
+          "wins": 307,
+          "reward_sum": 546.9160269339383
+        },
+        {
+          "round": 513,
+          "games": 711,
+          "wins": 286,
+          "reward_sum": 511.2400282926187
+        },
+        {
+          "round": 514,
+          "games": 746,
+          "wins": 297,
+          "reward_sum": 532.234027498968
+        },
+        {
+          "round": 515,
+          "games": 720,
+          "wins": 296,
+          "reward_sum": 520.1940282291174
+        },
+        {
+          "round": 516,
+          "games": 739,
+          "wins": 275,
+          "reward_sum": 506.56002666667104
+        },
+        {
+          "round": 517,
+          "games": 728,
+          "wins": 288,
+          "reward_sum": 519.1000282722488
+        },
+        {
+          "round": 518,
+          "games": 710,
+          "wins": 299,
+          "reward_sum": 526.2880282315537
+        },
+        {
+          "round": 519,
+          "games": 708,
+          "wins": 326,
+          "reward_sum": 557.6960286407173
+        },
+        {
+          "round": 520,
+          "games": 734,
+          "wins": 299,
+          "reward_sum": 533.2640296032876
+        },
+        {
+          "round": 521,
+          "games": 738,
+          "wins": 266,
+          "reward_sum": 494.8100267389715
+        },
+        {
+          "round": 522,
+          "games": 704,
+          "wins": 283,
+          "reward_sum": 507.434027772449
+        },
+        {
+          "round": 523,
+          "games": 718,
+          "wins": 305,
+          "reward_sum": 535.0200281759053
+        },
+        {
+          "round": 524,
+          "games": 707,
+          "wins": 307,
+          "reward_sum": 537.4880284727811
+        },
+        {
+          "round": 525,
+          "games": 728,
+          "wins": 301,
+          "reward_sum": 535.218029334575
+        },
+        {
+          "round": 526,
+          "games": 712,
+          "wins": 298,
+          "reward_sum": 526.3280277127028
+        }
+      ],
+      "windows": [
+        {
+          "first": 503,
+          "last": 514,
+          "games": 8871,
+          "wins": 3452,
+          "win_rate": 0.38913313042498027,
+          "mean_return": 0.7003413739183234
+        },
+        {
+          "first": 515,
+          "last": 526,
+          "games": 8646,
+          "wins": 3543,
+          "win_rate": 0.40978487161693267,
+          "mean_return": 0.7285912951481588
+        }
+      ]
+    }
+  }
+}
