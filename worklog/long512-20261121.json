@@ -1,0 +1,202 @@
+{
+  "format": "stsrl.original-ppo-curves/1",
+  "legacy_history": "combat49-original-resume465-20261117",
+  "history": "original-1-501-curves.json.gz",
+  "history_sha256": "26bb43784016b2bbad40de78349b408ac57f95ea63aeac16e2730fcc2e715ca1",
+  "history_through": 526,
+  "history_iteration_steps": 786432,
+  "history_world_size": 4,
+  "parent_step": 403832832,
+  "parent_policy_member_sha256": "25e12ade1818c29cb710a7e0485d4c28cec63e1c464d884f04da5e55a7e7ac97",
+  "parent_adam_step": 9216,
+  "source_rank_natural_games": [
+    180805,
+    180714,
+    180805,
+    180714
+  ],
+  "source_rank_manifests": [
+    "c831b93a0f8098591a4989f698cc425ce76d921d746191a4b40e256bae587a74",
+    "8a7039707398f063593ed7cc36df58c919b262b395f5770a4d97be19077bc687",
+    "c831b93a0f8098591a4989f698cc425ce76d921d746191a4b40e256bae587a74",
+    "8a7039707398f063593ed7cc36df58c919b262b395f5770a4d97be19077bc687"
+  ],
+  "checkpoint_card_limits": [
+    {
+      "round": 500,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "round": 501,
+      "source": "combat49-original-resume465-20261117",
+      "by_rank": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "world_size": 4,
+  "environments_per_rank": 128,
+  "rollout_steps": 768,
+  "iteration_steps": 393216,
+  "epochs": 1,
+  "physical_batch_per_rank": 1024,
+  "search_budget": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "sampling_runtime": {
+    "launcher": "sampling-mps-bounded-v1",
+    "workers_per_gpu": 2,
+    "sms_per_worker": 102
+  },
+  "sampling_limit_seconds": 335.90373894991353,
+  "target_round": null,
+  "metrics_window_per_rank": 100,
+  "episode_return_measurement": {
+    "denominator": "natural games completed during this rollout on all participating ranks",
+    "sources": [
+      "logged episode reward sum",
+      "terminal prefix plus checkpoint episode rewards"
+    ],
+    "checkpoint_window": "use the observed per-rank reward buffer length independently of the win window"
+  },
+  "scopes": {
+    "legacy_last_400": "各参训机器取等量的最近完成局，合计 400 局"
+  },
+  "run_id": "combat49-long512-b8192-lr125em7-20261121",
+  "history_continuations": [
+    {
+      "run_id": "combat49-pair512-b8192-lr125em7-20261121",
+      "history": "long512-parent-502-526-20261121.json.gz",
+      "history_sha256": "4daf7bb1bea90e64ce6287e8b92f7cf71932cdef1dc1e1e2ecfb305151b15a3b",
+      "history_iteration_steps": 393216,
+      "completed_outcomes": "training-sample-progress-20261121.json"
+    }
+  ],
+  "parent_run": "combat49-pair512-b8192-lr125em7-20261121",
+  "parent_round": 526,
+  "parent_optimizer_member_sha256": "797a050716d33e5798409b4d0b0386067e60a9653641c4fdcd4eb82077f2b8fe",
+  "projected_rank_manifests": [
+    "a8fcdb072e893aa88181424c25e1c033c37e68f615756c0c65def27063ca54ac",
+    "75fa2af0811843e15bd961d8b571b2312b112fccb6b16969e124f2312098df53",
+    "c0f3d4fe6e4ca84eeb1d76f3dbc5943122afa2e038f3182995cbe9902e13376a",
+    "2969c5b91b8a0c462ec946cd5c6c05e27104e5e9596448d0bd11da6643cc4281"
+  ],
+  "parent_projection": [
+    {
+      "rank": 0,
+      "source_rank": 0,
+      "source_slot_start": 0,
+      "source_slot_count": 128,
+      "slot_identity_sha256": "e878f05e8c07b3e0a64345c92702312e2b10afc57c17f1002ed14497b077bc25",
+      "visible_observations_sha256": "f6facfb832a1b27353e1a054baf2b7ef5c51b71dbdd4765dc112575a30ecaad1"
+    },
+    {
+      "rank": 1,
+      "source_rank": 1,
+      "source_slot_start": 0,
+      "source_slot_count": 128,
+      "slot_identity_sha256": "a2d1441ce4b95bcb8c7ef6582aa95a0f01428b666f15a80d7d783b5953c24b10",
+      "visible_observations_sha256": "4eb909820f71d287dc2b6357d8d0be95632a42b9c5f0514cd43e73c1a13466a5"
+    },
+    {
+      "rank": 2,
+      "source_rank": 0,
+      "source_slot_start": 128,
+      "source_slot_count": 128,
+      "slot_identity_sha256": "dfbb194259a4a7a826383b948871ff403f90d2072aa671014cb08c7c957129ca",
+      "visible_observations_sha256": "53fad43a8c63b733a8700eb42dc2a8e6a904d05d268e6770a8af027ee8432df2"
+    },
+    {
+      "rank": 3,
+      "source_rank": 1,
+      "source_slot_start": 128,
+      "source_slot_count": 128,
+      "slot_identity_sha256": "dd44be1ba467e0173e278452ac7dd98fe351de156d0c5521039e3d70217e1d6d",
+      "visible_observations_sha256": "d47672e6c3e656ef44b7261892b4a982bec33008fdbbede888ec800a0f4d6913"
+    }
+  ],
+  "total_environments": 512,
+  "global_batch": 8192,
+  "gradient_accumulation": 2,
+  "learning_rate": 1.25e-05,
+  "optimizer_steps_per_round": 48,
+  "scope": "joint whole-game training, original loss weights, every sample used once; fixed-step rollouts",
+  "ppo_config_sha256": "6c0d5135318af2085e31c8c20eb2adf7a97e3e4e2d4952dcab4e8911f41b41ab",
+  "deck_training_schedule_sha256": "ed4a3bedd23a4ef7923fc7ca0dddf521d766aa5438fc2488101f37cee6dcf00b",
+  "review": {
+    "first_round": 527,
+    "window_rounds": 24,
+    "windows": [
+      [
+        527,
+        550
+      ],
+      [
+        551,
+        574
+      ],
+      [
+        575,
+        598
+      ],
+      [
+        599,
+        622
+      ]
+    ],
+    "automatic_stop": false,
+    "metrics": [
+      "wins / all natural training endings",
+      "sum of complete game rewards / all natural training endings",
+      "mean floor, upper/combat/anchor explained variance",
+      "native sampler, optimizer and disk health"
+    ],
+    "reference": "training-sample-progress-20261121.json"
+  },
+  "first_update": {
+    "round": 527,
+    "global_step": 404226048,
+    "sample_seconds_by_rank": [
+      179.04161023395136,
+      171.43045669887215,
+      172.23225469514728,
+      164.93481620773673
+    ],
+    "game_actions": 393216,
+    "rollout_simulator_transitions": 373503,
+    "search_leaves": 113160282,
+    "search_simulator_transitions": 2167277081,
+    "optimizer_steps": 48,
+    "adam_step": 9264,
+    "policy_member_sha256": "cd467b619ea7aea55c103eb425d631fed9b46daf139505c006e83d030f304338",
+    "optimizer_member_sha256": "afd162e0e99b181364487fe42f758022df7a17fa28d94b9b68f14eb11845c01d",
+    "wins_by_rank": [
+      78,
+      84,
+      79,
+      61
+    ],
+    "natural_endings_by_rank": [
+      185,
+      179,
+      171,
+      183
+    ],
+    "reward_sum": 527.3421020507812,
+    "displayed_win_window": {
+      "wins": 180,
+      "games": 400
+    }
+  }
+}

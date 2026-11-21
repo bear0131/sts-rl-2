@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.training_watchdog import assess, debounce, trend, volumes, wake_if_unattended, write_json
+from tools.training_watchdog import assess, debounce, training_windows, trend, volumes, wake_if_unattended, write_json
 
 
 def rows(wins):
@@ -17,6 +17,22 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_all_endings_windows_use_disjoint_games_and_rewards(self):
+        data = rows([120, 120, 200, 200, 280, 280, 320])
+        for row, games, wins, reward in zip(data, [300, 100] * 3 + [250],
+                                            [100, 40] * 3 + [220], [180., 80.] * 3 + [300.]):
+            row.update({"game/round_completed_games": games, "game/round_completed_wins": wins,
+                        "game/episode_return_games": games, "game/episode_return_sum": reward})
+        self.assertIsNone(trend(data, 2))
+        windows = training_windows(data, 2, all_endings=True)
+        self.assertEqual([(w["end"], w["wins"], w["games"]) for w in windows],
+                         [(2, 140, 400), (4, 140, 400), (6, 140, 400)])
+        self.assertEqual(windows[0]["mean_reward"], .65)
+        self.assertEqual(trend(data, 2, all_endings=True), windows)
+        data[0]["game/episode_return_games"] = 299
+        with self.assertRaisesRegex(ValueError, "round 1"):
+            training_windows(data, 2, all_endings=True)
+
     def test_unattended_event_resumes_only_the_same_thread_once(self):
         with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.Popen") as start:
             root = Path(temp)

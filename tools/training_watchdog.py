@@ -29,17 +29,37 @@ def fetch(url):
     return json.loads(raw)
 
 
-def trend(rows, size):
-    """Compare completed nonoverlapping windows on one training lineage."""
+def training_windows(rows, size, *, all_endings=False):
+    """Summarize complete, nonoverlapping windows on one training lineage."""
+    games_key, wins_key = "training_games", "training_wins"
+    if all_endings:
+        games_key, wins_key = "game/round_completed_games", "game/round_completed_wins"
     windows = []
     for i in range(len(rows) // size):
         group = rows[i * size:(i + 1) * size]
-        games = sum(r["training_games"] for r in group)
-        windows.append(dict(start=group[0]["rollout_round"], end=group[-1]["rollout_round"],
-                            win=sum(r["training_wins"] for r in group) / games,
-                            floor=sum(r["game/floor_mean"] for r in group) / size,
-                            explained=sum(r["pure_rl/value_pre/all/explained_variance"] for r in group) / size))
+        games = sum(r[games_key] for r in group)
+        wins = sum(r[wins_key] for r in group)
+        window = dict(start=group[0]["rollout_round"], end=group[-1]["rollout_round"],
+                      win=wins / games if games else None,
+                      floor=sum(r["game/floor_mean"] for r in group) / size,
+                      explained=sum(r["pure_rl/value_pre/all/explained_variance"] for r in group) / size)
+        if all_endings:
+            for row in group:
+                count, won, reward = row[games_key], row[wins_key], row["game/episode_return_sum"]
+                if (count != row["game/episode_return_games"] or not 0 <= won <= count
+                        or not math.isfinite(reward) or (count == 0 and reward != 0)):
+                    raise ValueError(f'inconsistent natural endings in round {row["rollout_round"]}')
+            window.update(games=games, wins=wins,
+                          mean_reward=sum(r["game/episode_return_sum"] for r in group) / games if games else None)
+        windows.append(window)
+    return windows
+
+
+def trend(rows, size, *, all_endings=False):
+    windows = training_windows(rows, size, all_endings=all_endings)
     if len(windows) < 2:
+        return None
+    if any(w["win"] is None for w in windows[-3:]):
         return None
     previous, latest = windows[-2:]
     drop = latest["win"] - previous["win"]
@@ -101,9 +121,14 @@ def assess(config, page, state, now):
         if not missing and "lineage" not in issues and "counts" not in issues:
             since = (len(rows) // config["trend_window"]) * config["trend_window"]
             if since and state.get("trend_round") != since:
-                state["trend"] = trend(rows[:since], config["trend_window"])
-                state["trend_round"] = since
-            if state.get("trend"):
+                try:
+                    state["trend"] = trend(rows[:since], config["trend_window"],
+                                          all_endings=config.get("trend_all_endings", False))
+                except (KeyError, ValueError, TypeError) as exc:
+                    issues["curves"] = {"through": rows[since - 1]["rollout_round"], "error": str(exc)}
+                else:
+                    state["trend_round"] = since
+            if state.get("trend") and "curves" not in issues:
                 issues["trend"] = state["trend"]
     if target is not None and n >= target and len(ranks) == config["ranks"] and all(
             r.get("saved_round") == target and not r.get("alive") and not r.get("connection_error") for r in ranks):
