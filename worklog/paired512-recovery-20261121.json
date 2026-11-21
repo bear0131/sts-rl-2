@@ -1,0 +1,147 @@
+{
+  "format": "sts2.paired-study-recovery/1",
+  "environments_per_study": 512,
+  "source_policy_round": 501,
+  "batch_size": 16384,
+  "learning_rate": 1.767766952966369e-05,
+  "seed_protocol_unchanged": true,
+  "sample_limit_seconds": 335.90373895,
+  "trials": [
+    {
+      "physical_ranks": [
+        0,
+        1
+      ],
+      "collection": "complete_512_natural_games",
+      "resume_round": 508,
+      "resume_global_actions": 395932556,
+      "resume_policy_member_sha256": "ea8833d9c98c37e37c2bd8f29f56a7fed624c57aec091b1eda5af58b5752cc3c",
+      "archived_shards": [
+        {
+          "logical_rank": 0,
+          "file_sha256": {
+            "model.zip": "73111b0df37f0f0bb3ff1a304ab2de61a1a18a6036b0234d17ecdc722f159104",
+            "learner.pt": "7a4454b95a6626c19ed4c706c86c019acfb93530097a3fce66fab367bc88bb5b",
+            "environment.pt": "c47a8bcab6ffc8b1e2d77cfd1bede4c9dbd7515b5016de87bfe0c7221be21bc7"
+          }
+        },
+        {
+          "logical_rank": 1,
+          "file_sha256": {
+            "model.zip": "5a9069a74a1ada6fa7981aad40a2c91691f43b78998ade54f01158e1795f059c",
+            "learner.pt": "591781deba0638652366c8e9e5db831d26f8ad5759823e6d3d94b0d78668a3df",
+            "environment.pt": "a7aace20ad05914be41923847db823a086a5143f3391c3565a4febe281bca633"
+          }
+        }
+      ],
+      "next_round": 509,
+      "rollout_actions": 273098,
+      "optimizer_updates": 17,
+      "per_rank_seconds": {
+        "0": {
+          "sampling": 240.7591235972941,
+          "entire_round": 298.83593349531293
+        },
+        "1": {
+          "sampling": 221.53069425188005,
+          "entire_round": 300.97753916285
+        }
+      },
+      "slowest_sampling_seconds": 240.7591235972941,
+      "slowest_round_seconds": 300.97753916285
+    },
+    {
+      "physical_ranks": [
+        2,
+        3
+      ],
+      "collection": "fixed_512_by_768",
+      "resume_round": 503,
+      "resume_global_actions": 394788864,
+      "resume_policy_member_sha256": "d42c6043d55e46ed956414da2f618439e737c5de0e3af196d96b1c2272f42a81",
+      "archived_shards": [
+        {
+          "logical_rank": 0,
+          "file_sha256": {
+            "model.zip": "d0ceccb88152d2a19b087fda9f8a23fd59b653c319f464b9ac4451d475a89d8d",
+            "learner.pt": "6ac1d986aa1ed2a6d7ee78a3df984dda5e6933f91003f4a12cd0f6195aca526b",
+            "environment.pt": "e4f3d7d0e58b9ce95cc3ea3a9e68663352938cc40219871bb09cb69caccde717"
+          }
+        },
+        {
+          "logical_rank": 1,
+          "file_sha256": {
+            "model.zip": "1e5cc5cf87c16e437cbc9d41f887e7e058e11226c6b3aca80148cc46d42a8b67",
+            "learner.pt": "0901e53e95322851b5c10b553e075a2edcad1a918760ae91256671b4a4817e5d",
+            "environment.pt": "f20d29afeb0004a64ad0c81e7e19a1bb58c4da4775f8e754ce61366b4b2b570e"
+          }
+        }
+      ],
+      "next_round": 504,
+      "rollout_actions": 393216,
+      "optimizer_updates": 24,
+      "per_rank_seconds": {
+        "2": {
+          "sampling": 286.78690530732274,
+          "entire_round": 384.3274242412299
+        },
+        "3": {
+          "sampling": 301.7689759787172,
+          "entire_round": 387.40439787879586
+        }
+      },
+      "slowest_sampling_seconds": 301.7689759787172,
+      "slowest_round_seconds": 387.40439787879586
+    }
+  ],
+  "observed": {
+    "initial_exit_code": 124,
+    "retry_failure": "CUDA stack limit allocation returned error 2 while an old sampler still held GPU memory",
+    "removed_processes_per_device": [
+      10,
+      21,
+      11,
+      20
+    ],
+    "gpu_mib_after_cleanup_before_resume": [
+      61,
+      2,
+      61,
+      2
+    ],
+    "cgroup_oom_kills_at_reconnect": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "rank2_cgroup_memory_some_pressure": {
+      "measurement": "cgroup memory.pressure some avg300",
+      "percent": 59.2,
+      "window_seconds": 300
+    }
+  },
+  "storage": {
+    "archived_historical_snapshots": 104,
+    "independent_reconstructions": 208,
+    "bytes_released_per_device": [
+      12227139450,
+      12227132573,
+      12226998294,
+      12227215550
+    ],
+    "local_non_git_directory": "runs/local/high-temperature-research/paired512-501/hparam-20261121/connection-recovery",
+    "system_disk_free_pct": [
+      26.5,
+      26.31,
+      26.43,
+      26.35
+    ],
+    "data_disk_free_pct": [
+      27.37,
+      26.99,
+      26.37,
+      25.92
+    ]
+  }
+}
