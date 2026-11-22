@@ -17,7 +17,8 @@ def stacked(observations):
 
 
 class TokenRollout:
-    def __init__(self, sample, cfg):
+    def __init__(self, sample, cfg, *, on_policy=True):
+        self.on_policy = on_policy
         size = (cfg.horizon, cfg.slots)
         self.obs = {k: np.empty((*size, *v.shape), v.dtype) for k, v in sample.items()}
         shape = self.obs["combat_legal"].shape
@@ -118,11 +119,19 @@ def collect_tokens(
     rng,
     log,
     search=None,
+    *,
+    replay_actions=None,
 ):
     agent.eval()
     teacher = agent.teacher
     device = next(teacher.parameters()).device
-    buf = TokenRollout(observations[0], cfg)
+    if replay_actions is not None:
+        replay_actions = np.asarray(replay_actions)
+        if (replay_actions.shape != (cfg.horizon, cfg.slots)
+                or replay_actions.dtype.kind not in "iu" or np.any(replay_actions < 0)
+                or np.any(replay_actions >= observations[0]["combat_legal"].size)):
+            raise ValueError("expected an integer game action per rollout step and slot")
+    buf = TokenRollout(observations[0], cfg, on_policy=replay_actions is None)
     stats = Counter()
     endings, exit_probes = [], []
     last_report = time.monotonic()
@@ -153,8 +162,11 @@ def collect_tokens(
         cdf = probs.cumsum(1)
         draws = np.fromiter((r.random() for r in rng), np.float64)
         actions = (cdf <= (draws * cdf[:, -1])[:, None]).sum(1)
+        if replay_actions is not None:
+            stats["proposal_agreement"] += int(np.count_nonzero(actions == replay_actions[t]))
+            actions = replay_actions[t]
         if not batch["combat_legal"][np.arange(cfg.slots), actions].all():
-            raise RuntimeError("sampled an illegal action")
+            raise RuntimeError(f"illegal rollout action at step {t + 1}")
         buf.behavior[t] = host
         buf.logp[t] = host[np.arange(cfg.slots), actions]
         buf.values[t] = values.flatten().float().cpu().numpy()

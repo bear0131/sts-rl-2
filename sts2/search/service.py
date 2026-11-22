@@ -87,6 +87,7 @@ class GpuService:
         queue_size=None,
         split_id=None,
         registry=None,
+        shared_gpu_pids=(),
     ):
         self.parent_cuda = torch.cuda.is_initialized()
         self.frozen_policy = frozen_policy
@@ -142,6 +143,7 @@ class GpuService:
                     tile=tile,
                     parent_pid=os.getpid(),
                     parent_cuda=self.parent_cuda,
+                    shared_gpu_pids=tuple(shared_gpu_pids),
                     expected_digest=expected_digest,
                     prototypes=prototypes,
                 ),

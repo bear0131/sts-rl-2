@@ -139,6 +139,77 @@ class RoundRecovery(unittest.TestCase):
                 recovery_round(out, object())
 
 
+class FixedGameActions(unittest.TestCase):
+    def test_replay_changes_only_real_actions_and_cannot_train(self):
+        from collections import deque
+        from dataclasses import replace
+        from sts2.learning.token_ppo import TokenConfig, update_tokens
+        from sts2.learning.token_rollout import collect_tokens
+
+        class Teacher(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.scores = torch.nn.Parameter(torch.tensor([0., -80.]))
+
+            def forward(self, batch):
+                return self.scores.expand(len(batch["phase"]), -1), self.value(batch)
+
+            def value(self, batch):
+                return torch.zeros(len(batch["phase"]), 1)
+
+        class Game:
+            def __init__(self, obs):
+                self.obs = obs
+                self.played = []
+
+            def step(self, action):
+                self.played.append(int(action))
+                return self.obs, 0., False, False, {}
+
+        cfg = replace(TokenConfig(), slots=2, horizon=2)
+        obs = dict(phase=np.array([0]), act=np.array([0.1]), floor=np.array([0.1]),
+                   combat_exit_anchor=np.zeros(2), combat_legal=np.ones(2, bool))
+        agent = torch.nn.Module()
+        agent.teacher = Teacher()
+        tape = np.array([[1, 0], [0, 1]])
+        games = [Game(obs), Game(obs)]
+        calls = []
+
+        def search(g, batch):
+            calls.append(len(g))
+            return np.full((2, 2), 0.75), np.ones((2, 2), int), {}
+
+        def run(actions):
+            return collect_tokens(agent, games, [obs, obs], np.zeros(2, bool), np.zeros(2),
+                                  deque(), cfg, 1, [np.random.default_rng(i) for i in range(2)],
+                                  lambda _: None, search, replay_actions=actions)
+
+        buf, stats, _ = run(tape)
+        np.testing.assert_array_equal(buf.actions, tape)
+        np.testing.assert_array_equal([g.played for g in games], tape.T)
+        self.assertEqual(calls, [2, 2])
+        self.assertTrue(np.all(buf.obs["search_mean"] == .75))
+        self.assertEqual(stats["proposal_agreement"], 2)
+        with self.assertRaisesRegex(ValueError, "PPO"):
+            update_tokens(agent, None, buf, cfg, None, None)
+        ordinary, _, _ = run(None)
+        self.assertTrue(ordinary.on_policy)
+        self.assertFalse(ordinary.actions.any())
+        with self.assertRaisesRegex(ValueError, "game action"):
+            run(-np.ones_like(tape))
+
+    def test_budget_is_checked_for_each_recorded_root(self):
+        from sts2.learning.token_ppo import TokenConfig
+        from tools.benchmark_token_replay import check_visits
+
+        cfg = TokenConfig()
+        batch = dict(combat_is_boss=np.array([[False], [True]]), combat_legal=np.ones((2, 2), bool))
+        visits = np.array([[128, 128], [512, 512]])
+        check_visits(visits, np.zeros((2, 2)), np.ones(2, bool), batch, cfg)
+        with self.assertRaisesRegex(ValueError, "per-root budgets"):
+            check_visits(visits[::-1], np.zeros((2, 2)), np.ones(2, bool), batch, cfg)
+
+
 class SearchConditionedPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

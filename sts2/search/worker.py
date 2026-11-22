@@ -187,12 +187,14 @@ def run_worker(commands, responses, settings, replay=None):
                 else {os.getpid()}
             )
             # WDDM includes desktop graphics in compute-apps; it cannot certify exclusive CUDA use.
+            shared_pids = set(settings.get("shared_gpu_pids", ()))
             if settings.get("split_id") is not None:
-                assert os.getpid() in pids and set(pids) <= owned, pids
+                assert os.getpid() in pids and set(pids) <= owned | shared_pids, pids
                 visible_sms = torch.cuda.get_device_properties(0).multi_processor_count
                 print("C49_WORKER_SMS", settings["split_id"], visible_sms, flush=True)
                 assert 100 <= visible_sms <= 104, visible_sms
             else:
+                expected_pids.update(shared_pids)
                 server_pid = os.environ.get("STS_FULL480_MPS_SERVER_PID")
                 if server_pid:
                     expected_pids.add(int(server_pid))
@@ -203,7 +205,7 @@ def run_worker(commands, responses, settings, replay=None):
                 ), pids
             startup = stats()
             startup["gpu_pids"] = pids
-            startup["gpu_exclusive_verified"] = os.name != "nt"
+            startup["gpu_exclusive_verified"] = os.name != "nt" and not shared_pids
             emit("ready", startup)
             submissions = {}
             submission_sources = set()

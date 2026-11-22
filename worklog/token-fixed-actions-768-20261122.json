@@ -1,0 +1,1333 @@
+{
+  "paired_first_roots": {
+    "physical_gpu_rank": 1,
+    "input_rank": 2,
+    "old_search": {
+      "roots": 75,
+      "boss_roots": 18,
+      "leaves": 32848,
+      "results_sha256": "f70eed112d710b2064f6bf12914e1c6fec529bb5c3d4c9da67c9090a5365ed93",
+      "warm_wall_seconds": [
+        0.2779249760787934,
+        0.27765252883546054,
+        0.28415944101288915,
+        0.28428157698363066
+      ],
+      "median_seconds": 0.2810422085458413,
+      "owner_counts_five_runs": {
+        "roots": 375,
+        "simulations": 164240,
+        "actual_transitions": 3395075,
+        "nonforced": 3065125,
+        "forced": 168780,
+        "cuts": 0
+      }
+    },
+    "new_ablation": {
+      "rank": 2,
+      "teacher_round": 36,
+      "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+      "counts": {
+        "search_exit": 25692,
+        "search_cutoff": 0,
+        "search_distinct_exits": 3078,
+        "search_decisions": 603211,
+        "search_transitions": 764882,
+        "search_game_actions": 765474,
+        "search_roots": 75,
+        "search_boss_roots": 18,
+        "search_leaves": 33024
+      },
+      "score_frames": 172,
+      "exit_groups": 2,
+      "wall_seconds": {
+        "full_search": [
+          1.861057458911091,
+          1.8900244128890336,
+          1.9360949438996613
+        ],
+        "replay_student": [
+          1.035929923178628,
+          1.0272873749490827,
+          0.9821171320509166
+        ],
+        "replay_student_inputs_and_exits": [
+          0.4671600318979472,
+          0.4287655190564692,
+          0.4659920809790492
+        ]
+      },
+      "median_seconds": {
+        "full_search": 1.8900244128890336,
+        "replay_student": 1.0272873749490827,
+        "replay_student_inputs_and_exits": 0.4659920809790492
+      },
+      "equal_visits_means_and_counts": true
+    }
+  },
+  "profile_repeats": {
+    "physical_rank": 1,
+    "logical_input_rank": 2,
+    "batches": [
+      {
+        "rank": 2,
+        "teacher_round": 36,
+        "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+        "roots": 75,
+        "boss_roots": 18,
+        "leaves": 33024,
+        "counts": {
+          "search_exit": 25692,
+          "search_cutoff": 0,
+          "search_distinct_exits": 3078,
+          "search_decisions": 603211,
+          "search_transitions": 764882,
+          "search_game_actions": 765474,
+          "search_roots": 75,
+          "search_boss_roots": 18,
+          "search_leaves": 33024
+        },
+        "warm_seconds": 1.5866007648874074,
+        "instrumented_seconds": 1.6091460208408535,
+        "max_mean_difference": 0.0,
+        "stages": {
+          "stream_load": {
+            "calls": 1,
+            "stream_ms": 0.3845439851284027
+          },
+          "token_start": {
+            "calls": 2,
+            "stream_ms": 1.524511992931366
+          },
+          "token_forced": {
+            "calls": 174,
+            "stream_ms": 71.9944639224559
+          },
+          "token_frame": {
+            "calls": 174,
+            "stream_ms": 73.72633556369692
+          },
+          "exit_observation": {
+            "calls": 155,
+            "stream_ms": 75.15139198303223
+          },
+          "add": {
+            "calls": 155,
+            "stream_ms": 14.156703986227512
+          },
+          "decode": {
+            "calls": 172,
+            "stream_ms": 296.03260815143585
+          },
+          "score_student": {
+            "calls": 172,
+            "stream_ms": 793.1457617282867
+          },
+          "token_apply": {
+            "calls": 172,
+            "stream_ms": 75.85136019438505
+          },
+          "token_free": {
+            "calls": 3,
+            "stream_ms": 0.9108480140566826
+          },
+          "finish": {
+            "calls": 2,
+            "stream_ms": 71.27180671691895
+          }
+        },
+        "student_rows": 603211,
+        "student_calls": 172,
+        "frames_under_256": 41,
+        "frames_over_4096": 92
+      },
+      {
+        "rank": 2,
+        "teacher_round": 36,
+        "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+        "roots": 75,
+        "boss_roots": 18,
+        "leaves": 33024,
+        "counts": {
+          "search_exit": 25692,
+          "search_cutoff": 0,
+          "search_distinct_exits": 3078,
+          "search_decisions": 603211,
+          "search_transitions": 764882,
+          "search_game_actions": 765474,
+          "search_roots": 75,
+          "search_boss_roots": 18,
+          "search_leaves": 33024
+        },
+        "warm_seconds": 1.7346550228539854,
+        "instrumented_seconds": 1.7622277769260108,
+        "max_mean_difference": 0.0,
+        "stages": {
+          "stream_load": {
+            "calls": 1,
+            "stream_ms": 0.39001598954200745
+          },
+          "token_start": {
+            "calls": 2,
+            "stream_ms": 1.4761919975280762
+          },
+          "token_forced": {
+            "calls": 174,
+            "stream_ms": 73.76291231345385
+          },
+          "token_frame": {
+            "calls": 174,
+            "stream_ms": 77.55977594386786
+          },
+          "exit_observation": {
+            "calls": 155,
+            "stream_ms": 75.22025623172522
+          },
+          "add": {
+            "calls": 155,
+            "stream_ms": 14.89273598138243
+          },
+          "decode": {
+            "calls": 172,
+            "stream_ms": 343.4280002117157
+          },
+          "score_student": {
+            "calls": 172,
+            "stream_ms": 836.6129634380341
+          },
+          "token_apply": {
+            "calls": 172,
+            "stream_ms": 77.17795198783278
+          },
+          "token_free": {
+            "calls": 3,
+            "stream_ms": 0.8324480019509792
+          },
+          "finish": {
+            "calls": 2,
+            "stream_ms": 82.80361557006836
+          }
+        },
+        "student_rows": 603211,
+        "student_calls": 172,
+        "student_by_rows": {
+          "4097-6144": {
+            "rows": 531727,
+            "calls": 92,
+            "stream_ms": 400.7118422985077
+          },
+          "256-4096": {
+            "rows": 69936,
+            "calls": 39,
+            "stream_ms": 311.7968008518219
+          },
+          "1-255": {
+            "rows": 1548,
+            "calls": 41,
+            "stream_ms": 124.10432028770447
+          }
+        },
+        "student_graph_binding": {
+          "calls": 8,
+          "stream_ms": 77.58006381988525
+        },
+        "frames_under_256": 41,
+        "frames_over_4096": 92
+      },
+      {
+        "rank": 2,
+        "teacher_round": 36,
+        "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+        "roots": 75,
+        "boss_roots": 18,
+        "leaves": 33024,
+        "counts": {
+          "search_exit": 25692,
+          "search_cutoff": 0,
+          "search_distinct_exits": 3078,
+          "search_decisions": 603211,
+          "search_transitions": 764882,
+          "search_game_actions": 765474,
+          "search_roots": 75,
+          "search_boss_roots": 18,
+          "search_leaves": 33024
+        },
+        "warm_seconds": 1.9560395709704608,
+        "instrumented_seconds": 1.9982914060819894,
+        "max_mean_difference": 0.0,
+        "stages": {
+          "stream_load": {
+            "calls": 1,
+            "stream_ms": 0.6840320229530334
+          },
+          "token_start": {
+            "calls": 2,
+            "stream_ms": 1.4687359929084778
+          },
+          "token_forced": {
+            "calls": 174,
+            "stream_ms": 76.30259163025767
+          },
+          "token_frame": {
+            "calls": 174,
+            "stream_ms": 93.49363190960139
+          },
+          "exit_observation": {
+            "calls": 155,
+            "stream_ms": 51.916191797703505
+          },
+          "add": {
+            "calls": 155,
+            "stream_ms": 12.4792959401384
+          },
+          "decode": {
+            "calls": 172,
+            "stream_ms": 383.1014714241028
+          },
+          "score_student": {
+            "calls": 172,
+            "stream_ms": 936.6685110330582
+          },
+          "token_apply": {
+            "calls": 172,
+            "stream_ms": 80.78220806270838
+          },
+          "token_free": {
+            "calls": 3,
+            "stream_ms": 0.8280959948897362
+          },
+          "finish": {
+            "calls": 2,
+            "stream_ms": 85.57129669189453
+          }
+        },
+        "student_rows": 603211,
+        "student_calls": 172,
+        "student_by_rows": {
+          "4097-6144": {
+            "rows": 531727,
+            "calls": 92,
+            "stream_ms": 466.15875244140625
+          },
+          "256-4096": {
+            "rows": 69936,
+            "calls": 39,
+            "stream_ms": 340.97945392131805
+          },
+          "1-255": {
+            "rows": 1548,
+            "calls": 41,
+            "stream_ms": 129.53030467033386
+          }
+        },
+        "student_nested": {
+          "bind_student": {
+            "calls": 8,
+            "stream_ms": 97.9658555984497
+          },
+          "capture_score": {
+            "calls": 23,
+            "stream_ms": 198.3661437034607
+          },
+          "ordinary": {
+            "calls": 0,
+            "stream_ms": 0
+          }
+        },
+        "frames_under_256": 41,
+        "frames_over_4096": 92
+      }
+    ],
+    "unit": "CUDA event intervals on the active stream, timings within score_student are nested"
+  },
+  "experiment": "old-501 real actions, new token search round 36",
+  "collection_limit_seconds": 335.90373894991353,
+  "clock": "From new search object construction through all 768 collector steps, return calculation, resource probes and value moments. Initial checkpoint restore, old action acquisition and post-run equality hashes excluded.",
+  "inputs": "Each physical rank has an independent 128-slot starting bank from the old round-501 checkpoint. Old full-search choices and the per-slot game RNG are replayed. New teacher and student weights are identical across measured ranks. Every action, all public token-input observations, eligibility masks per step, and final public states were checked.",
+  "load": "Measured ranks 0 and 2 alongside the regular four-card stage-1 training run. Old capture used a single search owner on each GPU; old per-action pairing rounds the tier down by less than one legal action count. New search exhausts each requested tier exactly.",
+  "ranks": [
+    {
+      "format": 1,
+      "rank": 0,
+      "device": "NVIDIA GeForce RTX 5090",
+      "torch": "2.12.0+cu132",
+      "old_round": 501,
+      "teacher_round": 36,
+      "teacher_weights_sha256": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+      "cubin_sha256": "0a8dc033846da184f2dec0e495ea71c4a0f88db3c8cec9a2730e8f5d6f5ee47d",
+      "slots": 128,
+      "steps": 768,
+      "real_game_actions": 98304,
+      "real_simulator_transitions": 93045,
+      "optimizer_updates": 0,
+      "real_action_sha256": "c0ebe63c16717c63015b2318dc2eb0041d32c4a7e8c56e415f8c8526b31f31c2",
+      "observations_sha256": "4a3b79ed4ba046c43d34b61717cdb4dbe877ac512423927572c60fad7c991b0d",
+      "final_sha256": "9cd67dcae94f25dc3f751be02d75f20d0f878e1be62b464e2c07fc33224ae5bf",
+      "matched_endings": 194,
+      "budgets": [
+        256,
+        1024
+      ],
+      "search": {
+        "search_exit": 21060666,
+        "search_cutoff": 0,
+        "search_distinct_exits": 2535811,
+        "search_decisions": 475599728,
+        "search_transitions": 603691197,
+        "search_game_actions": 605570719,
+        "search_roots": 61269,
+        "search_boss_roots": 15852,
+        "search_leaves": 27859200
+      },
+      "seconds": 1804.766845826991,
+      "search_seconds": 1705.7149910712615,
+      "search_batch_median_s": 2.1870061287190765,
+      "search_batch_p95_s": 2.7577641105744983,
+      "torch_peak_allocated_mib": 2007.0537109375,
+      "torch_peak_reserved_mib": 4602.0,
+      "process_peak_rss_mib": 6018.51953125,
+      "new_proposal_matches": 42828,
+      "windows": [
+        {
+          "search_batches": 1,
+          "seconds": 4.794836803339422,
+          "search_seconds": 4.649384329095483,
+          "search": {
+            "search_exit": 26629,
+            "search_cutoff": 0,
+            "search_distinct_exits": 3989,
+            "search_decisions": 788723,
+            "search_transitions": 1015870,
+            "search_game_actions": 1020078,
+            "search_roots": 85,
+            "search_boss_roots": 26,
+            "search_leaves": 41728
+          }
+        },
+        {
+          "search_batches": 8,
+          "seconds": 20.8296932191588,
+          "search_seconds": 19.790210442151874,
+          "search": {
+            "search_exit": 221410,
+            "search_cutoff": 0,
+            "search_distinct_exits": 30686,
+            "search_decisions": 6132018,
+            "search_transitions": 7918950,
+            "search_game_actions": 7949475,
+            "search_roots": 687,
+            "search_boss_roots": 199,
+            "search_leaves": 328704
+          }
+        },
+        {
+          "search_batches": 64,
+          "seconds": 164.6767255011946,
+          "search_seconds": 156.50314921047539,
+          "search": {
+            "search_exit": 1892886,
+            "search_cutoff": 0,
+            "search_distinct_exits": 235295,
+            "search_decisions": 44291503,
+            "search_transitions": 56303012,
+            "search_game_actions": 56442142,
+            "search_roots": 5158,
+            "search_boss_roots": 1452,
+            "search_leaves": 2435584
+          }
+        },
+        {
+          "search_batches": 128,
+          "seconds": 303.1233949442394,
+          "search_seconds": 286.66193042555824,
+          "search": {
+            "search_exit": 3581668,
+            "search_cutoff": 0,
+            "search_distinct_exits": 432906,
+            "search_decisions": 78555705,
+            "search_transitions": 99778194,
+            "search_game_actions": 100002012,
+            "search_roots": 10181,
+            "search_boss_roots": 2634,
+            "search_leaves": 4629248
+          }
+        },
+        {
+          "search_batches": 192,
+          "seconds": 460.27423797827214,
+          "search_seconds": 435.58092282153666,
+          "search": {
+            "search_exit": 5298165,
+            "search_cutoff": 0,
+            "search_distinct_exits": 640610,
+            "search_decisions": 120422654,
+            "search_transitions": 153141982,
+            "search_game_actions": 153468830,
+            "search_roots": 15501,
+            "search_boss_roots": 3916,
+            "search_leaves": 6975744
+          }
+        },
+        {
+          "search_batches": 256,
+          "seconds": 610.7299344232306,
+          "search_seconds": 577.7535260948353,
+          "search": {
+            "search_exit": 6913481,
+            "search_cutoff": 0,
+            "search_distinct_exits": 842197,
+            "search_decisions": 159870293,
+            "search_transitions": 203200238,
+            "search_game_actions": 203690804,
+            "search_roots": 20620,
+            "search_boss_roots": 5232,
+            "search_leaves": 9296896
+          }
+        },
+        {
+          "search_batches": 320,
+          "seconds": 764.4074126789346,
+          "search_seconds": 723.3820268227719,
+          "search": {
+            "search_exit": 8662122,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1055019,
+            "search_decisions": 199360205,
+            "search_transitions": 253421142,
+            "search_game_actions": 254075788,
+            "search_roots": 25768,
+            "search_boss_roots": 6557,
+            "search_leaves": 11632384
+          }
+        },
+        {
+          "search_batches": 384,
+          "seconds": 916.9855113951489,
+          "search_seconds": 867.7325771832839,
+          "search": {
+            "search_exit": 10559595,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1274550,
+            "search_decisions": 242060763,
+            "search_transitions": 307675694,
+            "search_game_actions": 308461309,
+            "search_roots": 30902,
+            "search_boss_roots": 8046,
+            "search_leaves": 14090240
+          }
+        },
+        {
+          "search_batches": 448,
+          "seconds": 1062.586712279357,
+          "search_seconds": 1005.1127802301198,
+          "search": {
+            "search_exit": 12256885,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1459855,
+            "search_decisions": 278440635,
+            "search_transitions": 354063839,
+            "search_game_actions": 354977163,
+            "search_roots": 35813,
+            "search_boss_roots": 9313,
+            "search_leaves": 16320512
+          }
+        },
+        {
+          "search_batches": 512,
+          "seconds": 1210.337304058019,
+          "search_seconds": 1144.5078855445608,
+          "search": {
+            "search_exit": 13949697,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1673061,
+            "search_decisions": 316008823,
+            "search_transitions": 402118405,
+            "search_game_actions": 403225963,
+            "search_roots": 40803,
+            "search_boss_roots": 10664,
+            "search_leaves": 18635520
+          }
+        },
+        {
+          "search_batches": 576,
+          "seconds": 1371.5354087171145,
+          "search_seconds": 1297.41556546418,
+          "search": {
+            "search_exit": 15941296,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1910638,
+            "search_decisions": 361225042,
+            "search_transitions": 458947709,
+            "search_game_actions": 460246442,
+            "search_roots": 45966,
+            "search_boss_roots": 12202,
+            "search_leaves": 21138432
+          }
+        },
+        {
+          "search_batches": 640,
+          "seconds": 1518.2062000450678,
+          "search_seconds": 1435.7521681464277,
+          "search": {
+            "search_exit": 17672462,
+            "search_cutoff": 0,
+            "search_distinct_exits": 2135029,
+            "search_decisions": 399285734,
+            "search_transitions": 507204591,
+            "search_game_actions": 508716875,
+            "search_roots": 51067,
+            "search_boss_roots": 13464,
+            "search_leaves": 23413504
+          }
+        },
+        {
+          "search_batches": 704,
+          "seconds": 1654.8388448092155,
+          "search_seconds": 1564.2278168611228,
+          "search": {
+            "search_exit": 19229197,
+            "search_cutoff": 0,
+            "search_distinct_exits": 2329139,
+            "search_decisions": 434330230,
+            "search_transitions": 551678902,
+            "search_game_actions": 553303381,
+            "search_roots": 56077,
+            "search_boss_roots": 14508,
+            "search_leaves": 25497856
+          }
+        },
+        {
+          "search_batches": 768,
+          "seconds": 1804.442578912247,
+          "search_seconds": 1705.7149910712615,
+          "search": {
+            "search_exit": 21060666,
+            "search_cutoff": 0,
+            "search_distinct_exits": 2535811,
+            "search_decisions": 475599728,
+            "search_transitions": 603691197,
+            "search_game_actions": 605570719,
+            "search_roots": 61269,
+            "search_boss_roots": 15852,
+            "search_leaves": 27859200
+          }
+        }
+      ],
+      "legacy": {
+        "format": 1,
+        "source_round": 501,
+        "rank": 0,
+        "slots": 128,
+        "horizon": 768,
+        "source_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "source_policy": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+        "upper_temperature": 1.0,
+        "value_tolerance": 0.005,
+        "budget": [
+          256,
+          1024
+        ],
+        "actions_sha256": "c0ebe63c16717c63015b2318dc2eb0041d32c4a7e8c56e415f8c8526b31f31c2",
+        "observations_sha256": "4a3b79ed4ba046c43d34b61717cdb4dbe877ac512423927572c60fad7c991b0d",
+        "final_sha256": "9cd67dcae94f25dc3f751be02d75f20d0f878e1be62b464e2c07fc33224ae5bf",
+        "games": 194,
+        "searched_roots": 61269,
+        "boss_roots": 15852,
+        "search": {
+          "roots": 61269,
+          "simulations": 27716601,
+          "actual_transitions": 516889729,
+          "nonforced": 447468958,
+          "forced": 42430700,
+          "cuts": 1
+        },
+        "owner": "GpuService",
+        "seconds": 255.62696225987747,
+        "setup_seconds": 4.138335866853595,
+        "shared_gpu_pids": [
+          828364
+        ],
+        "optimizer_updates": 0,
+        "observed_fields_count": 87
+      },
+      "sampled_gpu_memory": {
+        "interval_seconds": 4,
+        "samples": 441,
+        "initial_device_mib": 5664,
+        "peak_device_mib": 26749,
+        "peak_process_mib": 21098
+      },
+      "first_batch_profile": {
+        "rank": 0,
+        "teacher_round": 36,
+        "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+        "roots": 85,
+        "boss_roots": 26,
+        "leaves": 41728,
+        "counts": {
+          "search_exit": 26629,
+          "search_cutoff": 0,
+          "search_distinct_exits": 3989,
+          "search_decisions": 788723,
+          "search_transitions": 1015870,
+          "search_game_actions": 1020078,
+          "search_roots": 85,
+          "search_boss_roots": 26,
+          "search_leaves": 41728
+        },
+        "warm_seconds": 2.6639291681349277,
+        "instrumented_seconds": 2.339337980840355,
+        "max_mean_difference": 0.0,
+        "stages": {
+          "stream_load": {
+            "calls": 1,
+            "stream_ms": 0.6512640118598938
+          },
+          "token_start": {
+            "calls": 2,
+            "stream_ms": 2.083552062511444
+          },
+          "token_forced": {
+            "calls": 226,
+            "stream_ms": 107.19187223957852
+          },
+          "token_frame": {
+            "calls": 226,
+            "stream_ms": 129.59782356442884
+          },
+          "exit_observation": {
+            "calls": 204,
+            "stream_ms": 86.76070397347212
+          },
+          "add": {
+            "calls": 204,
+            "stream_ms": 19.683808045461774
+          },
+          "decode": {
+            "calls": 224,
+            "stream_ms": 458.53120040893555
+          },
+          "score_student": {
+            "calls": 224,
+            "stream_ms": 1025.425343155861
+          },
+          "token_apply": {
+            "calls": 224,
+            "stream_ms": 124.30617621913552
+          },
+          "token_free": {
+            "calls": 3,
+            "stream_ms": 1.0242239944636822
+          },
+          "finish": {
+            "calls": 2,
+            "stream_ms": 102.6448974609375
+          }
+        },
+        "student_rows": 788723,
+        "student_calls": 224,
+        "student_by_rows": {
+          "4097-6144": {
+            "rows": 704729,
+            "calls": 122,
+            "stream_ms": 553.6429109573364
+          },
+          "256-4096": {
+            "rows": 81894,
+            "calls": 55,
+            "stream_ms": 335.74374401569366
+          },
+          "1-255": {
+            "rows": 2100,
+            "calls": 47,
+            "stream_ms": 136.0386881828308
+          }
+        },
+        "student_nested": {
+          "bind_student": {
+            "calls": 8,
+            "stream_ms": 80.2880334854126
+          },
+          "capture_score": {
+            "calls": 23,
+            "stream_ms": 167.8335666656494
+          },
+          "ordinary": {
+            "calls": 0,
+            "stream_ms": 0
+          }
+        },
+        "frames_under_256": 47,
+        "frames_over_4096": 122
+      },
+      "tape_file_sha256": "68fd40758bdb7e98ab4f56941a96d193ba2a7e66075ef579107714fc04fe8799"
+    },
+    {
+      "format": 1,
+      "rank": 2,
+      "device": "NVIDIA GeForce RTX 5090",
+      "torch": "2.12.0+cu132",
+      "old_round": 501,
+      "teacher_round": 36,
+      "teacher_weights_sha256": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+      "cubin_sha256": "0a8dc033846da184f2dec0e495ea71c4a0f88db3c8cec9a2730e8f5d6f5ee47d",
+      "slots": 128,
+      "steps": 768,
+      "real_game_actions": 98304,
+      "real_simulator_transitions": 92951,
+      "optimizer_updates": 0,
+      "real_action_sha256": "acd3bfc117f16f05b4ef12879ec88cbdbfb966e2511dff1c79c3ea6783e94562",
+      "observations_sha256": "5ca885f6aa578de1d4cfa358fe6b4b61d7273390fee6b5c42a2dc4fd6265e9e2",
+      "final_sha256": "4b9c09348ebc0792f2d466e0cfcd439ff1dba5e087695083659235393925863a",
+      "matched_endings": 185,
+      "budgets": [
+        256,
+        1024
+      ],
+      "search": {
+        "search_exit": 21213385,
+        "search_cutoff": 1,
+        "search_distinct_exits": 2542193,
+        "search_decisions": 473149062,
+        "search_transitions": 601212062,
+        "search_game_actions": 603437561,
+        "search_roots": 61383,
+        "search_boss_roots": 15755,
+        "search_leaves": 27813888
+      },
+      "seconds": 1761.1987567385659,
+      "search_seconds": 1663.1738346070051,
+      "search_batch_median_s": 2.149393987841904,
+      "search_batch_p95_s": 2.609590579709038,
+      "torch_peak_allocated_mib": 1958.681640625,
+      "torch_peak_reserved_mib": 4280.0,
+      "process_peak_rss_mib": 6029.375,
+      "new_proposal_matches": 42064,
+      "windows": [
+        {
+          "search_batches": 1,
+          "seconds": 4.667294486425817,
+          "search_seconds": 4.516424858011305,
+          "search": {
+            "search_exit": 25692,
+            "search_cutoff": 0,
+            "search_distinct_exits": 3078,
+            "search_decisions": 603211,
+            "search_transitions": 764882,
+            "search_game_actions": 765474,
+            "search_roots": 75,
+            "search_boss_roots": 18,
+            "search_leaves": 33024
+          }
+        },
+        {
+          "search_batches": 8,
+          "seconds": 18.478606021031737,
+          "search_seconds": 17.39600712992251,
+          "search": {
+            "search_exit": 229129,
+            "search_cutoff": 0,
+            "search_distinct_exits": 26217,
+            "search_decisions": 5029109,
+            "search_transitions": 6377426,
+            "search_game_actions": 6381611,
+            "search_roots": 627,
+            "search_boss_roots": 159,
+            "search_leaves": 282624
+          }
+        },
+        {
+          "search_batches": 64,
+          "seconds": 147.24972236249596,
+          "search_seconds": 138.98300583474338,
+          "search": {
+            "search_exit": 1802474,
+            "search_cutoff": 0,
+            "search_distinct_exits": 206532,
+            "search_decisions": 39701774,
+            "search_transitions": 50346602,
+            "search_game_actions": 50515566,
+            "search_roots": 5105,
+            "search_boss_roots": 1304,
+            "search_leaves": 2308352
+          }
+        },
+        {
+          "search_batches": 128,
+          "seconds": 299.98201463371515,
+          "search_seconds": 283.63954750914127,
+          "search": {
+            "search_exit": 3642494,
+            "search_cutoff": 0,
+            "search_distinct_exits": 433866,
+            "search_decisions": 83314674,
+            "search_transitions": 105707994,
+            "search_game_actions": 106058009,
+            "search_roots": 10315,
+            "search_boss_roots": 2735,
+            "search_leaves": 4741120
+          }
+        },
+        {
+          "search_batches": 192,
+          "seconds": 449.8737111436203,
+          "search_seconds": 425.52894243225455,
+          "search": {
+            "search_exit": 5388882,
+            "search_cutoff": 0,
+            "search_distinct_exits": 651687,
+            "search_decisions": 123310758,
+            "search_transitions": 156129204,
+            "search_game_actions": 156853382,
+            "search_roots": 15441,
+            "search_boss_roots": 4023,
+            "search_leaves": 7042560
+          }
+        },
+        {
+          "search_batches": 256,
+          "seconds": 588.4235074706376,
+          "search_seconds": 556.0206761956215,
+          "search": {
+            "search_exit": 7089968,
+            "search_cutoff": 0,
+            "search_distinct_exits": 851486,
+            "search_decisions": 160526448,
+            "search_transitions": 203447483,
+            "search_game_actions": 204333715,
+            "search_roots": 20465,
+            "search_boss_roots": 5184,
+            "search_leaves": 9220352
+          }
+        },
+        {
+          "search_batches": 320,
+          "seconds": 731.8341442430392,
+          "search_seconds": 691.1849027415738,
+          "search": {
+            "search_exit": 8824631,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1061680,
+            "search_decisions": 199606226,
+            "search_transitions": 253018150,
+            "search_game_actions": 253999071,
+            "search_roots": 25546,
+            "search_boss_roots": 6495,
+            "search_leaves": 11527936
+          }
+        },
+        {
+          "search_batches": 384,
+          "seconds": 880.2997132837772,
+          "search_seconds": 831.5007647620514,
+          "search": {
+            "search_exit": 10663355,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1273092,
+            "search_decisions": 242222288,
+            "search_transitions": 306964793,
+            "search_game_actions": 308192337,
+            "search_roots": 30702,
+            "search_boss_roots": 8108,
+            "search_leaves": 14086656
+          }
+        },
+        {
+          "search_batches": 448,
+          "seconds": 1016.3045020988211,
+          "search_seconds": 959.3591705104336,
+          "search": {
+            "search_exit": 12317612,
+            "search_cutoff": 0,
+            "search_distinct_exits": 1446918,
+            "search_decisions": 275369789,
+            "search_transitions": 349372416,
+            "search_game_actions": 350816760,
+            "search_roots": 35650,
+            "search_boss_roots": 9193,
+            "search_leaves": 16186624
+          }
+        },
+        {
+          "search_batches": 512,
+          "seconds": 1159.5107414936647,
+          "search_seconds": 1094.4017107822,
+          "search": {
+            "search_exit": 14107802,
+            "search_cutoff": 1,
+            "search_distinct_exits": 1646690,
+            "search_decisions": 314319586,
+            "search_transitions": 399150813,
+            "search_game_actions": 400756803,
+            "search_roots": 40735,
+            "search_boss_roots": 10467,
+            "search_leaves": 18466816
+          }
+        },
+        {
+          "search_batches": 576,
+          "seconds": 1302.9821158954874,
+          "search_seconds": 1229.7456819107756,
+          "search": {
+            "search_exit": 16007137,
+            "search_cutoff": 1,
+            "search_distinct_exits": 1884624,
+            "search_decisions": 352649763,
+            "search_transitions": 448098480,
+            "search_game_actions": 449829244,
+            "search_roots": 45845,
+            "search_boss_roots": 11846,
+            "search_leaves": 20834048
+          }
+        },
+        {
+          "search_batches": 640,
+          "seconds": 1458.5696307616308,
+          "search_seconds": 1377.2877683658153,
+          "search": {
+            "search_exit": 17779302,
+            "search_cutoff": 1,
+            "search_distinct_exits": 2118387,
+            "search_decisions": 393018808,
+            "search_transitions": 499071249,
+            "search_game_actions": 500949636,
+            "search_roots": 50984,
+            "search_boss_roots": 13042,
+            "search_leaves": 23068160
+          }
+        },
+        {
+          "search_batches": 704,
+          "seconds": 1612.6158165065572,
+          "search_seconds": 1523.1527543440461,
+          "search": {
+            "search_exit": 19506275,
+            "search_cutoff": 1,
+            "search_distinct_exits": 2329181,
+            "search_decisions": 434291620,
+            "search_transitions": 551568539,
+            "search_game_actions": 553631372,
+            "search_roots": 56106,
+            "search_boss_roots": 14463,
+            "search_leaves": 25470720
+          }
+        },
+        {
+          "search_batches": 768,
+          "seconds": 1760.9682659702376,
+          "search_seconds": 1663.1738346070051,
+          "search": {
+            "search_exit": 21213385,
+            "search_cutoff": 1,
+            "search_distinct_exits": 2542193,
+            "search_decisions": 473149062,
+            "search_transitions": 601212062,
+            "search_game_actions": 603437561,
+            "search_roots": 61383,
+            "search_boss_roots": 15755,
+            "search_leaves": 27813888
+          }
+        }
+      ],
+      "legacy": {
+        "format": 1,
+        "source_round": 501,
+        "rank": 2,
+        "slots": 128,
+        "horizon": 768,
+        "source_manifest": "3900a0cc5e2306474455ce41f2211eb7fd2581ccdd63c84c1832f749328b5777",
+        "source_policy": "5417136bb0ae4f049803f145b71130abbcdc4fafeebee65a4f6b927060044a10",
+        "upper_temperature": 1.0,
+        "value_tolerance": 0.005,
+        "budget": [
+          256,
+          1024
+        ],
+        "actions_sha256": "acd3bfc117f16f05b4ef12879ec88cbdbfb966e2511dff1c79c3ea6783e94562",
+        "observations_sha256": "5ca885f6aa578de1d4cfa358fe6b4b61d7273390fee6b5c42a2dc4fd6265e9e2",
+        "final_sha256": "4b9c09348ebc0792f2d466e0cfcd439ff1dba5e087695083659235393925863a",
+        "games": 185,
+        "searched_roots": 61383,
+        "boss_roots": 15755,
+        "search": {
+          "roots": 61383,
+          "simulations": 27669135,
+          "actual_transitions": 513753625,
+          "nonforced": 447473575,
+          "forced": 39663237,
+          "cuts": 0
+        },
+        "owner": "GpuService",
+        "seconds": 254.52477923035622,
+        "setup_seconds": 4.101922592148185,
+        "shared_gpu_pids": [
+          661446
+        ],
+        "optimizer_updates": 0,
+        "observed_fields_count": 87
+      },
+      "sampled_gpu_memory": {
+        "interval_seconds": 4,
+        "samples": 429,
+        "initial_device_mib": 5618,
+        "peak_device_mib": 26599,
+        "peak_process_mib": 21058
+      },
+      "first_batch_profile": {
+        "rank": 2,
+        "teacher_round": 36,
+        "weights": "a93d98be747853a34ee6793d82e6e0cd579f2c9832af14df22710fe1db93887a",
+        "roots": 75,
+        "boss_roots": 18,
+        "leaves": 33024,
+        "counts": {
+          "search_exit": 25692,
+          "search_cutoff": 0,
+          "search_distinct_exits": 3078,
+          "search_decisions": 603211,
+          "search_transitions": 764882,
+          "search_game_actions": 765474,
+          "search_roots": 75,
+          "search_boss_roots": 18,
+          "search_leaves": 33024
+        },
+        "warm_seconds": 2.040988465771079,
+        "instrumented_seconds": 2.0270108031108975,
+        "max_mean_difference": 0.0,
+        "stages": {
+          "stream_load": {
+            "calls": 1,
+            "stream_ms": 0.48742398619651794
+          },
+          "token_start": {
+            "calls": 2,
+            "stream_ms": 1.600383996963501
+          },
+          "token_forced": {
+            "calls": 174,
+            "stream_ms": 79.23820797912776
+          },
+          "token_frame": {
+            "calls": 174,
+            "stream_ms": 95.38422377663665
+          },
+          "exit_observation": {
+            "calls": 155,
+            "stream_ms": 67.4576958194375
+          },
+          "add": {
+            "calls": 155,
+            "stream_ms": 14.639743992127478
+          },
+          "decode": {
+            "calls": 172,
+            "stream_ms": 399.7959039211273
+          },
+          "score_student": {
+            "calls": 172,
+            "stream_ms": 951.6626267433167
+          },
+          "token_apply": {
+            "calls": 172,
+            "stream_ms": 80.36777593195438
+          },
+          "token_free": {
+            "calls": 3,
+            "stream_ms": 0.8515520021319389
+          },
+          "finish": {
+            "calls": 2,
+            "stream_ms": 92.30995178222656
+          }
+        },
+        "student_rows": 603211,
+        "student_calls": 172,
+        "student_by_rows": {
+          "4097-6144": {
+            "rows": 531727,
+            "calls": 92,
+            "stream_ms": 470.5050253868103
+          },
+          "256-4096": {
+            "rows": 69936,
+            "calls": 39,
+            "stream_ms": 349.51507234573364
+          },
+          "1-255": {
+            "rows": 1548,
+            "calls": 41,
+            "stream_ms": 131.6425290107727
+          }
+        },
+        "student_nested": {
+          "bind_student": {
+            "calls": 8,
+            "stream_ms": 88.73017597198486
+          },
+          "capture_score": {
+            "calls": 23,
+            "stream_ms": 198.84047842025757
+          },
+          "ordinary": {
+            "calls": 0,
+            "stream_ms": 0
+          }
+        },
+        "frames_under_256": 41,
+        "frames_over_4096": 92
+      },
+      "tape_file_sha256": "90830ba9adc5d44256fa1498ca0ca39c255ae0f2e67db26ca3fcb819deea5183"
+    }
+  ],
+  "final_hosts": [
+    {
+      "rank": 0,
+      "main_round": 51,
+      "disk_free_percent": {
+        "system": 26.35,
+        "data": 26.85
+      }
+    },
+    {
+      "rank": 1,
+      "main_round": 51,
+      "disk_free_percent": {
+        "system": 25.71,
+        "data": 26.67
+      }
+    },
+    {
+      "rank": 2,
+      "main_round": 51,
+      "disk_free_percent": {
+        "system": 25.81,
+        "data": 25.94
+      }
+    },
+    {
+      "rank": 3,
+      "main_round": 51,
+      "disk_free_percent": {
+        "system": 25.53,
+        "data": 25.62
+      }
+    }
+  ],
+  "dynamic_token_panel": {
+    "source": "Round 746 checkpoint, same cyclic 6144 rows from local nonforced combat roots as student-prefix-cost-746-20261122.json",
+    "ranks": [
+      {
+        "rank": 0,
+        "unique_roots": 81,
+        "rows": 6144,
+        "old": {
+          "player_hand_enemy_select": 7.38330078125,
+          "draw": 1,
+          "discard": 1,
+          "exhaust": 1,
+          "potions": 1.1844075520833333,
+          "relic": 1,
+          "hp_gold_keys_exit": 0,
+          "legal_action": 0
+        },
+        "new": {
+          "player_hand_enemy_select": 7.38330078125,
+          "potions": 1.1844075520833333,
+          "relic": 0.77734375,
+          "hp_gold_keys_exit": 3,
+          "legal_action": 6.186848958333333,
+          "draw": 7.430826822916667,
+          "discard": 4.894694010416667,
+          "exhaust": 1.5909830729166667
+        },
+        "old_total": 12.567708333333334,
+        "new_total": 32.44840494791667,
+        "old_last_queries": 6.5322265625
+      },
+      {
+        "rank": 1,
+        "unique_roots": 86,
+        "rows": 6144,
+        "old": {
+          "player_hand_enemy_select": 7.439127604166667,
+          "draw": 1,
+          "discard": 1,
+          "exhaust": 1,
+          "potions": 1.4654947916666667,
+          "relic": 1,
+          "hp_gold_keys_exit": 0,
+          "legal_action": 0
+        },
+        "new": {
+          "player_hand_enemy_select": 7.439127604166667,
+          "potions": 1.4654947916666667,
+          "relic": 0.6861979166666666,
+          "hp_gold_keys_exit": 3,
+          "legal_action": 6.9755859375,
+          "draw": 7.513997395833333,
+          "discard": 4.79296875,
+          "exhaust": 1.5681966145833333
+        },
+        "old_total": 12.904622395833334,
+        "new_total": 33.441569010416664,
+        "old_last_queries": 7.33447265625
+      },
+      {
+        "rank": 2,
+        "unique_roots": 85,
+        "rows": 6144,
+        "old": {
+          "player_hand_enemy_select": 7.705240885416667,
+          "draw": 1,
+          "discard": 1,
+          "exhaust": 1,
+          "potions": 1.2356770833333333,
+          "relic": 1,
+          "hp_gold_keys_exit": 0,
+          "legal_action": 0
+        },
+        "new": {
+          "player_hand_enemy_select": 7.705240885416667,
+          "potions": 1.2356770833333333,
+          "relic": 0.7994791666666666,
+          "hp_gold_keys_exit": 3,
+          "legal_action": 6.99072265625,
+          "draw": 7.771158854166667,
+          "discard": 4.283365885416667,
+          "exhaust": 1.3058268229166667
+        },
+        "old_total": 12.940917968750002,
+        "new_total": 33.091471354166664,
+        "old_last_queries": 6.9541015625
+      },
+      {
+        "rank": 3,
+        "unique_roots": 84,
+        "rows": 6144,
+        "old": {
+          "player_hand_enemy_select": 7.726399739583334,
+          "draw": 1,
+          "discard": 1,
+          "exhaust": 1,
+          "potions": 1.33203125,
+          "relic": 1,
+          "hp_gold_keys_exit": 0,
+          "legal_action": 0
+        },
+        "new": {
+          "player_hand_enemy_select": 7.726399739583333,
+          "potions": 1.33203125,
+          "relic": 0.7262369791666666,
+          "hp_gold_keys_exit": 3,
+          "legal_action": 6.4013671875,
+          "draw": 7.001139322916667,
+          "discard": 4.763509114583333,
+          "exhaust": 1.46533203125
+        },
+        "old_total": 13.058430989583334,
+        "new_total": 32.416015625,
+        "old_last_queries": 6.64013671875
+      }
+    ]
+  }
+}

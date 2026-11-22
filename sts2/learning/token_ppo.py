@@ -69,6 +69,8 @@ def evaluate_screen(teacher, obs, screen, *, capture=False):
 
 
 def update_tokens(agent, adam, buf, cfg, exchange, rng):
+    if not getattr(buf, "on_policy", True):
+        raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
     world = exchange.world_size if exchange else 1
     local_group = cfg.batch // world
