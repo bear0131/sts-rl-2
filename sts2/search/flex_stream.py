@@ -56,8 +56,8 @@ class StreamingPool(ScoringPool):
         self.flat = flat
         if modules is None or net is None or flat is None:
             raise ValueError("a compiled backend and frozen policy are required")
-        self.deck_consumer = (
-            getattr(self.flat, "consumer", None) == "deck-latent-combat-v1"
+        self.deck_consumer = getattr(self.flat, "consumer", None) in (
+            "deck-latent-combat-v1", "token-playout",
         )
         self.rule_apply_threads = (
             8
@@ -158,7 +158,7 @@ class StreamingPool(ScoringPool):
         self.iterations = 0
         self.completed_counts = collections.Counter()
         self.allocate_actions(F * 8)
-        self.allocate_entities(F * 128)
+        self.allocate_entities(F if getattr(self.flat, "consumer", None) == "token-playout" else F * 128)
         self.refresh()
 
     def launch(self, name, tensors, ints=(), wide=(), grid=None):
@@ -386,7 +386,8 @@ class StreamingPool(ScoringPool):
         values = self.values.view(self.m, self.budget_cap)[indices].cpu().numpy()
         outcomes = self.outcomes.view(self.m, self.budget_cap)[indices].cpu().numpy()
         contexts = (
-            self.root_inputs[indices, :64].cpu().numpy() if self.deck_consumer else None
+            self.root_inputs[indices, :64].cpu().numpy()
+            if getattr(self.flat, "consumer", None) == "deck-latent-combat-v1" else None
         )
         output = {}
         for k, h in enumerate(handles):

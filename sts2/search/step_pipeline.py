@@ -71,6 +71,10 @@ class StepPipeline(FramePipeline):
         super().__init__(*a, **kw)
 
     def release(self):
+        timed = getattr(self, "_timed_entity_frame", None)
+        if timed is not None:
+            timed[1].reset()
+            self._timed_entity_frame = None
         if self.step_graph is not None:
             torch.cuda.synchronize()
             self.step_graph.reset()
@@ -114,6 +118,11 @@ class StepPipeline(FramePipeline):
         return super().fingerprint() + (tuple(x.data_ptr() for x in extra),)
 
     def execute_step(self):
+        self.prepare_frame()
+        FramePipeline.execute(self, share=self.pool.deck_consumer)
+        self.apply_frame()
+
+    def prepare_frame(self):
         p = self.pool
         w = self.buffers
         frame_prepare[(triton.cdiv(self.F, 256),)](
@@ -126,7 +135,9 @@ class StepPipeline(FramePipeline):
             self.F,
             256,
         )
-        FramePipeline.execute(self, share=p.deck_consumer)
+
+    def apply_frame(self):
+        p, w = self.pool, self.buffers
         p.launch(
             "packed_apply_dynamic",
             [
@@ -158,6 +169,9 @@ class StepPipeline(FramePipeline):
         )
         frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status)
         compact(p)
+
+    def replay_step(self):
+        self.step_graph.replay()
 
     @torch.inference_mode()
     def ensure_step_graph(self):
@@ -240,7 +254,7 @@ class StepPipeline(FramePipeline):
             # enough frames for every live chain, not just the unfinished suffix.
             frames += triton.cdiv(s[0], self.F) * (target_ticks - s[5] - 1)
             for _ in range(frames):
-                self.step_graph.replay()
+                self.replay_step()
                 self.counts["step_replays"] += 1
 
         # The side stream may read frozen policy inputs after every earlier producer.

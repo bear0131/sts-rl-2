@@ -49,6 +49,138 @@ class TokenDistillation(unittest.TestCase):
         o["combat_legal"][:, ids] = 1
         return o
 
+    def test_student_can_pool_cards_by_zone_without_changing_actions_or_root(self):
+        obs = self.obs()
+        obs["draw_counts"][1, 5] = 3
+        obs["exhaust_counts"][1, 8] = 1
+        obs["draw_counts"][2].zero_()
+        obs["pile_upgraded_counts"][2].zero_()
+        obs["pile_upgrade_sums"][2].zero_()
+        with torch.no_grad():
+            vectors, present = self.teacher.pooled_piles(obs)
+            torch.testing.assert_close(present, torch.tensor([[1,0,0], [1,0,1], [0,0,0]]).bool())
+            original, original_present = self.teacher._piles(obs)
+            torch.testing.assert_close(vectors[0, 0], original[0, original_present[0]][0])
+            ids = torch.tensor([4,5])
+            expected = (self.teacher.entities.cards(ids, torch.zeros_like(ids)) * torch.tensor([[.4],[.6]])).sum(0)
+            expected = expected + self.teacher.pile_zone.weight[0] + self.teacher.pile_counts(torch.tensor([5., 1., .2]))
+            torch.testing.assert_close(vectors[1, 0], expected)
+            root = self.teacher.combat_root(obs)
+            pooled = self.teacher.combat_decision(obs, pool_piles=True)
+            torch.testing.assert_close(pooled.actions.vectors, root.decision.actions.vectors)
+            self.assertTrue(torch.equal(pooled.ids, root.decision.ids))
+            self.assertEqual(root.decision.board.present.sum() - pooled.board.present.sum(), 1)
+            memory = self.student.prepare_prefix(root.prefix).memory
+            scores = self.student(pooled, memory, action_queries_only=True)
+            self.assertTrue(torch.equal(scores.isfinite(), pooled.legal))
+            self.assertGreater((scores.softmax(1) - self.student(pooled, None).softmax(1)).abs().max(), 1e-6)
+
+    def test_pooled_distillation_uses_the_search_inputs_and_keeps_teacher_labels(self):
+        from sts2.learning.token_ppo import POOLED_PILE_LAYOUT, TokenAgent, evaluate_screen
+
+        obs = self.obs()
+        obs["draw_counts"][1, 8:18] = 1
+        obs["search_mean"] = obs["combat_legal"] * .6
+        obs["search_seen"] = obs["combat_legal"].bool()
+        agent = TokenAgent(self.space, pool_student_piles=True).eval()
+        with torch.no_grad():
+            logits, values, root = evaluate_screen(agent.teacher, obs, EXIT, capture=True, distill_pooled=True)
+            original, original_value, _ = evaluate_screen(agent.teacher, obs, EXIT, capture=True)
+            torch.testing.assert_close(logits, original)
+            torch.testing.assert_close(values, original_value)
+            cache = agent.student.prepare_prefix(root.prefix)
+            expected = agent.student.branch_logits(agent.teacher, cache, obs, torch.arange(3))
+            torch.testing.assert_close(agent.student(root.decision, cache.memory), expected)
+        labels = logits.float().log_softmax(1)
+        loss = agent.student.distillation_rows(root, labels)[0].sum()
+        loss.backward()
+        self.assertGreater(agent.student.layers[0].qkv.weight.grad.abs().sum(), 0)
+        self.assertTrue(all(p.grad is None for p in agent.teacher.parameters()))
+        state = dict(signature={"student_pile_layout": POOLED_PILE_LAYOUT}, agent=agent.state_dict())
+        self.assertTrue(TokenAgent.from_checkpoint(self.space, state).student.pool_piles)
+        self.assertFalse(TokenAgent.from_checkpoint(self.space, dict(state, signature={})).student.pool_piles)
+
+    def test_native_entity_student_reads_each_prefix_layer_and_distils_with_the_native_head(self):
+        from sts2.learning.token_ppo import TokenAgent
+        from tools.benchmark_combat_branches import native_layout
+
+        obs = self.obs()
+        for depth in (2, 3):
+            with self.subTest(depth=depth):
+                agent = TokenAgent(self.space, entity_student_depth=depth).eval()
+                root = agent.teacher.combat_root(obs)
+                prefix = agent.student.prepare_prefix(root.prefix)
+                with torch.no_grad():
+                    actual = agent.student(obs, prefix.memory)
+                    self.assertTrue(torch.equal(actual.isfinite(), obs["combat_legal"].bool()))
+                    self.assertGreater(float((actual.softmax(1) - agent.student(obs, None).softmax(1)).abs().max()), 1e-5)
+                    owned = agent.student.branch_logits(agent.teacher, prefix, obs, torch.arange(3))
+                    torch.testing.assert_close(owned, actual)
+                    modified = dict(obs, outer_deck_misc=obs["outer_deck_misc"].clone())
+                    modified["outer_deck_misc"][0, 0] += .2
+                    changed = agent.student.branch_logits(agent.teacher, prefix, modified, torch.arange(3))
+                    fresh = agent.student.prepare_prefix(agent.teacher.prepare_prefix(modified, EXIT))
+                    torch.testing.assert_close(changed, agent.student(modified, fresh.memory))
+                    part = dict(obs, _combat_context=actual.new_zeros(3, 64))
+                    _, present, _, _ = agent.student.combat.token_inputs(part)
+                    kept, queried = native_layout(present, obs)
+                    self.assertTrue((kept.sum(1) < 16).all())
+                    self.assertTrue((queried.sum(1) <= kept.sum(1)).all())
+                agent.student.distillation_rows(root, root.logits)[0].sum().backward()
+                for layer in (*agent.student.keys, *agent.student.values):
+                    self.assertGreater(float(layer.weight.grad.abs().sum()), 0.)
+                self.assertTrue(all(p.grad is None for p in agent.teacher.parameters()))
+                copy = TokenAgent.from_checkpoint(self.space, dict(signature={"entity_student_depth": depth},
+                                                                    agent=agent.state_dict())).eval()
+                self.assertEqual(len(copy.student.combat.blocks), depth)
+
+    def test_replay_ffn_ablation_changes_only_the_selected_hidden_channels(self):
+        from tools.profile_token_search import student_at_ffn_width
+
+        wide = TokenPlayoutStudent(ffn_multiplier=8, pool_piles=True).eval()
+        state = torch.get_rng_state()
+        narrow = student_at_ffn_width(wide, 128)
+        self.assertTrue(torch.equal(state, torch.get_rng_state()))
+        self.assertTrue(narrow.pool_piles)
+        self.assertEqual(narrow.teacher_layers, wide.teacher_layers)
+        self.assertIs(student_at_ffn_width(wide, 512), wide)
+        with self.assertRaises(ValueError):
+            student_at_ffn_width(wide, 1024)
+        with torch.no_grad():
+            for block in wide.layers:
+                block.ff2.weight[:, 128:].zero_()
+            root = self.teacher.combat_decision(self.obs(), pool_piles=True)
+            prefix = self.teacher.prepare_prefix(self.obs(), EXIT)
+            outputs = [s(root, s.prepare_prefix(prefix).memory) for s in (wide, narrow)]
+        torch.testing.assert_close(*outputs)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_pooled_pile_student_uses_current_inputs_and_the_correct_root_in_a_captured_frame(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        obs = {k: v.cuda() for k, v in self.obs().items()}
+        obs["draw_counts"][1, 3:12] = 2
+        teacher = WholeGameTokenPolicy(self.space).cuda().eval()
+        student = TokenPlayoutStudent(ffn_multiplier=8).cuda().eval()
+        owners = torch.tensor([1, 2, 0], device="cuda")
+        roots = {k: v[owners.argsort()] for k, v in obs.items()}
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            cache = student.prepare_prefix(teacher.prepare_prefix(roots, EXIT))
+            tokenizer = FrozenCombatTokenizer(teacher, pool_piles=True)
+            frame = tokenizer.bind_student(student, cache, obs, owners)
+            try:
+                for change in (False, True):
+                    if change:
+                        obs["draw_counts"].zero_()
+                        obs["exhaust_counts"][2, 7:16] = 1
+                        obs["outer_deck_misc"][1, 0] = .4
+                    live = frame(obs, owners).float()
+                    decision = teacher.combat_decision(obs, pool_piles=True)
+                    dense = student(decision, student.prepare_prefix(teacher.prepare_prefix(obs, EXIT)).memory)
+                    self.assertTrue(torch.equal(live.isfinite(), decision.legal))
+                    torch.testing.assert_close(live.softmax(1), dense.float().softmax(1), atol=.01, rtol=.02)
+            finally:
+                frame.close()
+
     def test_one_teacher_forward_exports_the_actual_prefix_and_action_labels(self):
         obs = self.obs()
         with patch.object(self.teacher.layers[0].qkv, "forward",
@@ -245,6 +377,46 @@ class TokenDistillation(unittest.TestCase):
             native_layout(present[:, :32], obs)
 
     @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_fused_relu_matches_the_dense_policy_on_long_and_short_rows(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from tools.benchmark_upper_tokens import compare_policy_scores
+
+        teacher = WholeGameTokenPolicy(self.space).cuda().eval()
+        student = TokenPlayoutStudent().cuda().eval()
+        roots = {k: v.cuda() for k, v in self.obs().items()}
+        who = torch.arange(1024, device="cuda") % 3
+        rows = {k: v[who] for k, v in roots.items()}
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            tok = FrozenCombatTokenizer(teacher)
+            cache = student.prepare_prefix(teacher.prepare_prefix(roots, EXIT))
+            rows["exhaust_counts"][:, 1:80] = 1
+            frame = tok.bind_student(student, cache, rows, who, reserve_variable_shapes=True)
+            self.addCleanup(frame.close)
+            for long in (True, False, False, True):
+                rows["exhaust_counts"][:, 1:80] = int(long)
+                score = frame(rows, who)
+                sample = torch.tensor([0, 1, 5, 79, 454, 1023], device="cuda")
+                selected = {k: v[sample] for k, v in rows.items()}
+                dense = student.branch_logits(teacher, cache, selected, who[sample],
+                                              tokenizer=tok, action_queries_only=True)
+                compare_policy_scores(dense, score[sample], selected["combat_legal"].bool())
+            from tools.profile_student_stages import compare_fused_packed_ffn
+            comparison = compare_fused_packed_ffn(frame, 3)
+            self.assertLess(comparison["parity"]["max_probability_error"], .005)
+            # A surviving score graph also has to leave subsequently allocated leaf data intact.
+            second = tok.bind_student(student, cache, rows, who, reserve_variable_shapes=True)
+            second(rows, who)
+            frame.close()
+            try:
+                torch.cuda.empty_cache()
+                leaf_rows = torch.full((32768, 64), .375, device="cuda")
+                for _ in range(3):
+                    second(rows, who)
+                self.assertTrue((leaf_rows == .375).all().item())
+            finally:
+                second.close()
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
     def test_packed_student_scores_live_rows_and_checks_root_owners(self):
         from sts2.search.combat_tokens import FrozenCombatTokenizer
         from tools.benchmark_upper_tokens import compare_policy_scores
@@ -294,6 +466,14 @@ class TokenDistillation(unittest.TestCase):
                 self.assertEqual(refresh.call_count, 1)
             check(obs)
             check(dict(obs, gold=obs["gold"].clone() + .1))
+            repeated = torch.arange(259, device="cuda") % len(owners)
+            rows = {k: v[repeated] for k, v in obs.items()}
+            dense = student.branch_logits(teacher, cache, obs, owners, tokenizer=tokenizer,
+                                          action_queries_only=True)
+            with patch.object(student, "branch_logits", wraps=student.branch_logits) as chunks:
+                result = packed.ordinary(rows, owners[repeated])
+            self.assertEqual([len(call.args[3]) for call in chunks.call_args_list], [128, 128, 3])
+            compare_policy_scores(dense[repeated], result, rows["combat_legal"].bool())
             owners[0] = len(root_obs["phase"])
             with self.assertRaisesRegex(ValueError, "owner"):
                 packed(obs, owners)

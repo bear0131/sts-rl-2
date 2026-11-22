@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from .learning.cluster import Cluster
-from .learning.token_ppo import EXIT, TokenAgent, TokenConfig, screens, update_tokens
+from .learning.token_ppo import EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens, update_tokens
 from .learning.token_rollout import collect_tokens
 
 
@@ -74,7 +74,8 @@ def value_moments(buf):
     return data
 
 
-def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
+def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
+        entity_student_depth=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -83,7 +84,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
     torch.set_num_threads(1)
     torch.manual_seed(cfg.seed)
     games = [Session(None) for _ in range(cfg.slots)]
-    agent = TokenAgent(games[0].env.observation_space).to(device)
+    agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
+                       entity_student_depth=entity_student_depth).to(device)
     adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=1e-5)
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
@@ -91,6 +93,11 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
     search_rng = np.random.default_rng(streams[-2])
     update_rng = np.random.default_rng(streams[-1])
     signature = dict(schema=1, run_id=name, world=world, config=asdict(cfg))
+    search_runtime = "training_battle_pool"
+    if pool_student_piles:
+        signature["student_pile_layout"] = POOLED_PILE_LAYOUT
+    if entity_student_depth is not None:
+        signature["entity_student_depth"] = entity_student_depth
     number = recovery_round(out, exchange)
     starts = np.ones(cfg.slots, bool)
     balances = np.zeros(cfg.slots, np.float64)
@@ -155,6 +162,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
             weights=start_hash,
             teacher_parameters=sum(p.numel() for p in agent.teacher.parameters()),
             student_parameters=sum(p.numel() for p in agent.student.parameters()),
+            search_runtime=search_runtime,
             **signature,
         )
     )
@@ -165,7 +173,6 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
         search = None
         if n >= cfg.anchor_round:
             from .search.token_search import TokenSearch
-
             search = TokenSearch(agent, cfg, search_rng)
         buf, stats, endings = collect_tokens(
             agent,
@@ -178,7 +185,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
             n,
             action_rng,
             log,
-            search=search,
+            search=search.sample_with_timings if search is not None else None,
         )
         if search is not None:
             search.close()
@@ -238,6 +245,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
             round=n,
             world=world,
             weight_sha256=digest,
+            search_runtime=search_runtime,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
             completed=completed,
@@ -293,6 +301,8 @@ if __name__ == "__main__":
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
     cli.add_argument("--anchor-round", type=int, default=65)
+    cli.add_argument("--pool-student-piles", action="store_true")
+    cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
     args = cli.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
         cli.error("invalid run ID")
@@ -305,7 +315,8 @@ if __name__ == "__main__":
     )
     cluster = Cluster(args.cluster, args.run_id) if args.cluster else None
     try:
-        run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds)
+        run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
+            pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth)
     finally:
         if cluster:
             cluster.close()

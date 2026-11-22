@@ -30,6 +30,7 @@ class TeacherRoot:
     value: torch.Tensor
     prefix: UpperPrefix
     decision: CombatDecision
+    observation: dict | None = None
 
 
 def _score_branches(teacher, obs, owners, cache, memory, convert_prefix, score, tokenizer=None):
@@ -101,6 +102,20 @@ class WholeGameTokenPolicy(UpperTokens):
         token = self.entities.cards(ids, torch.zeros_like(ids)) + self.pile_zone(index // counts.shape[-1])
         return token + self.pile_counts(quantities), quantities[..., 0] > 0
 
+    def pooled_piles(self, obs, card_table=None):
+        """One token per nonempty zone, using the teacher's existing card and quantity embeddings."""
+        counts = torch.stack([obs[key] for key in ("draw_counts", "discard_counts", "exhaust_counts")], 1).float()
+        total = counts.sum(-1)
+        present = total > 0
+        if card_table is None:
+            ids = torch.arange(counts.shape[-1], device=counts.device)
+            card_table = self.entities.cards(ids, torch.zeros_like(ids))
+        weights = counts / torch.where(present, total, 1.)[..., None]
+        cards = weights @ card_table[:counts.shape[-1]]
+        quantities = torch.stack((total, obs["pile_upgraded_counts"].sum(-1),
+                                  obs["pile_upgrade_sums"].sum(-1)), -1).float()
+        return cards + self.pile_zone.weight + self.pile_counts(quantities), present
+
     def combat_characters(self, obs):
         """Player and enemy vectors used by both combat token builders."""
         # HP belongs only to the resource stage. Block, energy and turn describe the live board.
@@ -113,7 +128,10 @@ class WholeGameTokenPolicy(UpperTokens):
                                       obs["monster_scalars"].float(), obs["monster_buffs"].float()], -1))
         return player, enemy + self.enemy_slot.weight
 
-    def combat_decision(self, obs):
+    def combat_decision(self, obs, *, pool_piles=False):
+        return self._decisions(obs, pool_piles=pool_piles)[0]
+
+    def _decisions(self, obs, *, pool_piles=False, distill_pooled=False):
         legal = obs["combat_legal"].bool()
         if legal.shape[1] != C.AUTOREGRESSIVE_SIZE or not legal.any(1).all() or (obs["phase"] != EXIT).any():
             raise ValueError("expected live combat observations with native legal actions")
@@ -128,20 +146,28 @@ class WholeGameTokenPolicy(UpperTokens):
         width = _active_prefix_width(picks | legal[:, C.AUTOREGRESSIVE_PICK:C.AUTOREGRESSIVE_MULTI])
         select = self.entities.cards(obs["select_card_ids"][:, :width], obs["select_card_upgrades"][:, :width])
         select = select + self.select_cost(obs["select_card_costs"][:, :width, None].float()) + self.roles["select"]
-        board = Tokens.pack([(player[:, None], torch.ones_like(legal[:, :1])),
-                             (hand, obs["hand_ids"] != 0), (enemy, obs["monster_id"] != 0),
-                             self._piles(obs), (select, picks[:, :width])])
+        characters = [(player[:, None], torch.ones_like(legal[:, :1])), (hand, obs["hand_ids"] != 0),
+                      (enemy, obs["monster_id"] != 0)]
+        choices = (select, picks[:, :width])
+        piles = self.pooled_piles(obs) if pool_piles else self._piles(obs)
+        board = Tokens.pack([*characters, piles, choices])
         ids = _indices(legal)
         verb, source, target = self.references[ids].unbind(-1)
         empty = torch.zeros_like(hand[:, :1])
         sources = torch.cat((empty, hand, potion, select), 1)
         targets = torch.cat((empty, enemy), 1)
         actions = self.combat_verb(verb) + _gather(sources, source.clamp_max(sources.shape[1] - 1)) + _gather(targets, target)
-        return CombatDecision(board, resources, Tokens(actions, legal.gather(1, ids)), ids, legal)
+        decision = CombatDecision(board, resources, Tokens(actions, legal.gather(1, ids)), ids, legal)
+        if distill_pooled:
+            # Reuse the teacher's exact hand, enemies, selections, resources and action tokens.
+            with torch.no_grad():
+                student_board = Tokens.pack([*characters, self.pooled_piles(obs), choices])
+            return decision, replace(decision, board=student_board)
+        return decision, decision
 
-    def _combat(self, obs, capture=False, value_only=False):
+    def _combat(self, obs, capture=False, value_only=False, *, distill_pooled=False):
         static, _ = self._state(obs, EXIT)
-        decision = self.combat_decision(obs)
+        decision, student_decision = self._decisions(obs, distill_pooled=capture and distill_pooled)
         conditioned = self.condition_actions(decision, obs)
         groups = (static, *conditioned.groups())
         if value_only:
@@ -154,7 +180,7 @@ class WholeGameTokenPolicy(UpperTokens):
             return None, value
         logits = action_logits(self.policy_head, encoded[3], decision.actions, decision.ids, decision.legal)
         if capture:
-            return TeacherRoot(logits, value, self._make_prefix(obs, EXIT, memory, total), decision)
+            return TeacherRoot(logits, value, self._make_prefix(obs, EXIT, memory, total), student_decision, obs)
         return logits, value
 
     def condition_actions(self, decision, obs):
@@ -238,12 +264,13 @@ class TokenPlayoutStudent(nn.Module):
     """Each policy layer reads the original static tokens from a corresponding teacher layer."""
     teacher_layers = (1, 3)
 
-    def __init__(self, *, depth=2, width=64, ffn_multiplier=2):
+    def __init__(self, *, depth=2, width=64, ffn_multiplier=2, pool_piles=False):
         super().__init__()
         if min(depth, width, ffn_multiplier) < 1 or width % 4:
             raise ValueError("student dimensions must be positive and width must be divisible by four heads")
         # Select the end of each equal-depth interval of the four-layer teacher.
         self.teacher_layers = tuple((4 * (i + 1) - 1) // depth for i in range(depth))
+        self.pool_piles = pool_piles
         self.input = nn.Linear(WIDTH, width)
         self.layers = nn.ModuleList([EntityBlock(width, 4, ffn_multiplier=ffn_multiplier) for _ in self.teacher_layers])
         self.keys = nn.ModuleList([nn.Linear(WIDTH // 4, width // 4, bias=False) for _ in self.teacher_layers])
@@ -269,7 +296,10 @@ class TokenPlayoutStudent(nn.Module):
 
     def distillation_rows(self, root, behavior_logits):
         logits = self(root.decision, self._project(root.prefix)).float()
-        legal = root.decision.legal
+        return self.policy_divergence(logits, root.decision.legal, behavior_logits)
+
+    @staticmethod
+    def policy_divergence(logits, legal, behavior_logits):
         teacher = behavior_logits.detach().float().masked_fill(~legal, -torch.inf).log_softmax(1)
         student = logits.log_softmax(1)
         diff = teacher.masked_fill(~legal, 0.) - student.masked_fill(~legal, 0.)
@@ -278,7 +308,7 @@ class TokenPlayoutStudent(nn.Module):
         return per_row * usable, ((student.argmax(1) == teacher.argmax(1)) & usable)
 
     def _signature(self):
-        weight = self.input.weight
+        weight = self.keys[0].weight
         dtype = torch.get_autocast_dtype(weight.device.type) if torch.is_autocast_enabled(weight.device.type) else None
         return (id(self), weight.device, weight.dtype, dtype, tuple((id(p), p._version) for p in self.parameters()))
 
@@ -297,5 +327,46 @@ class TokenPlayoutStudent(nn.Module):
             raise ValueError("search prefix requires the original frozen teacher and student")
         if tokenizer is not None and tokenizer.teacher is not teacher:
             raise ValueError("branch tokenizer belongs to a different teacher")
+        if tokenizer is None and self.pool_piles:
+            tokenizer = partial(teacher.combat_decision, pool_piles=True)
         score = partial(self, action_queries_only=True) if action_queries_only else self
         return _score_branches(teacher, obs, owners, cache, cache.memory, self._project, score, tokenizer)
+
+
+class EntityPlayoutStudent(TokenPlayoutStudent):
+    """The native combat entities and pointer head, conditioned on the current teacher's static tokens."""
+    combat_encoder = "entity-kv"
+    pool_piles = False
+
+    def __init__(self, space, depth=2):
+        from .deck_latent import TransformerCombatNetwork
+        from .shared_wholerun import LearnedCardTable
+
+        nn.Module.__init__(self)
+        if depth not in (2, 3):
+            raise ValueError("the entity student supports two or three blocks")
+        cards = LearnedCardTable(int(space["hand_ids"].high.max()) + 1)
+        self.combat = TransformerCombatNetwork(space, cards, WIDTH)
+        del self.combat.context_projection
+        self.combat.value_head.requires_grad_(False)
+        self.teacher_layers = tuple((4 * (i + 1) - 1) // depth for i in range(depth))
+        self.keys = nn.ModuleList(nn.Linear(WIDTH // 4, 16, bias=False) for _ in self.teacher_layers)
+        self.values = nn.ModuleList(nn.Linear(WIDTH // 4, 16, bias=False) for _ in self.teacher_layers)
+        if depth == 3:
+            self.combat.blocks.append(EntityBlock(64, 4))
+
+    def forward(self, observation, memory):
+        context = observation["player_scalars"].new_zeros((len(observation["phase"]), 64))
+        part = dict(observation, _combat_context=context, _playout_memory=memory)
+        return self.combat(part)[0].float().masked_fill(~part["combat_legal"].bool(), -torch.inf)
+
+    def distillation_rows(self, root, behavior_logits):
+        logits = self(root.observation, self._project(root.prefix))
+        return self.policy_divergence(logits, root.observation["combat_legal"].bool(), behavior_logits)
+
+    @torch.no_grad()
+    def branch_logits(self, teacher, cache, obs, owners):
+        if (teacher.training or self.training or teacher._signature() != cache.teacher_signature
+                or self._signature() != cache.student_signature):
+            raise ValueError("search prefix requires the original frozen teacher and student")
+        return _score_branches(teacher, obs, owners, cache, cache.memory, self._project, self, lambda part: part)

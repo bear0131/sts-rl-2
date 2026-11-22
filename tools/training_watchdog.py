@@ -101,7 +101,10 @@ def assess(config, page, state, now):
         issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
     if rows:
         r = rows[-1]
-        missing = [k for k in config["numeric_keys"] if not isinstance(r.get(k), (float, int))
+        required = config["numeric_keys"]
+        if config.get("anchor_round") and n >= config["anchor_round"] and r.get("token/search_roots"):
+            required = [*required, *config.get("search_profile_keys", ())]
+        missing = [k for k in required if not isinstance(r.get(k), (float, int))
                    or not math.isfinite(r[k])]
         if missing:
             issues["curves"] = {"round": n, "missing": missing}
@@ -145,6 +148,9 @@ def assess(config, page, state, now):
         if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",
                                          "monitor/slowest/rollout_sec")) > limit:
             issues["sampling"] = {"seconds_limit": limit}
+        if "sampling" in issues and config.get("search_profile_keys") and r.get("token/profile_sampled_batches"):
+            issues["sampling"]["profile_round"] = n
+            issues["sampling"]["profile"] = {key: r.get(key) for key in config["search_profile_keys"]}
         if not missing and "lineage" not in issues and "counts" not in issues:
             since = (len(rows) // config["trend_window"]) * config["trend_window"]
             if since and state.get("trend_round") != since:

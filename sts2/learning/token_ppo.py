@@ -7,8 +7,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
+from sts2.decision.token_distillation import EntityPlayoutStudent, TokenPlayoutStudent, WholeGameTokenPolicy
 from sts2.decision.upper_tokens import EXIT
+
+POOLED_PILE_LAYOUT = "weighted-card-mean-per-zone-v1"
 
 
 @dataclass(frozen=True)
@@ -30,15 +32,30 @@ class TokenConfig:
 
 
 class TokenAgent(nn.Module):
-    def __init__(self, space):
+    def __init__(self, space, *, pool_student_piles=False, entity_student_depth=None):
         super().__init__()
         self.teacher = WholeGameTokenPolicy(space)
-        self.student = TokenPlayoutStudent(ffn_multiplier=8)
+        if pool_student_piles and entity_student_depth is not None:
+            raise ValueError("choose one student layout")
+        self.student = (EntityPlayoutStudent(space, entity_student_depth) if entity_student_depth is not None
+                        else TokenPlayoutStudent(ffn_multiplier=8, pool_piles=pool_student_piles))
         # The unnormalised sum over many state tokens can otherwise start far outside reward units.
         nn.init.zeros_(self.teacher.value_head[-1].weight)
         nn.init.zeros_(self.teacher.value_head[-1].bias)
         nn.init.normal_(self.teacher.policy_head.weight, std=0.01)
         nn.init.zeros_(self.teacher.policy_head.bias)
+
+    @classmethod
+    def from_checkpoint(cls, space, checkpoint, *, pool_student_piles=None):
+        layout = checkpoint["signature"].get("student_pile_layout")
+        if layout not in (None, POOLED_PILE_LAYOUT):
+            raise ValueError(f"unsupported token student pile layout {layout!r}")
+        if pool_student_piles is None:
+            pool_student_piles = layout == POOLED_PILE_LAYOUT
+        agent = cls(space, pool_student_piles=pool_student_piles,
+                    entity_student_depth=checkpoint["signature"].get("entity_student_depth"))
+        agent.load_state_dict(checkpoint["agent"])
+        return agent
 
 
 def screens(obs):
@@ -49,10 +66,10 @@ def device_obs(obs, device):
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
 
 
-def evaluate_screen(teacher, obs, screen, *, capture=False):
+def evaluate_screen(teacher, obs, screen, *, capture=False, distill_pooled=False):
     if screen == EXIT:
         if capture:
-            root = teacher._combat(obs, capture=True)
+            root = teacher._combat(obs, capture=True, distill_pooled=distill_pooled)
             return root.logits, root.value, root
         scores, value = teacher._combat(obs)
     elif screen == -1:
@@ -115,7 +132,7 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng):
                         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
                     ):
                         logits, value, root = evaluate_screen(
-                            agent.teacher, part, screen, capture=screen == EXIT
+                            agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
                         )
                         distill = torch.zeros((), device=device)
                         if root is not None:

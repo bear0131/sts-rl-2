@@ -14,8 +14,110 @@ from tools.token_monitor import combine
 from sts2.token_train import recovery_round
 
 
+class TokenPoolInputs(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
+    def test_depth_cutoff_writes_queue_value_and_root_relative_value(self):
+        from collections import Counter
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from sts2.search.token_pool import TokenPolicyFrame
+
+        frame = object.__new__(TokenPolicyFrame)
+        frame.raw = [torch.zeros(2, 1) for _ in range(6)]
+        frame.F = 2
+        frame.owners = torch.tensor([1, 0])
+        frame.observe = Mock()
+        pool = frame.pool = SimpleNamespace(
+            budget_cap=2, bank={1: {"budget": 2, "leaf_offset": 0}}, dynamic_context_roots=set(),
+            upload=lambda x, dtype: torch.from_numpy(x),
+            job_roots=torch.tensor([0, 0, 1, 1]), outcomes=torch.tensor([2, 2, 2, 0]),
+            selection_prefix=torch.zeros(4), values=torch.full((4,), torch.nan, dtype=torch.float64))
+        frame.search = SimpleNamespace(
+            counts=Counter(), values=torch.full((2,), torch.nan), roots={},
+            decoder=SimpleNamespace(decode=Mock(return_value={})),
+            teacher=SimpleNamespace(_combat=Mock(return_value=(None, torch.tensor([[.75]])))))
+        frame.complete_values([SimpleNamespace(slot=1)])
+        self.assertEqual(pool.values[3].item(), .75)
+        self.assertEqual(frame.search.values.tolist(), [0., .75])
+        self.assertEqual(frame.search.counts["search_cutoff"], 1)
+
+    @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
+    def test_shared_logits_require_the_same_root_and_all_new_model_inputs(self):
+        from sts2.search.shared_policy import token_representatives
+
+        rows = torch.arange(7, device="cuda")
+        owners = torch.tensor([0, 0, 1, 0, 0, 0, 0], device="cuda")
+        selection = torch.tensor([0, 0, 0, 1, 0, 0, 0], device="cuda", dtype=torch.int32)
+        scalar = torch.zeros((7, 128), device="cuda")
+        categories = torch.zeros((7, 40), device="cuda", dtype=torch.int32)
+        piles = torch.zeros((7, 6, 37), device="cuda")
+        misc = torch.zeros((7, 96), device="cuda", dtype=torch.int64)
+        bits = torch.full((7, 198), -1, device="cuda", dtype=torch.int32)
+        bits[:, :3] = 2
+        bits[1, 0] = -2147483648  # different simulator word for the same legal public button
+        piles[4, 5, 36] = 1
+        misc[5, 95] = 1  # a permanent card modification changes the teacher prefix
+        bits[6, 4] = 0
+        status = torch.zeros(7, device="cuda", dtype=torch.int32)
+        reps = token_representatives(rows, owners, selection, (scalar,categories,piles,misc,bits,status))
+        self.assertEqual(reps.tolist(), [0, 0, 2, 3, 4, 5, 6])
+
+
 @unittest.skipUnless(find_spec("slaythespire"), "requires the native simulator")
 class NativeSearchObservation(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
+    def test_captured_frame_reuses_the_live_native_observation_and_root(self):
+        from sts2.game import encode
+        from sts2.learning.token_ppo import TokenAgent, device_obs
+        from sts2.learning.token_rollout import stacked
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from sts2.search.token_branch_frame import TokenBranchFrame
+        from sts2.search.token_leaf import TokenLeafDecoder
+        from sts2.session import Session
+
+        game = Session(None)
+        self.addCleanup(game.close)
+        obs, rng = game.reset(8217), np.random.default_rng(11)
+        states, features, categories, picks = [], [], [], []
+        for _ in range(600):
+            if obs["phase"][0] == EXIT and not obs["combat_exit_anchor"].any() and obs["combat_legal"].sum() > 1:
+                raw = game.env.thick.bc.compact_leaf_arrays()
+                states.append({k: v.copy() for k, v in obs.items()})
+                features.append(np.copy(raw["scalars"]))
+                categories.append(np.copy(raw["categorical"]))
+                picks.append(sum(1 << j for j in (game.env._multi or ())))
+                if len(states) == 8:
+                    break
+            action = rng.choice(np.flatnonzero(obs["combat_legal"]))
+            obs, _, term, trunc, _ = game.step(action)
+            if term or trunc:
+                obs = game.reset(None)
+        self.assertEqual(len(states), 8)
+        roots = device_obs(stacked(states), "cuda")
+        buckets = torch.cat((roots["pile_upgraded_counts"], roots["pile_upgrade_sums"] * encode.UPGRADE_SCALE), 1)
+        raw = (torch.as_tensor(np.stack(features), device="cuda"), torch.as_tensor(np.stack(categories), device="cuda"),
+               buckets, torch.full_like(roots["outer_deck_misc"], -1, dtype=torch.long),
+               torch.where(roots["combat_legal"].bool(), 0, -1).int(), torch.zeros(8, device="cuda", dtype=torch.int))
+        choices = torch.tensor(picks, device="cuda", dtype=torch.int)
+        agent = TokenAgent(game.env.observation_space, pool_student_piles=True).cuda().eval()
+        decoder = TokenLeafDecoder("cuda")
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            tok = FrozenCombatTokenizer(agent.teacher, pool_piles=True)
+            cache = agent.student.prepare_prefix(agent.teacher.prepare_prefix(roots, EXIT))
+            keys = tuple(dict.fromkeys((*tok.fields, *cache.fields)))
+            frame = TokenBranchFrame(16, raw, decoder, roots, keys)
+            self.addCleanup(frame.close)
+            for ids in ([3, 0, 6, 2], [1, 7, 4]):
+                ix = torch.tensor(ids, device="cuda")
+                frame.load(raw, ix, ix, choices[ix])
+                decoded = frame.prepare(tok, agent.student, cache)
+                for key in keys:
+                    torch.testing.assert_close(decoded[key][:len(ids)].float(), roots[key][ix].float(), msg=key)
+                reference = agent.student.branch_logits(agent.teacher, cache, {k:v[ix] for k,v in roots.items()}, ix)
+                scores = frame.scores(len(ids))
+                self.assertTrue(torch.equal(scores.isfinite(), roots["combat_legal"][ix].bool()))
+                torch.testing.assert_close(scores.float().softmax(1), reference.float().softmax(1), atol=.01, rtol=.02)
+
     def test_live_and_exit_decode_agree_with_the_public_game(self):
         from sts2.game import encode
         from sts2.learning.token_ppo import TokenAgent, device_obs
@@ -92,7 +194,8 @@ class NativeSearchObservation(unittest.TestCase):
                         torch.testing.assert_close(scores, reference)
                         student = TokenAgent(game.env.observation_space).eval().student
                         workspace = object.__new__(TokenSearch)
-                        workspace.packed_frames, workspace.bound_prefix = {}, None
+                        workspace.bound_prefix = None
+                        workspace.native_frames, workspace.frame_roots = {}, {}
                         first = student.prepare_prefix(cache)
                         bound = workspace.refresh_prefix(first, 2)
                         changed = dict(root, floor=root["floor"] + 0.1)
@@ -309,6 +412,32 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertTrue((changed != initial).all())
             self.assertEqual(cache.exact.stats["misses"], 5)
 
+    def test_static_token_ablation_preserves_teacher_and_audits_pending_exits(self):
+        from types import SimpleNamespace
+        from sts2.search.token_leaf import ExitValues
+        from tools.profile_token_search import audit_pending_exits, disable_student_static_tokens
+
+        f = fixtures.TokenDistillation()
+        obs = f.obs()
+        teacher, student = f.teacher, f.student
+        with torch.no_grad():
+            prefix = teacher.prepare_prefix(obs, EXIT)
+            with disable_student_static_tokens(student):
+                empty = student.prepare_prefix(prefix)
+                self.assertTrue(all(k.shape[2] == v.shape[2] == 0 for k, v in empty.memory.layers))
+                self.assertEqual(empty.memory.present.shape[1], 0)
+                decision = teacher.combat_decision(obs)
+                torch.testing.assert_close(student(decision, empty.memory), student(decision, None))
+            self.assertTrue(student.prepare_prefix(prefix).memory.present.any())
+            obs["combat_exit_anchor"][:, 0] = 1
+            exits = ExitValues(teacher, prefix, obs)
+            ids = torch.arange(len(obs["phase"]))
+            with audit_pending_exits(SimpleNamespace(steps=1), {}):
+                exits.add(ids, ids, obs)
+                exits.features[0][0, 4] = 0
+                with self.assertRaisesRegex(ValueError, "overwrote live exit"):
+                    exits.finish(torch.zeros(len(ids)))
+
     def test_behavior_features_only_enter_the_actor_and_never_the_student_input(self):
         f = fixtures.TokenDistillation()
         o, teacher, student = f.obs(), f.teacher, f.student
@@ -420,3 +549,39 @@ class SearchConditionedPolicy(unittest.TestCase):
         self.assertIsNone(row["upper/reward_potion_pickup_rate"])
         self.assertEqual(row["pure_rl/value_pre/all/explained_variance"], 1.0)
         self.assertEqual(row["token/real_transitions"], 190)
+        self.assertNotIn("token/search_student_reuse_rate", row)
+        reports = [rank(0), rank(1)]
+        for data, computed, shared in zip(reports, (8, 10), (2, 10)):
+            data["stats"].update(search_decisions=computed + shared,
+                                 search_computed_student_rows=computed, search_shared_student_rows=shared)
+        row = combine(reports)
+        self.assertEqual(row["token/search_computed_student_rows"], 18)
+        self.assertEqual(row["token/search_shared_student_rows"], 12)
+        self.assertAlmostEqual(row["token/search_student_reuse_rate"], 0.4)
+        self.assertNotIn("token/profile_student", row)
+        for report, milliseconds in zip(reports, (20, 80)):
+            report["stats"].update(profile_batches=1, profile_ms=100,
+                                   profile_ms_student_score=milliseconds, profile_large_ms=milliseconds,
+                                   profile_student_forward_graph=milliseconds-4, profile_student_layout_graph=3,
+                                   profile_large_live_tokens=15, profile_large_allocated_tokens=20,
+                                   profile_large_live_actions=2, profile_large_allocated_actions=4)
+        row = combine(reports)
+        self.assertEqual(row["token/profile_sampled_batches"], 2)
+        self.assertEqual(row["token/profile_student"], .5)
+        self.assertEqual(row["token/profile_student_forward"], .92)
+        self.assertEqual(row["token/profile_student_layout"], .06)
+        self.assertEqual(row["token/profile_student_other"], .02)
+        self.assertEqual(row["token/profile_batch_large"], 1.)
+        self.assertEqual(row["token/profile_token_utilization"], .75)
+        self.assertEqual(row["token/profile_action_utilization"], .5)
+        for report in reports:
+            for key in list(report["stats"]):
+                if key.startswith("profile_") and key not in ("profile_batches", "profile_ms"):
+                    del report["stats"][key]
+            report["stats"].update(profile_ms_native_observe_student_apply_compact=60,
+                                   profile_ms_teacher_exit_values=25, profile_ms_queue_gathers_and_other_dispatch=15,
+                                   profile_native_attention=.2, profile_native_observe=.1, profile_native_pack=.1)
+        entity = combine(reports)
+        self.assertEqual(entity["token/profile_native_step"], .6)
+        self.assertEqual(entity["token/native_frame_attention"], .5)
+        self.assertNotIn("token/profile_student", entity)

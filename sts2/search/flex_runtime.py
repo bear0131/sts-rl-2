@@ -57,6 +57,8 @@ class BattleModules:
 
             if kind == "observer":
                 names = ["pool_inventory_slots"]
+                if deck:
+                    names += ["deck_anchor_inputs", "deck_context_misc"]
             else:
                 names = names + ["paired_pcg_probe"]
             path, digest = binary(kind)
@@ -413,7 +415,14 @@ class BattlePool(CollectionPool):
                 self.upload([r.get("stop_turn", 0) for r in values], np.int32),
             )
             anchors = None
-            if "context_inputs" in values[0]:
+            token_policy = self.flat.consumer == "token-playout"
+            if token_policy:
+                context = None
+            elif getattr(self.flat, "prefix_bank", None) is not None:
+                context = self.root_inputs.new_zeros((count, 68))
+                context[:, 64:] = self.upload([np.concatenate((r["observation"]["run_keys"],
+                    r["observation"]["ascension"])) for r in values], np.float32)
+            elif "context_inputs" in values[0]:
                 context = self.upload([r["context_inputs"] for r in values], np.float32)
             else:
                 data = {
@@ -442,10 +451,11 @@ class BattlePool(CollectionPool):
                     if anchors is not None and self.flat.inference.deck.worker_snapshot
                     else None
                 )
-            self.root_inputs.index_copy_(0, indices, context)
-            self.chain_inputs.view(self.m, self.budget_cap, 68).index_copy_(
-                0, indices, context[:, None, :].expand(-1, self.budget_cap, -1)
-            )
+            if context is not None:
+                self.root_inputs.index_copy_(0, indices, context)
+                self.chain_inputs.view(self.m, self.budget_cap, 68).index_copy_(
+                    0, indices, context[:, None, :].expand(-1, self.budget_cap, -1)
+                )
             width = max(len(r["worlds"]) for r in values)
             worlds = np.zeros((count, width, 5), np.uint64)
             for j, r in enumerate(values):
@@ -460,7 +470,10 @@ class BattlePool(CollectionPool):
                 )
                 for r in values
             ]
-            self.context_roots.index_copy_(0, indices, self.upload(dynamic, np.int32))
+            # The token student checks its own cached K/V against public fields.
+            # Both value heads need the native permanent-card reader at the exit.
+            if not token_policy:
+                self.context_roots.index_copy_(0, indices, self.upload(dynamic, np.int32))
             self.dynamic_context_roots.update(
                 h.slot for h, changed in zip(handles, dynamic) if changed
             )

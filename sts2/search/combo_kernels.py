@@ -302,6 +302,8 @@ def attend_bucket(
     COUNTS,
     SECOND: tl.constexpr,
     BUCKET: tl.constexpr,
+    PK=None, PV=None, LENGTHS=None, OWNER=None, LIVE=None,
+    CAPACITY: tl.constexpr = 0,
 ):
     nb = tl.load(COUNTS + (3 if SECOND else 2))
     for taskhead in range(tl.program_id(0), nb * 4, tl.num_programs(0)):
@@ -325,15 +327,18 @@ def attend_bucket(
             if BUCKET == 0:
                 if nt <= 16:
                     y = attention_tile(
-                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16
+                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                     )
                 else:
                     y = attention_tile(
-                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32
+                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                     )
             elif BUCKET == 1:
                 y = attention_tile(
-                    QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64
+                    QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64,
+                    PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                 )
             else:
                 if nt <= 128:
@@ -351,6 +356,7 @@ def attend_bucket(
                         16,
                         SECOND,
                         128,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
                     )
                 else:
                     y = attention_tile(
@@ -367,6 +373,7 @@ def attend_bucket(
                         16,
                         SECOND,
                         256,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
                     )
             qi = local + tl.arange(0, 16)
             di = tl.arange(0, 16)

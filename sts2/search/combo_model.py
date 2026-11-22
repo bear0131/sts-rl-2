@@ -24,7 +24,7 @@ class DeckWeights:
     precision = "tf32x3"
 
     def __init__(self, core):
-        if core.combat_encoder != "transformer64x2":
+        if core.combat_encoder not in ("transformer64x2", "entity-kv"):
             raise ValueError("full480 requires transformer64x2")
         self.core = core
         self.net = core.combat
@@ -111,9 +111,10 @@ class GraphScorer:
         self.sms = torch.cuda.get_device_properties(
             torch.cuda.current_device()
         ).multi_processor_count
-        assert len(self.net.blocks) == 2 and flat.precision == "tf32x3"
+        assert len(self.net.blocks) in (2, 3) and flat.precision == "tf32x3"
         self.deck = getattr(flat, "consumer", None) == "deck-latent-combat-v1"
         self.deck_inputs = None
+        self.live = None
         if not self.deck:
             assert (
                 self.net.input.weight.shape == (64, 128)
@@ -329,7 +330,11 @@ class GraphScorer:
                 b.norm1.eps,
                 warps=4,
             )
-            blocks = blocks1 if i == 0 else blocks2
+            last = i == len(net.blocks) - 1
+            blocks = blocks2 if last else blocks1
+            prefix = getattr(self.flat, "prefix_bank", None)
+            static = () if prefix is None or prefix.disabled else (
+                *prefix.layers[i], prefix.lengths, prefix.owners, self.live, prefix.capacity)
             # The grid is capacity-independent; dynamic bounds execute only actual attention tasks.
             for bucket in range(3):
                 self.launch(
@@ -338,7 +343,7 @@ class GraphScorer:
                     (
                         min(
                             self.sms * 32,
-                            4 * (triton.cdiv(ct if i == 0 else cq, 16) + cs),
+                            4 * (triton.cdiv(cq if last else ct, 16) + cs),
                         ),
                     ),
                     w["qkv"],
@@ -349,15 +354,16 @@ class GraphScorer:
                     blocks,
                     w["attention"],
                     c,
-                    i == 1,
+                    last,
                     bucket,
+                    *static,
                     warps=1,
                 )
-            out = w["x"] if i == 0 else w["second"]
+            out = w["second"] if last else w["x"]
             self.launch(
                 "mix_feed" + str(i),
                 mix_feed,
-                self.grid(ct if i == 0 else cq),
+                self.grid(cq if last else ct),
                 w["attention"],
                 w["x"],
                 query,
@@ -371,7 +377,7 @@ class GraphScorer:
                 b.ff2.bias,
                 out,
                 c,
-                i == 1,
+                last,
                 b.norm2.eps,
                 warps=4,
             )

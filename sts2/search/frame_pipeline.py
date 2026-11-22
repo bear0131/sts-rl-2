@@ -102,6 +102,9 @@ class FramePipeline:
                 p.value_mode,
                 *p.flat.tensors(),
             )
+            bank = getattr(p.flat, "prefix_bank", None)
+            if bank is not None:
+                result += bank.tensors()
         return result
 
     def fingerprint(self):
@@ -191,6 +194,7 @@ class FramePipeline:
                 shared_total=arr((1,), torch.int64).zero_(),
             )
             self.model.bind_deck(w["legal"], w["selected"], w["remaining"])
+            self.model.live = w["live"]
         self.model.allocate(
             key,
             (
@@ -669,6 +673,11 @@ class FramePipeline:
             [count, width],
             triton.cdiv(count, 32),
         )
+        if getattr(p.flat, "prefix_bank", None) is not None:
+            p.flat.prefix_bank.refresh_branches(selected, owners, misc)
+            p.context_dirty[selected.long()] = 0
+            self.counts["context_refresh_rows"] += count
+            return
         data = {
             key: np.stack([p.bank[r]["observation"][key] for r in roots])
             for key in p.flat.core.context.keys

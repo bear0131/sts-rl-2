@@ -16,6 +16,13 @@ from sts2.game import encode
 from sts2.game.run_env import _nosl_compact_lut, _nosl_card_stats
 
 
+def native_input_lookups(lut, device):
+    """The leading pointer slots in the compiled deck observer ABI, independent of policy weights."""
+    keys = ("card", "monster", "move", "potion", "select_context", "live_relic_ids",
+            "live_relic_counter_columns", "live_relic_counter_moduli", "live_relic_counter_stop_turns")
+    return {key: torch.as_tensor(lut[key], device=device, dtype=torch.int32).contiguous() for key in keys}
+
+
 class DeckInputTables:
     def __init__(self, core, prototypes):
         self.net = core.combat
@@ -31,20 +38,8 @@ class DeckInputTables:
         if n.training or device.type != "cuda":
             raise ValueError("full480 input tables require frozen CUDA weights")
         lut = _nosl_compact_lut()
-        arrays = {}
+        arrays = native_input_lookups(lut, device)
         constants = {}
-        for key in (
-            "card",
-            "monster",
-            "move",
-            "potion",
-            "select_context",
-            "live_relic_ids",
-            "live_relic_counter_columns",
-            "live_relic_counter_moduli",
-            "live_relic_counter_stop_turns",
-        ):
-            arrays[key] = torch.as_tensor(lut[key], device=device, dtype=torch.int32)
         for key in ("player_status_columns", "monster_status_columns"):
             native, target = lut[key]
             width = self.prototypes[

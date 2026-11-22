@@ -7,6 +7,7 @@ owned by the runtime, excluded from checkpoints, and never used for backward.
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
 import json
 import time
 from pathlib import Path
@@ -15,6 +16,17 @@ import numpy as np
 import torch
 
 from .precision import bf16_autocast, fp16_autocast
+
+
+@contextmanager
+def capture_policy_graph(graph, **kwargs):
+    """Keep cuBLAS scratch in this graph's pool across captures and evictions on the same stream."""
+    torch._C._cuda_clearCublasWorkspaces()
+    try:
+        with torch.cuda.graph(graph, **kwargs):
+            yield
+    finally:
+        torch._C._cuda_clearCublasWorkspaces()
 
 
 class CombatLeafGraphs:
@@ -426,10 +438,6 @@ class CombatLeafGraphs:
                 warm_output = forward()
         current.wait_stream(stream)
         torch.cuda.synchronize(self.device)
-        # Capture cuBLAS workspace inside the graph pool. Release the external
-        # workspace cache before and after capture so stream reuse/eviction
-        # cannot leave another graph pointing at an eager allocation.
-        torch._C._cuda_clearCublasWorkspaces()
         graph = torch.cuda.CUDAGraph()
         host_output = (
             None
@@ -464,7 +472,7 @@ class CombatLeafGraphs:
             if events
             else torch.cuda.Event(external=True, blocking=self.blocking_wait)
         )
-        with torch.cuda.graph(graph, stream=stream, pool=self._scratch_pool):
+        with capture_policy_graph(graph, stream=stream, pool=self._scratch_pool):
             if events:
                 events[0].record()
             for host, device, _ in buffers:
@@ -480,7 +488,6 @@ class CombatLeafGraphs:
                 host_output.copy_(output, non_blocking=True)
             done.record()
         current.wait_stream(stream)
-        torch._C._cuda_clearCublasWorkspaces()
         entry.update(
             graph=graph,
             host_output=host_output,

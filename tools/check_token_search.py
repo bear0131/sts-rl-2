@@ -30,8 +30,7 @@ def measure_own_rollout(checkpoint, steps):
     engine = None
     try:
         obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
-        agent = TokenAgent(games[0].env.observation_space).cuda().eval()
-        agent.load_state_dict(state["agent"])
+        agent = TokenAgent.from_checkpoint(games[0].env.observation_space, state).cuda().eval()
         rngs = [np.random.default_rng() for _ in state["rng"]]
         for rng, saved in zip(rngs, state["rng"], strict=True):
             rng.bit_generator.state = saved
@@ -116,8 +115,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
         else:
             raise RuntimeError("no independent multi-choice combat root found")
         obs.append(o)
-    agent = TokenAgent(games[0].env.observation_space).cuda().eval()
-    agent.load_state_dict(state["agent"])
+    agent = TokenAgent.from_checkpoint(games[0].env.observation_space, state).cuda().eval()
     cfg = TokenConfig()
     search = TokenSearch(agent, cfg, rng)
     batch = stacked(obs)

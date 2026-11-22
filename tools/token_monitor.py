@@ -50,11 +50,40 @@ def dashboard_html(html):
             True,
             [0, 1],
         ],
+        [
+            "搜索采样耗时占比（每 64 步抽样）",
+            ["token/profile_" + k for k in ("student", "observe", "simulate", "native_step", "teacher", "dispatch")],
+            ["学生打分", "生成、收集及解码观测", "执行动作及压紧", "实体学生整步 CUDA 图", "教师根与出口", "队列及其余调度"],
+            True, [0, 1],
+        ],
+        [
+            "实体学生整步 CUDA 图耗时占比（抽样帧）",
+            ["token/native_frame_" + k for k in ("observe", "pack", "sharing", "attention", "projection_ffn", "action_head", "apply_compact")],
+            ["模拟器观测", "整理实体", "去重与分发", "动态与静态注意力", "投影与前馈", "动作头", "动作执行与压紧"],
+            True, [0, 1],
+        ],
+        [
+            "学生打分内部耗时占比",
+            ["token/profile_student_forward", "token/profile_student_layout", "token/profile_student_other"],
+            ["前向 CUDA 图", "布局 CUDA 图", "其余打分耗时（含回退与调度）"], True, [0, 1],
+        ],
+        [
+            "学生分支打分耗时占比（按实际批大小）",
+            ["token/profile_batch_" + k for k in ("small", "medium", "large")],
+            ["1–255 行", "256–4,096 行", "4,097 行以上"],
+            True, [0, 1],
+        ],
+        [
+            "学生打分图的有效输入占比",
+            ["token/profile_token_utilization", "token/profile_action_utilization"],
+            ["动态 token", "动作 token"], True, [0, 1],
+        ],
     ]
     marker = "const specs=["
     if html.count(marker) != 1:
         raise ValueError("unknown dashboard layout")
-    if "anchor/hp_mean_delta" in html:
+    specs = [spec for spec in specs if spec[1][0] not in html]
+    if not specs:
         return html
     return html.replace(
         marker,
@@ -223,6 +252,48 @@ def combine(reports):
             ),
         }
     )
+    if all("search_computed_student_rows" in r["stats"] for r in reports):
+        computed = stats["search_computed_student_rows"]
+        shared = stats["search_shared_student_rows"]
+        if computed + shared != stats["search_decisions"]:
+            raise ValueError("each nonforced branch decision requires a computed or shared student score")
+        row["token/search_computed_student_rows"] = computed
+        row["token/search_shared_student_rows"] = shared
+        row["token/search_student_reuse_rate"] = ratio(shared, computed + shared)
+    if all(r["stats"].get("profile_batches", 0) for r in reports):
+        stages = {
+            "student": ("student_score",),
+            "observe": ("prepare_and_observe_live_simulator", "gather_inputs", "decode_observation"),
+            "simulate": ("apply_action_and_compact",),
+            "teacher": ("teacher_prefix_and_roots", "collect_leaves", "teacher_exit_values"),
+            "dispatch": ("find_identical_inputs", "queue_gathers_and_other_dispatch"),
+        }
+        row["token/profile_sampled_batches"] = stats["profile_batches"]
+        row["token/profile_sampled_seconds"] = stats["profile_ms"] / 1000
+        native = "profile_ms_native_observe_student_apply_compact" in stats
+        if native:
+            stages = {name: stages[name] for name in ("teacher", "dispatch")}
+            stages["native_step"] = ("native_observe_student_apply_compact",)
+        for name, fields in stages.items():
+            row["token/profile_" + name] = ratio(sum(stats["profile_ms_" + f] for f in fields), stats["profile_ms"])
+        if all("profile_student_forward_graph" in r["stats"] for r in reports):
+            score_ms = stats["profile_ms_student_score"]
+            forward_ms, layout_ms = stats["profile_student_forward_graph"], stats["profile_student_layout_graph"]
+            row["token/profile_student_forward"] = ratio(forward_ms, score_ms)
+            row["token/profile_student_layout"] = ratio(layout_ms, score_ms)
+            row["token/profile_student_other"] = ratio(score_ms - forward_ms - layout_ms, score_ms)
+        if native:
+            fields = {k.removeprefix("profile_native_"): v for k, v in stats.items() if k.startswith("profile_native_")}
+            elapsed = sum(fields.values())
+            for name, value in fields.items():
+                row["token/native_frame_" + name] = ratio(value, elapsed)
+        sizes = () if native else ("small", "medium", "large")
+        for size in sizes:
+            row["token/profile_batch_" + size] = ratio(stats[f"profile_{size}_ms"], stats["profile_ms_student_score"])
+        for name in (("tokens", "actions") if sizes else ()):
+            row["token/profile_" + name[:-1] + "_utilization"] = ratio(
+                sum(stats[f"profile_{s}_live_{name}"] for s in sizes),
+                sum(stats[f"profile_{s}_allocated_{name}"] for s in sizes))
     for act in (1, 2, 3):
         row[f"game/act_{act}_won_mean"] = ratio(
             sum(x[3] > act or x[0] for x in recent), games

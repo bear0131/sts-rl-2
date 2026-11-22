@@ -1,8 +1,35 @@
 """Decode native compact battle observations into the same public token inputs as real play."""
 
+import numpy as np
 import torch
 
 from sts2.game import encode, vocab
+
+
+def exit_inputs(packed, relics, deck_misc):
+    """Public fields emitted by the production deck_anchor_inputs and deck_context_misc kernels."""
+    if packed.shape[1] != 10 + relics.shape[1]:
+        raise ValueError("native exit resource width differs from the root observation")
+    return dict(player_scalars=packed[:, :2], potions=packed[:, 2:7].long(), gold=packed[:, 7:8],
+                combat_exit_anchor=packed[:, 8:10], relics=relics, relic_counters=packed[:, 10:],
+                outer_deck_misc=deck_misc)
+
+
+def read_pool_exits(pool, jobs, physical_roots, bindings, dynamic_deck):
+    """Read published battle exits directly, using the same frozen public codec for either policy."""
+    n = len(jobs)
+    indices = physical_roots.long()
+    packed = pool.root_counters.new_empty((n, 10 + pool.root_relics.shape[1]))
+    pool.launch("deck_anchor_inputs",
+                [pool.arena, jobs, physical_roots, bindings, pool.root_relics, pool.root_counters, packed],
+                [n], grid=n)
+    if dynamic_deck:
+        width = pool.root_misc.shape[1]
+        misc = pool.root_misc.new_empty((n, width))
+        pool.launch("deck_context_misc", [pool.arena, jobs, physical_roots, pool.root_misc, misc], [n, width], grid=n)
+    else:
+        misc = pool.root_misc[indices]
+    return exit_inputs(packed, pool.root_relics[indices], misc)
 
 
 class ExitValues:
@@ -76,6 +103,48 @@ class ExitValues:
         return torch.cat(scored)
 
 
+class ExitScopes:
+    """A persistent ID for identical static teacher inputs in each real environment."""
+
+    def __init__(self):
+        self.slots = {}
+        self.serial = 0
+
+    def select(self, slots, source, run_keys):
+        ids = []
+        for slot, static, keys in zip(slots, source, run_keys, strict=True):
+            key = static.tobytes(), keys.tobytes()
+            if slot not in self.slots or self.slots[slot][0] != key:
+                self.serial += 1
+                self.slots[slot] = key, self.serial
+            ids.append(self.slots[slot][1])
+        return np.asarray(ids, np.int64)
+
+
+class CachedTokenExits(ExitValues):
+    """Use the native exact-value cache across steps of the frozen teacher."""
+
+    def __init__(self, teacher, prefix, roots, cache, scopes):
+        super().__init__(teacher, prefix, roots)
+        self.cache, self.scopes = cache, scopes
+
+    def score_features(self, features):
+        rows = features.cpu().numpy()
+        order = np.argsort(self.scopes)
+        sorted_scopes = self.scopes[order]
+        evaluate = super().score_features
+
+        def score(missing):
+            owners = order[np.searchsorted(sorted_scopes, missing["context"])]
+            restored = np.column_stack((owners.astype(np.float32), missing["resources"]))
+            return evaluate(torch.as_tensor(restored, device=features.device)).cpu().numpy()
+
+        scored = self.cache.forward_arrays(
+            dict(context=self.scopes[rows[:, 0].astype(np.int64)], resources=rows[:, 1:]), score
+        )
+        return torch.as_tensor(scored, device=features.device)
+
+
 class TokenLeafDecoder:
     def __init__(self, device):
         from sts2.game.run_env import _nosl_compact_lut
@@ -92,6 +161,10 @@ class TokenLeafDecoder:
                 "select_context",
                 "binary_counters",
             )
+        }
+        self.status_columns = {
+            name: tuple(torch.as_tensor(idx, dtype=torch.long, device=device) for idx in self.lut[name])
+            for name in ("player_status_columns", "monster_status_columns")
         }
         ps = self.layout["player_status_count"]
         self.counter = 6 + ps
@@ -175,12 +248,18 @@ class TokenLeafDecoder:
         o = {k: roots[k].index_select(0, owners) for k in keys}
         return self.resources(o, f, c, misc, status)
 
-    def decode(self, roots, owners, f, c, piles, misc, legal, prefix, status, fields):
+    def ensure_card_stats(self, upgrades):
+        needed = int(upgrades.max()) + 1
+        if needed > self.card_stats["damage"].shape[1]:
+            self.stat_tables(needed, upgrades.device)
+
+    def decode(self, roots, owners, f, c, piles, misc, legal, prefix, status, fields, *, check_upgrades=True):
         cols = self.tables
         n = len(owners)
-        o = self.resources(
-            {k: roots[k].index_select(0, owners) for k in fields}, f, c, misc, status
-        )
+        # Start with just the root inputs needed to decode resources. Hand, piles,
+        # legal actions and other live fields come from the simulator below.
+        inherited = ("relics", "relic_counters", "outer_deck_misc")
+        o = self.resources({k: roots[k].index_select(0, owners) for k in inherited}, f, c, misc, status)
         card = cols["card"]
         o.update(
             combat_legal=legal,
@@ -193,10 +272,9 @@ class TokenLeafDecoder:
             select_native_indices=c[:, 127:223],
             select_zone=c[:, 223:224],
         )
-        o["pending_card_slot"].zero_()
-        o["pending_potion_slot"].zero_()
-        native, target = self.lut["player_status_columns"]
-        o["player_buffs"].zero_()
+        for key in ("pending_card_slot", "pending_potion_slot", "player_buffs", "monster_buffs"):
+            o[key] = roots[key].new_zeros((n, *roots[key].shape[1:]))
+        native, target = self.status_columns["player_status_columns"]
         o["player_buffs"][:, target] = (
             f[:, 6 : self.counter][:, native] / encode.BUFF_SCALE
         )
@@ -221,8 +299,7 @@ class TokenLeafDecoder:
         o["monster_intent_cat"] = o["monster_intent_cat"].masked_fill(explode, 0)
         ms[:, :, 4:].masked_fill_(explode[:, :, None], 0.0)
         o["monster_scalars"] = ms
-        native, target = self.lut["monster_status_columns"]
-        o["monster_buffs"].zero_()
+        native, target = self.status_columns["monster_status_columns"]
         o["monster_buffs"][:, :, target] = (
             f[:, self.monster + 30 : self.hand].reshape(n, 5, -1)[:, :, native]
             * (m[:, :, :1] > 0)
@@ -230,9 +307,8 @@ class TokenLeafDecoder:
         )
         h = f[:, self.hand : self.hand + 20].reshape(n, 10, 2)
         up = h[:, :, 0].long()
-        levels = self.card_stats["damage"].shape[1]
-        if int(up.max()) >= levels:
-            self.stat_tables(int(up.max()) + 1, f.device)
+        if check_upgrades:
+            self.ensure_card_stats(up)
 
         def cost(x):
             return torch.where(x == -3.0, -2.0, x) / encode.ENERGY_SCALE
@@ -260,4 +336,7 @@ class TokenLeafDecoder:
             f[:, self.pick + 4 : self.pick + 100] / encode.UPGRADE_SCALE
         )
         o["select_card_costs"] = cost(f[:, self.pick + 100 : self.pick + 196])
+        for key in fields:
+            if key not in o:
+                o[key] = roots[key].index_select(0, owners)
         return o
