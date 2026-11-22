@@ -1,0 +1,187 @@
+"""On-policy updates of the shared actor and critic, plus a detached playout student."""
+
+from collections import Counter
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from torch import nn
+
+from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
+from sts2.decision.upper_tokens import EXIT
+
+
+@dataclass(frozen=True)
+class TokenConfig:
+    seed: int = 221122
+    slots: int = 128
+    horizon: int = 768
+    batch: int = 49152
+    microbatch: int = 192
+    epochs: int = 2
+    lr: float = 2.5e-5
+    clip: float = 0.2
+    entropy: float = 0.016
+    value_weight: float = 0.5
+    max_grad_norm: float = 1.0
+    anchor_round: int = 65
+    normal_budget: int = 256
+    boss_budget: int = 1024
+
+
+class TokenAgent(nn.Module):
+    def __init__(self, space):
+        super().__init__()
+        self.teacher = WholeGameTokenPolicy(space)
+        self.student = TokenPlayoutStudent(ffn_multiplier=8)
+        # The unnormalised sum over many state tokens can otherwise start far outside reward units.
+        nn.init.zeros_(self.teacher.value_head[-1].weight)
+        nn.init.zeros_(self.teacher.value_head[-1].bias)
+        nn.init.normal_(self.teacher.policy_head.weight, std=0.01)
+        nn.init.zeros_(self.teacher.policy_head.bias)
+
+
+def screens(obs):
+    return np.where(obs["combat_exit_anchor"].any(-1), -1, obs["phase"][..., 0])
+
+
+def device_obs(obs, device):
+    return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
+
+
+def evaluate_screen(teacher, obs, screen, *, capture=False):
+    if screen == EXIT:
+        if capture:
+            root = teacher._combat(obs, capture=True)
+            return root.logits, root.value, root
+        scores, value = teacher._combat(obs)
+    elif screen == -1:
+        legal = obs["combat_legal"].bool()
+        if (legal.sum(1) != 1).any():
+            raise ValueError("anchor must have exactly one real action")
+        value = teacher.value(obs, EXIT)
+        scores = torch.zeros_like(legal, dtype=value.dtype).masked_fill(
+            ~legal, -torch.inf
+        )
+    else:
+        scores, value = super(WholeGameTokenPolicy, teacher).forward(obs, int(screen))
+    return scores, value, None
+
+
+def update_tokens(agent, adam, buf, cfg, exchange, rng):
+    device = next(agent.parameters()).device
+    world = exchange.world_size if exchange else 1
+    local_group = cfg.batch // world
+    phase = screens(buf.obs).ravel()
+    rows = len(phase)
+    if cfg.batch % world or rows % local_group:
+        raise ValueError("global batch must partition the distributed rollout")
+    obs = device_obs(
+        {k: x.reshape(rows, *x.shape[2:]) for k, x in buf.obs.items()}, device
+    )
+    old_lp, old_logits, returns, advantages, actions = (
+        torch.as_tensor(x.reshape(rows, *x.shape[2:]), device=device)
+        for x in (buf.logp, buf.behavior, buf.returns, buf.advantages, buf.actions)
+    )
+    moments = dict(
+        mean=float(buf.advantages.mean(dtype=np.float64)),
+        square=float(np.square(buf.advantages, dtype=np.float64).mean()),
+    )
+    if exchange:
+        moments = exchange.scalars(moments)
+    advantages = (advantages - moments["mean"]) / max(
+        1e-8, (max(0.0, moments["square"] - moments["mean"] ** 2)) ** 0.5
+    )
+    count = Counter()
+    steps = 0
+    sync_seconds = 0.0
+    import time
+
+    for _ in range(cfg.epochs):
+        permutation = rng.permutation(rows)
+        for offset in range(0, rows, local_group):
+            group = permutation[offset : offset + local_group]
+            adam.zero_grad(set_to_none=True)
+            for screen in np.unique(phase[group]):
+                selected = group[phase[group] == screen]
+                for start in range(0, len(selected), cfg.microbatch):
+                    ids = torch.as_tensor(
+                        selected[start : start + cfg.microbatch], device=device
+                    )
+                    part = {k: x.index_select(0, ids) for k, x in obs.items()}
+                    with torch.autocast(
+                        device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+                    ):
+                        logits, value, root = evaluate_screen(
+                            agent.teacher, part, screen, capture=screen == EXIT
+                        )
+                        distill = torch.zeros((), device=device)
+                        if root is not None:
+                            kl_rows, matched = agent.student.distillation_rows(
+                                root, old_logits[ids]
+                            )
+                            distill = kl_rows.sum()
+                    legal = part["combat_legal"].bool()
+                    lp = logits.float().log_softmax(1)
+                    taken_lp = lp.gather(1, actions[ids, None]).flatten()
+                    delta = taken_lp - old_lp[ids]
+                    ratio = delta.exp()
+                    a = advantages[ids]
+                    policy = -torch.minimum(
+                        a * ratio, a * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
+                    ).sum()
+                    mse = (value.reshape(-1).float() - returns[ids]).square().sum()
+                    entropy = -(lp.exp() * lp.masked_fill(~legal, 0.0)).sum()
+                    loss = (
+                        policy
+                        + cfg.value_weight * mse
+                        - cfg.entropy * entropy
+                        + distill
+                    ) / local_group
+                    loss.backward()
+                    scope = (
+                        "lower"
+                        if screen == EXIT
+                        else ("anchor" if screen == -1 else "upper")
+                    )
+                    ent_rows = (legal.sum(1) > 1).sum()
+                    values = torch.stack(
+                        (
+                            policy.detach(),
+                            mse.detach(),
+                            entropy.detach(),
+                            ((ratio - 1) - delta).detach().sum(),
+                            ((ratio - 1).abs() > cfg.clip).sum(),
+                            ent_rows,
+                            distill.detach(),
+                            matched.sum() if root is not None else ent_rows * 0,
+                        )
+                    ).tolist()
+                    for key, val in zip(
+                        (
+                            "policy_sum",
+                            "mse_sum",
+                            "entropy_" + scope,
+                            "kl_sum",
+                            "clip_sum",
+                            "choices_" + scope,
+                            "distill_sum",
+                            "student_matches",
+                        ),
+                        values,
+                        strict=True,
+                    ):
+                        count[key] += val
+                    count["optimizer_rows"] += len(ids)
+            if exchange:
+                before = time.monotonic()
+                exchange.gradients(agent)
+                sync_seconds += time.monotonic() - before
+            # Student gradients cannot alter the PPO gradient scale through joint clipping.
+            for net in (agent.teacher, agent.student):
+                nn.utils.clip_grad_norm_(
+                    net.parameters(), cfg.max_grad_norm, error_if_nonfinite=True
+                )
+            adam.step()
+            steps += 1
+    return count, steps, sync_seconds

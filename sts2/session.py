@@ -9,16 +9,17 @@ from .game.run_env import SlayTheSpireEnv
 
 class Session:
     def __init__(self, model_state, *, ascension=0):
-        keys = model_state["_last_obs"]
+        fresh = model_state is None
+        keys = {} if fresh else model_state["_last_obs"]
         self.env = SlayTheSpireEnv(
             ascension=ascension,
-            global_map_view="map_full_rooms" in keys,
-            upper_public_context="upper_public_context" in keys,
+            global_map_view=fresh or "map_full_rooms" in keys,
+            upper_public_context=fresh or "upper_public_context" in keys,
             card_language="draw_card_ids" in keys,
             combat_language="player_status_language" in keys,
             deck_size_observation="deck_size" in keys,
-            neow_observation="neow_bonus_ids" in keys,
-            event_option_observation="event_option_ids" in keys,
+            neow_observation=fresh or "neow_bonus_ids" in keys,
+            event_option_observation=fresh or "event_option_ids" in keys,
             combat_action_contract="autoregressive-v2",
             combat_exit_anchor=True,
             deck_latent_context=True,
@@ -29,7 +30,7 @@ class Session:
         self.steps = 0
         self.previous = None
         self.last_completed = None
-        self.keys = keys.keys()
+        self.keys = self.env.observation_space.spaces.keys() if fresh else keys.keys()
 
     def _position(self):
         game = self.env.thick.gc

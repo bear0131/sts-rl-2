@@ -17,6 +17,24 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_full_search_budget_and_slow_unfinished_sampling(self):
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=1, stall_seconds=1200,
+                 numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                 trend_window=12, anchor_round=1, normal_budget=256, boss_budget=1024)
+        data = rows([0])
+        data[0].update({"token/search_roots": 3, "token/search_boss_roots": 1, "token/search_leaves": 1536})
+        rank = dict(rank=0, alive=True, saved_round=1, progress=dict(round=2, event="sampling"))
+        page = dict(run_id="run", rows=data, ranks=[rank], updated_at=1)
+        state = {}
+        self.assertFalse(assess(c, page, state, 1))
+        page["updated_at"] = 340
+        self.assertIn("sampling", assess(c, page, state, 340))
+        rank["progress"]["event"] = "update"
+        data[0]["token/search_leaves"] -= 1
+        issues = assess(c, page, state, 341)
+        self.assertIn("search_phase", issues)
+        self.assertNotIn("sampling", issues)
+
     def test_all_endings_windows_use_disjoint_games_and_rewards(self):
         data = rows([120, 120, 200, 200, 280, 280, 320])
         for row, games, wins, reward in zip(data, [300, 100] * 3 + [250],

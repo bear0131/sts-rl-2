@@ -1,0 +1,304 @@
+"""8773 lineage provider for fresh token-policy checkpoints and their real per-rank reports."""
+
+from collections import Counter
+import inspect
+import json
+from pathlib import Path
+import runpy
+import shlex
+
+chart_snapshot = runpy.run_path(str(Path(__file__).with_name("monitor_lineage.py")))[
+    "chart_snapshot"
+]
+
+
+def dashboard_html(html):
+    specs = [
+        [
+            "锚点价值对同一出口资源变化的响应",
+            [
+                "anchor/hp_mean_delta",
+                "anchor/gold_mean_delta",
+                "anchor/remove_potion_mean_delta",
+                "anchor/clear_counter_mean_delta",
+            ],
+            ["加 1 HP", "加 10 金币", "移除首个实有药水", "清零首个非零跨战斗计数"],
+            False,
+        ],
+        [
+            "锚点资源变化后估值升高的比例",
+            [
+                "anchor/hp_positive_rate",
+                "anchor/gold_positive_rate",
+                "anchor/remove_potion_positive_rate",
+                "anchor/clear_counter_positive_rate",
+            ],
+            ["加 1 HP", "加 10 金币", "移除药水", "清零跨战斗计数"],
+            True,
+            [0, 1],
+        ],
+        [
+            "搜索链学生蒸馏",
+            ["token/student_kl"],
+            ["实战大策略到学生的 KL · 多选战斗根"],
+            False,
+        ],
+        [
+            "学生与大策略首选动作一致率",
+            ["token/student_top1"],
+            ["多选战斗根"],
+            True,
+            [0, 1],
+        ],
+    ]
+    marker = "const specs=["
+    if html.count(marker) != 1:
+        raise ValueError("unknown dashboard layout")
+    if "anchor/hp_mean_delta" in html:
+        return html
+    return html.replace(
+        marker,
+        marker
+        + "\n"
+        + ",\n".join(json.dumps(s, ensure_ascii=False) for s in specs)
+        + ",",
+    )
+
+
+def initialise(state, config):
+    state.update(
+        mainline=True,
+        original_mainline=True,
+        history_through=0,
+        history_step=0,
+        training_curve_scopes={
+            "legacy_last_400": "各机按完成顺序取最近 100 个自然终局"
+        },
+        original_rank_count=len(config["ports"]),
+        live_comparisons=[],
+    )
+    for row in state["rows"]:
+        row["game/round_win_rate"] = ratio(
+            row["game/round_completed_wins"], row["game/round_completed_games"]
+        )
+
+
+def read_rank(root, name, rank, after, step_size):
+    import json
+    from pathlib import Path
+    import shutil
+    import time
+
+    run = Path(root) / name
+    folder = run / f"rank{rank}"
+    info = json.loads((folder / "status.json").read_bytes())
+    pid = info["pid"]
+    cmd = Path(f"/proc/{pid}/cmdline")
+    words = cmd.read_bytes().split(b"\0") if cmd.exists() else []
+    alive = b"sts2.token_train" in words and name.encode() in words
+    n = info["saved_round"]
+    reports = [
+        json.loads((folder / f"round-{r}.json").read_bytes())
+        for r in range(after + 1, n + 1)
+    ]
+    disks = {
+        k: dict(free=d.free, total=d.total)
+        for k, d in (
+            ("system", shutil.disk_usage("/")),
+            ("data", shutil.disk_usage(run)),
+        )
+    }
+    return dict(
+        rank=rank,
+        alive=alive,
+        pid=pid,
+        saved_round=n,
+        step=n * step_size,
+        log_mtime=info["time"],
+        volumes=disks,
+        age_seconds=time.time() - info["time"],
+        progress=info,
+        errors=[],
+        token_reports=reports,
+        cursor={"round": n},
+        rows=[],
+    )
+
+
+# Keep the source paired with its imported code even across a live deployment.
+RANK_READER = inspect.getsource(read_rank)
+
+
+def rank_command(config, rank, cursor):
+    args = (
+        config["root"],
+        config["run_id"],
+        rank,
+        cursor.get("round", 0),
+        config["iteration_steps"],
+    )
+    return (
+        f"{shlex.quote(config['monitor_python'])} - <<'PY_TOKEN'\n{RANK_READER}"
+        f"\nimport json\nprint(json.dumps(read_rank(*{args!r})))\nPY_TOKEN\n"
+    )
+
+
+def ratio(a, b):
+    return a / b if b else None
+
+
+def combine(reports):
+    first = reports[0]
+    n, world, name = first["round"], first["world"], first["run_id"]
+    if (
+        {r["rank"] for r in reports} != set(range(world))
+        or len(reports) != world
+        or any(
+            (r["round"], r["run_id"], r["weight_sha256"], r["rows"], r["adam_steps"])
+            != (n, name, first["weight_sha256"], first["rows"], first["adam_steps"])
+            for r in reports
+        )
+    ):
+        raise ValueError("inconsistent distributed round")
+    stats, losses, ep = Counter(), Counter(), Counter()
+    recent, slots = [], []
+    for r in reports:
+        stats.update(r["stats"])
+        losses.update(r["train"])
+        ep.update(r["endings"])
+        recent.extend(r["recent"])
+        slots.extend(r["latest_slots"])
+    rows = world * first["rows"]
+    wins = sum(x[0] for x in recent)
+    games = len(recent)
+    trained = losses["optimizer_rows"]
+    row = dict(
+        rollout_round=n,
+        global_timesteps=n * rows,
+        transitions_global=rows,
+        training_source=name,
+        training_win_scope="legacy_last_400",
+        training_games=games,
+        training_wins=wins,
+        training_win_rate=ratio(wins, games),
+        optimizer_steps=first["adam_steps"],
+        completed_full_games_global=sum(r["completed"] for r in reports),
+        games_per_rollout_global=ep["count"] + stats["censored"],
+    )
+    row.update(
+        {
+            "game/win_rate": ratio(wins, games),
+            "game/floor_mean": ratio(sum(x[1] for x in recent), games),
+            "game/round_completed_wins": ep["wins"],
+            "game/round_completed_games": ep["count"],
+            "game/round_win_rate": ratio(ep["wins"], ep["count"]),
+            "game/episode_return_mean": ratio(ep["reward"], ep["count"]),
+            "game/episode_return_games": ep["count"],
+            "game/episode_return_sum": ep["reward"],
+            "game/episode_return_source": "episode_rewards",
+            "game/round_floor_mean": ratio(ep["floor"], ep["count"]),
+            "sts2/truncated_games": stats["censored"],
+            "sts2/slot_win_rate": ratio(sum(x[0] for x in slots), len(slots)),
+            "sts2/slot_floor_mean": ratio(sum(x[1] for x in slots), len(slots)),
+            "pure_rl/epochs": trained / rows,
+            "pure_rl/learning_rate": first.get("learning_rate", 2.5e-5),
+            "pure_rl/policy_loss": ratio(losses["policy_sum"], trained),
+            "pure_rl/value_loss": ratio(losses["mse_sum"], trained),
+            "pure_rl/approx_kl": ratio(losses["kl_sum"], trained),
+            "pure_rl/clip_fraction": ratio(losses["clip_sum"], trained),
+            "ppo/update_cosine/all": first["cosine"],
+            "token/update_l2": first["update_l2"],
+            "token/game_actions": rows,
+            "token/real_transitions": stats["transitions"],
+            "token/search_leaves": stats["search_leaves"],
+            "token/search_transitions": stats["search_transitions"],
+            "token/search_roots": stats["search_roots"],
+            "token/search_boss_roots": stats["search_boss_roots"],
+            "token/search_game_actions": stats["search_game_actions"],
+            "token/search_decisions": stats["search_decisions"],
+            "token/search_cutoffs": stats["search_cutoff"],
+            "token/student_kl": ratio(losses["distill_sum"], losses["choices_lower"]),
+            "token/student_top1": ratio(
+                losses["student_matches"], losses["choices_lower"]
+            ),
+        }
+    )
+    for act in (1, 2, 3):
+        row[f"game/act_{act}_won_mean"] = ratio(
+            sum(x[3] > act or x[0] for x in recent), games
+        )
+    for key in (
+        "rollout_sec",
+        "update_sec",
+        "sync_sec",
+        "checkpoint_sec",
+        "iteration_wall_sec",
+    ):
+        times = sorted((r[key] for r in reports), reverse=True)
+        row[key] = times[0]
+        row["monitor/slowest/" + key] = times[0]
+        row["monitor/second_slowest/" + key] = times[min(1, len(times) - 1)]
+    row["backward_sec"] = max(r["update_sec"] - r["sync_sec"] for r in reports)
+    for part in ("upper", "lower"):
+        row["pure_rl/entropy_" + part] = ratio(
+            losses["entropy_" + part], losses["choices_" + part]
+        )
+    for part in first["moments"]:
+        count, y, y2, e, e2 = map(sum, zip(*(r["moments"][part] for r in reports)))
+        denom = y2 - y * y / count if count else 0.0
+        prefix = "pure_rl/value_pre/" + part + "/"
+        row[prefix + "mse"] = ratio(e2, count)
+        row[prefix + "explained_variance"] = (
+            1 - (e2 - e * e / count) / denom if denom > 1e-12 else None
+        )
+    for kind in ("gold", "potion", "relic"):
+        key = "reward_" + kind
+        label = "upper/" + key + "_"
+        for suffix, source in (
+            ("resolved", "resolved"),
+            ("taken", "taken"),
+            ("policy_decisions", "n"),
+            ("policy_probability_sum", "prob"),
+        ):
+            row[label + suffix] = stats[key + "_" + source]
+        row[label + "pickup_rate"] = ratio(
+            row[label + "taken"], row[label + "resolved"]
+        )
+        row[label + "policy_probability"] = ratio(
+            row[label + "policy_probability_sum"], row[label + "policy_decisions"]
+        )
+    for kind in ("hp", "gold", "remove_potion", "clear_counter"):
+        row["anchor/" + kind + "_mean_delta"] = ratio(
+            stats[kind + "_delta"], stats[kind + "_count"]
+        )
+        row["anchor/" + kind + "_positive_rate"] = ratio(
+            stats[kind + "_positive"], stats[kind + "_count"]
+        )
+        row["anchor/" + kind + "_count"] = stats[kind + "_count"]
+    for key in ("rest", "smith", "recall", "lift", "toke", "dig", "skip"):
+        p = "camp_" + key
+        row["upper/campfire_" + key + "_choice_rate"] = ratio(
+            stats[p + "_chosen"], stats[p + "_n"]
+        )
+        row["upper/campfire_" + key + "_policy_probability"] = ratio(
+            stats[p + "_sum"], stats[p + "_n"]
+        )
+    return row
+
+
+def completed_rows(state, ranks):
+    pending = state.setdefault("mainline_pending", {})
+    last = state["rows"][-1]["rollout_round"] if state["rows"] else 0
+    for r in ranks:
+        for report in r.pop("token_reports", []):
+            if (
+                report["round"] > last
+                and report["run_id"] == state["run_id"]
+                and report["rank"] == r["rank"]
+            ):
+                pending.setdefault(str(report["round"]), {})[str(r["rank"])] = report
+    results = []
+    while len(pending.get(str(last + 1), {})) == state["original_rank_count"]:
+        last += 1
+        results.append(combine(list(pending.pop(str(last)).values())))
+    return results

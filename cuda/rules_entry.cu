@@ -134,6 +134,7 @@ extern "C" __global__ void stream_load(unsigned char*roots,int*constructed,int*r
  device_state::require(s.outcome==sts::Outcome::UNDECIDED&&(s.inputState==sts::InputState::PLAYER_NORMAL||s.inputState==sts::InputState::CARD_SELECT));
  constructed[r]=1;
 }
+#ifndef STS_TOKEN_WAVE_ONLY
 extern "C" __global__ void stream_start(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
  unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
  unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
@@ -376,3 +377,4 @@ extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
 }
 extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
+#endif

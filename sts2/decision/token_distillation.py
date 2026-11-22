@@ -1,5 +1,5 @@
 """A single whole-game token teacher and a policy-only student for combat playouts."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 import torch
@@ -86,6 +86,7 @@ class WholeGameTokenPolicy(UpperTokens):
         self.pile_zone = nn.Embedding(3, WIDTH)
         self.pile_counts = nn.Linear(3, WIDTH)
         self.combat_verb = nn.Embedding(6, WIDTH)
+        self.search_features = nn.Linear(2, WIDTH, bias=False)
         self.register_buffer("references", _combat_references(), persistent=False)
 
     def _piles(self, obs):
@@ -141,7 +142,8 @@ class WholeGameTokenPolicy(UpperTokens):
     def _combat(self, obs, capture=False, value_only=False):
         static, _ = self._state(obs, EXIT)
         decision = self.combat_decision(obs)
-        groups = (static, *decision.groups())
+        conditioned = self.condition_actions(decision, obs)
+        groups = (static, *conditioned.groups())
         if value_only:
             groups = groups[:-1]
         encoded, memory = encode_groups(self.layers, groups, capture_first=capture)
@@ -154,6 +156,16 @@ class WholeGameTokenPolicy(UpperTokens):
         if capture:
             return TeacherRoot(logits, value, self._make_prefix(obs, EXIT, memory, total), decision)
         return logits, value
+
+    def condition_actions(self, decision, obs):
+        if "search_seen" not in obs:
+            return decision
+        seen = obs["search_seen"].gather(1, decision.ids).bool()
+        q = obs["search_mean"].gather(1, decision.ids)
+        features = torch.stack((torch.where(seen, q, 0.), seen.to(q.dtype)), -1)
+        actions = Tokens(decision.actions.vectors + self.search_features(features.float()),
+                         decision.actions.present)
+        return replace(decision, actions=actions)
 
     @torch.no_grad()
     def combat_root(self, obs):
@@ -251,14 +263,19 @@ class TokenPlayoutStudent(nn.Module):
         return action_logits(self.head, encoded[-1], decision.actions, decision.ids, decision.legal)
 
     def distillation_loss(self, root):
+        divergence, _ = self.distillation_rows(root, root.logits)
+        choice_count = (root.decision.legal.sum(1) > 1).sum()
+        return divergence.sum() / choice_count.clamp_min(1)
+
+    def distillation_rows(self, root, behavior_logits):
         logits = self(root.decision, self._project(root.prefix)).float()
         legal = root.decision.legal
-        teacher = root.logits.detach().float().masked_fill(~legal, -torch.inf).log_softmax(1)
+        teacher = behavior_logits.detach().float().masked_fill(~legal, -torch.inf).log_softmax(1)
         student = logits.log_softmax(1)
         diff = teacher.masked_fill(~legal, 0.) - student.masked_fill(~legal, 0.)
         usable = legal.sum(1) > 1
         per_row = (teacher.exp() * diff).sum(1)
-        return (per_row * usable).sum() / usable.sum().clamp_min(1)
+        return per_row * usable, ((student.argmax(1) == teacher.argmax(1)) & usable)
 
     def _signature(self):
         weight = self.input.weight

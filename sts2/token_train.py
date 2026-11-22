@@ -1,0 +1,311 @@
+"""Train a fresh whole-game token policy, or resume its last common four-rank round."""
+
+import argparse
+from collections import deque
+from dataclasses import asdict, replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+import numpy as np
+import torch
+
+from .learning.cluster import Cluster
+from .learning.token_ppo import EXIT, TokenAgent, TokenConfig, screens, update_tokens
+from .learning.token_rollout import collect_tokens
+
+
+def write_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def weight_vector(net):
+    return torch.nn.utils.parameters_to_vector(list(net.parameters())).detach().cpu()
+
+
+def gather(exchange, item):
+    if exchange is None:
+        return [item]
+    payloads = exchange.gather(json.dumps(item).encode())
+    return [json.loads(payloads[i]) for i in range(exchange.world_size)]
+
+
+def recovery_round(out, exchange):
+    checkpoints = {int(p.stem.split("-")[1]) for p in out.glob("checkpoint-*.pt")}
+    reports = {int(p.stem.split("-")[1]) for p in out.glob("round-*.json")}
+    local = dict(
+        committed=sorted(checkpoints & reports),
+        latest=max(checkpoints | reports, default=0),
+    )
+    ranks = gather(exchange, local)
+    common = set.intersection(*(set(rank["committed"]) for rank in ranks))
+    if common:
+        return max(common)
+    if max(rank["latest"] for rank in ranks) > 1:
+        raise RuntimeError("no common generation to resume")
+    # The first generation may only be committed on a subset of ranks. All
+    # ranks can reproduce the original model, optimizer and environment seeds.
+    return 0
+
+
+def value_moments(buf):
+    phase = screens(buf.obs)
+    data = {}
+    for name, mask in (
+        ("all", np.ones_like(phase, bool)),
+        ("combat", phase == EXIT),
+        ("upper", (phase >= 0) & (phase != EXIT)),
+        ("anchor", phase == -1),
+    ):
+        y = buf.returns[mask].astype(np.float64)
+        err = y - buf.values[mask]
+        data[name] = [
+            len(y),
+            float(y.sum()),
+            float(y @ y),
+            float(err.sum()),
+            float(err @ err),
+        ]
+    return data
+
+
+def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda"):
+    from .session import Session
+
+    rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
+    out = output / name / f"rank{rank}"
+    out.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(1)
+    torch.manual_seed(cfg.seed)
+    games = [Session(None) for _ in range(cfg.slots)]
+    agent = TokenAgent(games[0].env.observation_space).to(device)
+    adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=1e-5)
+    seed = np.random.SeedSequence([cfg.seed, rank])
+    streams = seed.spawn(cfg.slots * 2 + 2)
+    action_rng = [np.random.default_rng(s) for s in streams[: cfg.slots]]
+    search_rng = np.random.default_rng(streams[-2])
+    update_rng = np.random.default_rng(streams[-1])
+    signature = dict(schema=1, run_id=name, world=world, config=asdict(cfg))
+    number = recovery_round(out, exchange)
+    starts = np.ones(cfg.slots, bool)
+    balances = np.zeros(cfg.slots, np.float64)
+    recent = deque(maxlen=400 // world)
+    recent_slots = {}
+    completed = 0
+    previous_delta = None
+
+    def log(data):
+        print(json.dumps(data, allow_nan=False), flush=True)
+        write_json(
+            out / "status.json",
+            dict(
+                data,
+                run_id=name,
+                rank=rank,
+                pid=os.getpid(),
+                time=time.time(),
+                saved_round=number,
+            ),
+        )
+
+    if number:
+        state = torch.load(
+            out / f"checkpoint-{number}.pt", weights_only=False, map_location="cpu"
+        )
+        if (state["signature"], state["round"], state["rank"]) != (
+            signature,
+            number,
+            rank,
+        ):
+            raise ValueError("checkpoint identity or optimizer configuration differs")
+        agent.load_state_dict(state["agent"])
+        adam.load_state_dict(state["adam"])
+        obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
+        starts, balances, completed = (
+            state["starts"],
+            state["balances"],
+            state["completed"],
+        )
+        recent.extend(state["recent"])
+        recent_slots = state["recent_slots"]
+        previous_delta = state["delta"]
+        for generator, saved_rng in zip(
+            [*action_rng, search_rng, update_rng], state["rng"], strict=True
+        ):
+            generator.bit_generator.state = saved_rng
+        del state
+    else:
+        obs = [
+            g.reset(int(s.generate_state(1, dtype=np.uint64)[0]) % (2**63 - 1))
+            for g, s in zip(games, streams[cfg.slots : 2 * cfg.slots], strict=True)
+        ]
+    start_weights = weight_vector(agent)
+    start_hash = hashlib.sha256(start_weights.numpy()).hexdigest()
+    if len(set(gather(exchange, start_hash))) != 1:
+        raise RuntimeError("ranks started with different model parameters")
+    log(
+        dict(
+            event="start",
+            from_round=number,
+            weights=start_hash,
+            teacher_parameters=sum(p.numel() for p in agent.teacher.parameters()),
+            student_parameters=sum(p.numel() for p in agent.student.parameters()),
+            **signature,
+        )
+    )
+    for_rounds = 0
+    while rounds is None or for_rounds < rounds:
+        n = number + 1
+        start = time.monotonic()
+        search = None
+        if n >= cfg.anchor_round:
+            from .search.token_search import TokenSearch
+
+            search = TokenSearch(agent, cfg, search_rng)
+        buf, stats, endings = collect_tokens(
+            agent,
+            games,
+            obs,
+            starts,
+            balances,
+            recent,
+            cfg,
+            n,
+            action_rng,
+            log,
+            search=search,
+        )
+        if search is not None:
+            search.close()
+        moments = value_moments(buf)
+        collection = time.monotonic() - start
+        log(
+            dict(
+                event="update",
+                round=n,
+                rows=cfg.slots * cfg.horizon,
+                collection_seconds=collection,
+            )
+        )
+        train_start = time.monotonic()
+        agent.train()
+        losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng)
+        del buf, search
+        weights = weight_vector(agent)
+        digest = hashlib.sha256(weights.numpy()).hexdigest()
+        if len(set(gather(exchange, digest))) != 1:
+            raise RuntimeError("ranks disagree after the Adam update")
+        delta = weights - start_weights
+        cosine = (
+            float(torch.nn.functional.cosine_similarity(delta, previous_delta, dim=0))
+            if previous_delta is not None
+            else None
+        )
+        start_weights, previous_delta = weights, delta
+        update_sec = time.monotonic() - train_start
+        save_start = time.monotonic()
+        completed += len(endings)
+        for result in endings:
+            recent_slots[result[-1]] = result
+        log(dict(event="checkpoint", round=n, updates=steps))
+        state = dict(
+            signature=signature,
+            rank=rank,
+            round=n,
+            agent=agent.state_dict(),
+            adam=adam.state_dict(),
+            starts=starts,
+            balances=balances,
+            completed=completed,
+            recent=list(recent),
+            recent_slots=recent_slots,
+            delta=delta,
+            games=[g.snapshot(o) for g, o in zip(games, obs, strict=True)],
+            rng=[g.bit_generator.state for g in [*action_rng, search_rng, update_rng]],
+        )
+        tmp = out / "checkpoint.tmp"
+        torch.save(state, tmp)
+        os.replace(tmp, out / f"checkpoint-{n}.pt")
+        del state
+        report = dict(
+            run_id=name,
+            rank=rank,
+            round=n,
+            world=world,
+            weight_sha256=digest,
+            rows=cfg.slots * cfg.horizon,
+            adam_steps=steps,
+            completed=completed,
+            stats=dict(stats),
+            train=dict(losses),
+            moments=moments,
+            cosine=cosine,
+            update_l2=float(delta.norm()),
+            recent=list(recent),
+            latest_slots=list(recent_slots.values()),
+            endings=dict(
+                count=len(endings),
+                wins=sum(x[0] for x in endings),
+                reward=sum(x[2] for x in endings),
+                floor=sum(x[1] for x in endings),
+            ),
+            rollout_sec=collection,
+            update_sec=update_sec,
+            sync_sec=sync,
+            checkpoint_sec=time.monotonic() - save_start,
+            iteration_wall_sec=time.monotonic() - start,
+        )
+        write_json(out / f"round-{n}.json", report)
+        if gather(exchange, n) != [n] * world:
+            raise RuntimeError("ranks committed different rounds")
+        number = n
+        log(
+            dict(
+                event="completed",
+                round=n,
+                games=len(endings),
+                adam_steps=steps,
+                configured_search=n >= cfg.anchor_round,
+                weight_sha256=digest,
+            )
+        )
+        # Retire only our own older recovery files, after every rank has committed two successors.
+        for p in out.glob("checkpoint-*.pt"):
+            if int(p.stem.split("-")[1]) < n - 1:
+                p.unlink()
+        for_rounds += 1
+        if (output / name / "stop-after-round").exists():
+            break
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("output", type=Path)
+    cli.add_argument("--run-id", required=True)
+    cli.add_argument("--cluster", type=Path)
+    cli.add_argument("--rounds", type=int)
+    cli.add_argument("--slots", type=int, default=128)
+    cli.add_argument("--horizon", type=int, default=768)
+    cli.add_argument("--batch", type=int, default=49152)
+    cli.add_argument("--anchor-round", type=int, default=65)
+    args = cli.parse_args()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
+        cli.error("invalid run ID")
+    config = replace(
+        TokenConfig(),
+        slots=args.slots,
+        horizon=args.horizon,
+        batch=args.batch,
+        anchor_round=args.anchor_round,
+    )
+    cluster = Cluster(args.cluster, args.run_id) if args.cluster else None
+    try:
+        run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds)
+    finally:
+        if cluster:
+            cluster.close()

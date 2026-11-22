@@ -109,11 +109,12 @@ def normalized(layer, x, delta=None, actions=None):
 class PackedCombatStudent:
     """Score the current bound buffers. The returned score buffer is borrowed until the next call."""
 
-    def __init__(self, tokenizer, student, cache, obs, owners, *, head_tile=None):
+    def __init__(self, tokenizer, student, cache, obs, owners, *, head_tile=None, reserve_variable_shapes=False):
         self.tokenizer = tokenizer
         self.teacher = tokenizer.teacher
         self.student = student
         self.cache = cache
+        self.reserve_variable_shapes = reserve_variable_shapes
         head_dim = student.input.out_features // student.layers[0].heads
         self.head_tile = max(16, triton.next_power_of_2(head_dim)) if head_tile is None else head_tile
         if self.head_tile < max(16, head_dim) or self.head_tile & (self.head_tile - 1):
@@ -216,6 +217,10 @@ class PackedCombatStudent:
 
     def capture_score(self, sizes):
         needed = self.capacities(sizes)
+        if self.reserve_variable_shapes:
+            # Changing playouts can add a single token or action on almost every
+            # frame. Give these two flat allocations room to grow between captures.
+            needed = (*needed[:-2], *(triton.cdiv(n + n // 8, 512) * 512 for n in needed[-2:]))
         self.capacity = needed if self.capacity is None else tuple(map(max, zip(self.capacity, needed, strict=True)))
         self.capacity = (*self.capacity[:-2], *(triton.cdiv(n, 128) * 128 for n in self.capacity[-2:]))
         if self.score_graph is not None:

@@ -114,7 +114,34 @@ def assess(config, page, state, now):
                 issues["complete_games"] = "incomplete games, inconsistent action counts or a bootstrapped rollout tail"
         if r.get("training_games") != config["win_window"] or r.get("optimizer_steps") != expected_steps:
             issues["counts"] = {"training_games": r.get("training_games"), "optimizer_steps": r.get("optimizer_steps")}
+        if config.get("anchor_round"):
+            roots, leaves = r.get("token/search_roots"), r.get("token/search_leaves")
+            active = n >= config["anchor_round"]
+            bosses = r.get("token/search_boss_roots")
+            wrong_budget = roots is None or leaves is None
+            if active and not wrong_budget:
+                wrong_budget = roots <= 0 or leaves < config["normal_budget"] * roots
+                if bosses is not None and "boss_budget" in config:
+                    expected = (roots - bosses) * config["normal_budget"] + bosses * config["boss_budget"]
+                    wrong_budget |= not 0 <= bosses <= roots or leaves != expected
+            if wrong_budget or (not active and (roots or leaves)):
+                issues["search_phase"] = {"round": n, "expected_search": active, "roots": roots, "leaves": leaves}
         limit = config["sampling_limit"]
+        if config.get("anchor_round"):
+            active_sampling = {}
+            for rank in ranks:
+                progress = rank.get("progress", {})
+                number = progress.get("round", 0)
+                if (not rank.get("alive") or rank.get("connection_error")
+                        or progress.get("event") != "sampling" or number < config["anchor_round"]):
+                    continue
+                key = f"{rank['rank']}/{number}"
+                since = state.get("sampling_since", {}).get(key, now)
+                active_sampling[key] = since
+                if now - since >= limit:
+                    issues["sampling"] = {"round": number, "rank": rank["rank"],
+                                          "observed_seconds": int(now - since), "seconds_limit": limit}
+            state["sampling_since"] = active_sampling
         if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",
                                          "monitor/slowest/rollout_sec")) > limit:
             issues["sampling"] = {"seconds_limit": limit}
@@ -124,6 +151,11 @@ def assess(config, page, state, now):
                 try:
                     state["trend"] = trend(rows[:since], config["trend_window"],
                                           all_endings=config.get("trend_all_endings", False))
+                    if state["trend"] and config.get("consider_reward_and_floor"):
+                        before, after = state["trend"][-2:]
+                        if (after["mean_reward"] > before["mean_reward"] + .002 and
+                                after["floor"] > before["floor"] + .5 and after["win"] >= before["win"]):
+                            state["trend"] = None
                 except (KeyError, ValueError, TypeError) as exc:
                     issues["curves"] = {"through": rows[since - 1]["rollout_round"], "error": str(exc)}
                 else:
@@ -139,7 +171,7 @@ def assess(config, page, state, now):
 
 def volumes(path, now, ranks):
     try:
-        data = json.loads(path.read_bytes())
+        data = path if isinstance(path, dict) else json.loads(path.read_bytes())
         if now - data["checked_at"] > 300 or len(data["ranks"]) != ranks:
             return {"disk_monitor": "disk measurements are stale or incomplete"}
         low = []
@@ -207,12 +239,15 @@ def run(config, directory):
     state.update(run_id=config["run_id"], pid=os.getpid())
     while True:
         now = time.time()
+        page = {}
         try:
             page = fetch(config["url"])
             issues = assess(config, page, state, now)
         except Exception as exc:
             issues = {"monitor": f"{type(exc).__name__}: {str(exc)[:180]}"}
-        issues.update(volumes(Path(config["volume_file"]), now, config["ranks"]))
+        volume_source = (Path(config["volume_file"]) if config.get("volume_file") else
+                         {"checked_at": page.get("updated_at") or 0, "ranks": page.get("ranks", [])})
+        issues.update(volumes(volume_source, now, config["ranks"]))
         ready = debounce(issues, state, now, config["grace_seconds"])
         state.update(checked_at=now, checks=state.get("checks", 0) + 1, issues=list(issues))
         if ready and not pending.exists():

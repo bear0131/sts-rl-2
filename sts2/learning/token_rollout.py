@@ -1,0 +1,226 @@
+"""Record the exact masked behavior distribution and its rollout-time search inputs."""
+
+from collections import Counter
+import time
+
+import numpy as np
+import torch
+
+from sts2.decision.upper_tokens import EXIT
+from sts2.game import action_space as A, encode, game_actions as ga
+from .returns import room_gae, combat_anchor_returns
+from .token_ppo import device_obs
+
+
+def stacked(observations):
+    return {k: np.stack([o[k] for o in observations]) for k in observations[0]}
+
+
+class TokenRollout:
+    def __init__(self, sample, cfg):
+        size = (cfg.horizon, cfg.slots)
+        self.obs = {k: np.empty((*size, *v.shape), v.dtype) for k, v in sample.items()}
+        shape = self.obs["combat_legal"].shape
+        self.obs["search_mean"] = np.zeros(shape, np.float32)
+        self.obs["search_seen"] = np.zeros(shape, bool)
+        self.behavior = np.empty(shape, np.float32)
+        self.values = np.empty(size, np.float32)
+        self.actions = np.empty(size, np.int64)
+        self.logp = np.empty(size, np.float32)
+        self.rewards = np.empty(size, np.float32)
+        self.starts = np.empty(size, bool)
+
+    def finish(self, last, starts, last_values, anchored):
+        def units(obs, key, factor):
+            return np.rint(obs[key][..., 0] * factor).astype(int)
+
+        adv, ret, _ = room_gae(
+            self.rewards,
+            self.values,
+            self.starts,
+            units(self.obs, "act", encode.ACT_SCALE),
+            units(self.obs, "floor", encode.FLOOR_SCALE),
+            last_values=last_values,
+            last_dones=starts,
+            last_acts=units(last, "act", encode.ACT_SCALE),
+            last_floors=units(last, "floor", encode.FLOOR_SCALE),
+            room_lambda=1.0,
+        )
+        if anchored:
+            adv, ret = combat_anchor_returns(
+                self.rewards,
+                self.values,
+                self.starts,
+                self.obs["phase"][..., 0],
+                self.obs["combat_exit_anchor"].any(-1),
+                ret,
+                last_values=last_values,
+                last_dones=starts,
+                last_phases=last["phase"][:, 0],
+                last_anchors=last["combat_exit_anchor"].any(-1),
+            )
+        self.advantages, self.returns = adv.astype(np.float32), ret.astype(np.float32)
+
+
+@torch.no_grad()
+def anchor_sensitivity(teacher, obs, device):
+    """Paired public counterfactuals on the same real exits; each keeps the static prefix."""
+    o = device_obs(obs, device)
+    cache = teacher.prepare_prefix(o, EXIT)
+    baseline = teacher.value_from_prefix(cache, o).flatten().float()
+    metrics = Counter()
+    # Express perturbations in game units using the environment's public feature scales.
+    hp = o["player_scalars"].clone()
+    usable = hp[:, 0] + 1 / encode.HP_SCALE <= hp[:, 1] + 1e-6
+    hp[:, 0] += 1 / encode.HP_SCALE
+
+    def measure(name, part, valid):
+        delta = (teacher.value_from_prefix(cache, part).flatten().float() - baseline)[
+            valid
+        ]
+        metrics[name + "_delta"] += float(delta.sum())
+        metrics[name + "_positive"] += int((delta > 0).sum())
+        metrics[name + "_count"] += len(delta)
+
+    measure("hp", dict(o, player_scalars=hp), usable)
+    measure(
+        "gold",
+        dict(o, gold=o["gold"] + 10 / encode.GOLD_SCALE),
+        torch.ones_like(usable),
+    )
+    potions = o["potions"].clone()
+    valid = potions.ne(0)
+    slot = valid.int().argmax(1)
+    potions.scatter_(1, slot[:, None], 0)
+    measure("remove_potion", dict(o, potions=potions), valid.any(1))
+    counters = o["relic_counters"].clone()
+    valid = (
+        (teacher.exit_counters[o["relics"].long()] < 0)
+        & (counters != 0)
+        & (o["relics"] != 0)
+    )
+    slot = valid.int().argmax(1)
+    counters.scatter_(1, slot[:, None], 0)
+    measure("clear_counter", dict(o, relic_counters=counters), valid.any(1))
+    return metrics
+
+
+@torch.no_grad()
+def collect_tokens(
+    agent,
+    games,
+    observations,
+    starts,
+    balances,
+    recent,
+    cfg,
+    number,
+    rng,
+    log,
+    search=None,
+):
+    agent.eval()
+    teacher = agent.teacher
+    device = next(teacher.parameters()).device
+    buf = TokenRollout(observations[0], cfg)
+    stats = Counter()
+    endings, exit_probes = [], []
+    last_report = time.monotonic()
+    camp = {A._CAMP + idx: name for name, idx in ga.CAMPFIRE_OPTIONS.items()}
+    camp[A._PROCEED] = "skip"
+    from sts2.game.vocab import PHASE_VOCAB_INDEX
+
+    for t in range(cfg.horizon):
+        batch = stacked(observations)
+        if search is not None:
+            means, visits, counters = search(games, batch)
+            buf.obs["search_mean"][t] = means
+            buf.obs["search_seen"][t] = visits > 0
+            stats.update(counters)
+        for k, x in batch.items():
+            buf.obs[k][t] = x
+        batch.update(
+            search_mean=buf.obs["search_mean"][t], search_seen=buf.obs["search_seen"][t]
+        )
+        with torch.autocast(
+            device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+        ):
+            logits, values = teacher(device_obs(batch, device))
+        lp = logits.float().log_softmax(1)
+        # Use independent persistent per-game random streams, including across checkpoints.
+        host = lp.cpu().numpy()
+        probs = np.exp(host.astype(np.float64))
+        cdf = probs.cumsum(1)
+        draws = np.fromiter((r.random() for r in rng), np.float64)
+        actions = (cdf <= (draws * cdf[:, -1])[:, None]).sum(1)
+        if not batch["combat_legal"][np.arange(cfg.slots), actions].all():
+            raise RuntimeError("sampled an illegal action")
+        buf.behavior[t] = host
+        buf.logp[t] = host[np.arange(cfg.slots), actions]
+        buf.values[t] = values.flatten().float().cpu().numpy()
+        buf.starts[t] = starts
+        buf.actions[t] = actions
+        for i, (game, action) in enumerate(zip(games, actions, strict=True)):
+            before = observations[i]
+            if before["combat_exit_anchor"].any() and len(exit_probes) < 128:
+                exit_probes.append(before)
+            if before["phase"][0] == PHASE_VOCAB_INDEX["rest"]:
+                for button, kind in camp.items():
+                    if before["combat_legal"][button]:
+                        stats["camp_" + kind + "_n"] += 1
+                        stats["camp_" + kind + "_sum"] += probs[i, button]
+                        stats["camp_" + kind + "_chosen"] += int(action == button)
+            obs, reward, term, trunc, info = game.step(action)
+            stats["transitions"] += int(info.get("simulator_transition") is not False)
+            event = info.get("reward_flow", {})
+            kind = event.get("kind")
+            if kind in ("gold", "potion", "relic"):
+                label = "reward_" + kind
+                stats[label + "_resolved"] += int(event["resolved"])
+                stats[label + "_taken"] += int(event["taken"])
+                if event["decision"] and event["available"]:
+                    first, width = {
+                        "gold": (A._RGOLD, A.REWARD_GOLD),
+                        "potion": (A._RPOTION, A.REWARD_POTION),
+                        "relic": (A._RRELIC, A.REWARD_RELIC),
+                    }[kind]
+                    stats[label + "_prob"] += probs[i, first : first + width].sum()
+                    stats[label + "_n"] += 1
+            balances[i] += reward
+            buf.rewards[t, i] = reward
+            starts[i] = term or trunc
+            if term or trunc:
+                pos = game._position()
+                if term and not trunc:
+                    won = int(pos["outcome"] == "PLAYER_VICTORY" or pos["act"] > 3)
+                    record = (won, pos["floor"], float(balances[i]), pos["act"], int(i))
+                    endings.append(record)
+                    recent.append(record)
+                else:
+                    stats["censored"] += 1
+                    if not term and obs["combat_legal"].any():
+                        single = device_obs(stacked([obs]), device)
+                        buf.rewards[t, i] += float(teacher.value(single).item())
+                balances[i] = 0.0
+                obs = game.reset(None)
+            observations[i] = obs
+        if time.monotonic() - last_report > 20 or t + 1 == cfg.horizon:
+            log(
+                dict(
+                    event="sampling",
+                    round=number,
+                    steps=t + 1,
+                    rows=(t + 1) * cfg.slots,
+                    games=len(endings),
+                )
+            )
+            last_report = time.monotonic()
+    last = stacked(observations)
+    with torch.autocast(
+        device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+    ):
+        tail = teacher.value(device_obs(last, device)).flatten().float().cpu().numpy()
+    buf.finish(last, starts, tail, number >= cfg.anchor_round)
+    if exit_probes:
+        stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
+    return buf, stats, endings

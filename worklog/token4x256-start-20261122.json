@@ -1,0 +1,642 @@
+{
+  "run_id": "token4x256-512-20261122",
+  "iteration_steps": 393216,
+  "training_rows": [
+    {
+      "rollout_round": 1,
+      "training_wins": 0,
+      "training_games": 400,
+      "game/round_completed_games": 6225,
+      "game/episode_return_mean": 0.0076780722891565375,
+      "game/floor_mean": 3.8025,
+      "rollout_sec": 78.66860532714054,
+      "iteration_wall_sec": 146.6633507516235,
+      "upper/reward_gold_pickup_rate": 0.3604812186255842,
+      "upper/reward_potion_pickup_rate": 0.38649155722326456,
+      "upper/reward_relic_pickup_rate": 0.4014251781472684,
+      "pure_rl/value_pre/all/explained_variance": 0.0
+    },
+    {
+      "rollout_round": 10,
+      "training_wins": 0,
+      "training_games": 400,
+      "game/round_completed_games": 3083,
+      "game/episode_return_mean": 0.019332468374959368,
+      "game/floor_mean": 9.3,
+      "rollout_sec": 79.49470569193363,
+      "iteration_wall_sec": 146.9748309412971,
+      "upper/reward_gold_pickup_rate": 0.5676587301587301,
+      "upper/reward_potion_pickup_rate": 0.6513927576601671,
+      "upper/reward_relic_pickup_rate": 0.5855404438081604,
+      "pure_rl/value_pre/all/explained_variance": 0.07409468114995188
+    },
+    {
+      "rollout_round": 17,
+      "training_wins": 0,
+      "training_games": 400,
+      "game/round_completed_games": 2502,
+      "game/episode_return_mean": 0.025387689848121446,
+      "game/floor_mean": 11.41,
+      "rollout_sec": 79.35971588082612,
+      "iteration_wall_sec": 148.02819509990513,
+      "upper/reward_gold_pickup_rate": 0.800921289805728,
+      "upper/reward_potion_pickup_rate": 0.8442822384428224,
+      "upper/reward_relic_pickup_rate": 0.760934393638171,
+      "pure_rl/value_pre/all/explained_variance": 0.039258281331770895
+    },
+    {
+      "rollout_round": 21,
+      "training_wins": 0,
+      "training_games": 400,
+      "game/round_completed_games": 2297,
+      "game/episode_return_mean": 0.030715716151501905,
+      "game/floor_mean": 12.41,
+      "rollout_sec": 82.52806457690895,
+      "iteration_wall_sec": 151.31158213224262,
+      "upper/reward_gold_pickup_rate": 0.862904868608678,
+      "upper/reward_potion_pickup_rate": 0.8750367971739771,
+      "upper/reward_relic_pickup_rate": 0.8532032244378447,
+      "pure_rl/value_pre/all/explained_variance": 0.029409174856643183
+    },
+    {
+      "rollout_round": 22,
+      "training_wins": 0,
+      "training_games": 400,
+      "game/round_completed_games": 2231,
+      "game/episode_return_mean": 0.030346929627969473,
+      "game/floor_mean": 12.595,
+      "rollout_sec": 79.79263282008469,
+      "iteration_wall_sec": 148.5847134999931,
+      "upper/reward_gold_pickup_rate": 0.8834009768177753,
+      "upper/reward_potion_pickup_rate": 0.8936137783874409,
+      "upper/reward_relic_pickup_rate": 0.8669527896995708,
+      "pure_rl/value_pre/all/explained_variance": 0.03830139986768322
+    }
+  ],
+  "per_rank": [
+    {
+      "rank": 0,
+      "independent": {
+        "checkpoint_round": 12,
+        "seed": 9221122,
+        "counts": {
+          "search_exit": 1024,
+          "search_cutoff": 0,
+          "search_decisions": 11493,
+          "search_transitions": 15124,
+          "search_game_actions": 15124,
+          "search_roots": 4,
+          "search_leaves": 1024
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.014760334976017475,
+          0.021092614158988
+        ],
+        "max_logit_change": 0.28125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "saved_roots": {
+        "checkpoint_round": 22,
+        "seed": 9221122,
+        "boss_roots": 1,
+        "search_seconds": [
+          2.490074584726244,
+          0.4917860277928412
+        ],
+        "counts": {
+          "search_exit": 3895,
+          "search_cutoff": 0,
+          "search_distinct_exits": 387,
+          "search_decisions": 47029,
+          "search_transitions": 64455,
+          "search_game_actions": 64455,
+          "search_roots": 16,
+          "search_boss_roots": 1,
+          "search_leaves": 4864
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.0,
+          0.0312848761677742
+        ],
+        "max_logit_change": 0.390625,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "collection": {
+        "ckpt": 21,
+        "seconds": 14.99881320912391,
+        "steps": 8,
+        "envs": 128,
+        "by_batch": [
+          [
+            3.9307539290748537,
+            72,
+            26112,
+            368927
+          ],
+          [
+            1.4482743330299854,
+            76,
+            27136,
+            345175
+          ],
+          [
+            1.8863655980676413,
+            83,
+            28160,
+            329034
+          ],
+          [
+            1.376410338561982,
+            74,
+            26624,
+            334409
+          ],
+          [
+            1.4598547592759132,
+            75,
+            26880,
+            329405
+          ],
+          [
+            1.322770170867443,
+            76,
+            26368,
+            267803
+          ],
+          [
+            1.2146360808983445,
+            79,
+            27136,
+            299823
+          ],
+          [
+            1.2684668828733265,
+            75,
+            27648,
+            303666
+          ]
+        ],
+        "transitions": 999,
+        "endings": 3
+      },
+      "comparison": {
+        "checkpoint": 22,
+        "timings": [
+          {
+            "version": 0,
+            "sec": 5.889416296966374,
+            "counts": {
+              "search_exit": 15169,
+              "search_cutoff": 0,
+              "search_decisions": 204518,
+              "search_transitions": 282370,
+              "search_game_actions": 283119,
+              "search_roots": 63,
+              "search_boss_roots": 5,
+              "search_leaves": 19968
+            }
+          },
+          {
+            "version": 1,
+            "sec": 1.1190644721500576,
+            "counts": {
+              "search_exit": 15169,
+              "search_cutoff": 0,
+              "search_distinct_exits": 1088,
+              "search_decisions": 204528,
+              "search_transitions": 282383,
+              "search_game_actions": 283132,
+              "search_roots": 63,
+              "search_boss_roots": 5,
+              "search_leaves": 19968
+            }
+          },
+          {
+            "version": 1,
+            "sec": 0.9260270530357957,
+            "counts": {
+              "search_exit": 15169,
+              "search_cutoff": 0,
+              "search_distinct_exits": 1088,
+              "search_decisions": 204528,
+              "search_transitions": 282383,
+              "search_game_actions": 283132,
+              "search_roots": 63,
+              "search_boss_roots": 5,
+              "search_leaves": 19968
+            }
+          },
+          {
+            "version": 0,
+            "sec": 3.092391691170633,
+            "counts": {
+              "search_exit": 15169,
+              "search_cutoff": 0,
+              "search_decisions": 204518,
+              "search_transitions": 282370,
+              "search_game_actions": 283119,
+              "search_roots": 63,
+              "search_boss_roots": 5,
+              "search_leaves": 19968
+            }
+          }
+        ],
+        "max_q_difference": 0.0003638174384832382
+      }
+    },
+    {
+      "rank": 1,
+      "independent": {
+        "checkpoint_round": 12,
+        "seed": 9221222,
+        "counts": {
+          "search_exit": 1024,
+          "search_cutoff": 0,
+          "search_decisions": 12069,
+          "search_transitions": 16665,
+          "search_game_actions": 16665,
+          "search_roots": 4,
+          "search_leaves": 1024
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.01428949274122715,
+          0.019173555076122284
+        ],
+        "max_logit_change": 0.28125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "saved_roots": {
+        "checkpoint_round": 22,
+        "seed": 9221222,
+        "boss_roots": 6,
+        "search_seconds": [
+          2.6164322930853814,
+          0.4304569868836552
+        ],
+        "counts": {
+          "search_exit": 5029,
+          "search_cutoff": 0,
+          "search_distinct_exits": 466,
+          "search_decisions": 135500,
+          "search_transitions": 186288,
+          "search_game_actions": 186288,
+          "search_roots": 24,
+          "search_boss_roots": 6,
+          "search_leaves": 10752
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          1024,
+          1024,
+          1024,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.0,
+          0.028781890869140625
+        ],
+        "max_logit_change": 0.3828125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "comparison": {
+        "checkpoint": 22,
+        "timings": [
+          {
+            "version": 1,
+            "sec": 2.875765217933804,
+            "counts": {
+              "search_exit": 18759,
+              "search_cutoff": 0,
+              "search_distinct_exits": 1132,
+              "search_decisions": 431100,
+              "search_transitions": 595852,
+              "search_game_actions": 595859,
+              "search_roots": 86,
+              "search_boss_roots": 22,
+              "search_leaves": 38912
+            }
+          },
+          {
+            "version": 0,
+            "sec": 4.289482982130721,
+            "counts": {
+              "search_exit": 18760,
+              "search_cutoff": 0,
+              "search_decisions": 431101,
+              "search_transitions": 595851,
+              "search_game_actions": 595858,
+              "search_roots": 86,
+              "search_boss_roots": 22,
+              "search_leaves": 38912
+            }
+          },
+          {
+            "version": 0,
+            "sec": 4.237260682974011,
+            "counts": {
+              "search_exit": 18760,
+              "search_cutoff": 0,
+              "search_decisions": 431101,
+              "search_transitions": 595851,
+              "search_game_actions": 595858,
+              "search_roots": 86,
+              "search_boss_roots": 22,
+              "search_leaves": 38912
+            }
+          },
+          {
+            "version": 1,
+            "sec": 1.2810343869496137,
+            "counts": {
+              "search_exit": 18759,
+              "search_cutoff": 0,
+              "search_distinct_exits": 1132,
+              "search_decisions": 431100,
+              "search_transitions": 595852,
+              "search_game_actions": 595859,
+              "search_roots": 86,
+              "search_boss_roots": 22,
+              "search_leaves": 38912
+            }
+          }
+        ],
+        "max_q_difference": 8.336524479091167e-05
+      }
+    },
+    {
+      "rank": 2,
+      "independent": {
+        "checkpoint_round": 12,
+        "seed": 9221322,
+        "counts": {
+          "search_exit": 1023,
+          "search_cutoff": 0,
+          "search_decisions": 11350,
+          "search_transitions": 14895,
+          "search_game_actions": 15220,
+          "search_roots": 4,
+          "search_leaves": 1024
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.013887627050280571,
+          0.021061386913061142
+        ],
+        "max_logit_change": 0.28125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "saved_roots": {
+        "checkpoint_round": 22,
+        "seed": 9221322,
+        "boss_roots": 4,
+        "search_seconds": [
+          2.113864782266319,
+          0.6341192070394754
+        ],
+        "counts": {
+          "search_exit": 6232,
+          "search_cutoff": 0,
+          "search_distinct_exits": 443,
+          "search_decisions": 114450,
+          "search_transitions": 159510,
+          "search_game_actions": 159510,
+          "search_roots": 32,
+          "search_boss_roots": 4,
+          "search_leaves": 11264
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.0,
+          0.036865234375
+        ],
+        "max_logit_change": 0.3828125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "collection": {
+        "ckpt": 21,
+        "seconds": 11.699601260945201,
+        "steps": 8,
+        "envs": 128,
+        "by_batch": [
+          [
+            3.4162296233698726,
+            61,
+            22528,
+            268070
+          ],
+          [
+            0.8563054343685508,
+            64,
+            23296,
+            265594
+          ],
+          [
+            1.0367209743708372,
+            58,
+            21760,
+            314078
+          ],
+          [
+            0.8057707073166966,
+            64,
+            21760,
+            254573
+          ],
+          [
+            0.8654025746509433,
+            61,
+            20992,
+            271336
+          ],
+          [
+            0.845767262391746,
+            71,
+            24320,
+            317543
+          ],
+          [
+            1.317218404263258,
+            80,
+            26624,
+            296978
+          ],
+          [
+            1.4158016629517078,
+            73,
+            25600,
+            322443
+          ]
+        ],
+        "transitions": 980,
+        "endings": 7
+      }
+    },
+    {
+      "rank": 3,
+      "independent": {
+        "checkpoint_round": 12,
+        "seed": 9221422,
+        "counts": {
+          "search_exit": 1024,
+          "search_cutoff": 0,
+          "search_decisions": 11308,
+          "search_transitions": 15135,
+          "search_game_actions": 15135,
+          "search_roots": 4,
+          "search_leaves": 1024
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.014032408595085144,
+          0.020754791796207428
+        ],
+        "max_logit_change": 0.28125,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      },
+      "saved_roots": {
+        "checkpoint_round": 22,
+        "seed": 9221422,
+        "boss_roots": 1,
+        "search_seconds": [
+          2.8389558102935553,
+          0.6146181803196669
+        ],
+        "counts": {
+          "search_exit": 2964,
+          "search_cutoff": 0,
+          "search_distinct_exits": 268,
+          "search_decisions": 78290,
+          "search_transitions": 103323,
+          "search_game_actions": 103323,
+          "search_roots": 16,
+          "search_boss_roots": 1,
+          "search_leaves": 4864
+        },
+        "visits": [
+          256,
+          256,
+          256,
+          1024,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256
+        ],
+        "q_range": [
+          0.0,
+          0.03104073740541935
+        ],
+        "max_logit_change": 0.375,
+        "max_replay_error": 0.0,
+        "max_value_change": 0.0
+      }
+    }
+  ]
+}
