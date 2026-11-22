@@ -1,5 +1,6 @@
 """A single whole-game token teacher and a policy-only student for combat playouts."""
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 from torch import nn
@@ -31,12 +32,13 @@ class TeacherRoot:
     decision: CombatDecision
 
 
-def _score_branches(teacher, obs, owners, cache, memory, convert_prefix, score):
+def _score_branches(teacher, obs, owners, cache, memory, convert_prefix, score, tokenizer=None):
+    decision = teacher.combat_decision if tokenizer is None else tokenizer
     if owners.ndim != 1 or len(owners) != len(obs["phase"]):
         raise ValueError("each branch requires its prefix owner")
     changed = (teacher._source_key(obs, cache.fields) != cache.source.index_select(0, owners)).any(1)
     if not changed.any():
-        return score(teacher.combat_decision(obs), memory.rows(owners))
+        return score(decision(obs), memory.rows(owners))
     rows, outputs = [], []
     for refresh in (False, True):
         index = (changed == refresh).nonzero().flatten()
@@ -45,7 +47,7 @@ def _score_branches(teacher, obs, owners, cache, memory, convert_prefix, score):
             mem = (convert_prefix(teacher.prepare_prefix(part, EXIT)) if refresh
                    else memory.rows(owners[index]))
             rows.append(index)
-            outputs.append(score(teacher.combat_decision(part), mem))
+            outputs.append(score(decision(part), mem))
     return torch.cat(outputs)[torch.cat(rows).argsort()]
 
 
@@ -98,25 +100,29 @@ class WholeGameTokenPolicy(UpperTokens):
         token = self.entities.cards(ids, torch.zeros_like(ids)) + self.pile_zone(index // counts.shape[-1])
         return token + self.pile_counts(quantities), quantities[..., 0] > 0
 
-    def combat_decision(self, obs):
-        legal = obs["combat_legal"].bool()
-        if legal.shape[1] != C.AUTOREGRESSIVE_SIZE or not legal.any(1).all() or (obs["phase"] != EXIT).any():
-            raise ValueError("expected live combat observations with native legal actions")
-        resources, potion = self._resources(obs, EXIT, live_combat=True)
+    def combat_characters(self, obs):
+        """Player and enemy vectors used by both combat token builders."""
         # HP belongs only to the resource stage. Block, energy and turn describe the live board.
         player = self.player(torch.cat([obs["player_scalars"][:, 2:5].float(),
                                         *(obs[k].float() for k in self.player_keys)], 1))
         for key in ("arg_step", "select_context", "select_zone"):
             player = player + self.categories[key](obs[key][:, 0].long())
         player = player + self.pending_potion(obs["pending_potion_slot"][:, 0].long())
+        enemy = self.enemy(torch.cat([*(self.enemy_ids[k](obs[k].long()) for k in self.monster_keys),
+                                      obs["monster_scalars"].float(), obs["monster_buffs"].float()], -1))
+        return player, enemy + self.enemy_slot.weight
+
+    def combat_decision(self, obs):
+        legal = obs["combat_legal"].bool()
+        if legal.shape[1] != C.AUTOREGRESSIVE_SIZE or not legal.any(1).all() or (obs["phase"] != EXIT).any():
+            raise ValueError("expected live combat observations with native legal actions")
+        resources, potion = self._resources(obs, EXIT, live_combat=True)
+        player, enemy = self.combat_characters(obs)
         hand_index = torch.arange(A.HAND_SLOTS, device=legal.device)
         pending = obs["pending_card_slot"] == (hand_index + 1)
         hand = self.entities.cards(obs["hand_ids"], obs["hand_upgrades"]) + self.hand_slot.weight
         hand = hand + self.hand_features(torch.stack((obs["hand_costs"], obs["hand_damage"],
                                                      obs["hand_block"], obs["select_hand_mask"], pending), -1).float())
-        enemy = self.enemy(torch.cat([*(self.enemy_ids[k](obs[k].long()) for k in self.monster_keys),
-                                      obs["monster_scalars"].float(), obs["monster_buffs"].float()], -1))
-        enemy = enemy + self.enemy_slot.weight
         picks = (obs["select_native_indices"] > 0) | (obs["select_card_ids"] != 0)
         width = _active_prefix_width(picks | legal[:, C.AUTOREGRESSIVE_PICK:C.AUTOREGRESSIVE_MULTI])
         select = self.entities.cards(obs["select_card_ids"][:, :width], obs["select_card_upgrades"][:, :width])
@@ -235,9 +241,9 @@ class TokenPlayoutStudent(nn.Module):
             layers.append((key(k.detach()), value(v.detach())))
         return TokenMemory(layers, prefix.present)
 
-    def forward(self, decision, memory):
+    def forward(self, decision, memory, *, action_queries_only=False):
         groups = [Tokens(self.input(g.vectors.detach()), g.present) for g in decision.groups()]
-        encoded, _ = encode_groups(self.layers, groups, prefix=memory)
+        encoded, _ = encode_groups(self.layers, groups, prefix=memory, last_group_only=action_queries_only)
         return action_logits(self.head, encoded[-1], decision.actions, decision.ids, decision.legal)
 
     def distillation_loss(self, root):
@@ -263,9 +269,12 @@ class TokenPlayoutStudent(nn.Module):
                              teacher_prefix.signature, self._signature())
 
     @torch.no_grad()
-    def branch_logits(self, teacher, cache, obs, owners):
+    def branch_logits(self, teacher, cache, obs, owners, *, tokenizer=None, action_queries_only=False):
         """Branches with changed permanent cards, relic identities or map reacquire their own prefix."""
         if (teacher.training or self.training or teacher._signature() != cache.teacher_signature
                 or self._signature() != cache.student_signature):
             raise ValueError("search prefix requires the original frozen teacher and student")
-        return _score_branches(teacher, obs, owners, cache, cache.memory, self._project, self)
+        if tokenizer is not None and tokenizer.teacher is not teacher:
+            raise ValueError("branch tokenizer belongs to a different teacher")
+        score = partial(self, action_queries_only=True) if action_queries_only else self
+        return _score_branches(teacher, obs, owners, cache, cache.memory, self._project, score, tokenizer)

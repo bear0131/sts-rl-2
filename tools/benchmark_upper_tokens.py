@@ -68,7 +68,8 @@ def timings(methods, device, repeats):
 
 
 @torch.no_grad()
-def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=False):
+def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=False, fast_tokens=False,
+                      alternate_frames=False):
     """Measure one student on real root owners reused by many branch lanes."""
     from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
 
@@ -83,10 +84,17 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
     obs = take(obs, rows)
     teacher = WholeGameTokenPolicy(space).to(device).eval()
     student = TokenPlayoutStudent().to(device).eval()
-    measured, profiles = {}, {}
+    measured, profiles, token_checks = {}, {}, {}
     with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
         root = teacher.combat_root(obs)
         cache = student.prepare_prefix(root.prefix)
+        if fast_tokens:
+            from sts2.search.combat_tokens import FrozenCombatTokenizer
+            torch.cuda.synchronize(device)
+            start = time.perf_counter()
+            tokenizer = FrozenCombatTokenizer(teacher)
+            torch.cuda.synchronize(device)
+            table_ms = (time.perf_counter() - start) * 1000
         for size in sizes:
             owners = torch.arange(size, device=device) % len(rows)
             part = take(obs, owners)
@@ -102,18 +110,137 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
             torch.testing.assert_close(from_obs(), expected)
             assert torch.equal(expected.isfinite(), decision.legal)
             methods = dict(from_observation=from_obs, from_ready_tokens=from_tokens)
+            if fast_tokens:
+                fast = tokenizer(part)
+                token_checks[size] = compare_tokenizers(decision, fast, student, memory)
+                start = time.perf_counter()
+                captured = tokenizer.bind(part)
+                torch.cuda.synchronize(device)
+                token_checks[size]["capture_ms_after_kernel_warmup"] = (time.perf_counter() - start) * 1000
+                replay = captured(part)
+                torch.testing.assert_close(replay.ids, fast.ids)
+                for a, b in zip(replay.groups(), fast.groups(), strict=True):
+                    torch.testing.assert_close(a.present, b.present)
+                    torch.testing.assert_close(a.vectors[a.present], b.vectors[b.present], atol=0., rtol=0.)
+                token_checks[size]["action_queries_only"] = [
+                    compare_policy_scores(student(decision, prefix), student(replay, prefix, action_queries_only=True),
+                                          decision.legal, owners=owners) for prefix in (None, memory)]
+                del replay, fast
+                methods.update(build_dynamic_tokens=partial(teacher.combat_decision, part),
+                               build_fast_tokens=partial(tokenizer, part),
+                               build_captured_tokens=partial(captured, part),
+                               token_graph_replay=captured.graph.replay,
+                               fast_from_observation=partial(student.branch_logits, teacher, cache, part, owners,
+                                                             tokenizer=tokenizer),
+                               captured_from_observation=partial(student.branch_logits, teacher, cache, part, owners,
+                                                                 tokenizer=captured),
+                               captured_last_actions=partial(student.branch_logits, teacher, cache, part, owners,
+                                                             tokenizer=captured, action_queries_only=True),
+                               no_prefix_from_observation=lambda: student(teacher.combat_decision(part), None),
+                               fast_no_prefix_from_observation=lambda: student(tokenizer(part), None),
+                               captured_no_prefix_from_observation=lambda: student(captured(part), None),
+                               captured_no_prefix_last_actions=lambda: student(captured(part), None,
+                                                                               action_queries_only=True))
             if prefix_cost:
                 profiles[size] = prefix_cost_methods(methods, teacher, student, cache, owners, part, decision, memory)
             measured[size] = timings(methods, device, repeats)
             del methods
+            if fast_tokens:
+                captured.close()
             del part, decision, memory, expected
+        if alternate_frames:
+            changing = alternating_token_frames(tokenizer, student, cache.memory, obs, max(sizes), repeats)
     result = dict(device=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
                   torch=torch.__version__, precision="bf16 autocast" if bf16 else "fp32",
+                  weights="randomly initialized WholeGameTokenPolicy and TokenPlayoutStudent",
+                  checkpoint_input=["observation_space", "_last_obs"],
                   roots=len(rows), static_tokens=float(root.prefix.present.sum(1).float().median()),
                   repeats=repeats, milliseconds=measured)
     if profiles:
         result["prefix_cost"] = profiles
+    if fast_tokens:
+        result["token_checks"] = token_checks
+        result["weight_table_ms"] = table_ms
+    if alternate_frames:
+        result["alternating_frames"] = changing
     return result
+
+
+def alternating_token_frames(tokenizer, student, memory, roots, size, repeats):
+    """Both implementations see the same live buffers rewritten from two disjoint sets of real roots."""
+    count = len(roots["phase"])
+    if count < 2:
+        raise ValueError("alternating frames need two nonempty sets of roots")
+    device = roots["phase"].device
+    splits = torch.arange(count, device=device).tensor_split(2)
+    owners = [ids[torch.arange(size, device=device) % len(ids)] for ids in splits]
+    inputs = {k: roots[k] for k in tokenizer.fields}
+    frames = [take(inputs, ids) for ids in owners]
+    live = {k: v.clone() for k, v in frames[0].items()}
+    captured = tokenizer.bind(live)
+    results = [dict(roots=len(ids)) for ids in splits]
+    elapsed = [defaultdict(list) for _ in frames]
+
+    def write(frame):
+        for k, dst in live.items():
+            dst.copy_(frame[k])
+
+    try:
+        for side, frame in enumerate(frames):
+            write(frame)
+            results[side]["validation"] = compare_tokenizers(tokenizer.teacher.combat_decision(live), captured(live),
+                                                            student, memory.rows(owners[side]))
+        methods = (("eager", tokenizer.teacher.combat_decision), ("captured", captured))
+        for iteration in range(4 + repeats):
+            for side, frame in enumerate(frames):
+                write(frame)
+                torch.cuda.synchronize(device)
+                order = methods if (iteration + side) % 2 == 0 else reversed(methods)
+                for name, method in order:
+                    start = time.perf_counter()
+                    method(live)
+                    torch.cuda.synchronize(device)
+                    if iteration >= 4:
+                        elapsed[side][name].append((time.perf_counter() - start) * 1000)
+        for result, values in zip(results, elapsed, strict=True):
+            result["median_ms"] = {k: round(statistics.median(v), 4) for k, v in values.items()}
+        return results
+    finally:
+        captured.close()
+
+
+def compare_policy_scores(reference, actual, legal, *, owners=None):
+    reference, actual = reference.float(), actual.float()
+    torch.testing.assert_close(reference.isfinite(), legal)
+    torch.testing.assert_close(actual.isfinite(), legal)
+    a, b = reference[legal], actual[legal]
+    torch.testing.assert_close(a, b, rtol=0.01, atol=0.01)
+    ref_id, actual_id = reference.argmax(1), actual.argmax(1)
+    changed = ref_id != actual_id
+    result = dict(max_logit_error=(a - b).abs().max().item(),
+                  max_probability_error=(reference.softmax(1) - actual.softmax(1)).abs().max().item(),
+                  top1_changes=int(changed.sum()))
+    if owners is not None:
+        result["changed_roots"] = owners[changed].unique().numel()
+        row = torch.arange(len(reference), device=reference.device)
+        result["max_reference_logit_gap_on_switch"] = (reference[row, ref_id] - reference[row, actual_id]).max().item()
+    return result
+
+
+def compare_tokenizers(eager, fast, student, memory):
+    """Only valid token vectors have defined values. Padded action IDs must also match for scatter."""
+    torch.testing.assert_close(eager.ids, fast.ids)
+    torch.testing.assert_close(eager.legal, fast.legal)
+    errors = []
+    for a, b in zip(eager.groups(), fast.groups(), strict=True):
+        torch.testing.assert_close(a.present, b.present)
+        x, y = a.vectors[a.present].float(), b.vectors[b.present].float()
+        torch.testing.assert_close(x, y, rtol=0.004, atol=0.008)
+        errors.append((x - y).abs().max().item())
+    scores = [compare_policy_scores(student(eager, prefix), student(fast, prefix), eager.legal)
+              for prefix in (None, memory)]
+    return dict(max_valid_vector_error=errors, group_widths=[g.present.shape[1] for g in eager.groups()],
+                legal_scores=eager.legal.sum().item(), no_prefix=scores[0], full_prefix=scores[1])
 
 
 def prefix_cost_methods(methods, teacher, student, cache, owners, obs, decision, ready):
@@ -316,25 +443,34 @@ def main():
     parser.add_argument("--repeats", type=int, default=15)
     parser.add_argument("--distillation", action="store_true", help="compare the unified teacher and the token-only student")
     parser.add_argument("--branch-throughput", action="store_true",
-                        help="read one trusted model.zip and time the student on repeated combat roots")
+                        help="time an untrained teacher/student prototype using only the checkpoint's observations and space")
     parser.add_argument("--sizes", nargs="+", type=int, default=[128, 512, 2048, 6144])
     parser.add_argument("--bf16", action="store_true", help="use BF16 autocast for the branch throughput test")
     parser.add_argument("--prefix-cost", action="store_true",
                         help="isolate KV gathers and physical prefix length in the branch throughput test")
+    parser.add_argument("--fast-tokens", action="store_true",
+                        help="compare the frozen CUDA tokenizer with eager on the same live observations")
+    parser.add_argument("--alternate-frames", action="store_true",
+                        help="also overwrite the largest batch with alternating sets of real combat rows")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
     torch.manual_seed(20261122)
     torch.set_num_threads(4)
     device = torch.device(args.device)
+    if args.alternate_frames and not args.fast_tokens:
+        parser.error("--alternate-frames requires --fast-tokens")
     if args.branch_throughput:
+        if args.fast_tokens and (not args.bf16 or device.type != "cuda"):
+            parser.error("--fast-tokens requires CUDA and --bf16")
         if args.distillation or min(args.sizes) < 1:
             parser.error("branch throughput requires positive sizes and its own checkpoint input")
         print(json.dumps(branch_throughput(args.directory, device, args.sizes, args.repeats, args.bf16,
-                                           prefix_cost=args.prefix_cost), indent=2))
+                                           prefix_cost=args.prefix_cost, fast_tokens=args.fast_tokens,
+                                           alternate_frames=args.alternate_frames), indent=2))
         return
-    if args.bf16 or args.prefix_cost:
-        parser.error("--bf16 and --prefix-cost require --branch-throughput")
+    if args.bf16 or args.prefix_cost or args.fast_tokens:
+        parser.error("--bf16, --prefix-cost and --fast-tokens require --branch-throughput")
     space, config, obs, exits, counts = load_panel(args.directory)
     if args.distillation:
         print(json.dumps(evaluate_distillation(space, device_batch(obs, device), device, args.repeats), indent=2))

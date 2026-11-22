@@ -1,5 +1,6 @@
 from dataclasses import replace
 import base64
+import importlib.util
 import json
 from pathlib import Path
 import pickle
@@ -107,6 +108,17 @@ class TokenDistillation(unittest.TestCase):
         obs["combat_legal"][:, 0] = 1
         self.assertEqual(self.student.distillation_loss(self.teacher.combat_root(obs)).item(), 0.)
 
+    def test_last_layer_can_read_only_action_queries(self):
+        obs = self.obs()
+        obs["combat_legal"][0, 1:] = 0
+        root = self.teacher.combat_root(obs)
+        memory = self.student.prepare_prefix(root.prefix).memory
+        with torch.no_grad():
+            for prefix in (None, memory):
+                expected = self.student(root.decision, prefix)
+                actual = self.student(root.decision, prefix, action_queries_only=True)
+                torch.testing.assert_close(expected, actual, rtol=2e-5, atol=2e-5)
+
     def test_branch_updates_reuse_only_static_tokens_and_reject_obsolete_weights(self):
         obs = self.obs()
         root = self.teacher.combat_root(obs)
@@ -145,6 +157,7 @@ class TokenDistillation(unittest.TestCase):
                 archive.writestr("data", json.dumps(serialized))
             result = branch_throughput(path, torch.device("cpu"), [5], 1, False, prefix_cost=True)
         self.assertEqual(result["roots"], 3)
+        self.assertEqual(result["checkpoint_input"], ["observation_space", "_last_obs"])
         self.assertGreater(result["milliseconds"][5]["from_observation"], 0.)
         self.assertGreater(result["milliseconds"][5]["from_ready_tokens"], 0.)
         profile = result["prefix_cost"][5]
@@ -167,6 +180,52 @@ class TokenDistillation(unittest.TestCase):
         self.assertTrue(torch.equal(kept, present | query))
         with self.assertRaisesRegex(ValueError, "outside"):
             native_layout(present[:, :32], obs)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_frozen_gpu_tokenizer_tracks_live_rows_and_action_only_sources(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from tools.benchmark_upper_tokens import compare_tokenizers
+
+        teacher = WholeGameTokenPolicy(self.space).cuda().eval()
+        student = TokenPlayoutStudent().cuda().eval()
+        obs = {k: v.cuda() for k, v in self.obs().items()}
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            fast = FrozenCombatTokenizer(teacher)
+            cache = student.prepare_prefix(teacher.combat_root(obs).prefix)
+            owners = torch.arange(3, device="cuda")
+            graph = fast.bind(obs)
+            self.addCleanup(graph.close)
+            for changed in (False, True):
+                if changed:
+                    obs["hand_ids"][0, 8] = 3
+                    obs["hand_upgrades"][:, 0] = torch.tensor([0.25, 2., 7.], device="cuda")
+                    obs["pending_card_slot"][0] = 9
+                    obs["relics"][:, 5] = 7
+                    obs["relic_counters"][:, 5] = torch.tensor([0., -.25, 2.], device="cuda")
+                    obs["discard_counts"][1, 13] = 2
+                    obs["exhaust_counts"][2, 16] = 3
+                    obs["combat_legal"][0, C.AUTOREGRESSIVE_PICK + 90] = 1
+                    obs["select_native_indices"][1, 95] = 12
+                    obs["select_card_ids"][1, 95] = 2
+                    obs["select_card_upgrades"][1, 95] = .5
+                    obs["outer_deck_misc"][1, 0] = 1
+                compare_tokenizers(teacher.combat_decision(obs), fast(obs), student, cache.memory)
+                compare_tokenizers(teacher.combat_decision(obs), graph(obs), student, cache.memory)
+                a = student.branch_logits(teacher, cache, obs, owners)
+                b = student.branch_logits(teacher, cache, obs, owners, tokenizer=fast)
+                torch.testing.assert_close(a, b, rtol=.01, atol=.01)
+            obs["select_native_indices"].zero_()
+            obs["select_card_ids"].zero_()
+            obs["combat_legal"][:, C.AUTOREGRESSIVE_PICK:C.AUTOREGRESSIVE_MULTI] = 0
+            compare_tokenizers(teacher.combat_decision(obs), graph(obs), student, cache.memory)
+            other = dict(obs, gold=obs["gold"].clone() + 1)
+            compare_tokenizers(teacher.combat_decision(other), graph(other), student, cache.memory)
+            obs["combat_exit_anchor"][0, 0] = 1
+            with self.assertRaisesRegex(ValueError, "live combat"):
+                graph(obs)
+            teacher.hand_slot.weight.add_(1.)
+            with self.assertRaisesRegex(ValueError, "rebuild"):
+                graph(obs)
 
 
 if __name__ == "__main__":

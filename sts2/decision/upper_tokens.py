@@ -49,7 +49,7 @@ class TokenMemory:
                             for k, v in self.layers], self.present.index_select(0, owners))
 
 
-def encode_groups(layers, groups, *, prefix=None, capture_first=False):
+def encode_groups(layers, groups, *, prefix=None, capture_first=False, last_group_only=False):
     """Block attention. Optionally retain the first block's K/V in the same forward."""
     x = torch.cat([g.vectors for g in groups], 1)
     valid = torch.cat([g.present for g in groups], 1)
@@ -67,8 +67,14 @@ def encode_groups(layers, groups, *, prefix=None, capture_first=False):
         if prefix is not None:
             pk, pv = prefix.layers[index]
             k, v = torch.cat((pk, k), 2), torch.cat((pv, v), 2)
+        if last_group_only and index == len(layers) - 1:
+            # Every last-group query sees the same full set of valid keys.
+            start = sum(sizes[:-1])
+            x, q = x[:, start:], q[:, :, start:]
+            allowed = allowed[:, :, -1:, :]
         x = layer.attend(x, q, k, v, allowed)
-    return x.split(sizes, 1), TokenMemory(saved, groups[0].present) if capture_first else None
+    output = x.split(sizes[-1:] if last_group_only else sizes, 1)
+    return output, TokenMemory(saved, groups[0].present) if capture_first else None
 
 
 def action_logits(head, encoded, actions, ids, legal):

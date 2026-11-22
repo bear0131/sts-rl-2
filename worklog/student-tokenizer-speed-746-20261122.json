@@ -1,0 +1,720 @@
+{
+  "round": 746,
+  "global_step": 490340352,
+  "run": "combat49-512-b49152-lr25em6-ep2-20261121",
+  "device_per_rank": "NVIDIA GeForce RTX 5090",
+  "torch": "2.12.0+cu132",
+  "dtype": "BF16 autocast",
+  "seed": 20261122,
+  "model_weights": {
+    "teacher": "WholeGameTokenPolicy (4 x 256), random initialization",
+    "student": "TokenPlayoutStudent (2 x 64), random initialization",
+    "old_weights_loaded": false,
+    "checkpoint_fields_used": [
+      "observation_space",
+      "_last_obs"
+    ]
+  },
+  "input": "Same round-746 nonforced combat roots and weights for every paired method on each card. Cyclic replication to each batch size; the experimental token policy is untrained. Weight-only identity projections are prepared once. All dynamic fields, indices and legal actions are reread per call.",
+  "timing": "4 warmups, 39 rotated synchronized wall measurements per method per batch (median); two independent processes per GPU. Array order is method_order. The table reports the range across ranks of the mean of the two medians. Graph capture and weight preparation are outside steady-state timings.",
+  "boundaries": {
+    "build": "Observed fields were already on the GPU. build_captured_tokens includes input-buffer and weight validation, graph replay, live shape/overflow readback and returning tokens. token_graph_replay excludes the binding/weight validation and the shape readback.",
+    "policy": "from_observation includes checking the frozen prefix against the actual root fields, gathering the student K/V, reading this observation and scoring. no_prefix skips all prefix handling. Methods ending in last_actions also restrict the last layer to action queries.",
+    "alternating": "Overwrite one set of GPU buffers with two disjoint sets of real checkpoint roots before each timed comparison. Copying the observations is outside both timers. Each frame receives four warmups and 39 paired timings, method order alternating. The graph may grow before timing and reads the live input and dimensions on every frame.",
+    "parity": "Validate the masks, order, padded native action IDs and all valid vectors, then compare all legal logits with and without the root prefix. Ignore undefined padding vectors. Top-1 counts count repeated rows; changed_roots for the action-only option counts their distinct checkpoint owners."
+  },
+  "method_order": [
+    "build_dynamic_tokens",
+    "build_fast_tokens",
+    "build_captured_tokens",
+    "token_graph_replay",
+    "from_observation",
+    "fast_from_observation",
+    "captured_from_observation",
+    "captured_last_actions",
+    "no_prefix_from_observation",
+    "fast_no_prefix_from_observation",
+    "captured_no_prefix_from_observation",
+    "captured_no_prefix_last_actions",
+    "from_ready_tokens"
+  ],
+  "sizes": [128, 2048, 6144],
+  "new_game_actions": 0,
+  "simulator_transitions": 0,
+  "search_leaves": 0,
+  "optimizer_updates": 0,
+  "by_rank": [
+    {
+      "rank": 0,
+      "roots": 81,
+      "median_valid_static": 90.0,
+      "weight_table_setup_ms": [92.48926630243659, 91.6794203221798],
+      "capture_after_warmup_ms": {
+        "128": [8.992468006908894, 8.907507173717022],
+        "2048": [7.9448772594332695, 6.823930889368057],
+        "6144": [11.276426259428263, 11.221777647733688]
+      },
+      "measurements_ms": {
+        "128": [
+          [2.5585, 1.2872, 0.3654, 0.0915, 3.9577, 2.571, 1.7747, 1.7673, 3.4784, 2.2106, 1.3172, 1.2898, 0.9261],
+          [2.5445, 1.2791, 0.3647, 0.0918, 3.934, 2.547, 1.7682, 1.758, 3.4579, 2.2001, 1.3134, 1.2843, 0.9292]
+        ],
+        "2048": [
+          [3.0535, 1.2982, 0.5603, 0.2827, 6.2142, 4.3055, 3.7003, 3.1714, 4.8849, 3.1423, 2.4485, 2.0584, 2.7236],
+          [3.0255, 1.2861, 0.5592, 0.2829, 6.1901, 4.2987, 3.7064, 3.1715, 4.866, 3.1283, 2.4433, 2.0546, 2.7204]
+        ],
+        "6144": [
+          [5.0594, 1.5299, 1.0415, 0.764, 14.9786, 11.2946, 10.9129, 8.8451, 11.5143, 7.9814, 7.5177, 5.9952, 9.2648],
+          [5.039, 1.513, 1.0335, 0.7641, 14.9676, 11.277, 10.9055, 8.8355, 11.5009, 7.9757, 7.5163, 5.9939, 9.2681]
+        ]
+      },
+      "validation": {
+        "128": {
+          "max_valid_vector_error": [0.00390625, 0.015625, 0.00390625],
+          "group_widths": [38, 9, 18],
+          "legal_scores": 821,
+          "no_prefix": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.000917777419090271,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0012473464012145996,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009861886501312256,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0013474822044372559,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "2048": {
+          "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+          "group_widths": [38, 9, 18],
+          "legal_scores": 12681,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009421110153198242,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.000527501106262207,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "6144": {
+          "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+          "group_widths": [38, 9, 18],
+          "legal_scores": 38012,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009421110153198242,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.000527501106262207,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        }
+      },
+      "alternating_frames": [
+        {
+          "roots": 41,
+          "validation": {
+            "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+            "group_widths": [38, 9, 15],
+            "legal_scores": 42410,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "eager": 4.9349,
+            "captured": 1.065
+          }
+        },
+        {
+          "roots": 40,
+          "validation": {
+            "max_valid_vector_error": [0.0, 0.0, 0.0],
+            "group_widths": [33, 8, 18],
+            "legal_scores": 33489,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "captured": 1.0587,
+            "eager": 4.9077
+          }
+        }
+      ],
+      "remaining_gpu_compute_processes": 0,
+      "cuda_regressions_passed": 7
+    },
+    {
+      "rank": 1,
+      "roots": 86,
+      "median_valid_static": 88.0,
+      "weight_table_setup_ms": [92.88823697715998, 99.13491294719279],
+      "capture_after_warmup_ms": {
+        "128": [9.251366136595607, 9.268958121538162],
+        "2048": [7.244644919410348, 7.18980492092669],
+        "6144": [11.063828831538558, 10.9305449295789]
+      },
+      "measurements_ms": {
+        "128": [
+          [2.6397, 1.3016, 0.3635, 0.0898, 4.0429, 2.5947, 1.792, 1.7756, 3.5879, 2.2581, 1.3415, 1.3138, 0.9279],
+          [2.6666, 1.3129, 0.3639, 0.0904, 4.0769, 2.6074, 1.7915, 1.7885, 3.6168, 2.2759, 1.3568, 1.3252, 0.93]
+        ],
+        "2048": [
+          [3.1103, 1.3211, 0.5644, 0.2845, 6.2053, 4.2757, 3.6463, 3.1565, 4.9932, 3.198, 2.4929, 2.0842, 2.6418],
+          [3.1288, 1.3334, 0.5643, 0.2848, 6.227, 4.2773, 3.6543, 3.1572, 5.0204, 3.2165, 2.496, 2.0951, 2.6531]
+        ],
+        "6144": [
+          [5.0446, 1.5712, 1.0464, 0.7681, 14.6016, 10.9813, 10.5723, 8.7611, 11.8211, 8.3388, 7.8461, 6.2249, 8.9052],
+          [5.0671, 1.5882, 1.0446, 0.7684, 14.6331, 11.0015, 10.5778, 8.7569, 11.8436, 8.3557, 7.8535, 6.2258, 8.9065]
+        ]
+      },
+      "validation": {
+        "128": {
+          "max_valid_vector_error": [0.00390625, 0.015625, 0.00390625],
+          "group_widths": [41, 10, 18],
+          "legal_scores": 884,
+          "no_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0009178966283798218,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0014497041702270508,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0010988712310791016,
+              "top1_changes": 1,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.00390625
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0012383460998535156,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "2048": {
+          "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+          "group_widths": [41, 10, 18],
+          "legal_scores": 14274,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008581578731536865,
+              "top1_changes": 24,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.00390625
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0007552504539489746,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "6144": {
+          "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+          "group_widths": [41, 10, 18],
+          "legal_scores": 42858,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008581578731536865,
+              "top1_changes": 71,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.00390625
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0007552504539489746,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        }
+      },
+      "alternating_frames": [
+        {
+          "roots": 43,
+          "validation": {
+            "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+            "group_widths": [34, 9, 18],
+            "legal_scores": 41012,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "eager": 4.7645,
+            "captured": 1.0653
+          }
+        },
+        {
+          "roots": 43,
+          "validation": {
+            "max_valid_vector_error": [3.0517578125e-05, 0.0, 3.0517578125e-05],
+            "group_widths": [41, 10, 16],
+            "legal_scores": 44718,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "captured": 0.998,
+            "eager": 4.9547
+          }
+        }
+      ],
+      "remaining_gpu_compute_processes": 0,
+      "cuda_regressions_passed": 7
+    },
+    {
+      "rank": 2,
+      "roots": 85,
+      "median_valid_static": 88.0,
+      "weight_table_setup_ms": [99.90663453936577, 91.29812195897102],
+      "capture_after_warmup_ms": {
+        "128": [9.365202859044075, 9.27750114351511],
+        "2048": [10.148698464035988, 7.5672706589102745],
+        "6144": [11.38193253427744, 11.429724283516407]
+      },
+      "measurements_ms": {
+        "128": [
+          [2.6933, 1.3238, 0.3676, 0.0902, 4.148, 2.6577, 1.8519, 1.8396, 3.612, 2.2495, 1.3188, 1.293, 0.9645],
+          [2.6605, 1.3154, 0.3653, 0.0902, 4.1044, 2.6519, 1.8376, 1.8275, 3.5766, 2.2371, 1.3147, 1.2924, 0.9642]
+        ],
+        "2048": [
+          [3.1575, 1.3338, 0.5661, 0.2818, 5.8856, 3.9182, 3.2981, 2.9802, 4.5683, 2.7666, 2.0292, 1.8275, 2.2951],
+          [3.1247, 1.3202, 0.5669, 0.2814, 5.8475, 3.91, 3.2937, 2.9807, 4.531, 2.7509, 2.0282, 1.8314, 2.2979]
+        ],
+        "6144": [
+          [5.157, 1.5787, 1.048, 0.7622, 13.6698, 9.9596, 9.5587, 8.1744, 10.1856, 6.605, 6.1025, 5.212, 7.8789],
+          [5.1114, 1.5555, 1.0421, 0.762, 13.6216, 9.9342, 9.5537, 8.1627, 10.1559, 6.5854, 6.1009, 5.2073, 7.8862]
+        ]
+      },
+      "validation": {
+        "128": {
+          "max_valid_vector_error": [0.00390625, 0.015625, 0.00390625],
+          "group_widths": [35, 9, 20],
+          "legal_scores": 940,
+          "no_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0009755790233612061,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0010409951210021973,
+            "top1_changes": 2
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009755790233612061,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0010352730751037598,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "2048": {
+          "max_valid_vector_error": [0.0, 0.0, 0.0],
+          "group_widths": [35, 9, 20],
+          "legal_scores": 14313,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009755790233612061,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008624494075775146,
+              "top1_changes": 24,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "6144": {
+          "max_valid_vector_error": [0.0, 0.0, 0.0],
+          "group_widths": [35, 9, 20],
+          "legal_scores": 42951,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0009755790233612061,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008624494075775146,
+              "top1_changes": 72,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        }
+      },
+      "alternating_frames": [
+        {
+          "roots": 43,
+          "validation": {
+            "max_valid_vector_error": [0.0, 0.0, 0.0],
+            "group_widths": [35, 9, 20],
+            "legal_scores": 49436,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "eager": 5.1205,
+            "captured": 1.0486
+          }
+        },
+        {
+          "roots": 42,
+          "validation": {
+            "max_valid_vector_error": [0.0, 0.0, 0.0],
+            "group_widths": [32, 9, 16],
+            "legal_scores": 36282,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "captured": 1.0575,
+            "eager": 4.7346
+          }
+        }
+      ],
+      "remaining_gpu_compute_processes": 0,
+      "cuda_regressions_passed": 7
+    },
+    {
+      "rank": 3,
+      "roots": 84,
+      "median_valid_static": 89.0,
+      "weight_table_setup_ms": [88.07997964322567, 100.31905770301819],
+      "capture_after_warmup_ms": {
+        "128": [10.759664699435234, 9.392566978931427],
+        "2048": [9.682904928922653, 7.1746595203876495],
+        "6144": [11.580737307667732, 10.653918609023094]
+      },
+      "measurements_ms": {
+        "128": [
+          [2.8166, 1.3372, 0.369, 0.094, 4.2834, 2.6928, 1.8492, 1.8377, 3.8152, 2.3324, 1.4039, 1.3702, 0.9743],
+          [2.7009, 1.3261, 0.3753, 0.0935, 4.1134, 2.6315, 1.8097, 1.7968, 3.6559, 2.2771, 1.362, 1.3354, 0.9347]
+        ],
+        "2048": [
+          [3.1401, 1.3352, 0.5726, 0.286, 5.7146, 3.7632, 3.1372, 2.891, 4.5762, 2.7848, 2.0672, 1.8511, 2.1353],
+          [3.1357, 1.3451, 0.5725, 0.2855, 5.6975, 3.7586, 3.1406, 2.8844, 4.5676, 2.7918, 2.065, 1.8437, 2.128]
+        ],
+        "6144": [
+          [5.3046, 1.6105, 1.0579, 0.7719, 12.9474, 9.1221, 8.6908, 7.6603, 10.3483, 6.653, 6.1476, 5.1943, 6.994],
+          [5.1075, 1.5589, 1.0578, 0.7717, 12.7714, 9.0789, 8.6729, 7.6392, 10.1553, 6.5961, 6.129, 5.1748, 6.9843]
+        ]
+      },
+      "validation": {
+        "128": {
+          "max_valid_vector_error": [0.00390625, 0.015625, 0.00390625],
+          "group_widths": [36, 9, 17],
+          "legal_scores": 822,
+          "no_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0012904107570648193,
+            "top1_changes": 1
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0078125,
+            "max_probability_error": 0.0013107061386108398,
+            "top1_changes": 2
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0012904107570648193,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0011293292045593262,
+              "top1_changes": 2,
+              "changed_roots": 1,
+              "max_reference_logit_gap_on_switch": 0.00390625
+            }
+          ]
+        },
+        "2048": {
+          "max_valid_vector_error": [0.0, 0.0, 0.0],
+          "group_widths": [36, 9, 17],
+          "legal_scores": 13091,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008975565433502197,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008921623229980469,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        },
+        "6144": {
+          "max_valid_vector_error": [0.0, 0.0, 0.0],
+          "group_widths": [36, 9, 17],
+          "legal_scores": 39330,
+          "no_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "full_prefix": {
+            "max_logit_error": 0.0,
+            "max_probability_error": 0.0,
+            "top1_changes": 0
+          },
+          "action_queries_only": [
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008975565433502197,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            },
+            {
+              "max_logit_error": 0.0078125,
+              "max_probability_error": 0.0008921623229980469,
+              "top1_changes": 0,
+              "changed_roots": 0,
+              "max_reference_logit_gap_on_switch": 0.0
+            }
+          ]
+        }
+      },
+      "alternating_frames": [
+        {
+          "roots": 42,
+          "validation": {
+            "max_valid_vector_error": [0.0, 0.0, 0.0],
+            "group_widths": [35, 9, 15],
+            "legal_scores": 39330,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "eager": 5.0861,
+            "captured": 1.0796
+          }
+        },
+        {
+          "roots": 42,
+          "validation": {
+            "max_valid_vector_error": [0.0, 0.0, 0.0],
+            "group_widths": [36, 9, 17],
+            "legal_scores": 39350,
+            "no_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            },
+            "full_prefix": {
+              "max_logit_error": 0.0,
+              "max_probability_error": 0.0,
+              "top1_changes": 0
+            }
+          },
+          "median_ms": {
+            "captured": 1.0564,
+            "eager": 5.2389
+          }
+        }
+      ],
+      "remaining_gpu_compute_processes": 0,
+      "cuda_regressions_passed": 7
+    }
+  ]
+}
