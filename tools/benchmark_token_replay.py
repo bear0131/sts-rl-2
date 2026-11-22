@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, deque
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import time
 
@@ -228,6 +229,12 @@ def profile_first_search(engine, games, obs, expected):
 
 
 def benchmark(args):
+    if args.cache_compressed_exits and not args.compressed_kernels:
+        raise ValueError("cross-step exit caching is only available in the compact replay")
+    if args.compressed_kernels:
+        os.environ["STS_FULL480_ARTIFACT_DIR"] = str(args.compressed_kernels.resolve())
+        if args.profile_first_search or args.compare_branch_work:
+            raise ValueError("the token-student instrumentation requires the expanded student")
     from sts2.search.token_search import TokenSearch
     from sts2.session import Session
     from tools.record_search_actions import action_digest, restore_games, shared_digest
@@ -301,7 +308,14 @@ def benchmark(args):
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     start = time.perf_counter()
-    engine = TokenSearch(agent, cfg, rngs[-2])
+    if args.compressed_kernels:
+        from tools.compressed_search_replay import CompressedReplaySearch
+
+        engine = CompressedReplaySearch(
+            agent, cfg, rngs[-2], generation, rank, obs[0], cache_exits=args.cache_compressed_exits
+        )
+    else:
+        engine = TokenSearch(agent, cfg, rngs[-2])
 
     def search_batch(games, observation):
         t = len(search_times)
@@ -395,6 +409,24 @@ def benchmark(args):
         windows=windows,
         legacy=legacy,
     )
+    if args.compressed_kernels:
+        result["compressed_lower"] = dict(
+            model="frozen legacy transformer64x2",
+            ffn=128,
+            source_round=legacy["source_round"],
+            chain="original StepPipeline",
+            step_batch=4,
+            root_context="legacy frozen",
+            exit_teacher_round=teacher_round,
+            dense_exit_rows=engine.checked_exits,
+            max_dense_exit_error=engine.max_exit_error,
+            native=engine.pool.modules.identity,
+        )
+        result["compressed_lower"]["chain_counters"] = dict(engine.pool.frame_pipeline.counts)
+        if args.cache_compressed_exits:
+            result["compressed_lower"]["exact_exit_cache"] = dict(
+                engine.context.deck.anchor_cache.stats
+            )
     write_json(args.output, result)
     log(dict(event="verified", seconds=elapsed, actions=actions.size, search=dict(totals)))
     for game in games:
@@ -407,6 +439,16 @@ if __name__ == "__main__":
     parser.add_argument("teacher", type=Path)
     parser.add_argument("tape", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--cache-compressed-exits",
+        action="store_true",
+        help="reuse exact frozen teacher values across consecutive roots",
+    )
+    parser.add_argument(
+        "--compressed-kernels",
+        type=Path,
+        help="benchmark the legacy compressed lower with the real token teacher at exits",
+    )
     parser.add_argument(
         "--compare-branch-work",
         action="store_true",

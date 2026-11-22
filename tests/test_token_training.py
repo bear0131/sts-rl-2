@@ -140,6 +140,24 @@ class RoundRecovery(unittest.TestCase):
 
 
 class FixedGameActions(unittest.TestCase):
+    def test_compressed_action_order_keeps_semantics_and_partial_paired_world(self):
+        from sts2.search.finite_plan import paired_worlds
+        from tools.compressed_search_replay import order_request
+
+        buttons = np.array([3, 24, 82])
+        native = np.array([11, 42, 75], np.uint32)
+        semantic = np.array([124, 435, 724], np.uint64)
+        order = np.array([2, 0, 1])
+        plan = dict(action_bits=native, semantic=semantic, order=np.arange(3), budget=6)
+        actual = order_request(plan, buttons, order, 324, 8)
+        np.testing.assert_array_equal(np.resize(actual, 8), [82, 3, 24, 82, 3, 24, 82, 3])
+        np.testing.assert_array_equal(plan["action_bits"], native[order])
+        np.testing.assert_array_equal(plan["semantic"], semantic[order])
+        np.testing.assert_array_equal(plan["worlds"], paired_worlds(324, 3, 8))
+        self.assertEqual(plan["budget"], 8)
+        with self.assertRaisesRegex(ValueError, "mapping"):
+            order_request(plan, buttons, np.array([2, 0, 2]), 324, 8)
+
     def test_replay_changes_only_real_actions_and_cannot_train(self):
         from collections import deque
         from dataclasses import replace
@@ -214,6 +232,82 @@ class SearchConditionedPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fixtures.TokenDistillation.setUpClass()
+
+    def test_compact_timing_reorders_entities_without_losing_action_queries(self):
+        from sts2.decision.deck_latent import DeckLatentCore
+        from tools.benchmark_combat_branches import native_layout
+        from tools.benchmark_student_layout import Layout
+
+        fixture = fixtures.TokenDistillation()
+        lower = DeckLatentCore(fixture.space, width=64, layers=1,
+                               combat_encoder="transformer64x2").eval().combat
+        obs = fixture.obs()
+        obs["_combat_context"] = torch.zeros(3, 64)
+        owners = torch.arange(3)
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            compact = Layout(obs, owners, fixture.teacher, fixture.student, lower, True)
+            x, present, _, _ = lower.token_inputs(obs)
+            kept, query = native_layout(present, obs)
+            self.assertEqual(len(compact.x), int(kept.sum()))
+            self.assertEqual(compact.query_count, int(query.sum()))
+            torch.testing.assert_close(compact.x[compact.residual_ids[:, 0]], x[query].bfloat16(),
+                                       atol=0, rtol=0)
+            expanded = Layout(obs, owners, fixture.teacher, fixture.student, lower, False)
+            self.assertEqual(expanded.query_count, int(obs["combat_legal"].sum()))
+            torch.testing.assert_close(expanded.legal, compact.legal)
+            self.assertTrue((expanded.legal[expanded.rows, expanded.buttons]).all())
+
+    def test_compressed_exit_cache_preserves_dense_values_and_slot_identity(self):
+        from sts2.search.upper import ExactInputCache
+        from tools.compressed_search_replay import CachedTokenExits, ExitScopes, exit_inputs
+
+        class Cache:
+            def __init__(self):
+                self.exact = ExactInputCache(1024 ** 2)
+
+            def forward_arrays(self, data, score):
+                def predict(missing):
+                    values = score(missing)
+                    return np.empty((len(values), 0), np.float32), values
+                return self.exact.forward(data, predict)[1]
+
+        test = fixtures.TokenDistillation()
+        teacher, roots = test.teacher, test.obs()
+        scopes, cache = ExitScopes(), Cache()
+        with torch.no_grad():
+            def run(slots, batch, hp, misc):
+                prefix = teacher.prepare_prefix(batch, EXIT)
+                ids = scopes.select(slots, prefix.source.numpy(), batch["run_keys"].numpy())
+                exits = CachedTokenExits(teacher, prefix, batch, cache, ids)
+                packed = torch.cat((hp, batch["potions"], batch["gold"],
+                                    torch.tensor([[1., 0.], [0., 1.]]), batch["relic_counters"]), 1)
+                fields = exit_inputs(packed, batch["relics"], misc)
+                exits.add(torch.arange(2), torch.arange(2), fields)
+                values = torch.full((3,), float("nan"))
+                self.assertEqual(exits.finish(values), 2)
+                dense = teacher.value(dict(batch, **fields), EXIT).flatten()
+                torch.testing.assert_close(values[:2], dense, atol=2e-5, rtol=2e-5)
+                self.assertTrue(values[2].isnan())
+                return ids
+
+            batch = {key: value[:2].clone() for key, value in roots.items()}
+            hp = torch.tensor([[.33, .42], [.31, .44]])
+            misc = batch["outer_deck_misc"].clone()
+            initial = run([9, 3], batch, hp, misc)
+            run([9, 3], batch, hp, misc)
+            self.assertEqual(cache.exact.stats["hits"], 2)
+            reverse = {key: value.flip((0,)) for key, value in batch.items()}
+            rev_prefix = teacher.prepare_prefix(reverse, EXIT)
+            rev = scopes.select([3, 9], rev_prefix.source.numpy(), reverse["run_keys"].numpy())
+            np.testing.assert_array_equal(rev, initial[::-1])
+            misc[0, 0] += .2
+            run([9, 3], batch, hp, misc)
+            self.assertEqual(cache.exact.stats["misses"], 3)
+            batch["run_keys"][0, 0] += 1
+            batch["deck_upgrades"][1, 0] += 1
+            changed = run([9, 3], batch, hp, misc)
+            self.assertTrue((changed != initial).all())
+            self.assertEqual(cache.exact.stats["misses"], 5)
 
     def test_behavior_features_only_enter_the_actor_and_never_the_student_input(self):
         f = fixtures.TokenDistillation()

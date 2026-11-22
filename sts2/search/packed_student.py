@@ -26,7 +26,8 @@ def _check_roots(FIELDS, SOURCE, OWNER, FLAGS, WIDTHS: tl.constexpr, TOTAL: tl.c
 @triton.jit
 def _attend(QKV, COUNTS, STARTS, OWNER, PK, PV, PRESENT, OUT,
             P: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr, M: tl.constexpr,
-            HEADS: tl.constexpr, D: tl.constexpr, BLOCK_D: tl.constexpr):
+            HEADS: tl.constexpr, D: tl.constexpr, BLOCK_D: tl.constexpr,
+            FULL_BOARD: tl.constexpr = False, DYNAMIC_PRESENT=None):
     row = tl.program_id(0)
     tile = tl.program_id(1) * M
     h = tl.program_id(2)
@@ -57,6 +58,9 @@ def _attend(QKV, COUNTS, STARTS, OWNER, PK, PV, PRESENT, OUT,
         key = tl.where(dynamic[:, None], live, cached)
         score = tl.dot(q, tl.trans(key)) * (D ** -0.5)
         limit = tl.where(pos < board, board, tl.where(pos < board + resource, board + resource, total))
+        if FULL_BOARD:
+            limit = tl.zeros((M,), tl.int32) + total
+            dynamic = dynamic & (tl.load(DYNAMIC_PRESENT + start + t, dynamic, 0) != 0)
         allowed = valid_root[None, :] | (dynamic[None, :] & (t[None, :] < limit[:, None]))
         score = tl.where(allowed, score, -float("inf"))
         p = tl.exp(score - tl.max(score, 1)[:, None])

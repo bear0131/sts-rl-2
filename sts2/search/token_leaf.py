@@ -3,7 +3,6 @@
 import torch
 
 from sts2.game import encode, vocab
-from sts2.game.run_env import _nosl_compact_lut, _nosl_card_stats
 
 
 class ExitValues:
@@ -50,6 +49,10 @@ class ExitValues:
         representatives.scatter_reduce_(
             0, inverse, torch.arange(len(inverse), device=inverse.device), "amin"
         )
+        values[torch.cat(self.rows)] = self.score_features(features[representatives])[inverse]
+        return len(unique)
+
+    def score_features(self, features):
         widths = [
             2,
             1,
@@ -59,8 +62,7 @@ class ExitValues:
             self.roots["outer_deck_misc"].shape[1],
         ]
         scored = []
-        for indices in representatives.split(128):
-            rows = features[indices]
+        for rows in features.split(128):
             owners = rows[:, 0].long()
             root_fields = set(self.prefix.fields) | {"run_keys", "relics"}
             obs = {key: self.roots[key].index_select(0, owners) for key in root_fields}
@@ -71,12 +73,13 @@ class ExitValues:
                 .flatten()
                 .float()
             )
-        values[torch.cat(self.rows)] = torch.cat(scored)[inverse]
-        return len(unique)
+        return torch.cat(scored)
 
 
 class TokenLeafDecoder:
     def __init__(self, device):
+        from sts2.game.run_env import _nosl_compact_lut
+
         self.lut = _nosl_compact_lut()
         self.layout = self.lut["layout"]
         self.tables = {
@@ -127,6 +130,8 @@ class TokenLeafDecoder:
         self.stat_tables(128, device)
 
     def stat_tables(self, needed, device):
+        from sts2.game.run_env import _nosl_card_stats
+
         tables = _nosl_card_stats(needed)
         self.card_stats = {
             k: torch.as_tensor(tables[k], device=device) for k in ("damage", "block")
