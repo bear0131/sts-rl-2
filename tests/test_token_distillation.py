@@ -143,10 +143,30 @@ class TokenDistillation(unittest.TestCase):
             path = Path(directory) / "model.zip"
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("data", json.dumps(serialized))
-            result = branch_throughput(path, torch.device("cpu"), [5], 1, False)
+            result = branch_throughput(path, torch.device("cpu"), [5], 1, False, prefix_cost=True)
         self.assertEqual(result["roots"], 3)
         self.assertGreater(result["milliseconds"][5]["from_observation"], 0.)
         self.assertGreater(result["milliseconds"][5]["from_ready_tokens"], 0.)
+        profile = result["prefix_cost"][5]
+        bytes_per_token = 2 * 2 * 64 * profile["kv_element_bytes"]
+        self.assertEqual(profile["root_kv_bytes"], 3 * profile["static_padded"] * bytes_per_token)
+        self.assertEqual(profile["expanded_kv_bytes"], 5 * profile["static_padded"] * bytes_per_token)
+        self.assertLess(profile["masked_empty_max_logit_error"], 2e-5)
+        self.assertGreater(result["milliseconds"][5]["observation_prefix_0"], 0.)
+
+    def test_matched_native_inputs_keep_query_only_slots(self):
+        from tools.benchmark_combat_branches import native_layout
+
+        obs = self.obs()
+        obs["select_hand_mask"][:, 7] = 1
+        present = torch.zeros(3, 40, dtype=torch.bool)
+        present[:, 21:25] = True
+        kept, query = native_layout(present, obs)
+        # The chosen actions include hand 0/1, potion 2, targets 0/1 and pick 12.
+        self.assertEqual(query[0].nonzero().flatten().tolist(), [0, 1, 2, 8, 11, 12, 18, 37])
+        self.assertTrue(torch.equal(kept, present | query))
+        with self.assertRaisesRegex(ValueError, "outside"):
+            native_layout(present[:, :32], obs)
 
 
 if __name__ == "__main__":
