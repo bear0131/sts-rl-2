@@ -10,6 +10,13 @@ from .model import _embedding_dim_for
 from .model import MapDAGEncoder
 
 
+UPPER_ACTION_ENTITIES = (
+    ("USE_POTION", "potion"), ("PICK_CARD", "select"),
+    ("REWARD_GOLD", "reward_gold"), ("REWARD_RELIC", "reward_relic"),
+    ("REWARD_POTION", "reward_potion"), ("REWARD_CARD", "offer"), ("REWARD_KEY", "reward_key"),
+    ("SHOP_CARD", "shop_card"), ("SHOP_RELIC", "shop_relic"), ("SHOP_POTION", "shop_potion"),
+    ("BOSS_RELIC", "boss_relic"), ("NEOW", "neow"), ("EVENT_OPT", "event_option"),
+)
 
 def _space_width(observation_space: spaces.Dict, key: str) -> int:
     return int(prod(observation_space[key].shape))
@@ -212,67 +219,11 @@ class _SpecialistEncoder(nn.Module):
     def _transform_tokens(self, source, pad_mask, spans, *, map_features=None, packed_width=None):
         return self.transformer(source, src_key_padding_mask=pad_mask)
 
-class OverworldEncoder(_SpecialistEncoder):
-    """Consumes persistent run state and only the active overworld screen."""
+class OverworldScreenInputs:
+    """Phase-specific public object features shared by upper policy architectures."""
 
-    _ROLES = (
-        "cls", "global", "deck", "relic", "potion", "offer", "reward_gold",
-        "reward_relic", "reward_potion", "select", "selected", "map",
-        "map_full", "shop_card", "shop_relic", "shop_potion", "boss_relic",
-        "neow", "event_option",
-    )
-
-    def __init__(
-        self,
-        observation_space: spaces.Dict,
-        *,
-        d_model: int,
-        n_layers: int,
-        n_heads: int,
-        features_dim: int,
-        map_dag: bool,
-    ) -> None:
+    def _init_screen_inputs(self, observation_space, d_model):
         reward_key_enabled = "reward_keys" in observation_space.spaces
-        super().__init__(
-            d_model=d_model,
-            n_layers=n_layers,
-            n_heads=n_heads,
-            features_dim=features_dim,
-            roles=self._ROLES + (("reward_key",) if reward_key_enabled else ()),
-        )
-        self.observation_space = observation_space
-        self.map_dag_enabled = bool(
-            map_dag and "map_full_rooms" in observation_space.spaces
-        )
-        global_category_keys = (
-            "phase", "arg_step", "character", "select_context", "event_id",
-            "next_boss",
-        )
-        self.global_categories = nn.ModuleDict()
-        category_width = 0
-        for key in global_category_keys:
-            width = _embedding_dim_for(_vocab_size(observation_space, key))
-            self.global_categories[key] = nn.Embedding(
-                _vocab_size(observation_space, key), width, padding_idx=0
-            )
-            category_width += width
-        self.global_category_keys = global_category_keys
-        scalar_keys = [
-            "run_hp", "ascension", "act", "floor", "gold", "pick_remaining",
-            "can_pick_zero", "can_pick_any", "shop_remove_cost", "run_keys", "reward_stage",
-        ]
-        scalar_keys = [
-            key for key in scalar_keys if key in observation_space.spaces
-        ]
-        if "deck_size" in observation_space.spaces:
-            scalar_keys.append("deck_size")
-        self.global_scalar_keys = tuple(scalar_keys)
-        self.global_projection = nn.Linear(
-            sum(_space_width(observation_space, key) for key in scalar_keys)
-            + category_width,
-            d_model,
-        )
-
         self.card_price = nn.Linear(1, d_model, bias=False)
         self.relic_price = nn.Linear(1, d_model, bias=False)
         self.potion_price = nn.Linear(1, d_model, bias=False)
@@ -407,53 +358,6 @@ class OverworldEncoder(_SpecialistEncoder):
             token = token + extra
         return role, token + self.position[role], ids.long() == 0
 
-    def forward(
-        self,
-        obs: dict[str, torch.Tensor],
-        shared: SharedSemanticTokenizer,
-        phase_id: int,
-        active_widths=None,
-        map_encoding=None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        blocks = self._context_blocks(obs, shared, active_widths)
-        blocks.extend(self._screen_blocks(obs, shared, phase_id))
-        blocks.extend(self._map_blocks(obs, phase_id, map_encoding))
-        packed_width = active_widths[2] if self.training and active_widths is not None and len(active_widths) == 3 else None
-        return self._run(len(obs["phase"]), blocks, map_features=obs.get("map_full_features"),
-                         packed_width=packed_width)
-
-    def _context_blocks(self, obs, shared, active_widths):
-        batch_size = obs["phase"].shape[0]
-        global_parts = [
-            obs[key].float().reshape(batch_size, -1)
-            for key in self.global_scalar_keys
-        ]
-        global_parts.extend(
-            self.global_categories[key](obs[key].long()).reshape(batch_size, -1)
-            for key in self.global_category_keys
-        )
-        global_token = self.global_projection(torch.cat(global_parts, dim=1)).unsqueeze(1)
-        device = global_token.device
-        blocks: list[tuple[str, torch.Tensor, torch.Tensor]] = [
-            (
-                "global", global_token,
-                torch.zeros(batch_size, 1, dtype=torch.bool, device=device),
-            ),
-            self._card_block(
-                obs, shared, "deck", "deck_ids", "deck_upgrades",
-                trim_trailing_padding=True,
-                active_width=None if active_widths is None else active_widths[0],
-            ),
-            self._relic_block(
-                obs, shared, "relic", "relics", obs["relic_counters"],
-                trim_trailing_padding=True,
-                active_width=None if active_widths is None else active_widths[1],
-            ),
-            self._potion_block(obs, shared, "potion", "potions"),
-        ]
-
-        return blocks
-
     def _screen_blocks(self, obs, shared, phase_id):
         blocks = []
         if phase_id == V.PHASE_VOCAB_INDEX["combat_reward"]:
@@ -541,6 +445,117 @@ class OverworldEncoder(_SpecialistEncoder):
                 blocks.append(
                     ("event_option", event_option, obs["event_option_ids"].long() == 0)
                 )
+        return blocks
+
+
+class OverworldEncoder(OverworldScreenInputs, _SpecialistEncoder):
+    """Consumes persistent run state and only the active overworld screen."""
+
+    _ROLES = (
+        "cls", "global", "deck", "relic", "potion", "offer", "reward_gold",
+        "reward_relic", "reward_potion", "select", "selected", "map",
+        "map_full", "shop_card", "shop_relic", "shop_potion", "boss_relic",
+        "neow", "event_option",
+    )
+
+    def __init__(
+        self,
+        observation_space: spaces.Dict,
+        *,
+        d_model: int,
+        n_layers: int,
+        n_heads: int,
+        features_dim: int,
+        map_dag: bool,
+    ) -> None:
+        reward_key_enabled = "reward_keys" in observation_space.spaces
+        super().__init__(
+            d_model=d_model,
+            n_layers=n_layers,
+            n_heads=n_heads,
+            features_dim=features_dim,
+            roles=self._ROLES + (("reward_key",) if reward_key_enabled else ()),
+        )
+        self.observation_space = observation_space
+        self.map_dag_enabled = bool(
+            map_dag and "map_full_rooms" in observation_space.spaces
+        )
+        global_category_keys = (
+            "phase", "arg_step", "character", "select_context", "event_id",
+            "next_boss",
+        )
+        self.global_categories = nn.ModuleDict()
+        category_width = 0
+        for key in global_category_keys:
+            width = _embedding_dim_for(_vocab_size(observation_space, key))
+            self.global_categories[key] = nn.Embedding(
+                _vocab_size(observation_space, key), width, padding_idx=0
+            )
+            category_width += width
+        self.global_category_keys = global_category_keys
+        scalar_keys = [
+            "run_hp", "ascension", "act", "floor", "gold", "pick_remaining",
+            "can_pick_zero", "can_pick_any", "shop_remove_cost", "run_keys", "reward_stage",
+        ]
+        scalar_keys = [
+            key for key in scalar_keys if key in observation_space.spaces
+        ]
+        if "deck_size" in observation_space.spaces:
+            scalar_keys.append("deck_size")
+        self.global_scalar_keys = tuple(scalar_keys)
+        self.global_projection = nn.Linear(
+            sum(_space_width(observation_space, key) for key in scalar_keys)
+            + category_width,
+            d_model,
+        )
+
+        self._init_screen_inputs(observation_space, d_model)
+
+    def forward(
+        self,
+        obs: dict[str, torch.Tensor],
+        shared: SharedSemanticTokenizer,
+        phase_id: int,
+        active_widths=None,
+        map_encoding=None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        blocks = self._context_blocks(obs, shared, active_widths)
+        blocks.extend(self._screen_blocks(obs, shared, phase_id))
+        blocks.extend(self._map_blocks(obs, phase_id, map_encoding))
+        packed_width = active_widths[2] if self.training and active_widths is not None and len(active_widths) == 3 else None
+        return self._run(len(obs["phase"]), blocks, map_features=obs.get("map_full_features"),
+                         packed_width=packed_width)
+
+    def _context_blocks(self, obs, shared, active_widths):
+        batch_size = obs["phase"].shape[0]
+        global_parts = [
+            obs[key].float().reshape(batch_size, -1)
+            for key in self.global_scalar_keys
+        ]
+        global_parts.extend(
+            self.global_categories[key](obs[key].long()).reshape(batch_size, -1)
+            for key in self.global_category_keys
+        )
+        global_token = self.global_projection(torch.cat(global_parts, dim=1)).unsqueeze(1)
+        device = global_token.device
+        blocks: list[tuple[str, torch.Tensor, torch.Tensor]] = [
+            (
+                "global", global_token,
+                torch.zeros(batch_size, 1, dtype=torch.bool, device=device),
+            ),
+            self._card_block(
+                obs, shared, "deck", "deck_ids", "deck_upgrades",
+                trim_trailing_padding=True,
+                active_width=None if active_widths is None else active_widths[0],
+            ),
+            self._relic_block(
+                obs, shared, "relic", "relics", obs["relic_counters"],
+                trim_trailing_padding=True,
+                active_width=None if active_widths is None else active_widths[1],
+            ),
+            self._potion_block(obs, shared, "potion", "potions"),
+        ]
+
         return blocks
 
     def _map_blocks(self, obs, phase_id, map_encoding):
@@ -671,21 +686,7 @@ class _SpecialistActorCritic(nn.Module):
             ):
                 self._assign(logits, segment, blocks, role)
         else:
-            for segment, role in (
-                ("USE_POTION", "potion"),
-                ("PICK_CARD", "select"),
-                ("REWARD_GOLD", "reward_gold"),
-                ("REWARD_RELIC", "reward_relic"),
-                ("REWARD_POTION", "reward_potion"),
-                ("REWARD_CARD", "offer"),
-                ("REWARD_KEY", "reward_key"),
-                ("SHOP_CARD", "shop_card"),
-                ("SHOP_RELIC", "shop_relic"),
-                ("SHOP_POTION", "shop_potion"),
-                ("BOSS_RELIC", "boss_relic"),
-                ("NEOW", "neow"),
-                ("EVENT_OPT", "event_option"),
-            ):
+            for segment, role in UPPER_ACTION_ENTITIES:
                 self._assign(logits, segment, blocks, role)
             self._map_logits(logits, obs, blocks)
         values = self.values_from_token(global_token)

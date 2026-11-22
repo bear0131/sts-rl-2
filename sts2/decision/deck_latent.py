@@ -241,18 +241,22 @@ class TransformerCombatNetwork(FastCombatNetwork):
         result['select'] = result['select'] * required[..., None]
         return result['global'][:, 0], result
 
+def exit_counter_lookup():
+    """Canonical values for counters which expire or rearm at combat exit."""
+    fixed = torch.full((vocab.RELIC_VOCAB_CAPACITY,), -1.)
+    for name in PHASE_RELIC_COUNTER_DOMAINS:
+        fixed[vocab.RELIC_VOCAB_INDEX[name]] = 0.
+    fixed[vocab.RELIC_VOCAB_INDEX['Centennial Puzzle']] = 1.
+    return fixed
+
+
 class FastAnchorValue(nn.Module):
     """Only continuation resources and cached context; no reward-page fields."""
     def __init__(self, space, context_width):
         super().__init__()
         self.context_projection = nn.Linear(context_width, 256, bias=False)
         self.potion = nn.Embedding(int(space['potions'].high.max()) + 1, 16, padding_idx=0)
-        # The final turn's progress expires. Centennial Puzzle rearms each fight.
-        fixed = torch.full((vocab.RELIC_VOCAB_CAPACITY,), -1.)
-        for name in PHASE_RELIC_COUNTER_DOMAINS:
-            fixed[vocab.RELIC_VOCAB_INDEX[name]] = 0.
-        fixed[vocab.RELIC_VOCAB_INDEX['Centennial Puzzle']] = 1.
-        self.register_buffer('fixed_exit_counters', fixed, persistent=False)
+        self.register_buffer('fixed_exit_counters', exit_counter_lookup(), persistent=False)
         self.dynamic_keys = ('gold', 'run_keys', 'combat_exit_anchor')
         features = 2 + 64 + space['potions'].shape[0] * 16 + sum(prod(space[k].shape) for k in self.dynamic_keys)
         self.dynamic_projection = nn.Linear(features, 256)

@@ -15,15 +15,19 @@ class EntityBlock(nn.Module):
         self.ff1 = nn.Linear(width, 2 * width)
         self.ff2 = nn.Linear(2 * width, width)
 
-    def forward(self, x, present):
+    def project(self, x):
         b, t, d = x.shape
-        q, k, v = (
+        return (
             self.qkv(self.norm1(x))
             .reshape(b, t, 3, self.heads, d // self.heads)
             .permute(2, 0, 3, 1, 4)
-        )
-        h = torch.nn.functional.scaled_dot_product_attention(
-            q, k, v, attn_mask=present[:, None, None, :]
-        )
-        x = x + self.mix(h.transpose(1, 2).reshape(b, t, d))
+        ).unbind(0)
+
+    def attend(self, x, q, k, v, allowed):
+        h = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=allowed)
+        x = x + self.mix(h.transpose(1, 2).reshape_as(x))
         return x + self.ff2(torch.relu(self.ff1(self.norm2(x))))
+
+    def forward(self, x, present):
+        q, k, v = self.project(x)
+        return self.attend(x, q, k, v, present[:, None, None, :])
