@@ -1,0 +1,754 @@
+{
+  "round": 746,
+  "seed": 20261122,
+  "architecture": {
+    "teacher": "WholeGameTokenPolicy 4 x 256",
+    "playout": "TokenPlayoutStudent 2 x 64",
+    "weights": "both randomly initialized"
+  },
+  "observation_source": [
+    "round-746 observation_space",
+    "round-746 _last_obs, nonforced live combat only"
+  ],
+  "device": "one RTX 5090 per rank",
+  "torch": "2.12.0+cu132",
+  "dtype": "bf16 autocast",
+  "batch_per_rank": 6144,
+  "new_game_actions": 0,
+  "simulator_transitions": 0,
+  "search_leaves": 0,
+  "optimizer_updates": 0,
+  "timings": {
+    "units": "milliseconds per batch on one device unless specified",
+    "input": "336 distinct real roots across the four ranks. Cycle each rank's roots to 6144 rows. Every row is scored. Same weights, rows and complete valid static root K/V per A/B. Each card has its own real inputs.",
+    "whole_path": "GPU observation buffers and distinct-root static K/V are ready and valid. Includes root checks, tokenization, K/V expansion and scoring. Last layer only computes attention outputs and FFN for the action group, after full dynamic QKV projection.",
+    "repetitions": "Two independent processes on each GPU. Each method has 4 warmups and 39 interleaved synchronized wall times. full_prefix_wall_ms contains the individual medians. Other reported milliseconds are the mean of the two per-run results unless specified.",
+    "stage_boundaries": "Ordered same-stream CUDA events partition a normal student call. For each process, take the same 33 central observed totals across stages; report stage means. Layer QKV includes norm1, mix includes residual and layout, FFN includes norm2 and residual. Events allow host dispatch gaps. Check exact marked vs ordinary logits.",
+    "padding": "Four equally sized sorted groups. Only trailing mask padding is trimmed in each dynamic group. ready_* starts after all gathers and packing. from_tokens_* starts with dynamic tokens and a distinct-root cache; grouped method pays sorting, row selection and restoration on every call. All include scoring; no duplicate root is memoized.",
+    "attention": "Replay captured Q/K/V and mask for each layer separately. Report interleaved isolated wall time with normal bool, prepared additive and prepared stride-aligned additive masks. Device time by launching op is direct GPU kernel duration from four separate profiler forwards per layer per process, excluding bookkeeping.",
+    "query_tile_control": "First-layer attention only, last process. Hold K/V and shared query values/strides fixed. Use a prebuilt stride-aligned additive mask in both arms. Preserve up to the first 64 observed query positions and add inert queries as needed to make widths 64 and 65. Compare every common output position. The diagnostic may omit observed queries after position 64, and is not a candidate policy.",
+    "scope": "Fixed-snapshot forward timings. No new-model game simulation or end-to-end search was run. Reference scoring budgets from chain-speed-746-20261122.json and student-tokenizer-speed-746-20261122.json assume the old approximately 21% reuse rate."
+  },
+  "ranks": [
+    {
+      "rank": 0,
+      "unique_roots": 81,
+      "full_prefix_wall_ms": [
+        8.8603,
+        8.9926
+      ],
+      "marked_wall_ms": [
+        8.9425,
+        9.066
+      ],
+      "partition_stream_ms": 8.9823,
+      "stages_ms": {
+        "root_checks": 0.4915,
+        "dynamic_tokens": 1.0343,
+        "gather_root_kv": 0.2553,
+        "input_projection": 0.5089,
+        "assemble_mask_and_tokens": 0.3427,
+        "layer1_qkv": 0.6732,
+        "layer1_join_kv": 0.5321,
+        "layer1_attention": 1.9362,
+        "layer1_mix": 0.1214,
+        "layer1_ffn": 0.9273,
+        "layer2_qkv": 0.6778,
+        "layer2_join_kv": 0.532,
+        "layer2_attention": 0.7095,
+        "layer2_mix": 0.0353,
+        "layer2_ffn": 0.1781,
+        "action_head": 0.0266
+      },
+      "sums_ms": {
+        "attention_both": 2.6457,
+        "qkv_both": 1.351,
+        "ffn_both": 1.1053,
+        "gather_and_join_kv": 1.3194,
+        "student_ops_including_input_and_head": 5.7943
+      },
+      "dynamic_group_order": [
+        "board",
+        "resources",
+        "actions"
+      ],
+      "valid_per_row": [
+        21.3,
+        4.962,
+        6.187
+      ],
+      "dense_widths": [
+        38,
+        9,
+        18
+      ],
+      "root_prefix_padded_width": 115,
+      "split_sizes": [
+        1536,
+        1536,
+        1536,
+        1536
+      ],
+      "split_widths": [
+        [
+          18,
+          7,
+          8
+        ],
+        [
+          25,
+          8,
+          11
+        ],
+        [
+          33,
+          8,
+          11
+        ],
+        [
+          38,
+          9,
+          18
+        ]
+      ],
+      "padding_times_ms": {
+        "from_tokens_dense": 7.4422,
+        "from_tokens_split_trimmed": 6.4761,
+        "ready_dense": 7.1855,
+        "ready_dense_graph": 7.1706,
+        "ready_split_padded": 6.6496,
+        "ready_split_trimmed": 5.2639
+      },
+      "padding_parity": {
+        "max_logit_error": 0.0,
+        "max_probability_error": 0.0,
+        "top1_changes": 0,
+        "changed_roots": 0,
+        "max_reference_logit_gap_on_switch": 0.0
+      },
+      "attention": [
+        {
+          "q": [
+            6144,
+            4,
+            65,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            180,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            65,
+            180
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 1.7873,
+            "ready_aligned_additive": 1.4473,
+            "normal_bool": 1.9531
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 1.4305,
+            "aten::copy_": 0.271,
+            "aten::fill_": 0.0726,
+            "aten::where": 0.156
+          },
+          "max_mask_output_error": 0.0,
+          "query_tile_control": {
+            "original_queries_retained": 64,
+            "max_shared_output_error": 0.0,
+            "times_ms": {
+              "q64": 0.8223,
+              "q65": 1.4497
+            }
+          }
+        },
+        {
+          "q": [
+            6144,
+            4,
+            18,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            180,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            1,
+            180
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 0.7297,
+            "ready_aligned_additive": 0.7129,
+            "normal_bool": 0.7579
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.6956,
+            "aten::copy_": 0.0028,
+            "aten::fill_": 0.0035,
+            "aten::where": 0.005
+          },
+          "max_mask_output_error": 0.0
+        }
+      ],
+      "gpu_regression_tests": 12,
+      "active_gpu_processes_at_finish": 0
+    },
+    {
+      "rank": 1,
+      "unique_roots": 86,
+      "full_prefix_wall_ms": [
+        8.7317,
+        8.7394
+      ],
+      "marked_wall_ms": [
+        8.8154,
+        8.8268
+      ],
+      "partition_stream_ms": 8.7967,
+      "stages_ms": {
+        "root_checks": 0.4621,
+        "dynamic_tokens": 1.0056,
+        "gather_root_kv": 0.2505,
+        "input_projection": 0.5396,
+        "assemble_mask_and_tokens": 0.3798,
+        "layer1_qkv": 0.7124,
+        "layer1_join_kv": 0.5474,
+        "layer1_attention": 1.576,
+        "layer1_mix": 0.1308,
+        "layer1_ffn": 0.9938,
+        "layer2_qkv": 0.721,
+        "layer2_join_kv": 0.5474,
+        "layer2_attention": 0.6916,
+        "layer2_mix": 0.0348,
+        "layer2_ffn": 0.177,
+        "action_head": 0.0266
+      },
+      "sums_ms": {
+        "attention_both": 2.2677,
+        "qkv_both": 1.4335,
+        "ffn_both": 1.1708,
+        "gather_and_join_kv": 1.3454,
+        "student_ops_including_input_and_head": 5.6038
+      },
+      "dynamic_group_order": [
+        "board",
+        "resources",
+        "actions"
+      ],
+      "valid_per_row": [
+        21.314,
+        5.152,
+        6.976
+      ],
+      "dense_widths": [
+        41,
+        10,
+        18
+      ],
+      "root_prefix_padded_width": 115,
+      "split_sizes": [
+        1536,
+        1536,
+        1536,
+        1536
+      ],
+      "split_widths": [
+        [
+          18,
+          6,
+          11
+        ],
+        [
+          25,
+          7,
+          11
+        ],
+        [
+          32,
+          9,
+          12
+        ],
+        [
+          41,
+          10,
+          18
+        ]
+      ],
+      "padding_times_ms": {
+        "from_tokens_dense": 7.3168,
+        "from_tokens_split_trimmed": 6.3466,
+        "ready_dense": 7.0994,
+        "ready_dense_graph": 7.072,
+        "ready_split_padded": 6.6193,
+        "ready_split_trimmed": 5.22
+      },
+      "padding_parity": {
+        "max_logit_error": 0.0,
+        "max_probability_error": 0.0,
+        "top1_changes": 0,
+        "changed_roots": 0,
+        "max_reference_logit_gap_on_switch": 0.0
+      },
+      "attention": [
+        {
+          "q": [
+            6144,
+            4,
+            69,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            184,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            69,
+            184
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 1.4658,
+            "ready_aligned_additive": 1.4671,
+            "normal_bool": 1.6362
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 1.4082,
+            "aten::fill_": 0.0021,
+            "aten::where": 0.166
+          },
+          "max_mask_output_error": 0.0,
+          "query_tile_control": {
+            "original_queries_retained": 64,
+            "max_shared_output_error": 0.0,
+            "times_ms": {
+              "q64": 0.8129,
+              "q65": 1.4249
+            }
+          }
+        },
+        {
+          "q": [
+            6144,
+            4,
+            18,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            184,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            1,
+            184
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 0.7052,
+            "ready_aligned_additive": 0.7057,
+            "normal_bool": 0.735
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.6875,
+            "aten::fill_": 0.0021,
+            "aten::where": 0.005
+          },
+          "max_mask_output_error": 0.0
+        }
+      ],
+      "gpu_regression_tests": 12,
+      "active_gpu_processes_at_finish": 0
+    },
+    {
+      "rank": 2,
+      "unique_roots": 85,
+      "full_prefix_wall_ms": [
+        8.1591,
+        8.1476
+      ],
+      "marked_wall_ms": [
+        8.2516,
+        8.2416
+      ],
+      "partition_stream_ms": 8.2194,
+      "stages_ms": {
+        "root_checks": 0.4636,
+        "dynamic_tokens": 1.0042,
+        "gather_root_kv": 0.2537,
+        "input_projection": 0.4866,
+        "assemble_mask_and_tokens": 0.3341,
+        "layer1_qkv": 0.6633,
+        "layer1_join_kv": 0.5351,
+        "layer1_attention": 1.2859,
+        "layer1_mix": 0.1186,
+        "layer1_ffn": 0.9051,
+        "layer2_qkv": 0.6657,
+        "layer2_join_kv": 0.536,
+        "layer2_attention": 0.7037,
+        "layer2_mix": 0.0389,
+        "layer2_ffn": 0.1964,
+        "action_head": 0.0284
+      },
+      "sums_ms": {
+        "attention_both": 1.9897,
+        "qkv_both": 1.329,
+        "ffn_both": 1.1015,
+        "gather_and_join_kv": 1.3248,
+        "student_ops_including_input_and_head": 5.0927
+      },
+      "dynamic_group_order": [
+        "board",
+        "resources",
+        "actions"
+      ],
+      "valid_per_row": [
+        21.066,
+        5.035,
+        6.991
+      ],
+      "dense_widths": [
+        35,
+        9,
+        20
+      ],
+      "root_prefix_padded_width": 117,
+      "split_sizes": [
+        1536,
+        1536,
+        1536,
+        1536
+      ],
+      "split_widths": [
+        [
+          19,
+          8,
+          8
+        ],
+        [
+          25,
+          7,
+          13
+        ],
+        [
+          30,
+          9,
+          17
+        ],
+        [
+          35,
+          9,
+          20
+        ]
+      ],
+      "padding_times_ms": {
+        "from_tokens_dense": 6.7179,
+        "from_tokens_split_trimmed": 6.3415,
+        "ready_dense": 6.4882,
+        "ready_dense_graph": 6.4502,
+        "ready_split_padded": 5.946,
+        "ready_split_trimmed": 5.1624
+      },
+      "padding_parity": {
+        "max_logit_error": 0.0,
+        "max_probability_error": 0.0,
+        "top1_changes": 0,
+        "changed_roots": 0,
+        "max_reference_logit_gap_on_switch": 0.0
+      },
+      "attention": [
+        {
+          "q": [
+            6144,
+            4,
+            64,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            181,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            64,
+            181
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 1.1405,
+            "ready_aligned_additive": 0.8054,
+            "normal_bool": 1.3046
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.7953,
+            "aten::copy_": 0.2646,
+            "aten::fill_": 0.0715,
+            "aten::where": 0.1535
+          },
+          "max_mask_output_error": 0.0,
+          "query_tile_control": {
+            "original_queries_retained": 64,
+            "max_shared_output_error": 0.0,
+            "times_ms": {
+              "q64": 0.8226,
+              "q65": 1.4395
+            }
+          }
+        },
+        {
+          "q": [
+            6144,
+            4,
+            20,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            181,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            1,
+            181
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 0.7307,
+            "ready_aligned_additive": 0.7128,
+            "normal_bool": 0.7628
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.6934,
+            "aten::copy_": 0.003,
+            "aten::fill_": 0.0034,
+            "aten::where": 0.0048
+          },
+          "max_mask_output_error": 0.0
+        }
+      ],
+      "gpu_regression_tests": 12,
+      "active_gpu_processes_at_finish": 0
+    },
+    {
+      "rank": 3,
+      "unique_roots": 84,
+      "full_prefix_wall_ms": [
+        7.6237,
+        7.6331
+      ],
+      "marked_wall_ms": [
+        7.7179,
+        7.7213
+      ],
+      "partition_stream_ms": 7.6944,
+      "stages_ms": {
+        "root_checks": 0.4646,
+        "dynamic_tokens": 1.0132,
+        "gather_root_kv": 0.2484,
+        "input_projection": 0.474,
+        "assemble_mask_and_tokens": 0.3085,
+        "layer1_qkv": 0.6409,
+        "layer1_join_kv": 0.5162,
+        "layer1_attention": 0.9375,
+        "layer1_mix": 0.1163,
+        "layer1_ffn": 0.8766,
+        "layer2_qkv": 0.6443,
+        "layer2_join_kv": 0.5169,
+        "layer2_attention": 0.7061,
+        "layer2_mix": 0.0343,
+        "layer2_ffn": 0.17,
+        "action_head": 0.0266
+      },
+      "sums_ms": {
+        "attention_both": 1.6436,
+        "qkv_both": 1.2851,
+        "ffn_both": 1.0466,
+        "gather_and_join_kv": 1.2814,
+        "student_ops_including_input_and_head": 4.6266
+      },
+      "dynamic_group_order": [
+        "board",
+        "resources",
+        "actions"
+      ],
+      "valid_per_row": [
+        20.956,
+        5.058,
+        6.401
+      ],
+      "dense_widths": [
+        36,
+        9,
+        17
+      ],
+      "root_prefix_padded_width": 114,
+      "split_sizes": [
+        1536,
+        1536,
+        1536,
+        1536
+      ],
+      "split_widths": [
+        [
+          18,
+          7,
+          8
+        ],
+        [
+          26,
+          8,
+          15
+        ],
+        [
+          30,
+          9,
+          15
+        ],
+        [
+          36,
+          9,
+          17
+        ]
+      ],
+      "padding_times_ms": {
+        "from_tokens_dense": 6.1727,
+        "from_tokens_split_trimmed": 6.2752,
+        "ready_dense": 5.9609,
+        "ready_dense_graph": 5.9386,
+        "ready_split_padded": 5.7102,
+        "ready_split_trimmed": 5.1305
+      },
+      "padding_parity": {
+        "max_logit_error": 0.0,
+        "max_probability_error": 0.0,
+        "top1_changes": 0,
+        "changed_roots": 0,
+        "max_reference_logit_gap_on_switch": 0.0
+      },
+      "attention": [
+        {
+          "q": [
+            6144,
+            4,
+            62,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            176,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            62,
+            176
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 0.8083,
+            "ready_aligned_additive": 0.8078,
+            "normal_bool": 0.9595
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.7925,
+            "aten::fill_": 0.0022,
+            "aten::where": 0.1467
+          },
+          "max_mask_output_error": 0.0,
+          "query_tile_control": {
+            "original_queries_retained": 62,
+            "max_shared_output_error": 0.0,
+            "times_ms": {
+              "q64": 0.826,
+              "q65": 1.4575
+            }
+          }
+        },
+        {
+          "q": [
+            6144,
+            4,
+            17,
+            16
+          ],
+          "k": [
+            6144,
+            4,
+            176,
+            16
+          ],
+          "mask": [
+            6144,
+            1,
+            1,
+            176
+          ],
+          "backends": [
+            "aten::_scaled_dot_product_efficient_attention"
+          ],
+          "fused_attention_kernel": "fmha_cutlassF_bf16_aligned_64x64_rf_sm80",
+          "isolated_wall_ms": {
+            "ready_additive": 0.7167,
+            "ready_aligned_additive": 0.7166,
+            "normal_bool": 0.7459
+          },
+          "kernel_device_ms_by_launching_op": {
+            "aten::_efficient_attention_forward": 0.6961,
+            "aten::fill_": 0.0021,
+            "aten::where": 0.0048
+          },
+          "max_mask_output_error": 0.0
+        }
+      ],
+      "gpu_regression_tests": 12,
+      "active_gpu_processes_at_finish": 0
+    }
+  ]
+}

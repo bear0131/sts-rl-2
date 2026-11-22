@@ -69,10 +69,12 @@ def timings(methods, device, repeats):
 
 @torch.no_grad()
 def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=False, fast_tokens=False,
-                      alternate_frames=False):
+                      alternate_frames=False, profile_stages=False):
     """Measure one student on real root owners reused by many branch lanes."""
     from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
 
+    if profile_stages and not (fast_tokens and bf16 and device.type == "cuda"):
+        raise ValueError("student stage profiling requires the CUDA BF16 fast tokenizer")
     with zipfile.ZipFile(checkpoint) as archive:
         run = json.loads(archive.read("data"))
     space = pickle.loads(base64.b64decode(run["observation_space"][":serialized:"]))
@@ -84,7 +86,7 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
     obs = take(obs, rows)
     teacher = WholeGameTokenPolicy(space).to(device).eval()
     student = TokenPlayoutStudent().to(device).eval()
-    measured, profiles, token_checks = {}, {}, {}
+    measured, profiles, token_checks, stage_profiles = {}, {}, {}, {}
     with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
         root = teacher.combat_root(obs)
         cache = student.prepare_prefix(root.prefix)
@@ -145,6 +147,9 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
                 profiles[size] = prefix_cost_methods(methods, teacher, student, cache, owners, part, decision, memory)
             measured[size] = timings(methods, device, repeats)
             del methods
+            if profile_stages:
+                from tools.profile_student_stages import profile_student
+                stage_profiles[size] = profile_student(teacher, student, cache, part, owners, captured, repeats)
             if fast_tokens:
                 captured.close()
             del part, decision, memory, expected
@@ -163,6 +168,8 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
         result["weight_table_ms"] = table_ms
     if alternate_frames:
         result["alternating_frames"] = changing
+    if stage_profiles:
+        result["stage_profiles"] = stage_profiles
     return result
 
 
@@ -452,14 +459,16 @@ def main():
                         help="compare the frozen CUDA tokenizer with eager on the same live observations")
     parser.add_argument("--alternate-frames", action="store_true",
                         help="also overwrite the largest batch with alternating sets of real combat rows")
+    parser.add_argument("--profile-stages", action="store_true",
+                        help="partition the fastest full-prefix path and compare padded and length-grouped forwards")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
     torch.manual_seed(20261122)
     torch.set_num_threads(4)
     device = torch.device(args.device)
-    if args.alternate_frames and not args.fast_tokens:
-        parser.error("--alternate-frames requires --fast-tokens")
+    if (args.alternate_frames or args.profile_stages) and not args.fast_tokens:
+        parser.error("--alternate-frames and --profile-stages require --fast-tokens")
     if args.branch_throughput:
         if args.fast_tokens and (not args.bf16 or device.type != "cuda"):
             parser.error("--fast-tokens requires CUDA and --bf16")
@@ -467,7 +476,8 @@ def main():
             parser.error("branch throughput requires positive sizes and its own checkpoint input")
         print(json.dumps(branch_throughput(args.directory, device, args.sizes, args.repeats, args.bf16,
                                            prefix_cost=args.prefix_cost, fast_tokens=args.fast_tokens,
-                                           alternate_frames=args.alternate_frames), indent=2))
+                                           alternate_frames=args.alternate_frames, profile_stages=args.profile_stages),
+                         indent=2))
         return
     if args.bf16 or args.prefix_cost or args.fast_tokens:
         parser.error("--bf16, --prefix-cost and --fast-tokens require --branch-throughput")

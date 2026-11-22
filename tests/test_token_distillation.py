@@ -119,6 +119,26 @@ class TokenDistillation(unittest.TestCase):
                 actual = self.student(root.decision, prefix, action_queries_only=True)
                 torch.testing.assert_close(expected, actual, rtol=2e-5, atol=2e-5)
 
+    def test_length_grouped_profile_preserves_every_row_and_legal_action(self):
+        from tools.profile_student_stages import buckets, select_decision
+
+        obs = self.obs()
+        obs["combat_legal"][0, 1:] = 0
+        obs["exhaust_counts"][1, 3:8] = 1
+        obs["potions"][2, 2] = 0
+        owners = torch.tensor([1, 2, 1, 0, 1, 0, 2])
+        with torch.no_grad():
+            root = self.teacher.combat_root(obs)
+            memory = self.student.prepare_prefix(root.prefix).memory
+            decision = self.teacher.combat_decision({k: v[owners] for k, v in obs.items()})
+            scores = self.student(decision, memory.rows(owners), action_queries_only=True)
+            indices, sizes, restore = buckets(decision)
+            pieces = [self.student(select_decision(decision, ix, w), memory.rows(owners[ix]), action_queries_only=True)
+                      for ix, w in zip(indices, sizes, strict=True)]
+            actual = torch.cat(pieces)[restore]
+            self.assertTrue(torch.equal(actual.isfinite(), decision.legal))
+            torch.testing.assert_close(scores, actual, rtol=2e-5, atol=2e-5)
+
     def test_branch_updates_reuse_only_static_tokens_and_reject_obsolete_weights(self):
         obs = self.obs()
         root = self.teacher.combat_root(obs)
