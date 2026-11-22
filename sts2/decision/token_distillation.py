@@ -223,16 +223,20 @@ class PlayoutPrefix:
 
 
 class TokenPlayoutStudent(nn.Module):
-    """Two 64-wide policy layers read the teacher's static tokens individually, in their original order."""
+    """Each policy layer reads the original static tokens from a corresponding teacher layer."""
     teacher_layers = (1, 3)
 
-    def __init__(self):
+    def __init__(self, *, depth=2, width=64, ffn_multiplier=2):
         super().__init__()
-        self.input = nn.Linear(WIDTH, 64)
-        self.layers = nn.ModuleList([EntityBlock(64, 4) for _ in self.teacher_layers])
-        self.keys = nn.ModuleList([nn.Linear(64, 16, bias=False) for _ in self.teacher_layers])
-        self.values = nn.ModuleList([nn.Linear(64, 16, bias=False) for _ in self.teacher_layers])
-        self.head = nn.Linear(64, 1)
+        if min(depth, width, ffn_multiplier) < 1 or width % 4:
+            raise ValueError("student dimensions must be positive and width must be divisible by four heads")
+        # Select the end of each equal-depth interval of the four-layer teacher.
+        self.teacher_layers = tuple((4 * (i + 1) - 1) // depth for i in range(depth))
+        self.input = nn.Linear(WIDTH, width)
+        self.layers = nn.ModuleList([EntityBlock(width, 4, ffn_multiplier=ffn_multiplier) for _ in self.teacher_layers])
+        self.keys = nn.ModuleList([nn.Linear(WIDTH // 4, width // 4, bias=False) for _ in self.teacher_layers])
+        self.values = nn.ModuleList([nn.Linear(WIDTH // 4, width // 4, bias=False) for _ in self.teacher_layers])
+        self.head = nn.Linear(width, 1)
 
     def _project(self, prefix):
         layers = []

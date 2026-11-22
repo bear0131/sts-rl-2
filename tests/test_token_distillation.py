@@ -119,6 +119,49 @@ class TokenDistillation(unittest.TestCase):
                 actual = self.student(root.decision, prefix, action_queries_only=True)
                 torch.testing.assert_close(expected, actual, rtol=2e-5, atol=2e-5)
 
+    def test_larger_students_project_the_selected_teacher_layers_and_train(self):
+        root = self.teacher.combat_root(self.obs())
+        for depth, width, expansion, sources in ((2, 96, 4, (1, 3)), (3, 64, 2, (1, 2, 3)),
+                                                (4, 128, 2, (0, 1, 2, 3))):
+            with self.subTest(depth=depth, width=width, expansion=expansion):
+                student = TokenPlayoutStudent(depth=depth, width=width, ffn_multiplier=expansion).eval()
+                self.assertEqual(student.teacher_layers, sources)
+                self.assertEqual(student.layers[0].ff1.out_features, width * expansion)
+                prefix = student.prepare_prefix(root.prefix).memory
+                for i, source in enumerate(sources):
+                    torch.testing.assert_close(prefix.layers[i][0], student.keys[i](root.prefix.layers[source][0]))
+                    self.assertEqual(prefix.layers[i][1].shape[-1], width // 4)
+                scores = student(root.decision, prefix)
+                torch.testing.assert_close(student(root.decision, prefix, action_queries_only=True), scores)
+                student.distillation_loss(root).backward()
+                for layer in student.layers:
+                    self.assertGreater(layer.qkv.weight.grad.abs().sum().item(), 0.)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_packed_students_cover_wider_heads_and_deeper_networks(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from tools.benchmark_upper_tokens import compare_policy_scores
+
+        teacher = WholeGameTokenPolicy(self.space).cuda().eval()
+        roots = {k: v.cuda() for k, v in self.obs().items()}
+        owners = torch.tensor([1, 0, 2, 2, 1, 0, 2], device="cuda")
+        obs = {k: v[owners] for k, v in roots.items()}
+        obs["combat_legal"][0, 1:] = 0
+        obs["exhaust_counts"][2, 1:30] = 1
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            prefix = teacher.combat_root(roots).prefix
+            tokenizer = FrozenCombatTokenizer(teacher)
+            for depth, width, expansion in ((3, 64, 2), (2, 80, 2), (3, 96, 4), (4, 128, 2)):
+                with self.subTest(depth=depth, width=width, expansion=expansion):
+                    student = TokenPlayoutStudent(depth=depth, width=width, ffn_multiplier=expansion).cuda().eval()
+                    cache = student.prepare_prefix(prefix)
+                    packed = tokenizer.bind_student(student, cache, obs, owners, head_tile=32)
+                    try:
+                        ordinary = student.branch_logits(teacher, cache, obs, owners, action_queries_only=True)
+                        compare_policy_scores(ordinary, packed(obs, owners), obs["combat_legal"].bool())
+                    finally:
+                        packed.close()
+
     def test_length_grouped_profile_preserves_every_row_and_legal_action(self):
         from tools.profile_student_stages import buckets, select_decision
 

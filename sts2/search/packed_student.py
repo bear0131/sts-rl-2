@@ -25,7 +25,8 @@ def _check_roots(FIELDS, SOURCE, OWNER, FLAGS, WIDTHS: tl.constexpr, TOTAL: tl.c
 
 @triton.jit
 def _attend(QKV, COUNTS, STARTS, OWNER, PK, PV, PRESENT, OUT,
-            P: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr, M: tl.constexpr):
+            P: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr, M: tl.constexpr,
+            HEADS: tl.constexpr, D: tl.constexpr, BLOCK_D: tl.constexpr):
     row = tl.program_id(0)
     tile = tl.program_id(1) * M
     h = tl.program_id(2)
@@ -40,26 +41,32 @@ def _attend(QKV, COUNTS, STARTS, OWNER, PK, PV, PRESENT, OUT,
         qi = tile + tl.arange(0, M)
         pos = qi + board + resource if LAST else qi
         j = tl.arange(0, K)
-        d = tl.arange(0, 16)
-        q = tl.load(QKV + ((start + pos)[:, None] * 192 + h * 16 + d[None, :]), (qi < nq)[:, None], 0)
-        root = (owner * 4 + h) * P * 16
+        d = tl.arange(0, BLOCK_D)
+        width = HEADS * D
+        q = tl.load(QKV + (start + pos)[:, None] * (3 * width) + h * D + d[None, :],
+                    (qi < nq)[:, None] & (d < D)[None, :], 0)
+        root = (owner * HEADS + h) * P * D
         valid_root = (j < P) & (tl.load(PRESENT + owner * P + j, j < P, 0) != 0)
         t = j - P
         dynamic = (t >= 0) & (t < total)
-        cached = tl.load(PK + root + j[:, None] * 16 + d[None, :], valid_root[:, None], 0)
-        live = tl.load(QKV + (start + t)[:, None] * 192 + 64 + h * 16 + d[None, :], dynamic[:, None], 0)
+        root_mask = valid_root[:, None] & (d < D)[None, :]
+        dynamic_mask = dynamic[:, None] & (d < D)[None, :]
+        cached = tl.load(PK + root + j[:, None] * D + d[None, :], root_mask, 0)
+        dynamic_qkv = QKV + (start + t)[:, None] * (3 * width) + h * D + d[None, :]
+        live = tl.load(dynamic_qkv + width, dynamic_mask, 0)
         key = tl.where(dynamic[:, None], live, cached)
-        score = tl.dot(q, tl.trans(key)) * 0.25
+        score = tl.dot(q, tl.trans(key)) * (D ** -0.5)
         limit = tl.where(pos < board, board, tl.where(pos < board + resource, board + resource, total))
         allowed = valid_root[None, :] | (dynamic[None, :] & (t[None, :] < limit[:, None]))
         score = tl.where(allowed, score, -float("inf"))
         p = tl.exp(score - tl.max(score, 1)[:, None])
-        cached_v = tl.load(PV + root + j[:, None] * 16 + d[None, :], valid_root[:, None], 0)
-        live_v = tl.load(QKV + (start + t)[:, None] * 192 + 128 + h * 16 + d[None, :], dynamic[:, None], 0)
+        cached_v = tl.load(PV + root + j[:, None] * D + d[None, :], root_mask, 0)
+        live_v = tl.load(dynamic_qkv + 2 * width, dynamic_mask, 0)
         value = tl.where(dynamic[:, None], live_v, cached_v)
         result = tl.dot(p.to(tl.bfloat16), value) / tl.sum(p, 1)[:, None]
         dest = tl.load(STARTS + row * 2 + 1) if LAST else start
-        tl.store(OUT + (dest + qi)[:, None] * 64 + h * 16 + d[None, :], result, (qi < nq)[:, None])
+        tl.store(OUT + (dest + qi)[:, None] * width + h * D + d[None, :],
+                 result, (qi < nq)[:, None] & (d < D)[None, :])
 
 
 @triton.jit
@@ -72,20 +79,22 @@ def _scatter(SCORES, ACTIONS, SUMMARY, OUT, BLOCK: tl.constexpr):
 
 @triton.jit
 def _residual_norm(X, DELTA, ACTIONS, SCALE, BIAS, RES, NORM, N, EPS: tl.constexpr,
-                   ADD: tl.constexpr, GATHER: tl.constexpr, BLOCK: tl.constexpr):
+                   ADD: tl.constexpr, GATHER: tl.constexpr, BLOCK: tl.constexpr,
+                   WIDTH: tl.constexpr, BLOCK_D: tl.constexpr):
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    d = tl.arange(0, 64)
+    d = tl.arange(0, BLOCK_D)
+    live = (rows < N)[:, None] & (d < WIDTH)[None, :]
     src = tl.load(ACTIONS + rows * 2, rows < N, 0) if GATHER else rows
-    x = tl.load(X + src[:, None] * 64 + d[None, :], (rows < N)[:, None], 0).to(tl.float32)
-    pos = rows[:, None] * 64 + d[None, :]
+    x = tl.load(X + src[:, None] * WIDTH + d[None, :], live, 0).to(tl.float32)
+    pos = rows[:, None] * WIDTH + d[None, :]
     if ADD:
-        delta = tl.load(DELTA + pos, (rows < N)[:, None], 0).to(tl.float32)
+        delta = tl.load(DELTA + pos, live, 0).to(tl.float32)
         x = (x + delta).to(tl.bfloat16).to(tl.float32)
-        tl.store(RES + pos, x, (rows < N)[:, None])
-    centered = x - tl.sum(x, 1)[:, None] / 64.
-    inv = tl.rsqrt(tl.sum(centered * centered, 1) / 64. + EPS)
-    y = centered * inv[:, None] * tl.load(SCALE + d)[None, :] + tl.load(BIAS + d)[None, :]
-    tl.store(NORM + pos, y, (rows < N)[:, None])
+        tl.store(RES + pos, x, live)
+    centered = tl.where(d[None, :] < WIDTH, x - tl.sum(x, 1)[:, None] / WIDTH, 0.)
+    inv = tl.rsqrt(tl.sum(centered * centered, 1) / WIDTH + EPS)
+    y = centered * inv[:, None] * tl.load(SCALE + d, d < WIDTH, 0)[None, :] + tl.load(BIAS + d, d < WIDTH, 0)[None, :]
+    tl.store(NORM + pos, y, live)
 
 
 def normalized(layer, x, delta=None, actions=None):
@@ -93,18 +102,22 @@ def normalized(layer, x, delta=None, actions=None):
     residual = x if delta is None else torch.empty_like(norm)
     _residual_norm[(triton.cdiv(len(norm), 16),)](
         x, delta, actions, layer.weight, layer.bias, residual, norm, len(norm), layer.eps,
-        delta is not None, actions is not None, 16)
+        delta is not None, actions is not None, 16, x.shape[-1], triton.next_power_of_2(x.shape[-1]))
     return residual, norm
 
 
 class PackedCombatStudent:
     """Score the current bound buffers. The returned score buffer is borrowed until the next call."""
 
-    def __init__(self, tokenizer, student, cache, obs, owners):
+    def __init__(self, tokenizer, student, cache, obs, owners, *, head_tile=None):
         self.tokenizer = tokenizer
         self.teacher = tokenizer.teacher
         self.student = student
         self.cache = cache
+        head_dim = student.input.out_features // student.layers[0].heads
+        self.head_tile = max(16, triton.next_power_of_2(head_dim)) if head_tile is None else head_tile
+        if self.head_tile < max(16, head_dim) or self.head_tile & (self.head_tile - 1):
+            raise ValueError("attention head tile must be a power of two covering every channel and at least 16")
         self.fields = tuple(dict.fromkeys((*tokenizer.fields, *cache.fields)))
         if (owners.ndim != 1 or not len(owners) or len(owners) != len(obs["phase"]) or owners.dtype != torch.long
                 or owners.device != self.teacher.hp.weight.device):
@@ -175,11 +188,13 @@ class PackedCombatStudent:
         for i, layer in enumerate(self.student.layers):
             last = i == len(self.student.layers) - 1
             qkv = layer.qkv(norm)
-            h = x.new_empty((actions if last else tokens, 64))
+            h = x.new_empty((actions if last else tokens, layer.width))
             q_width = action if last else max_tokens
-            _attend[(len(self.owners), triton.cdiv(q_width, 16), 4)](
+            head_dim = layer.width // layer.heads
+            _attend[(len(self.owners), triton.cdiv(q_width, 16), layer.heads)](
                 qkv, self.counts, self.starts, self.root_ids, *self.memory[i], self.present, h,
-                prefix, max(16, triton.next_power_of_2(prefix + max_tokens)), last, 16)
+                prefix, max(16, triton.next_power_of_2(prefix + max_tokens)), last, 16,
+                layer.heads, head_dim, self.head_tile)
             x, norm = normalized(layer.norm2, x, layer.mix(h), ids if last else None)
             delta = layer.ff2(torch.relu(layer.ff1(norm)))
             if last:

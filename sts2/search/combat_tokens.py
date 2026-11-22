@@ -293,10 +293,10 @@ class FrozenCombatTokenizer:
         """Bind a search frame's GPU buffers. Replayed outputs are borrowed until the next call."""
         return CapturedCombatTokenizer(self, obs)
 
-    def bind_student(self, student, cache, obs, owners):
+    def bind_student(self, student, cache, obs, owners, *, head_tile=None):
         """Score live branch buffers using flat tokens and the existing student's frozen weights."""
         from sts2.search.packed_student import PackedCombatStudent
-        return PackedCombatStudent(self, student, cache, obs, owners)
+        return PackedCombatStudent(self, student, cache, obs, owners, head_tile=head_tile)
 
 
 class CapturedCombatTokenizer:

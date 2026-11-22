@@ -5,15 +5,15 @@ from torch import nn
 
 
 class EntityBlock(nn.Module):
-    def __init__(self, width, heads):
+    def __init__(self, width, heads, *, ffn_multiplier=2):
         super().__init__()
         self.width, self.heads = width, heads
         self.norm1 = nn.LayerNorm(width)
         self.qkv = nn.Linear(width, 3 * width)
         self.mix = nn.Linear(width, width)
         self.norm2 = nn.LayerNorm(width)
-        self.ff1 = nn.Linear(width, 2 * width)
-        self.ff2 = nn.Linear(2 * width, width)
+        self.ff1 = nn.Linear(width, ffn_multiplier * width)
+        self.ff2 = nn.Linear(ffn_multiplier * width, width)
 
     def project(self, x):
         b, t, d = x.shape

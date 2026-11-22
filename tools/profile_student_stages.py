@@ -13,13 +13,6 @@ from sts2.decision.token_distillation import CombatDecision
 from sts2.decision.upper_tokens import Tokens
 
 
-STAGES = (
-    "root_checks", "dynamic_tokens", "gather_root_kv", "input_projection", "assemble_mask_and_tokens",
-    *(f"layer{i}_{name}" for i in (1, 2) for name in ("qkv", "join_kv", "attention", "mix", "ffn")),
-    "action_head",
-)
-
-
 @contextmanager
 def mark_student_calls(student, tokenizer, memory, mark):
     """Add event boundaries to calls already made by branch_logits, leaving their arguments intact."""
@@ -47,7 +40,7 @@ def mark_student_calls(student, tokenizer, memory, mark):
             wrap(layer.norm2, "forward", f"layer{i}_ffn")
         # This boundary follows SDPA, before output layout conversion, mix projection and its residual.
         attention = torch.nn.functional.scaled_dot_product_attention
-        calls = iter(("layer1_mix", "layer2_mix"))
+        calls = (f"layer{i}_mix" for i in range(1, len(student.layers) + 1))
 
         def sdpa(*args, **kwargs):
             out = attention(*args, **kwargs)
@@ -60,7 +53,9 @@ def mark_student_calls(student, tokenizer, memory, mark):
 
 
 def stage_timings(run, student, tokenizer, memory, device, repeats):
-    labels = (*STAGES, "end")
+    labels = ("root_checks", "dynamic_tokens", "gather_root_kv", "input_projection", "assemble_mask_and_tokens",
+              *(f"layer{i}_{name}" for i in range(1, len(student.layers) + 1)
+                for name in ("qkv", "join_kv", "attention", "mix", "ffn")), "action_head", "end")
     events = [torch.cuda.Event(enable_timing=True) for _ in labels]
     for event in events:
         event.record()
@@ -104,7 +99,7 @@ def stage_timings(run, student, tokenizer, memory, device, repeats):
     kept = ordered[cut:len(ordered)-cut]
     means = [statistics.mean(values) for values in zip(*kept, strict=True)]
     return dict(normal_wall_ms=statistics.median(baseline), marked_wall_ms=statistics.median(traced),
-                stream_ms=sum(means), stages_ms=dict(zip(STAGES, means, strict=True)), central_repeats=len(kept))
+                stream_ms=sum(means), stages_ms=dict(zip(labels[:-1], means, strict=True)), central_repeats=len(kept))
 
 
 def buckets(decision, n=4):
@@ -188,8 +183,48 @@ def compare_query_tile(q, k, v, additive, device, repeats):
     return dict(original_queries_retained=count, max_shared_output_error=delta, times_ms=measured)
 
 
-def inspect_attention(run, device, repeats):
-    """Replay the exact two SDPA calls and inspect the kernels executed for the normal Boolean masks."""
+def cuda_kernel_times(run, device, traces=4):
+    """Return mean device milliseconds per call, measured separately from wall-clock trials."""
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
+                                            torch.profiler.ProfilerActivity.CUDA]) as prof:
+        for _ in range(traces):
+            run()
+        torch.cuda.synchronize(device)
+    by_kernel, direct_ops = Counter(), Counter()
+    backends = set()
+    for event in prof.events():
+        if event.device_type == torch.autograd.DeviceType.CUDA:
+            by_kernel[event.name] += event.device_time_total / traces / 1000
+        elif event.device_type == torch.autograd.DeviceType.CPU:
+            if event.name.startswith("aten::_scaled_dot_product"):
+                backends.add(event.name)
+            for kernel in event.kernels:
+                direct_ops[event.name] += kernel.duration / traces / 1000
+    if not by_kernel:
+        raise RuntimeError("no CUDA kernel activity in the profile")
+    return dict(by_kernel.most_common()), dict(direct_ops.most_common()), sorted(backends)
+
+
+def compare_student_head_tiles(packed, obs, owners, repeats):
+    """Change only the physical dot-product tile of a 16-channel head. Both scorers own a live graph."""
+    from sts2.search.packed_student import PackedCombatStudent
+    from tools.benchmark_upper_tokens import compare_policy_scores, timings
+
+    other_tile = 32 if packed.head_tile == 16 else 16
+    other = PackedCombatStudent(packed.tokenizer, packed.student, packed.cache, obs, owners, head_tile=other_tile)
+    try:
+        parity = compare_policy_scores(packed(obs, owners), other(obs, owners), obs["combat_legal"].bool(), owners=owners)
+        methods = {f"tile{s.head_tile}": partial(s, obs, owners) for s in (packed, other)}
+        measured = timings(methods, owners.device, repeats)
+        kernels = cuda_kernel_times(other.score_graph.replay, owners.device)[0]
+        return dict(parity=parity, full_wall_ms=measured, alternative_tile=other_tile,
+                    alternative_attention_device_ms=kernels["_attend"])
+    finally:
+        other.close()
+
+
+def inspect_attention(run, device, repeats, layer_count):
+    """Replay each SDPA call and inspect the kernels executed for the normal Boolean masks."""
     from tools.benchmark_upper_tokens import timings
 
     sdpa = torch.nn.functional.scaled_dot_product_attention
@@ -201,8 +236,8 @@ def inspect_attention(run, device, repeats):
 
     with patch.object(torch.nn.functional, "scaled_dot_product_attention", observe):
         run()
-    if len(calls) != 2:
-        raise RuntimeError("expected two attention calls in one student forward")
+    if len(calls) != layer_count:
+        raise RuntimeError("expected one attention call for each student layer")
     report = []
     for q, k, v, allowed in calls:
         attend = partial(sdpa, q, k, v)
@@ -220,28 +255,10 @@ def inspect_attention(run, device, repeats):
         measured = timings(dict(normal_bool=partial(attend, attn_mask=allowed),
                                 ready_additive=partial(attend, attn_mask=dense),
                                 ready_aligned_additive=partial(attend, attn_mask=additive)), device, repeats)
-        traces = 4
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                                torch.profiler.ProfilerActivity.CUDA]) as prof:
-            for _ in range(traces):
-                attend(attn_mask=allowed)
-            torch.cuda.synchronize(device)
-        by_kernel, direct_ops = Counter(), Counter()
-        backends = set()
-        for event in prof.events():
-            if event.device_type == torch.autograd.DeviceType.CUDA:
-                by_kernel[event.name] += event.device_time_total / traces / 1000
-            elif event.device_type == torch.autograd.DeviceType.CPU:
-                if event.name.startswith("aten::_scaled_dot_product"):
-                    backends.add(event.name)
-                for kernel in event.kernels:
-                    direct_ops[event.name] += kernel.duration / traces / 1000
-        if not by_kernel:
-            raise RuntimeError("no CUDA kernel activity in the attention profile")
+        by_kernel, direct_ops, backends = cuda_kernel_times(partial(attend, attn_mask=allowed), device)
         layer = dict(q=list(q.shape), k=list(k.shape), mask=list(allowed.shape), mask_stride=list(allowed.stride()),
-                     times_ms=measured, max_mask_output_errors=diff, sdpa_backends=sorted(backends),
-                     device_ms_by_kernel=dict(by_kernel.most_common()),
-                     device_ms_by_launching_op=dict(direct_ops.most_common()))
+                     times_ms=measured, max_mask_output_errors=diff, sdpa_backends=backends,
+                     device_ms_by_kernel=by_kernel, device_ms_by_launching_op=direct_ops)
         if not report:
             layer["query_tile_control"] = compare_query_tile(q, k, v, additive, device, repeats)
         report.append(layer)
@@ -254,4 +271,4 @@ def profile_student(teacher, student, cache, obs, owners, tokenizer, repeats):
     with torch.cuda.device(device):
         return dict(full_prefix=stage_timings(run, student, tokenizer, cache.memory, device, repeats),
                     padding=compare_padding(student, tokenizer(obs), cache.memory, owners, device, repeats),
-                    attention=inspect_attention(run, device, repeats))
+                    attention=inspect_attention(run, device, repeats, len(student.layers)))

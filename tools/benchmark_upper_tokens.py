@@ -69,12 +69,17 @@ def timings(methods, device, repeats):
 
 @torch.no_grad()
 def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=False, fast_tokens=False,
-                      alternate_frames=False, profile_stages=False, packed_student=False):
+                      alternate_frames=False, profile_stages=False, packed_student=False, student_shape=(2, 64, 2),
+                      packed_only=False, student_head_tile=None):
     """Measure one student on real root owners reused by many branch lanes."""
     from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
 
-    if (profile_stages or packed_student) and not (fast_tokens and bf16 and device.type == "cuda"):
+    if (profile_stages or packed_student or packed_only) and not (fast_tokens and bf16 and device.type == "cuda"):
         raise ValueError("student profiling and packing require the CUDA BF16 fast tokenizer")
+    if packed_only and prefix_cost:
+        raise ValueError("packed-only timing excludes the dense prefix-cost comparison")
+    if student_head_tile is not None and not (packed_student or packed_only):
+        raise ValueError("the head-tile control requires the packed student")
     with zipfile.ZipFile(checkpoint) as archive:
         run = json.loads(archive.read("data"))
     space = pickle.loads(base64.b64decode(run["observation_space"][":serialized:"]))
@@ -85,7 +90,8 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
         raise ValueError("checkpoint has no nonforced live combat roots")
     obs = take(obs, rows)
     teacher = WholeGameTokenPolicy(space).to(device).eval()
-    student = TokenPlayoutStudent().to(device).eval()
+    depth, width, ffn_multiplier = student_shape
+    student = TokenPlayoutStudent(depth=depth, width=width, ffn_multiplier=ffn_multiplier).to(device).eval()
     measured, profiles, token_checks, stage_profiles, packed_results = {}, {}, {}, {}, {}
     with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
         root = teacher.combat_root(obs)
@@ -100,6 +106,15 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
         for size in sizes:
             owners = torch.arange(size, device=device) % len(rows)
             part = take(obs, owners)
+            if packed_only:
+                captured = tokenizer.bind(part)
+                try:
+                    packed_results[size] = measure_packed_student(tokenizer, student, cache, part, owners, captured,
+                                                                  repeats, time_dense=False, profile_score=profile_stages,
+                                                                  head_tile=student_head_tile)
+                finally:
+                    captured.close()
+                continue
             decision = teacher.combat_decision(part)
             memory = cache.memory.rows(owners)
             def from_obs():
@@ -151,34 +166,21 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
                 from tools.profile_student_stages import profile_student
                 stage_profiles[size] = profile_student(teacher, student, cache, part, owners, captured, repeats)
             if packed_student:
-                torch.cuda.synchronize(device)
-                start = time.perf_counter()
-                packed = tokenizer.bind_student(student, cache, part, owners)
-                try:
-                    dense = partial(student.branch_logits, teacher, cache, part, owners, tokenizer=captured,
-                                    action_queries_only=True)
-                    torch.cuda.synchronize(device)
-                    bind_ms = (time.perf_counter() - start) * 1000
-                    actual = packed(part, owners)
-                    parity = compare_policy_scores(dense(), actual, decision.legal, owners=owners)
-                    methods = dict(dense=dense, packed=partial(packed, part, owners), layout_graph=packed.layout_graph.replay)
-                    if packed.score_graph is not None:
-                        methods["score_graph"] = packed.score_graph.replay
-                    packed_results[size] = dict(parity=parity, capacity=packed.capacity, bind_ms=bind_ms,
-                                                live_tokens_and_actions=packed.summary[6:8].tolist(),
-                                                dense_widths=[g.present.shape[1] for g in decision.groups()],
-                                                milliseconds=timings(methods, device, repeats))
-                finally:
-                    packed.close()
+                packed_results[size] = measure_packed_student(tokenizer, student, cache, part, owners, captured, repeats,
+                                                              head_tile=student_head_tile)
             if fast_tokens:
                 captured.close()
             del part, decision, memory, expected
         if alternate_frames:
             changing = alternating_token_frames(tokenizer, student, cache.memory, obs, max(sizes), repeats,
-                                                packed_cache=cache if packed_student else None)
+                                                packed_cache=cache if packed_student or packed_only else None,
+                                                packed_only=packed_only, head_tile=student_head_tile)
     result = dict(device=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
                   torch=torch.__version__, precision="bf16 autocast" if bf16 else "fp32",
                   weights="randomly initialized WholeGameTokenPolicy and TokenPlayoutStudent",
+                  student=dict(depth=depth, width=width, ffn_width=width * ffn_multiplier, heads=4,
+                               teacher_layers=student.teacher_layers, parameters=sum(p.numel() for p in student.parameters()),
+                               root_kv_bytes=sum(x.numel() * x.element_size() for kv in cache.memory.layers for x in kv)),
                   checkpoint_input=["observation_space", "_last_obs"],
                   roots=len(rows), static_tokens=float(root.prefix.present.sum(1).float().median()),
                   repeats=repeats, milliseconds=measured)
@@ -196,7 +198,38 @@ def branch_throughput(checkpoint, device, sizes, repeats, bf16, *, prefix_cost=F
     return result
 
 
-def alternating_token_frames(tokenizer, student, memory, roots, size, repeats, *, packed_cache=None):
+def measure_packed_student(tokenizer, student, cache, obs, owners, captured, repeats, *, time_dense=True,
+                           profile_score=False, head_tile=None):
+    device = owners.device
+    dense = partial(student.branch_logits, tokenizer.teacher, cache, obs, owners, tokenizer=captured,
+                    action_queries_only=True)
+    torch.cuda.synchronize(device)
+    start = time.perf_counter()
+    packed = tokenizer.bind_student(student, cache, obs, owners, head_tile=head_tile)
+    try:
+        torch.cuda.synchronize(device)
+        bind_ms = (time.perf_counter() - start) * 1000
+        actual = packed(obs, owners)
+        parity = compare_policy_scores(dense(), actual, obs["combat_legal"].bool(), owners=owners)
+        methods = dict(dense=dense) if time_dense else {}
+        methods.update(packed=partial(packed, obs, owners), layout_graph=packed.layout_graph.replay)
+        if packed.score_graph is not None:
+            methods["score_graph"] = packed.score_graph.replay
+        result = dict(parity=parity, capacity=packed.capacity, bind_ms=bind_ms, head_tile=packed.head_tile,
+                      live_tokens_and_actions=packed.summary[6:8].tolist(), dense_widths=packed.summary[:3].tolist(),
+                      milliseconds=timings(methods, device, repeats))
+        if profile_score and packed.score_graph is not None:
+            from tools.profile_student_stages import compare_student_head_tiles, cuda_kernel_times
+            result["kernel_device_ms"] = cuda_kernel_times(packed.score_graph.replay, device)[0]
+            if student.input.out_features // student.layers[0].heads == 16:
+                result["head_tile_control"] = compare_student_head_tiles(packed, obs, owners, repeats)
+        return result
+    finally:
+        packed.close()
+
+
+def alternating_token_frames(tokenizer, student, memory, roots, size, repeats, *, packed_cache=None, packed_only=False,
+                             head_tile=None):
     """Both implementations see the same live buffers rewritten from two disjoint sets of real roots."""
     count = len(roots["phase"])
     if count < 2:
@@ -220,17 +253,20 @@ def alternating_token_frames(tokenizer, student, memory, roots, size, repeats, *
         live_owners.copy_(owners[side])
 
     try:
-        methods = [("eager", tokenizer.teacher.combat_decision), ("captured", captured)]
+        methods = [] if packed_only else [("eager", tokenizer.teacher.combat_decision), ("captured", captured)]
         if packed_cache is not None:
-            packed = tokenizer.bind_student(student, packed_cache, live, live_owners)
+            packed = tokenizer.bind_student(student, packed_cache, live, live_owners, head_tile=head_tile)
             def dense(obs):
                 return student.branch_logits(tokenizer.teacher, packed_cache, obs, live_owners, tokenizer=captured,
                                              action_queries_only=True)
-            methods.extend((("dense_student", dense), ("packed_student", lambda obs: packed(obs, live_owners))))
+            if not packed_only:
+                methods.append(("dense_student", dense))
+            methods.append(("packed_student", lambda obs: packed(obs, live_owners)))
         for side, frame in enumerate(frames):
             write(side, frame)
-            results[side]["validation"] = compare_tokenizers(tokenizer.teacher.combat_decision(live), captured(live),
-                                                            student, memory.rows(owners[side]))
+            if not packed_only:
+                results[side]["validation"] = compare_tokenizers(tokenizer.teacher.combat_decision(live), captured(live),
+                                                                student, memory.rows(owners[side]))
             if packed is not None:
                 before = packed.score_graph
                 torch.cuda.synchronize(device)
@@ -258,7 +294,7 @@ def alternating_token_frames(tokenizer, student, memory, roots, size, repeats, *
             result["median_ms"] = {k: round(statistics.median(v), 4) for k, v in values.items()}
             if packed is not None:
                 result["p95_student_ms"] = {k: round(float(np.percentile(values[k], 95)), 4)
-                                            for k in ("dense_student", "packed_student")}
+                                            for k in ("dense_student", "packed_student") if k in values}
         return results
     finally:
         if packed is not None:
@@ -510,30 +546,44 @@ def main():
     parser.add_argument("--alternate-frames", action="store_true",
                         help="also overwrite the largest batch with alternating sets of real combat rows")
     parser.add_argument("--profile-stages", action="store_true",
-                        help="partition the fastest full-prefix path and compare padded and length-grouped forwards")
+                        help="profile dense student stages or, with --packed-only, its captured GPU kernels")
     parser.add_argument("--packed-student", action="store_true",
                         help="measure the full student using only live dynamic tokens and root-owned prefix K/V")
+    parser.add_argument("--student-shape", type=int, nargs=3, metavar=("DEPTH", "WIDTH", "FFN_MULTIPLIER"),
+                        help="change the playout student's layers, hidden width and feed-forward expansion")
+    parser.add_argument("--packed-only", action="store_true",
+                        help="time packed inference only, verifying the full dense reference once for each frame")
+    parser.add_argument("--student-head-tile", type=int,
+                        help="physical channels per packed attention head tile; model dimensions stay as specified")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
     torch.manual_seed(20261122)
     torch.set_num_threads(4)
     device = torch.device(args.device)
-    if (args.alternate_frames or args.profile_stages or args.packed_student) and not args.fast_tokens:
+    if (args.alternate_frames or args.profile_stages or args.packed_student or args.packed_only) and not args.fast_tokens:
         parser.error("the requested student benchmark requires --fast-tokens")
     if args.branch_throughput:
         if args.fast_tokens and (not args.bf16 or device.type != "cuda"):
             parser.error("--fast-tokens requires CUDA and --bf16")
         if args.distillation or min(args.sizes) < 1:
             parser.error("branch throughput requires positive sizes and its own checkpoint input")
+        shape = args.student_shape or (2, 64, 2)
+        if min(shape) < 1 or shape[1] % 4:
+            parser.error("--student-shape needs positive dimensions and a width divisible by four")
+        if args.student_head_tile is not None:
+            tile = args.student_head_tile
+            if not (args.packed_student or args.packed_only) or tile < max(16, shape[1] // 4) or tile & (tile - 1):
+                parser.error("--student-head-tile requires packed inference and a covering power-of-two tile of at least 16")
         print(json.dumps(branch_throughput(args.directory, device, args.sizes, args.repeats, args.bf16,
                                            prefix_cost=args.prefix_cost, fast_tokens=args.fast_tokens,
                                            alternate_frames=args.alternate_frames, profile_stages=args.profile_stages,
-                                           packed_student=args.packed_student),
+                                           packed_student=args.packed_student, student_shape=shape,
+                                           packed_only=args.packed_only, student_head_tile=args.student_head_tile),
                          indent=2))
         return
-    if args.bf16 or args.prefix_cost or args.fast_tokens:
-        parser.error("--bf16, --prefix-cost and --fast-tokens require --branch-throughput")
+    if args.bf16 or args.prefix_cost or args.fast_tokens or args.student_shape or args.student_head_tile is not None:
+        parser.error("student throughput options require --branch-throughput")
     space, config, obs, exits, counts = load_panel(args.directory)
     if args.distillation:
         print(json.dumps(evaluate_distillation(space, device_batch(obs, device), device, args.repeats), indent=2))
