@@ -66,6 +66,98 @@ def timings(methods, device, repeats):
 
 
 @torch.no_grad()
+def branch_throughput(checkpoint, device, sizes, repeats, bf16):
+    """Measure one student on real root owners reused by many branch lanes."""
+    from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
+
+    with zipfile.ZipFile(checkpoint) as archive:
+        run = json.loads(archive.read("data"))
+    space = pickle.loads(base64.b64decode(run["observation_space"][":serialized:"]))
+    obs = device_batch([pickle.loads(base64.b64decode(run["_last_obs"][":serialized:"]))], device)
+    rows = ((obs["phase"][:, 0] == EXIT) & ~obs["combat_exit_anchor"].bool().any(1)
+            & (obs["combat_legal"].sum(1) > 1)).nonzero().flatten()
+    if len(rows) == 0:
+        raise ValueError("checkpoint has no nonforced live combat roots")
+    obs = take(obs, rows)
+    teacher = WholeGameTokenPolicy(space).to(device).eval()
+    student = TokenPlayoutStudent().to(device).eval()
+    measured = {}
+    with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
+        root = teacher.combat_root(obs)
+        cache = student.prepare_prefix(root.prefix)
+        for size in sizes:
+            owners = torch.arange(size, device=device) % len(rows)
+            part = take(obs, owners)
+            decision = teacher.combat_decision(part)
+            memory = cache.memory.rows(owners)
+            def from_obs():
+                return student.branch_logits(teacher, cache, part, owners)
+
+            def from_tokens():
+                return student(decision, memory)
+
+            expected = from_tokens()
+            torch.testing.assert_close(from_obs(), expected)
+            assert torch.equal(expected.isfinite(), decision.legal)
+            measured[size] = timings(dict(from_observation=from_obs, from_ready_tokens=from_tokens),
+                                     device, repeats)
+            del part, decision, memory, expected
+    return dict(device=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
+                torch=torch.__version__, precision="bf16 autocast" if bf16 else "fp32",
+                roots=len(rows), static_tokens=float(root.prefix.present.sum(1).float().median()),
+                repeats=repeats, milliseconds=measured)
+
+
+@torch.no_grad()
+def evaluate_distillation(space, obs, device, repeats):
+    from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
+    teacher = WholeGameTokenPolicy(space).to(device).eval()
+    student = TokenPlayoutStudent().to(device).eval()
+    live = (obs["phase"][:, 0] == EXIT) & ~obs["combat_exit_anchor"].bool().any(1)
+    full_scores = []
+    for start in range(0, len(live), 64):
+        part = take(obs, slice(start, start + 64))
+        scores, value = teacher(part)
+        assert torch.equal(scores.isfinite(), part["combat_legal"].bool()) and value.isfinite().all()
+        full_scores.append(scores)
+    reference = torch.cat(full_scores)[live]
+    combat = take(obs, live)
+    static_sizes, maximum_error = [], 0.
+    for start in range(0, len(reference), 64):
+        part = take(combat, slice(start, start + 64))
+        root = teacher.combat_root(part)
+        rows = torch.arange(len(root.value), device=device)
+        cache = student.prepare_prefix(root.prefix)
+        assert torch.equal(cache.memory.present, root.prefix.present)
+        static_sizes.extend(cache.memory.present.sum(1).tolist())
+        slow = teacher.branch_logits(root.prefix, part, rows)
+        torch.testing.assert_close(slow, reference[start:start + len(rows)], atol=2e-5, rtol=2e-5)
+        mask = root.decision.legal
+        maximum_error = max(maximum_error, (slow[mask] - root.logits[mask]).abs().max().item())
+        fast = student.branch_logits(teacher, cache, part, rows)
+        torch.testing.assert_close(fast, student(root.decision, cache.memory), atol=2e-5, rtol=2e-5)
+        assert torch.equal(fast.isfinite(), mask)
+    times = {}
+    for size in (32, 128, 256):
+        part = take(combat, slice(0, size))
+        root = teacher.combat_root(part)
+        cache = student.prepare_prefix(root.prefix)
+        rows = torch.arange(size, device=device)
+        times[size] = timings({
+            "teacher_branch": lambda: teacher.branch_logits(root.prefix, part, rows),
+            "student_branch": lambda: student.branch_logits(teacher, cache, part, rows),
+            "teacher_from_same_tokens": lambda: teacher._cached_policy(root.decision, root.prefix),
+            "student_from_same_tokens": lambda: student(root.decision, cache.memory),
+            "prepare_student_prefix": lambda: student.prepare_prefix(root.prefix),
+        }, device, repeats)
+    return dict(observations=len(live), live=len(reference), exits=int(obs["combat_exit_anchor"].any(1).sum()),
+                choices=int((combat["combat_legal"].sum(1) > 1).sum()), static_token_median=float(np.median(static_sizes)),
+                max_teacher_root_logit_error=maximum_error, milliseconds=times,
+                student_parameters=sum(p.numel() for p in student.parameters()), repeats=repeats,
+                device=torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu", torch=torch.__version__)
+
+
+@torch.no_grad()
 def evaluate(new, old, obs, exits, device, repeats):
     phase = obs["phase"][:, 0].long()
     report = {}
@@ -138,16 +230,31 @@ def evaluate(new, old, obs, exits, device, repeats):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="trusted rank archives and paired exit arrays")
+    parser.add_argument("directory", type=Path, help="trusted panel directory or one model.zip for branch throughput")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--repeats", type=int, default=15)
+    parser.add_argument("--distillation", action="store_true", help="compare the unified teacher and the token-only student")
+    parser.add_argument("--branch-throughput", action="store_true",
+                        help="read one trusted model.zip and time the student on repeated combat roots")
+    parser.add_argument("--sizes", nargs="+", type=int, default=[128, 512, 2048, 6144])
+    parser.add_argument("--bf16", action="store_true", help="use BF16 autocast for the branch throughput test")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
     torch.manual_seed(20261122)
     torch.set_num_threads(4)
     device = torch.device(args.device)
+    if args.branch_throughput:
+        if args.distillation or min(args.sizes) < 1:
+            parser.error("branch throughput requires positive sizes and its own checkpoint input")
+        print(json.dumps(branch_throughput(args.directory, device, args.sizes, args.repeats, args.bf16), indent=2))
+        return
+    if args.bf16:
+        parser.error("--bf16 requires --branch-throughput")
     space, config, obs, exits, counts = load_panel(args.directory)
+    if args.distillation:
+        print(json.dumps(evaluate_distillation(space, device_batch(obs, device), device, args.repeats), indent=2))
+        return
     new = UpperTokens(space).eval().to(device)
     old = DeckLatentCore(space, width=config["d_model"], layers=config["n_layers"], heads=config["n_heads"],
                          combat_encoder=config["deck_combat_encoder"]).eval()

@@ -1,0 +1,153 @@
+from dataclasses import replace
+import base64
+import json
+from pathlib import Path
+import pickle
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import torch
+from gymnasium import spaces
+
+from sts2.decision.token_distillation import TokenPlayoutStudent, WholeGameTokenPolicy
+from sts2.decision.upper_tokens import EXIT
+from sts2.game import action_space as A, deck_context, encode, native_actions as C, vocab
+
+
+class TokenDistillation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        torch.manual_seed(2211)
+        space = encode.obs_space(global_map_view=True, upper_public_context=True,
+                                 neow_observation=True, event_option_observation=True)
+        deck_context.extend_space(space)
+        space.spaces["combat_legal"] = spaces.MultiBinary(C.AUTOREGRESSIVE_SIZE)
+        space.spaces["reward_stage"] = spaces.Box(0., 1., (7,))
+        space.spaces["combat_exit_anchor"] = spaces.Box(0., 1., (2,))
+        cls.space = space
+        cls.teacher = WholeGameTokenPolicy(space).eval()
+        cls.student = TokenPlayoutStudent().eval()
+
+    def obs(self):
+        o = {k: torch.zeros(3, *s.shape) for k, s in self.space.spaces.items()}
+        o["phase"].fill_(EXIT)
+        o["hand_ids"][:, :2] = torch.tensor([4, 5])
+        o["deck_ids"][:, 0] = torch.tensor([3, 2, 1])
+        o["player_scalars"][:, :2] = torch.tensor([.18, .4])
+        o["potions"][:, 2] = 2
+        o["monster_id"][:, :2] = torch.tensor([2, 4])
+        o["select_native_indices"][:, 12] = 80
+        o["draw_counts"][:, 4] = 2
+        o["pile_upgraded_counts"][:, 0, 4] = 1
+        o["pile_upgrade_sums"][:, 0, 4] = .2
+        ids = [C.AUTOREGRESSIVE_END, C.AUTOREGRESSIVE_PLAY, C.AUTOREGRESSIVE_PLAY + 1,
+               C.AUTOREGRESSIVE_PLAY + 11, C.AUTOREGRESSIVE_POTION + 17,
+               C.AUTOREGRESSIVE_PICK + 12, C.AUTOREGRESSIVE_MULTI + 1, C.AUTOREGRESSIVE_STOP]
+        o["combat_legal"][:, ids] = 1
+        return o
+
+    def test_one_teacher_forward_exports_the_actual_prefix_and_action_labels(self):
+        obs = self.obs()
+        with patch.object(self.teacher.layers[0].qkv, "forward",
+                          wraps=self.teacher.layers[0].qkv.forward) as project:
+            root = self.teacher.combat_root(obs)
+            self.assertEqual(project.call_count, 1)
+        ref = self.teacher.prepare_prefix(obs, EXIT)
+        self.assertTrue(torch.equal(root.prefix.present, ref.present))
+        for actual, expected in zip(root.prefix.layers, ref.layers, strict=True):
+            for a, b in zip(actual, expected, strict=True):
+                torch.testing.assert_close(a, b)
+        inputs = root.decision
+        self.assertTrue(torch.equal(root.logits.isfinite(), inputs.legal))
+        different_buttons = self.obs()
+        different_buttons["combat_legal"] = torch.zeros_like(obs["combat_legal"])
+        different_buttons["combat_legal"][:, [0, C.AUTOREGRESSIVE_PICK + 50]] = 1
+        torch.testing.assert_close(root.value, self.teacher.value(different_buttons), atol=1e-5, rtol=1e-5)
+        obs["combat_exit_anchor"][1, 0] = 1
+        obs["phase"][2] = vocab.PHASE_VOCAB_INDEX["combat_reward"]
+        obs["offer_card_ids"][2, 0] = 2
+        obs["combat_legal"][1:].zero_()
+        obs["combat_legal"][1, 0] = 1
+        obs["combat_legal"][2, [A._RCARD, A._RSKIP]] = 1
+        with torch.no_grad():
+            scores, value = self.teacher.actor_critic(obs)
+            torch.testing.assert_close(self.teacher.value(obs), value)
+            torch.testing.assert_close(value[0], root.value[0])
+            self.assertTrue(torch.equal(scores.isfinite(), obs["combat_legal"].bool()))
+        self.teacher.zero_grad(set_to_none=True)
+        scores, value = self.teacher(obs)
+        (-scores.log_softmax(1)[[0, 2], [C.AUTOREGRESSIVE_PLAY, A._RCARD]].mean() + value.mean()).backward()
+        for weight in (self.teacher.layers[0].qkv.weight, self.teacher.policy_head.weight,
+                       self.teacher.value_head[0].weight, self.teacher.combat_verb.weight, self.teacher.verb.weight):
+            self.assertGreater(weight.grad.abs().sum().item(), 0.)
+        self.teacher.zero_grad(set_to_none=True)
+
+    def test_student_uses_individual_tokens_and_only_student_receives_kl_gradients(self):
+        root = self.teacher.combat_root(self.obs())
+        self.student.zero_grad(set_to_none=True)
+        self.teacher.zero_grad(set_to_none=True)
+        # Poison the cached value sum. Every student output must stay identical.
+        changed = replace(root, prefix=replace(root.prefix, total=torch.full_like(root.prefix.total, torch.nan)))
+        cache = self.student.prepare_prefix(changed.prefix)
+        self.assertEqual(cache.memory.present.shape, root.prefix.present.shape)
+        self.assertEqual(cache.memory.layers[0][0].shape, (3, 4, root.prefix.present.shape[1], 16))
+        actual = self.student(changed.decision, cache.memory)
+        torch.testing.assert_close(actual, self.student(root.decision, self.student.prepare_prefix(root.prefix).memory))
+        loss = self.student.distillation_loss(changed)
+        self.assertTrue(loss.isfinite())
+        loss.backward()
+        self.assertTrue(all(p.grad is None for p in self.teacher.parameters()))
+        for tensor in (self.student.keys[0].weight, self.student.values[1].weight,
+                       self.student.layers[0].qkv.weight, self.student.head.weight):
+            self.assertGreater(tensor.grad.abs().sum().item(), 0.)
+        obs = self.obs()
+        obs["combat_legal"].zero_()
+        obs["combat_legal"][:, 0] = 1
+        self.assertEqual(self.student.distillation_loss(self.teacher.combat_root(obs)).item(), 0.)
+
+    def test_branch_updates_reuse_only_static_tokens_and_reject_obsolete_weights(self):
+        obs = self.obs()
+        root = self.teacher.combat_root(obs)
+        cache = self.student.prepare_prefix(root.prefix)
+        owners = torch.tensor([2, 0, 2, 1])
+        branch = {k: v[owners] for k, v in obs.items()}
+        branch["hand_ids"][:, 0] = 7
+        branch["player_scalars"][:, 0] = .06
+        branch["monster_scalars"][:, 0, 1] = .3
+        with patch.object(self.teacher.layers[0].qkv, "forward",
+                          wraps=self.teacher.layers[0].qkv.forward) as project:
+            scores = self.student.branch_logits(self.teacher, cache, branch, owners)
+            self.assertEqual(project.call_count, 0)
+            branch["outer_deck_misc"][2, 0] = .22
+            revised = self.student.branch_logits(self.teacher, cache, branch, owners)
+            self.assertEqual(project.call_count, 1)
+        reference = self.teacher.combat_root(branch)
+        torch.testing.assert_close(revised, self.student(reference.decision, self.student.prepare_prefix(reference.prefix).memory))
+        torch.testing.assert_close(scores[:2], revised[:2])
+        self.assertFalse(torch.equal(scores[0], self.student(root.decision, cache.memory)[2]))
+        with torch.no_grad():
+            self.student.head.bias.add_(.01)
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            self.student.branch_logits(self.teacher, cache, branch, owners)
+
+    def test_throughput_with_more_lanes_than_checkpoint_roots(self):
+        from tools.benchmark_upper_tokens import branch_throughput
+
+        obs = {k: v.numpy() for k, v in self.obs().items()}
+        data = {"observation_space": self.space, "_last_obs": obs}
+        serialized = {k: {":serialized:": base64.b64encode(pickle.dumps(v)).decode()}
+                      for k, v in data.items()}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("data", json.dumps(serialized))
+            result = branch_throughput(path, torch.device("cpu"), [5], 1, False)
+        self.assertEqual(result["roots"], 3)
+        self.assertGreater(result["milliseconds"][5]["from_observation"], 0.)
+        self.assertGreater(result["milliseconds"][5]["from_ready_tokens"], 0.)
+
+
+if __name__ == "__main__":
+    unittest.main()

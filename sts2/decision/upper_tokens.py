@@ -40,13 +40,48 @@ class Tokens:
 
 
 @dataclass
-class UpperPrefix:
+class TokenMemory:
+    layers: list
+    present: torch.Tensor
+
+    def rows(self, owners):
+        return TokenMemory([(k.index_select(0, owners), v.index_select(0, owners))
+                            for k, v in self.layers], self.present.index_select(0, owners))
+
+
+def encode_groups(layers, groups, *, prefix=None, capture_first=False):
+    """Block attention. Optionally retain the first block's K/V in the same forward."""
+    x = torch.cat([g.vectors for g in groups], 1)
+    valid = torch.cat([g.present for g in groups], 1)
+    sizes = [g.present.shape[1] for g in groups]
+    tags = torch.cat([valid.new_full((size,), i, dtype=torch.long) for i, size in enumerate(sizes)])
+    allowed = (tags[:, None] >= tags[None, :]) & valid[:, None, None, :]
+    if prefix is not None:
+        previous = prefix.present[:, None, None, :].expand(-1, 1, x.shape[1], -1)
+        allowed = torch.cat((previous, allowed), -1)
+    saved = []
+    for index, layer in enumerate(layers):
+        q, k, v = layer.project(x)
+        if capture_first:
+            saved.append((k[:, :, :sizes[0]].contiguous(), v[:, :, :sizes[0]].contiguous()))
+        if prefix is not None:
+            pk, pv = prefix.layers[index]
+            k, v = torch.cat((pk, k), 2), torch.cat((pv, v), 2)
+        x = layer.attend(x, q, k, v, allowed)
+    return x.split(sizes, 1), TokenMemory(saved, groups[0].present) if capture_first else None
+
+
+def action_logits(head, encoded, actions, ids, legal):
+    scores = head(encoded).squeeze(-1).masked_fill(~actions.present, -torch.inf)
+    return scores.new_full(legal.shape, -torch.inf).scatter(1, ids, scores)
+
+
+@dataclass
+class UpperPrefix(TokenMemory):
     phase: int
     fields: tuple[str, ...]
     source: torch.Tensor
     signature: tuple
-    layers: list
-    present: torch.Tensor
     total: torch.Tensor
 
 
@@ -139,18 +174,22 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
             objects["map_choice"] = choices.reshape(len(rooms), encode.MAP_ROWS, A.N_COLS, WIDTH).sum(1)
         return state, objects
 
-    def _resources(self, obs, phase):
+    def _resources(self, obs, phase, *, live_combat=False):
         flags = torch.zeros_like(obs["run_keys"][:, :2])
         ids, counters = obs["relics"].long(), obs["relic_counters"].float()
         if phase == EXIT:
             flags = obs["combat_exit_anchor"].float()
-            if not flags.any(1).all():
-                raise ValueError("exit value requires a live pre-reward anchor in every row")
+            if live_combat:
+                if flags.any():
+                    raise ValueError("live combat cannot include a pre-reward exit")
+            else:
+                if not flags.any(1).all():
+                    raise ValueError("exit value requires a live pre-reward anchor in every row")
+                fixed = self.exit_counters[ids]
+                counters = torch.where(fixed >= 0, fixed, counters)
             current, maximum = obs["player_scalars"][:, :2].float().unbind(1)
             fraction = torch.where(maximum > 0, current / maximum.clamp_min(1e-8), 0.)
             hp = torch.stack((current, maximum, fraction), 1)
-            fixed = self.exit_counters[ids]
-            counters = torch.where(fixed >= 0, fixed, counters)
         else:
             hp = obs["run_hp"].float()
         base = torch.stack((self.hp(hp), self.gold(obs["gold"].float()),
@@ -189,14 +228,8 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
 
     def _joint(self, state, resources, actions=None):
         groups = [state, resources] if actions is None else [state, resources, actions]
-        x = torch.cat([g.vectors for g in groups], 1)
-        valid = torch.cat([g.present for g in groups], 1)
-        sizes = [g.present.shape[1] for g in groups]
-        tags = torch.cat([valid.new_full((size,), i, dtype=torch.long) for i, size in enumerate(sizes)])
-        allowed = (tags[:, None] >= tags[None, :]) & valid[:, None, None, :]
-        for layer in self.layers:
-            x = layer.attend(x, *layer.project(x), allowed)
-        states, resources_out, *actions_out = x.split(sizes, 1)
+        encoded, _ = encode_groups(self.layers, groups)
+        states, resources_out, *actions_out = encoded
         value = self._read(self._sum(states, state.present) + self._sum(resources_out, resources.present))
         return value, actions_out
 
@@ -210,9 +243,7 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
             legal = obs["combat_legal"]
         actions, ids = self._actions(legal, objects)
         value, (encoded,) = self._joint(state, resources, actions)
-        scores = self.policy_head(encoded).squeeze(-1).masked_fill(~actions.present, -torch.inf)
-        logits = scores.new_full(legal.shape, -torch.inf).scatter(1, ids, scores)
-        return logits, value
+        return action_logits(self.policy_head, encoded, actions, ids, legal), value
 
     def value(self, obs, phase):
         state, _ = self._state(obs, phase)
@@ -226,6 +257,11 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         versions = tuple((id(p), p._version) for p in self.parameters())
         return id(self), weight.device, weight.dtype, precision, versions
 
+    def _make_prefix(self, obs, phase, memory, total):
+        fields = self._prefix_fields(obs, phase)
+        return UpperPrefix(memory.layers, memory.present, phase, fields, self._source_key(obs, fields),
+                           self._signature(), total)
+
     @torch.no_grad()
     def prepare_prefix(self, obs, phase):
         """Prepare once per distinct public state and frozen model, before branching."""
@@ -238,9 +274,7 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
             q, k, v = layer.project(x)
             layers.append((k.contiguous(), v.contiguous()))
             x = layer.attend(x, q, k, v, state.present[:, None, None, :])
-        fields = self._prefix_fields(obs, phase)
-        return UpperPrefix(phase, fields, self._source_key(obs, fields), self._signature(),
-                           layers, state.present, self._sum(x, state.present))
+        return self._make_prefix(obs, phase, TokenMemory(layers, state.present), self._sum(x, state.present))
 
     @torch.no_grad()
     def value_from_prefix(self, cache, obs, owners=None):

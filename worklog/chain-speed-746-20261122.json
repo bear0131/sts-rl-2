@@ -1,0 +1,562 @@
+{
+  "run": "combat49-512-b49152-lr25em6-ep2-20261121",
+  "round": 746,
+  "global_step": 490340352,
+  "ranks": 4,
+  "envs_per_rank": 128,
+  "steps_per_env": 768,
+  "ppo_updates_per_round": 16,
+  "budget_per_root": {
+    "common": 256,
+    "elite": 256,
+    "boss": 1024
+  },
+  "system": "NVIDIA GeForce RTX 5090 per rank",
+  "speed_reference": "Full production rollout_seconds from trainer round 746. The last worker snapshots were taken before collection ended. Estimated physical policy rows use the measured fraction of exact input sharing at that snapshot.",
+  "student_input": "Each rank cycled its own nonforced live combat checkpoint rows to the specified sizes. Root K/V were hot. Timed observations and prepared tokens shared the same action masks. Random initialization, no PPO. Medians of 9 interleaved, synchronized measurements after 4 warmups per method.",
+  "reference_input": "Round-501 fixed dual-lane tapes with their stored roots, inputs, policy and budget. All replies, visits, root values and selected actions checked against the same golden records. Search runtime 01f32973cc4c, reference checksums in tests/round501/replay-inputs.json.",
+  "profile_scope": "One worker per GPU, 48 command groups per window. Kernel durations sum across named CUDA device events. Fractions use the sum of all recorded device event durations as denominator, including transfers, independent of host wall time.",
+  "profile_groups": {
+    "apply_branch_action": [
+      "packed_apply_dynamic"
+    ],
+    "branch_observation_and_pack": [
+      "normal_features",
+      "normal_prepare",
+      "frame_observe_special",
+      "pack_short",
+      "pack_medium",
+      "pack_long",
+      "packed_finalize"
+    ],
+    "branch_policy_kernels": [
+      "input_tokens",
+      "qkv_project",
+      "attend_bucket",
+      "mix_feed",
+      "final_head",
+      "deck_global",
+      "deck_subset",
+      "deck_actions"
+    ]
+  },
+  "attention_comparison": "QKV projections and attention alone run twice in each native captured chain step. No extra roots, transitions, leaves or optimizer updates per replay. Per-rank order is ABBA or BAAB. Wall includes startup and correctness audit. Service span is from first ready to last closed among both lanes on the host.",
+  "by_rank": [
+    {
+      "rank": 0,
+      "exit_code": 0,
+      "rollout": {
+        "wall_s": 165.67890092497692,
+        "iteration_wall_s": 242.71202533040196,
+        "update_s": 71.70241442183033,
+        "game_actions": 98304,
+        "real_game_transitions": 93440,
+        "search_roots": 61978,
+        "search_leaves": 27561175,
+        "logical_nonforced": 444762519,
+        "search_transitions": 519154067,
+        "search_anchors": 23430813,
+        "new_anchor_evaluations": 1306732,
+        "progress_snapshot_s": 151.706569370348,
+        "snapshot_policy_rows": 437456364,
+        "snapshot_shared_rows": 92605035,
+        "snapshot_frames": 70551,
+        "estimated_physical_per_second": 2116207,
+        "estimated_physical_per_second_allow_10pct_longer_rollout": 1923825,
+        "estimated_physical_per_second_allow_10pct_longer_iteration": 1845805,
+        "host_real_env_step_s": 60.07988629722968,
+        "host_search_wait_s": 57.05106381047517
+      },
+      "student": {
+        "fp32": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "fp32",
+          "roots": 81,
+          "static_tokens": 90.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 3.6496,
+              "from_ready_tokens": 0.7321
+            },
+            "512": {
+              "from_observation": 4.3315,
+              "from_ready_tokens": 1.4868
+            },
+            "2048": {
+              "from_observation": 9.1637,
+              "from_ready_tokens": 5.6928
+            },
+            "6144": {
+              "from_observation": 24.1879,
+              "from_ready_tokens": 17.8635
+            }
+          }
+        },
+        "bf16": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "bf16 autocast",
+          "roots": 81,
+          "static_tokens": 90.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 3.9954,
+              "from_ready_tokens": 0.9222
+            },
+            "512": {
+              "from_observation": 3.9859,
+              "from_ready_tokens": 0.9149
+            },
+            "2048": {
+              "from_observation": 6.2191,
+              "from_ready_tokens": 2.721
+            },
+            "6144": {
+              "from_observation": 14.9777,
+              "from_ready_tokens": 9.2583
+            }
+          }
+        }
+      },
+      "reference_replay": {
+        "roots": 7801,
+        "upper_replies": 358,
+        "search": {
+          "roots": 7801,
+          "simulations": 3633171,
+          "actual_transitions": 66528591,
+          "nonforced": 58404952,
+          "forced": 4564453,
+          "cuts": 0,
+          "logical_rows": 58404952,
+          "shared_rows": 11617588,
+          "frames": 17179
+        },
+        "profile_lane": 0,
+        "profile_window": [
+          80,
+          48
+        ],
+        "device_total_us": 1784481,
+        "device_group_us": {
+          "apply_branch_action": 341035,
+          "branch_observation_and_pack": 598534,
+          "branch_policy_kernels": 368750
+        },
+        "qkv_and_attention_us": 180876,
+        "ab_trials": [
+          {
+            "repeat": false,
+            "wall_s": 34.86865,
+            "service_span_s": 27.81888
+          },
+          {
+            "repeat": true,
+            "wall_s": 36.31904,
+            "service_span_s": 29.44689
+          },
+          {
+            "repeat": true,
+            "wall_s": 36.0669,
+            "service_span_s": 29.23513
+          },
+          {
+            "repeat": false,
+            "wall_s": 34.21642,
+            "service_span_s": 27.42235
+          }
+        ]
+      }
+    },
+    {
+      "rank": 1,
+      "exit_code": 0,
+      "rollout": {
+        "wall_s": 169.4966110070236,
+        "iteration_wall_s": 242.7761744868476,
+        "update_s": 71.70447647478431,
+        "game_actions": 98304,
+        "real_game_transitions": 93731,
+        "search_roots": 61672,
+        "search_leaves": 28042579,
+        "logical_nonforced": 474257221,
+        "search_transitions": 548088200,
+        "search_anchors": 24135182,
+        "new_anchor_evaluations": 1360503,
+        "progress_snapshot_s": 151.72572522005066,
+        "snapshot_policy_rows": 461338953,
+        "snapshot_shared_rows": 95940277,
+        "snapshot_frames": 71498,
+        "estimated_physical_per_second": 2216153,
+        "estimated_physical_per_second_allow_10pct_longer_rollout": 2014685,
+        "estimated_physical_per_second_allow_10pct_longer_iteration": 1938495,
+        "host_real_env_step_s": 61.54569570720196,
+        "host_search_wait_s": 60.25473697972484
+      },
+      "student": {
+        "fp32": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "fp32",
+          "roots": 86,
+          "static_tokens": 88.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 3.6906,
+              "from_ready_tokens": 0.7076
+            },
+            "512": {
+              "from_observation": 4.3849,
+              "from_ready_tokens": 1.4487
+            },
+            "2048": {
+              "from_observation": 8.9049,
+              "from_ready_tokens": 5.3625
+            },
+            "6144": {
+              "from_observation": 22.9818,
+              "from_ready_tokens": 16.7688
+            }
+          }
+        },
+        "bf16": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "bf16 autocast",
+          "roots": 86,
+          "static_tokens": 88.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 4.1035,
+              "from_ready_tokens": 0.9296
+            },
+            "512": {
+              "from_observation": 4.0979,
+              "from_ready_tokens": 0.9183
+            },
+            "2048": {
+              "from_observation": 6.2038,
+              "from_ready_tokens": 2.6432
+            },
+            "6144": {
+              "from_observation": 14.6146,
+              "from_ready_tokens": 8.8801
+            }
+          }
+        }
+      },
+      "reference_replay": {
+        "roots": 7737,
+        "upper_replies": 377,
+        "search": {
+          "roots": 7737,
+          "simulations": 3309764,
+          "actual_transitions": 66399299,
+          "nonforced": 60832143,
+          "forced": 2389465,
+          "cuts": 0,
+          "logical_rows": 60832143,
+          "shared_rows": 11534405,
+          "frames": 20838
+        },
+        "profile_lane": 1,
+        "profile_window": [
+          80,
+          48
+        ],
+        "device_total_us": 1458242,
+        "device_group_us": {
+          "apply_branch_action": 311325,
+          "branch_observation_and_pack": 600753,
+          "branch_policy_kernels": 379751
+        },
+        "qkv_and_attention_us": 186497,
+        "ab_trials": [
+          {
+            "repeat": true,
+            "wall_s": 38.71616,
+            "service_span_s": 31.93459
+          },
+          {
+            "repeat": false,
+            "wall_s": 36.3646,
+            "service_span_s": 29.6672
+          },
+          {
+            "repeat": false,
+            "wall_s": 36.26469,
+            "service_span_s": 29.50084
+          },
+          {
+            "repeat": true,
+            "wall_s": 38.51822,
+            "service_span_s": 31.78515
+          }
+        ]
+      }
+    },
+    {
+      "rank": 2,
+      "exit_code": 0,
+      "rollout": {
+        "wall_s": 166.64268194511533,
+        "iteration_wall_s": 242.69996326602995,
+        "update_s": 71.70422246400267,
+        "game_actions": 98304,
+        "real_game_transitions": 93427,
+        "search_roots": 61417,
+        "search_leaves": 27473116,
+        "logical_nonforced": 446470075,
+        "search_transitions": 517692230,
+        "search_anchors": 23605064,
+        "new_anchor_evaluations": 1315125,
+        "progress_snapshot_s": 151.6893467195332,
+        "snapshot_policy_rows": 437986155,
+        "snapshot_shared_rows": 92035670,
+        "snapshot_frames": 70528,
+        "estimated_physical_per_second": 2116214,
+        "estimated_physical_per_second_allow_10pct_longer_rollout": 1923831,
+        "estimated_physical_per_second_allow_10pct_longer_iteration": 1847188,
+        "host_real_env_step_s": 61.687173530459404,
+        "host_search_wait_s": 56.448931095190346
+      },
+      "student": {
+        "fp32": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "fp32",
+          "roots": 85,
+          "static_tokens": 88.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 3.626,
+              "from_ready_tokens": 0.7139
+            },
+            "512": {
+              "from_observation": 3.9762,
+              "from_ready_tokens": 1.1371
+            },
+            "2048": {
+              "from_observation": 7.7576,
+              "from_ready_tokens": 4.2896
+            },
+            "6144": {
+              "from_observation": 19.8087,
+              "from_ready_tokens": 13.5786
+            }
+          }
+        },
+        "bf16": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "bf16 autocast",
+          "roots": 85,
+          "static_tokens": 88.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 4.1201,
+              "from_ready_tokens": 0.9375
+            },
+            "512": {
+              "from_observation": 4.1006,
+              "from_ready_tokens": 0.9484
+            },
+            "2048": {
+              "from_observation": 5.8507,
+              "from_ready_tokens": 2.288
+            },
+            "6144": {
+              "from_observation": 13.7578,
+              "from_ready_tokens": 7.8735
+            }
+          }
+        }
+      },
+      "reference_replay": {
+        "roots": 7819,
+        "upper_replies": 404,
+        "search": {
+          "roots": 7819,
+          "simulations": 3476785,
+          "actual_transitions": 65830286,
+          "nonforced": 59363332,
+          "forced": 3101558,
+          "cuts": 0,
+          "logical_rows": 59363332,
+          "shared_rows": 11755101,
+          "frames": 21375
+        },
+        "profile_lane": 0,
+        "profile_window": [
+          320,
+          48
+        ],
+        "device_total_us": 2051927,
+        "device_group_us": {
+          "apply_branch_action": 375007,
+          "branch_observation_and_pack": 703387,
+          "branch_policy_kernels": 466869
+        },
+        "qkv_and_attention_us": 230123,
+        "ab_trials": [
+          {
+            "repeat": false,
+            "wall_s": 36.01835,
+            "service_span_s": 28.89496
+          },
+          {
+            "repeat": true,
+            "wall_s": 37.62155,
+            "service_span_s": 31.05355
+          },
+          {
+            "repeat": true,
+            "wall_s": 38.07367,
+            "service_span_s": 31.35616
+          },
+          {
+            "repeat": false,
+            "wall_s": 36.11737,
+            "service_span_s": 29.29277
+          }
+        ]
+      }
+    },
+    {
+      "rank": 3,
+      "exit_code": 0,
+      "rollout": {
+        "wall_s": 167.15403636731207,
+        "iteration_wall_s": 242.73718074709177,
+        "update_s": 71.70401003025472,
+        "game_actions": 98304,
+        "real_game_transitions": 93557,
+        "search_roots": 61040,
+        "search_leaves": 27261445,
+        "logical_nonforced": 446154800,
+        "search_transitions": 517918669,
+        "search_anchors": 22961038,
+        "new_anchor_evaluations": 1492171,
+        "progress_snapshot_s": 151.71633743867278,
+        "snapshot_policy_rows": 438532478,
+        "snapshot_shared_rows": 91272663,
+        "snapshot_frames": 72877,
+        "estimated_physical_per_second": 2113594,
+        "estimated_physical_per_second_allow_10pct_longer_rollout": 1921449,
+        "estimated_physical_per_second_allow_10pct_longer_iteration": 1845582,
+        "host_real_env_step_s": 58.94590301811695,
+        "host_search_wait_s": 61.531545743346214
+      },
+      "student": {
+        "fp32": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "fp32",
+          "roots": 84,
+          "static_tokens": 89.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 3.5651,
+              "from_ready_tokens": 0.685
+            },
+            "512": {
+              "from_observation": 3.9051,
+              "from_ready_tokens": 1.1008
+            },
+            "2048": {
+              "from_observation": 7.1974,
+              "from_ready_tokens": 3.7797
+            },
+            "6144": {
+              "from_observation": 18.3332,
+              "from_ready_tokens": 12.1465
+            }
+          }
+        },
+        "bf16": {
+          "device": "NVIDIA GeForce RTX 5090",
+          "torch": "2.12.0+cu132",
+          "precision": "bf16 autocast",
+          "roots": 84,
+          "static_tokens": 89.0,
+          "repeats": 9,
+          "milliseconds": {
+            "128": {
+              "from_observation": 4.2129,
+              "from_ready_tokens": 0.9432
+            },
+            "512": {
+              "from_observation": 4.2032,
+              "from_ready_tokens": 0.9335
+            },
+            "2048": {
+              "from_observation": 5.757,
+              "from_ready_tokens": 2.1206
+            },
+            "6144": {
+              "from_observation": 12.813,
+              "from_ready_tokens": 7.011
+            }
+          }
+        }
+      },
+      "reference_replay": {
+        "roots": 8083,
+        "upper_replies": 364,
+        "search": {
+          "roots": 8083,
+          "simulations": 3594503,
+          "actual_transitions": 64992329,
+          "nonforced": 58064138,
+          "forced": 3457450,
+          "cuts": 0,
+          "logical_rows": 58064138,
+          "shared_rows": 11394999,
+          "frames": 20379
+        },
+        "profile_lane": 1,
+        "profile_window": [
+          320,
+          48
+        ],
+        "device_total_us": 1562507,
+        "device_group_us": {
+          "apply_branch_action": 341989,
+          "branch_observation_and_pack": 635049,
+          "branch_policy_kernels": 427356
+        },
+        "qkv_and_attention_us": 210372,
+        "ab_trials": [
+          {
+            "repeat": true,
+            "wall_s": 38.57234,
+            "service_span_s": 31.30517
+          },
+          {
+            "repeat": false,
+            "wall_s": 36.06484,
+            "service_span_s": 29.12527
+          },
+          {
+            "repeat": false,
+            "wall_s": 36.4684,
+            "service_span_s": 29.59342
+          },
+          {
+            "repeat": true,
+            "wall_s": 39.0701,
+            "service_span_s": 32.00919
+          }
+        ]
+      }
+    }
+  ]
+}

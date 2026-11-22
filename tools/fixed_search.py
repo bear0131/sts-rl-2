@@ -1,6 +1,8 @@
 """Replay both recorded full480 lanes of a rank under the calibrated MPS server."""
 
 import argparse
+from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -9,6 +11,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import time
 
 import numpy as np
 
@@ -48,6 +51,10 @@ class Audit:
         self.kinds = {}
         self.roots = self.upper = 0
         self.closed = False
+        self.budgets = Counter()
+        self.started = None
+        self.elapsed = None
+        self.pool_counts = {}
 
     def batch(self):
         group = pickle.load(self.tape)
@@ -69,6 +76,7 @@ class Audit:
             if slot in self.pending:
                 raise RuntimeError("fixed root has not drained")
             self.pending[slot] = int(row["nonce"])
+            self.budgets[int(row["budget"])] += 1
 
     def put(self, event, timeout=None):
         from sts2.search.decision import search_filtered_choice
@@ -78,8 +86,14 @@ class Audit:
         kind, ident, value = event
         if kind == "error":
             raise RuntimeError(value)
+        if kind == "ready":
+            self.started = time.perf_counter()
         if kind == "closed":
             self.closed = True
+            self.elapsed = time.perf_counter() - self.started
+            pool = value["pool"]
+            self.pool_counts = dict(pool["counts"], logical_rows=pool["real_neural_rows"],
+                                    shared_rows=pool["graph"]["shared_policy_rows"], frames=pool["model_calls"])
         if kind == "reply" and ident in self.kinds:
             name, index, answer = pickle.load(self.replies)
             if (name, index) != (self.kinds.pop(ident), ident):
@@ -111,7 +125,67 @@ class Audit:
                 self.roots += 1
 
 
+class WindowAudit(Audit):
+    """Record a bounded GPU trace window while checking the same golden replies."""
+    def __init__(self, *args, window):
+        super().__init__(*args)
+        self.first, self.count = window
+        self.groups = 0
+        self.gpu_us = Counter()
+
+    def batch(self):
+        import torch
+
+        if self.groups == self.first:
+            torch.cuda.synchronize()
+            self.profile = torch.profiler.profile(
+                activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
+            self.profile.start()
+        if self.groups == self.first + self.count:
+            torch.cuda.synchronize()
+            self.profile.stop()
+            for event in self.profile.events():
+                if event.device_type == torch.autograd.DeviceType.CUDA:
+                    self.gpu_us[event.name] += event.device_time_total
+            del self.profile
+            if not self.gpu_us:
+                raise RuntimeError("no device events in the recorded window")
+        self.groups += 1
+        return super().batch()
+
+
+@contextmanager
+def repeat_branch_attention(enabled):
+    """Repeat the deterministic QKV and attention writes inside the captured chain step."""
+    if not enabled:
+        yield
+        return
+    from unittest.mock import patch
+    from sts2.search.combo_model import GraphScorer
+    from sts2.search.step_pipeline import StepPipeline
+
+    launch = GraphScorer.launch
+    execute_step = StepPipeline.execute_step
+
+    def repeat(scorer, name, *args, **kwargs):
+        if name.startswith(("qkv", "attention")):
+            launch(scorer, name, *args, **kwargs)
+        return launch(scorer, name, *args, **kwargs)
+
+    def step(pipeline):
+        with patch.object(GraphScorer, "launch", repeat):
+            return execute_step(pipeline)
+
+    with patch.object(StepPipeline, "execute_step", step):
+        yield
+
+
 def side(a):
+    if a.reference_runtime:
+        runtime = a.reference_runtime.resolve()
+        if not (runtime / "sts2/search/worker.py").is_file():
+            raise ValueError("the reference runtime must contain the archived sts2 search worker")
+        sys.path[:0] = [str(runtime), str(runtime / "build")]
     from sts2.search.worker import run_worker
     from sts2.checkpoint import load_rank
 
@@ -137,6 +211,8 @@ def side(a):
         (folder / "answers.pkl").open("rb") as replies,
     ):
         cfg = pickle.load(stream)
+        # Before physical and environment slots were separated, each tape reserved its lane capacity.
+        cfg.setdefault("search_slots", cfg["capacity"])
         cfg.update(
             parent_cuda=False,
             parent_pid=os.getpid(),
@@ -147,8 +223,11 @@ def side(a):
         )
         with (folder / f"best-repo-v1-fixed-{a.side}.roots").open("rb") as f:
             old = pickle.load(f)
-        audit = Audit(stream, old, replies, a.side, scale)
-        run_worker(None, audit, cfg, replay=audit)
+        args = stream, old, replies, a.side, scale
+        profile = a.profile_window and a.side == a.profile_side
+        audit = WindowAudit(*args, window=a.profile_window) if profile else Audit(*args)
+        with repeat_branch_attention(a.repeat_attention):
+            run_worker(None, audit, cfg, replay=audit)
         if (
             not audit.closed
             or stream.read(1)
@@ -159,6 +238,17 @@ def side(a):
             raise ValueError("incomplete fixed tape")
         if a.side == 0 and replies.read(1):
             raise ValueError("unconsumed upper replies")
+        if a.report:
+            report = dict(rank=a.rank, side=a.side, roots=audit.roots, replies=audit.upper,
+                          repeat_branch_attention=a.repeat_attention,
+                          ready_monotonic=audit.started, closed_monotonic=audit.started + audit.elapsed,
+                          ready_to_closed_seconds=audit.elapsed, budgets=audit.budgets, search=audit.pool_counts)
+            if profile:
+                if not audit.gpu_us:
+                    raise ValueError("tape ended before the requested profiling window")
+                report.update(profile_window=a.profile_window, kernel_microseconds=audit.gpu_us)
+            a.report.mkdir(exist_ok=True, parents=True)
+            (a.report / f"rank{a.rank}-side{a.side}.json").write_text(json.dumps(report), encoding="utf-8")
         print(
             json.dumps(
                 dict(rank=a.rank, side=a.side, roots=audit.roots, replies=audit.upper)
@@ -174,7 +264,16 @@ def main():
     p.add_argument("--rank", required=True, type=int, choices=range(4))
     p.add_argument("--side", type=int, choices=[0, 1])
     p.add_argument("--registry", type=Path)
+    p.add_argument("--report", type=Path, help="write one timing and workload report per rank and lane")
+    p.add_argument("--reference-runtime", type=Path,
+                   help="use the policy and search implementation that produced the golden tape")
+    p.add_argument("--profile-window", type=int, nargs=2, metavar=("FIRST", "COUNT"))
+    p.add_argument("--profile-side", default=0, type=int, choices=[0, 1])
+    p.add_argument("--repeat-attention", action="store_true",
+                   help="measure extra branch QKV and attention work on exactly the recorded paths")
     a = p.parse_args()
+    if a.profile_window and (not a.report or a.profile_window[0] < 0 or a.profile_window[1] < 1):
+        p.error("profiling requires --report, a nonnegative first group and a positive group count")
     if a.side is not None:
         side(a)
         return
