@@ -39,17 +39,28 @@ def training_windows(rows, size, *, all_endings=False):
         group = rows[i * size:(i + 1) * size]
         games = sum(r[games_key] for r in group)
         wins = sum(r[wins_key] for r in group)
+        natural_floors = all_endings and any("game/round_floor_mean" in r for r in group)
         window = dict(start=group[0]["rollout_round"], end=group[-1]["rollout_round"],
                       win=wins / games if games else None,
-                      floor=sum(r["game/floor_mean"] for r in group) / size,
                       explained=sum(r["pure_rl/value_pre/all/explained_variance"] for r in group) / size)
+        if not natural_floors:
+            window["floor"] = sum(r["game/floor_mean"] for r in group) / size
         if all_endings:
+            floor_sum = 0.
             for row in group:
                 count, won, reward = row[games_key], row[wins_key], row["game/episode_return_sum"]
                 if (count != row["game/episode_return_games"] or not 0 <= won <= count
                         or not math.isfinite(reward) or (count == 0 and reward != 0)):
                     raise ValueError(f'inconsistent natural endings in round {row["rollout_round"]}')
+                if natural_floors and count:
+                    floor = row.get("game/round_floor_mean")
+                    if floor is None or not math.isfinite(floor):
+                        raise ValueError(f'incomplete natural ending floors in round {row["rollout_round"]}')
+                    floor_sum += count * floor
+            if natural_floors:
+                window["floor"] = floor_sum / games if games else None
             window.update(games=games, wins=wins,
+                          floor_scope="all_endings" if natural_floors else "recent_games",
                           mean_reward=sum(r["game/episode_return_sum"] for r in group) / games if games else None)
         windows.append(window)
     return windows
@@ -63,7 +74,8 @@ def trend(rows, size, *, all_endings=False):
         return None
     previous, latest = windows[-2:]
     drop = latest["win"] - previous["win"]
-    if drop <= -.02 and latest["floor"] <= previous["floor"]:
+    same_floors = latest.get("floor_scope") == previous.get("floor_scope")
+    if drop <= -.02 and (not same_floors or latest["floor"] <= previous["floor"]):
         return windows[-3:]
     if len(windows) >= 3 and drop <= .005 and previous["win"] - windows[-3]["win"] <= .005:
         return windows[-3:]
@@ -153,19 +165,20 @@ def assess(config, page, state, now):
             issues["sampling"]["profile"] = {key: r.get(key) for key in config["search_profile_keys"]}
         if not missing and "lineage" not in issues and "counts" not in issues:
             since = (len(rows) // config["trend_window"]) * config["trend_window"]
-            if since and state.get("trend_round") != since:
+            if since and (state.get("trend_round") != since or state.get("trend_version") != 2):
                 try:
                     state["trend"] = trend(rows[:since], config["trend_window"],
                                           all_endings=config.get("trend_all_endings", False))
                     if state["trend"] and config.get("consider_reward_and_floor"):
                         before, after = state["trend"][-2:]
-                        if (after["mean_reward"] > before["mean_reward"] + .002 and
+                        if (after.get("floor_scope") == before.get("floor_scope") and
+                                after["mean_reward"] > before["mean_reward"] + .002 and
                                 after["floor"] > before["floor"] + .5 and after["win"] >= before["win"]):
                             state["trend"] = None
                 except (KeyError, ValueError, TypeError) as exc:
                     issues["curves"] = {"through": rows[since - 1]["rollout_round"], "error": str(exc)}
                 else:
-                    state["trend_round"] = since
+                    state.update(trend_round=since, trend_version=2)
             if state.get("trend") and "curves" not in issues:
                 issues["trend"] = state["trend"]
     if target is not None and n >= target and len(ranks) == config["ranks"] and all(

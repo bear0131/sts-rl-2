@@ -92,3 +92,5 @@ python -m unittest tests.test_token_training tests.test_token_distillation tests
 ```
 
 监守读取同一条 8773 主线，检查四卡是否在运行、指标是否断档、两块盘的可用空间、实际搜索预算，以及连续窗口里的胜率、楼层和奖励。满预算采样时，如果在同一轮持续观察到采样超过 335.9 秒，会在该轮结束前触发告警。第 65 轮的正式整轮耗时以 8773 实测为准。[启动数据、真实搜索与短段采样记录](token4x256-start-20261122.json)
+
+开启 `trend_all_endings` 时，窗口内的胜率、平均奖励和平均楼层均按自然终局计数。楼层取各轮 `game/round_floor_mean` 乘 `game/round_completed_games`，合计后除以窗口终局数。零终局轮对楼层权重为零。窗口报告的 `floor_scope` 为 `all_endings`。整窗历史数据均无逐轮全量楼层字段时，使用原来的最近完成局指标，标记为 `recent_games`。窗口两端楼层口径相同才用楼层与奖励的共同增长解除停滞提示。[监守实现](../tools/training_watchdog.py) · [窗口加权、旧存档和真实停滞回归](../tests/test_training_watchdog.py)

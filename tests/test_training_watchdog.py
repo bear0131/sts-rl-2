@@ -49,10 +49,40 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertEqual([(w["end"], w["wins"], w["games"]) for w in windows],
                          [(2, 140, 400), (4, 140, 400), (6, 140, 400)])
         self.assertEqual(windows[0]["mean_reward"], .65)
+        self.assertEqual((windows[0]["floor"], windows[0]["floor_scope"]), (43., "recent_games"))
         self.assertEqual(trend(data, 2, all_endings=True), windows)
         data[0]["game/episode_return_games"] = 299
         with self.assertRaisesRegex(ValueError, "round 1"):
             training_windows(data, 2, all_endings=True)
+
+    def test_all_endings_trend_weights_floors_and_rechecks_the_persisted_window(self):
+        data = rows([0] * 6)
+        for i, row in enumerate(data):
+            count = (300, 100)[i % 2]
+            floor = (14., 17.)[i % 2] + (0.52 if i >= 4 else 0.)
+            row.update({"game/round_completed_games": count, "game/round_completed_wins": int(i == 5),
+                        "game/episode_return_games": count, "game/round_floor_mean": floor,
+                        "game/episode_return_sum": count * (.052 if i >= 4 else .047)})
+        windows = training_windows(data, 2, all_endings=True)
+        self.assertAlmostEqual(windows[0]["floor"], 14.75)
+        self.assertAlmostEqual(windows[-1]["floor"], 15.27)
+        self.assertEqual(windows[-1]["floor_scope"], "all_endings")
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=1, stall_seconds=1200,
+                 numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                 trend_window=2, trend_all_endings=True, consider_reward_and_floor=True)
+        page = dict(run_id="run", rows=data, ranks=[dict(rank=0, alive=True, saved_round=6)], updated_at=10)
+        state = dict(trend_round=6, trend=windows)
+        self.assertEqual(assess(c, page, state, 10), {})
+        self.assertIsNone(state["trend"])
+        for row in data[-2:]:
+            row["game/round_floor_mean"] -= .52
+        self.assertIn("trend", assess(c, page, {}, 10))
+        data[0].pop("game/round_floor_mean")
+        with self.assertRaisesRegex(ValueError, "floors in round 1"):
+            training_windows(data, 2, all_endings=True)
+        data[0].update({"game/round_completed_games": 0, "game/episode_return_games": 0,
+                        "game/episode_return_sum": 0.})
+        self.assertEqual(training_windows(data, 2, all_endings=True)[0]["floor"], 17.)
 
     def test_unattended_event_resumes_only_the_same_thread_once(self):
         with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.Popen") as start:
