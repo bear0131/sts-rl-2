@@ -1,0 +1,460 @@
+{
+  "round": 746,
+  "global_step": 490340352,
+  "device_per_rank": "NVIDIA GeForce RTX 5090",
+  "torch": "2.12.0+cu132",
+  "random_weight_seed": 20261122,
+  "precision": "BF16 autocast",
+  "teacher": "untrained 4 x 256 WholeGameTokenPolicy",
+  "student": "untrained 2 x 64 TokenPlayoutStudent",
+  "checkpoint_fields": [
+    "observation_space",
+    "_last_obs"
+  ],
+  "target_ms_per_6144": 2.77,
+  "contract": {
+    "input": "Same frozen weights, complete root K/V, observed round-746 inputs and legal actions per dense/packed pair. The root cache exists before either timer. Independently score every row, including repeated roots.",
+    "endpoint": "From live on-device observations and mutable owner IDs to the complete legal-action logits. Both paths include host contract and cache checks, dynamic token construction, both student layers and action head. Each wall time includes dispatch and a final device synchronization.",
+    "repeated": "Two independent processes per GPU, each with four warmups and 39 interleaved synchronized timings per method. Each two-element list is in process order. The reference at each batch size uses the captured fast tokenizer, full root K/V and last-layer action queries.",
+    "packed": "Write only live dynamic positions to the flat student input. Round the two flat allocation capacities up to 128; attention ignores the unused tail. Read the full static K/V directly for each owner and compute ordinary softmax with the original block mask. Dense fallback handles changed roots, different frame buffers or an attention span above 512. No action deduplication.",
+    "alternating": "Split the unique local roots into two disjoint sets. Refill the same GPU observation and owner buffers before each timing outside the endpoint. The separate first-call record includes any shape growth and graph rebuilding. Then alternate frames on every measurement; report the median and P95 for each source set.",
+    "parity": "Compare every legal BF16 logit, the legal mask, all action probabilities and argmax. A changed_root is a distinct archived root with a top-1 change. Untrained scoring measures latency and numerical error only.",
+    "single_batch_vs_training": "2.77 ms allocates all the old rank-1 sampling time to scoring at the old sharing rate. A complete simulator/search/training round with the new model is outside this measurement."
+  },
+  "new_game_actions": 0,
+  "simulator_transitions": 0,
+  "search_leaves": 0,
+  "optimizer_updates": 0,
+  "gpu_regression_tests_per_rank": 13,
+  "compute_processes_at_finish": [0, 0, 0, 0],
+  "ranks": [
+    {
+      "rank": 0,
+      "distinct_nonforced_roots": 81,
+      "fixed": {
+        "128": {
+          "live_tokens_actions": [4143, 821],
+          "dense_widths": [38, 9, 18],
+          "capacities": [38, 9, 18, 8, 52, 4224, 896],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0008980035781860352,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [34.535, 38.769],
+          "medians_ms": {
+            "dense": [1.7722, 1.8588],
+            "packed": [0.5055, 0.5102],
+            "layout_graph": [0.0362, 0.0378],
+            "score_graph": [0.1519, 0.1535]
+          }
+        },
+        "2048": {
+          "live_tokens_actions": [66484, 12681],
+          "dense_widths": [38, 9, 18],
+          "capacities": [38, 9, 18, 8, 52, 66560, 12800],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007123649120330811,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [13.544, 12.075],
+          "medians_ms": {
+            "dense": [3.1962, 3.1951],
+            "packed": [1.0496, 1.0513],
+            "layout_graph": [0.0595, 0.0598],
+            "score_graph": [0.6731, 0.6736]
+          }
+        },
+        "6144": {
+          "live_tokens_actions": [199363, 38012],
+          "dense_widths": [38, 9, 18],
+          "capacities": [38, 9, 18, 8, 52, 199424, 38016],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007123649120330811,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [17.466, 17.804],
+          "medians_ms": {
+            "dense": [8.7974, 8.8216],
+            "packed": [2.3376, 2.3592],
+            "layout_graph": [0.109, 0.1107],
+            "score_graph": [1.9139, 1.9164]
+          }
+        }
+      },
+      "alternating": [
+        {
+          "roots": 41,
+          "live_tokens_actions": [201563, 42410],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007123649120330811,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [false, false],
+          "first_call_ms": [2.558, 2.69],
+          "median_ms": {
+            "dense_student": [7.8904, 7.9021],
+            "packed_student": [2.3637, 2.382]
+          },
+          "p95_ms": {
+            "dense_student": [8.4746, 7.9439],
+            "packed_student": [2.6206, 2.5446]
+          }
+        },
+        {
+          "roots": 40,
+          "live_tokens_actions": [197158, 33489],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0006940960884094238,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [true, true],
+          "first_call_ms": [16.217, 16.045],
+          "median_ms": {
+            "dense_student": [7.6534, 7.6737],
+            "packed_student": [2.3218, 2.3311]
+          },
+          "p95_ms": {
+            "dense_student": [7.9514, 7.9223],
+            "packed_student": [2.3588, 2.3655]
+          }
+        }
+      ]
+    },
+    {
+      "rank": 1,
+      "distinct_nonforced_roots": 86,
+      "fixed": {
+        "128": {
+          "live_tokens_actions": [4278, 884],
+          "dense_widths": [41, 10, 18],
+          "capacities": [41, 10, 18, 5, 60, 4352, 896],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0008706748485565186,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [33.302, 33.66],
+          "medians_ms": {
+            "dense": [1.7211, 1.7345],
+            "packed": [0.4994, 0.4997],
+            "layout_graph": [0.0357, 0.0357],
+            "score_graph": [0.1495, 0.1497]
+          }
+        },
+        "2048": {
+          "live_tokens_actions": [68503, 14274],
+          "dense_widths": [41, 10, 18],
+          "capacities": [41, 10, 18, 5, 60, 68608, 14336],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0008975863456726074,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [10.687, 10.371],
+          "medians_ms": {
+            "dense": [3.0859, 3.1086],
+            "packed": [1.0371, 1.0405],
+            "layout_graph": [0.0573, 0.0572],
+            "score_graph": [0.6688, 0.67]
+          }
+        },
+        "6144": {
+          "live_tokens_actions": [205465, 42858],
+          "dense_widths": [41, 10, 18],
+          "capacities": [41, 10, 18, 5, 60, 205568, 42880],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0008975863456726074,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [14.451, 14.576],
+          "medians_ms": {
+            "dense": [8.6628, 8.6787],
+            "packed": [2.3508, 2.3569],
+            "layout_graph": [0.1083, 0.1086],
+            "score_graph": [1.9336, 1.9333]
+          }
+        }
+      },
+      "alternating": [
+        {
+          "roots": 43,
+          "live_tokens_actions": [203619, 41012],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007738471031188965,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [false, false],
+          "first_call_ms": [2.439, 2.422],
+          "median_ms": {
+            "dense_student": [7.4279, 7.4265],
+            "packed_student": [2.3564, 2.3584]
+          },
+          "p95_ms": {
+            "dense_student": [7.4537, 7.4478],
+            "packed_student": [2.3651, 2.3697]
+          }
+        },
+        {
+          "roots": 43,
+          "live_tokens_actions": [207324, 44718],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0008975863456726074,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [true, true],
+          "first_call_ms": [16.658, 16.727],
+          "median_ms": {
+            "dense_student": [8.883, 8.8827],
+            "packed_student": [2.3554, 2.3571]
+          },
+          "p95_ms": {
+            "dense_student": [8.958, 8.9723],
+            "packed_student": [2.3725, 2.3677]
+          }
+        }
+      ]
+    },
+    {
+      "rank": 2,
+      "distinct_nonforced_roots": 85,
+      "fixed": {
+        "128": {
+          "live_tokens_actions": [4281, 940],
+          "dense_widths": [35, 9, 20],
+          "capacities": [35, 9, 20, 8, 56, 4352, 1024],
+          "parity": {
+            "max_logit_error": 0.0048828125,
+            "max_probability_error": 0.0009218752384185791,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [36.565, 34.589],
+          "medians_ms": {
+            "dense": [1.7786, 1.8121],
+            "packed": [0.5046, 0.5023],
+            "layout_graph": [0.0359, 0.0361],
+            "score_graph": [0.1511, 0.1513]
+          }
+        },
+        "2048": {
+          "live_tokens_actions": [67779, 14313],
+          "dense_widths": [35, 9, 20],
+          "capacities": [35, 9, 20, 8, 56, 67840, 14336],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0014966726303100586,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [14.51, 11.835],
+          "medians_ms": {
+            "dense": [2.9196, 2.9188],
+            "packed": [1.0584, 1.0463],
+            "layout_graph": [0.0579, 0.0578],
+            "score_graph": [0.6769, 0.6766]
+          }
+        },
+        "6144": {
+          "live_tokens_actions": [203314, 42951],
+          "dense_widths": [35, 9, 20],
+          "capacities": [35, 9, 20, 8, 56, 203392, 43008],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0014966726303100586,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [15.191, 15.989],
+          "medians_ms": {
+            "dense": [8.0698, 8.073],
+            "packed": [2.3631, 2.3556],
+            "layout_graph": [0.1089, 0.1089],
+            "score_graph": [1.9358, 1.936]
+          }
+        }
+      },
+      "alternating": [
+        {
+          "roots": 43,
+          "live_tokens_actions": [209753, 49436],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007502436637878418,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [false, false],
+          "first_call_ms": [2.538, 2.536],
+          "median_ms": {
+            "dense_student": [8.1087, 8.099],
+            "packed_student": [2.4228, 2.4118]
+          },
+          "p95_ms": {
+            "dense_student": [8.1726, 8.1177],
+            "packed_student": [2.4643, 2.448]
+          }
+        },
+        {
+          "roots": 42,
+          "live_tokens_actions": [196760, 36282],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0014966726303100586,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [false, false],
+          "first_call_ms": [2.429, 2.423],
+          "median_ms": {
+            "dense_student": [7.4628, 7.446],
+            "packed_student": [2.3826, 2.3668]
+          },
+          "p95_ms": {
+            "dense_student": [7.5979, 7.5135],
+            "packed_student": [2.4392, 2.3841]
+          }
+        }
+      ]
+    },
+    {
+      "rank": 3,
+      "distinct_nonforced_roots": 84,
+      "fixed": {
+        "128": {
+          "live_tokens_actions": [4159, 822],
+          "dense_widths": [36, 9, 17],
+          "capacities": [36, 9, 17, 9, 53, 4224, 896],
+          "parity": {
+            "max_logit_error": 0.0048828125,
+            "max_probability_error": 0.0012264251708984375,
+            "top1_changes": 4,
+            "changed_roots": 2,
+            "max_reference_logit_gap_on_switch": 0.00341796875
+          },
+          "bind_ms": [40.148, 47.675],
+          "medians_ms": {
+            "dense": [1.8221, 1.7526],
+            "packed": [0.5059, 0.5027],
+            "layout_graph": [0.038, 0.0371],
+            "score_graph": [0.1547, 0.154]
+          }
+        },
+        "2048": {
+          "live_tokens_actions": [66393, 13091],
+          "dense_widths": [36, 9, 17],
+          "capacities": [36, 9, 17, 9, 53, 66432, 13184],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0012264251708984375,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [13.544, 11.069],
+          "medians_ms": {
+            "dense": [2.8392, 2.807],
+            "packed": [1.049, 1.0446],
+            "layout_graph": [0.0598, 0.0586],
+            "score_graph": [0.6783, 0.6771]
+          }
+        },
+        "6144": {
+          "live_tokens_actions": [199164, 39330],
+          "dense_widths": [36, 9, 17],
+          "capacities": [36, 9, 17, 9, 53, 199168, 39424],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0012264251708984375,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "bind_ms": [14.955, 17.24],
+          "medians_ms": {
+            "dense": [7.5678, 7.5609],
+            "packed": [2.3246, 2.3275],
+            "layout_graph": [0.1104, 0.1095],
+            "score_graph": [1.9124, 1.9115]
+          }
+        }
+      },
+      "alternating": [
+        {
+          "roots": 42,
+          "live_tokens_actions": [198653, 39330],
+          "parity": {
+            "max_logit_error": 0.005859375,
+            "max_probability_error": 0.0012264251708984375,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [false, false],
+          "first_call_ms": [2.36, 2.365],
+          "median_ms": {
+            "dense_student": [7.6614, 7.6661],
+            "packed_student": [2.316, 2.3202]
+          },
+          "p95_ms": {
+            "dense_student": [7.6806, 7.7351],
+            "packed_student": [2.3253, 2.332]
+          }
+        },
+        {
+          "roots": 42,
+          "live_tokens_actions": [199676, 39350],
+          "parity": {
+            "max_logit_error": 0.00390625,
+            "max_probability_error": 0.0007259994745254517,
+            "top1_changes": 0,
+            "changed_roots": 0,
+            "max_reference_logit_gap_on_switch": 0.0
+          },
+          "rebuilt_on_first_call": [true, true],
+          "first_call_ms": [14.885, 15.033],
+          "median_ms": {
+            "dense_student": [7.5711, 7.5846],
+            "packed_student": [2.3332, 2.3376]
+          },
+          "p95_ms": {
+            "dense_student": [7.6516, 7.6582],
+            "packed_student": [2.3482, 2.3549]
+          }
+        }
+      ]
+    }
+  ]
+}

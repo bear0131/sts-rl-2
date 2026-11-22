@@ -105,7 +105,8 @@ def _sources(HAND_ID, HAND_UP, COST, DAMAGE, BLOCK, SELECTED, PENDING,
 def _emit(INDEX, COUNTS, SRC, PLAYER, ENEMY, BASE, DRAW, DISCARD, EXHAUST, PILE_UP, PILE_SUM,
           PILE_TABLE, PILE_W, RELIC, COUNTER, RELIC_TABLE, RELIC_W, RELIC_ROLE, RELIC_POS,
           REFS, VERB, OUT, MASK, IDS, V: tl.constexpr, R: tl.constexpr, S: tl.constexpr,
-          A: tl.constexpr, SW, N, W: tl.constexpr, G: tl.constexpr, TILE: tl.constexpr):
+          A: tl.constexpr, SW, N, W: tl.constexpr, G: tl.constexpr, TILE: tl.constexpr,
+          STARTS=None, PACKED: tl.constexpr = False):
     row = tl.program_id(0)
     i = tl.program_id(1) * TILE + tl.arange(0, TILE)
     d = tl.arange(0, W)
@@ -154,9 +155,21 @@ def _emit(INDEX, COUNTS, SRC, PLAYER, ENEMY, BASE, DRAW, DISCARD, EXHAUST, PILE_
         value = tl.load(VERB + verb[:, None] * W + d[None, :], live[:, None], 0)
         value += tl.load(SRC + (row * SW + source)[:, None] * W + d[None, :], (live & (source != 0))[:, None], 0)
         value += tl.load(ENEMY + (row * 5 + target - 1)[:, None] * W + d[None, :], (live & (target != 0))[:, None], 0)
-        tl.store(IDS + row * N + i, slot, i < N)
-    tl.store(OUT + (row * N + i)[:, None] * W + d[None, :], value, (i < N)[:, None])
-    tl.store(MASK + row * N + i, live, i < N)
+        if not PACKED:
+            tl.store(IDS + row * N + i, slot, i < N)
+    if PACKED:
+        base = tl.load(STARTS + row * 2)
+        if G >= 1:
+            base += tl.load(COUNTS + row * 5)
+        if G == 2:
+            base += tl.load(COUNTS + row * 5 + 1)
+            act = tl.load(STARTS + row * 2 + 1) + i
+            tl.store(IDS + act * 2, base + i, live)
+            tl.store(IDS + act * 2 + 1, row * A + slot, live)
+        tl.store(OUT + (base + i)[:, None] * W + d[None, :], value, live[:, None])
+    else:
+        tl.store(OUT + (row * N + i)[:, None] * W + d[None, :], value, (i < N)[:, None])
+        tl.store(MASK + row * N + i, live, i < N)
 
 
 class FrozenCombatTokenizer:
@@ -221,7 +234,7 @@ class FrozenCombatTokenizer:
                               indices, counts, v, r, s, actions, EXIT, group, triton.next_power_of_2(size))
         return o, legal, indices, counts, counts.amax(0)
 
-    def encode(self, o, legal, indices, counts, widths):
+    def encode(self, o, legal, indices, counts, widths, *, packed=None):
         t = self.teacher
         batch, actions = legal.shape
         v, r, s = (o[k].shape[1] for k in ("draw_counts", "relics", "select_card_ids"))
@@ -240,18 +253,31 @@ class FrozenCombatTokenizer:
         hp = torch.stack((cur, maximum, torch.where(maximum > 0, cur / maximum.clamp_min(1e-8), 0.)), 1)
         base = torch.stack((t.hp(hp), t.gold(o["gold"].float()),
                             t.keys_and_exit(torch.cat((o["run_keys"].float(), o["combat_exit_anchor"].float()), 1))), 1)
-        ids = indices.new_empty((batch, action), dtype=torch.long)
+        if packed is None:
+            ids = indices.new_empty((batch, action), dtype=torch.long)
+            starts = None
+        else:
+            starts, token_capacity, action_capacity = packed
+            # The first student linear reads BF16 under autocast.
+            out = sources.new_empty((token_capacity, WIDTH), dtype=torch.bfloat16)
+            ids = indices.new_zeros((action_capacity, 2))
+            present = None
         groups = []
         for group, width in enumerate((board, resource, action)):
-            out = sources.new_empty((batch, width, WIDTH))
-            present = legal.new_empty((batch, width))
+            if packed is None:
+                out = sources.new_empty((batch, width, WIDTH))
+                present = legal.new_empty((batch, width))
             _emit[(batch, triton.cdiv(width, 8))](
                 indices, counts, sources, player, enemy, base, o["draw_counts"], o["discard_counts"],
                 o["exhaust_counts"], o["pile_upgraded_counts"], o["pile_upgrade_sums"], self.piles,
                 self.pile_features, o["relics"], o["relic_counters"], self.relics, self.counter,
                 t.counter_role, t.position["relic"], t.references, t.combat_verb.weight, out, present, ids,
-                v, r, s, actions, source_width, width, WIDTH, group, 8, enable_fp_fusion=False)
-            groups.append(Tokens(out, present))
+                v, r, s, actions, source_width, width, WIDTH, group, 8, starts, packed is not None,
+                enable_fp_fusion=False)
+            if packed is None:
+                groups.append(Tokens(out, present))
+        if packed is not None:
+            return out, ids
         return CombatDecision(*groups, ids, legal)
 
     @torch.no_grad()
@@ -266,6 +292,11 @@ class FrozenCombatTokenizer:
     def bind(self, obs):
         """Bind a search frame's GPU buffers. Replayed outputs are borrowed until the next call."""
         return CapturedCombatTokenizer(self, obs)
+
+    def bind_student(self, student, cache, obs, owners):
+        """Score live branch buffers using flat tokens and the existing student's frozen weights."""
+        from sts2.search.packed_student import PackedCombatStudent
+        return PackedCombatStudent(self, student, cache, obs, owners)
 
 
 class CapturedCombatTokenizer:

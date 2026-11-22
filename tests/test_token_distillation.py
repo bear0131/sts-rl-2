@@ -202,6 +202,67 @@ class TokenDistillation(unittest.TestCase):
             native_layout(present[:, :32], obs)
 
     @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_packed_student_scores_live_rows_and_checks_root_owners(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from tools.benchmark_upper_tokens import compare_policy_scores
+
+        teacher = WholeGameTokenPolicy(self.space).cuda().eval()
+        student = TokenPlayoutStudent().cuda().eval()
+        root_obs = {k: v.cuda() for k, v in self.obs().items()}
+        owners = torch.tensor([0, 2, 1, 0, 2, 0, 1], device="cuda")
+        obs = {k: v[owners] for k, v in root_obs.items()}
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            cache = student.prepare_prefix(teacher.combat_root(root_obs).prefix)
+            tokenizer = FrozenCombatTokenizer(teacher)
+            packed = tokenizer.bind_student(student, cache, obs, owners)
+            self.addCleanup(packed.close)
+
+            def check(inputs):
+                dense = student.branch_logits(teacher, cache, inputs, owners, tokenizer=tokenizer,
+                                               action_queries_only=True)
+                return compare_policy_scores(dense, packed(inputs, owners), inputs["combat_legal"].bool())
+
+            check(obs)
+            padded_prefix = replace(cache.memory, present=torch.nn.functional.pad(cache.memory.present, (0, 512)),
+                                    layers=[tuple(torch.nn.functional.pad(x, (0, 0, 0, 512)) for x in kv)
+                                            for kv in cache.memory.layers])
+            long_rows = tokenizer.bind_student(student, replace(cache, memory=padded_prefix), obs, owners)
+            try:
+                self.assertIsNone(long_rows.score_graph)
+                compare_policy_scores(packed(obs, owners), long_rows(obs, owners), obs["combat_legal"].bool())
+            finally:
+                long_rows.close()
+            owners.copy_(owners.roll(2))
+            for key in cache.fields:
+                obs[key].copy_(root_obs[key][owners])
+            obs["hand_ids"][0, 7] = 15
+            obs["player_scalars"][1, 0] = .01
+            obs["exhaust_counts"][1, 1:45] = 1
+            obs["combat_legal"][2, 1:] = 0
+            obs["combat_legal"][3, C.AUTOREGRESSIVE_PICK + 61] = 1
+            check(obs)
+            obs["exhaust_counts"].zero_()
+            obs["combat_legal"][:, 1:] = 0
+            check(obs)
+            obs["combat_legal"].copy_(root_obs["combat_legal"][owners])
+            obs["outer_deck_misc"][0, 0] = .75
+            with patch.object(teacher, "prepare_prefix", wraps=teacher.prepare_prefix) as refresh:
+                packed(obs, owners)
+                self.assertEqual(refresh.call_count, 1)
+            check(obs)
+            check(dict(obs, gold=obs["gold"].clone() + .1))
+            owners[0] = len(root_obs["phase"])
+            with self.assertRaisesRegex(ValueError, "owner"):
+                packed(obs, owners)
+            owners[0] = 0
+            obs["combat_exit_anchor"][1, 0] = 1
+            with self.assertRaisesRegex(ValueError, "live combat"):
+                packed(obs, owners)
+            student.head.bias.add_(.03)
+            with self.assertRaisesRegex(ValueError, "frozen"):
+                packed(obs, owners)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
     def test_frozen_gpu_tokenizer_tracks_live_rows_and_action_only_sources(self):
         from sts2.search.combat_tokens import FrozenCombatTokenizer
         from tools.benchmark_upper_tokens import compare_tokenizers
