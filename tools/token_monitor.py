@@ -12,6 +12,11 @@ chart_snapshot = runpy.run_path(str(Path(__file__).with_name("monitor_lineage.py
 ]
 
 
+def simulator_page(monitor):
+    module = runpy.run_path(str(Path(__file__).with_name("simulator_monitor.py")))
+    return module["Simulator"](monitor)
+
+
 def dashboard_html(html):
     resources = ["加 1 点血", "加 10 金币", "移除首瓶已有药水", "清零首个非零跨战斗遗物计数"]
     specs = [
