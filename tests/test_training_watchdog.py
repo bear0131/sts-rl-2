@@ -17,6 +17,15 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_persistent_trend_alerts_once_for_each_completed_window(self):
+        state = {}
+        issue = {'trend': [{'end': 120}]}
+        self.assertEqual(debounce(issue, state, 1, 120), issue)
+        state['notified'].append('trend')
+        self.assertFalse(debounce(issue, state, 200, 120))
+        next_issue = {'trend': [{'end': 144}]}
+        self.assertEqual(debounce(next_issue, state, 201, 120), next_issue)
+
     def test_full_search_budget_and_slow_unfinished_sampling(self):
         c = dict(run_id="run", first_round=1, target_round=None, ranks=1, stall_seconds=1200,
                  numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
@@ -85,19 +94,52 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertEqual(training_windows(data, 2, all_endings=True)[0]["floor"], 17.)
 
     def test_unattended_event_resumes_only_the_same_thread_once(self):
-        with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.Popen") as start:
+        with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.run") as start:
             root = Path(temp)
             config = dict(wake_thread="53820c5e-67c4-467a-95a0-193b9b35bfae", codex_cli="codex", workspace=temp)
             event = dict(at=100., issues={"trainer": "stopped"})
+            start.return_value = subprocess.CompletedProcess([], 0, b'Queued message.\n', b'')
             wake_if_unattended(root, event, config, 101.)
             start.assert_not_called()
             wake_if_unattended(root, event, config, 200.)
             wake_if_unattended(root, event, config, 300.)
             self.assertEqual(start.call_count, 1)
-            self.assertEqual(start.call_args.args[0][:-1], ["codex", "--no-daemon", "exec", "resume", config["wake_thread"]])
+            self.assertEqual(start.call_args.args[0][:5], ["codex", "queue", "--thread", config["wake_thread"], "--message"])
+            self.assertEqual(start.call_args.args[0][-1], "--resume")
+            self.assertIn("queued and resumed", (root / 'delivery-100.000000').read_text())
             config['codex_cli'] = ['missing-codex-executable', sys.executable]
             wake_if_unattended(root, dict(event, at=105.), config, 210.)
             self.assertEqual(start.call_args.args[0][0],sys.executable)
+
+    def test_queue_without_resume_remains_claimable_by_the_sleeping_chat(self):
+        from tools.training_watchdog import wait
+        with tempfile.TemporaryDirectory() as temp, patch('tools.training_watchdog.subprocess.run') as send:
+            root = Path(temp)
+            config = dict(wake_thread='53820c5e-67c4-467a-95a0-193b9b35bfae', codex_cli='codex', workspace=temp)
+            event = dict(at=100., issues={'trainer':'stopped'})
+            write_json(root/'pending.json', event)
+            send.return_value = subprocess.CompletedProcess([], 1, b'', b'failed to queue')
+            with self.assertRaises(OSError):
+                wake_if_unattended(root, event, config, 200.)
+            self.assertFalse((root/'delivery-100.000000').exists())
+            send.return_value = subprocess.CompletedProcess([], 0, b'Queued message', b'Warning: message was queued, but could not resume thread')
+            wake_if_unattended(root, event, config, 245.)
+            wake_if_unattended(root, event, config, 290.)
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse((root/'delivery-100.000000').exists())
+            with patch('builtins.print') as reply:
+                wait(root)
+            self.assertEqual(json.loads(reply.call_args.args[0]), event)
+
+    def test_windows_desktop_fallback_opens_the_named_chat_only_once_per_event(self):
+        from tools.training_watchdog import open_queued_chat
+        with tempfile.TemporaryDirectory() as temp, patch('tools.training_watchdog.os.startfile', create=True) as open_link:
+            queued = Path(temp)/'queued-100.000000'
+            thread = '53820c5e-67c4-467a-95a0-193b9b35bfae'
+            open_queued_chat(queued, thread)
+            open_queued_chat(queued, thread)
+            open_link.assert_called_once_with(f'codex://threads/{thread}', 'open', show_cmd=0)
+            self.assertFalse((queued.parent/'delivery-100.000000').exists())
 
     def test_stall_disconnect_metrics_and_terminal_checkpoint(self):
         config = dict(run_id="run", first_round=1, target_round=3, ranks=2, stall_seconds=1000,

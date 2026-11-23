@@ -224,6 +224,43 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_shared_hand_resume_preserves_active_adam_moments_and_freezes_retired_rows(self):
+        from dataclasses import asdict
+        from types import SimpleNamespace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume, restore_optimizer
+
+        old_sig = dict(run_id='same', config=asdict(TokenConfig()))
+        new_sig = dict(old_sig, shared_hand_slot=True)
+        self.assertTrue(can_resume(old_sig, new_sig, 127))
+        self.assertTrue(can_resume(new_sig, new_sig, 128))
+        self.assertFalse(can_resume(new_sig, old_sig, 128))
+        self.assertFalse(can_resume(old_sig, dict(new_sig, run_id='different'), 127))
+
+        slots = torch.nn.Embedding(3, 4)
+        active = torch.nn.Parameter(torch.ones(4))
+        params = [slots.weight, active]
+        old = torch.optim.Adam(params)
+        (slots.weight.sum() + active.sum()).backward()
+        old.step()
+        slot_moments = {k: v.clone() for k, v in old.state[slots.weight].items()}
+        active_moments = {k: v.clone() for k, v in old.state[active].items()}
+        original = slots.weight.detach().clone()
+        adam = torch.optim.Adam(params)
+        agent = SimpleNamespace(teacher=SimpleNamespace(shared_hand_slot=True, hand_slot=slots))
+        restore_optimizer(agent, adam, dict(adam=old.state_dict(), signature=old_sig))
+        for k in ('exp_avg', 'exp_avg_sq'):
+            torch.testing.assert_close(adam.state[slots.weight][k][0], slot_moments[k][0])
+            self.assertEqual(adam.state[slots.weight][k][1:].count_nonzero().item(), 0)
+        torch.testing.assert_close(adam.state[slots.weight]['step'], slot_moments['step'])
+        for k, moment in active_moments.items():
+            torch.testing.assert_close(adam.state[active][k], moment)
+        adam.zero_grad()
+        slots.weight[0].sum().backward()
+        adam.step()
+        torch.testing.assert_close(slots.weight[1:], original[1:])
+        self.assertFalse(torch.equal(slots.weight[0], original[0]))
+
     def test_old_checkpoints_match_only_their_historical_optimizer_and_returns(self):
         from dataclasses import asdict, replace
         from sts2.learning.token_ppo import TokenConfig

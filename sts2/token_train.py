@@ -39,11 +39,22 @@ def checkpoint_signature(signature):
 
 def can_resume(saved, requested, saved_round):
     saved = checkpoint_signature(saved)
+    if requested.get("shared_hand_slot") and not saved.get("shared_hand_slot"):
+        saved["shared_hand_slot"] = True
     previous = saved["config"]["anchor_round"]
     requested_round = requested["config"]["anchor_round"]
     if saved_round < previous < requested_round:
         saved["config"]["anchor_round"] = requested_round
     return saved == requested
+
+
+def restore_optimizer(agent, adam, checkpoint):
+    adam.load_state_dict(checkpoint["adam"])
+    if agent.teacher.shared_hand_slot and not checkpoint["signature"].get("shared_hand_slot"):
+        weight = agent.teacher.hand_slot.weight
+        for moment in adam.state.get(weight, {}).values():
+            if isinstance(moment, torch.Tensor) and moment.shape == weight.shape:
+                moment[1:].zero_()
 
 
 def gather(exchange, item):
@@ -93,7 +104,7 @@ def value_moments(buf):
 
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
-        entity_student_depth=None, split_targets=False, policy_hidden=None):
+        entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -104,7 +115,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     games = [Session(None, split_targets=split_targets) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
                        entity_student_depth=entity_student_depth, split_targets=split_targets,
-                       policy_hidden=policy_hidden).to(device)
+                       policy_hidden=policy_hidden, shared_hand_slot=shared_hand_slot).to(device)
     adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=cfg.adam_eps)
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
@@ -121,6 +132,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         signature["split_targets"] = True
     if policy_hidden is not None:
         signature["policy_hidden"] = policy_hidden
+    if shared_hand_slot:
+        signature["shared_hand_slot"] = True
     number = recovery_round(out, exchange)
     starts = np.ones(cfg.slots, bool)
     balances = np.zeros(cfg.slots, np.float64)
@@ -151,7 +164,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
                 or not can_resume(state["signature"], signature, number)):
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
-        adam.load_state_dict(state["adam"])
+        restore_optimizer(agent, adam, state)
         obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
         starts, balances, completed = (
             state["starts"],
@@ -292,6 +305,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             checkpoint_sec=time.monotonic() - save_start,
             iteration_wall_sec=time.monotonic() - start,
         )
+        if shared_hand_slot:
+            report["shared_hand_slot"] = True
         write_json(out / f"round-{n}.json", report)
         if gather(exchange, n) != [n] * world:
             raise RuntimeError("ranks committed different rounds")
@@ -338,6 +353,8 @@ if __name__ == "__main__":
     cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
     cli.add_argument("--split-targets", action="store_true")
     cli.add_argument("--policy-hidden", type=int, help="hidden width of the two-layer teacher policy readout")
+    cli.add_argument("--shared-hand-slot", action="store_true",
+                     help="use the first hand position vector for every card, including on checkpoint resume")
     args = cli.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
         cli.error("invalid run ID")
@@ -358,7 +375,7 @@ if __name__ == "__main__":
     try:
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
-            split_targets=args.split_targets, policy_hidden=args.policy_hidden)
+            split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot)
     finally:
         if cluster:
             cluster.close()

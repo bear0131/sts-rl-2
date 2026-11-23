@@ -208,6 +208,7 @@ class FrozenCombatTokenizer:
         base_cards = entities.cards(ids, torch.zeros_like(ids))
         self.pile_cards = base_cards.contiguous()
         self.piles = (base_cards[None] + teacher.pile_zone.weight[:, None]).contiguous()
+        self.hand_positions = teacher.hand_positions.contiguous()
         # Factor the identity dot product from the live last scalar before BF16 output rounding.
         def bf(tensor):
             return tensor.to(torch.bfloat16).float()
@@ -260,7 +261,7 @@ class FrozenCombatTokenizer:
             o["hand_ids"], o["hand_upgrades"], o["hand_costs"], o["hand_damage"], o["hand_block"],
             o["select_hand_mask"], o["pending_card_slot"], o["select_card_ids"],
             o["select_card_upgrades"], o["select_card_costs"], self.cards, self.upgrade, self.hand,
-            t.hand_slot.weight, t.entities.potions(o["potions"]), t.position["potion"], t.roles["potion"],
+            self.hand_positions, t.entities.potions(o["potions"]), t.position["potion"], t.roles["potion"],
             self.pick, t.roles["select"], sources, s, source_width,
             WIDTH, t.entities.card_vector_cache is not None, 8, enable_fp_fusion=False)
         player, enemy = t.combat_characters(o)

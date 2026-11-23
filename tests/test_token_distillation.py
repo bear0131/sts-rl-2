@@ -75,6 +75,38 @@ class TokenDistillation(unittest.TestCase):
             split_targets=True, policy_hidden=64), agent=agent.state_dict())).eval()
         torch.testing.assert_close(fresh.teacher(obs)[0], root.logits)
 
+    def test_shared_hand_slot_follows_the_card_and_trains_only_the_first_vector(self):
+        from sts2.learning.token_ppo import TokenAgent
+
+        signature = dict(entity_student_depth=2, split_targets=True, policy_hidden=64)
+        original = TokenAgent(self.space, **signature)
+        saved = dict(signature=signature, agent=original.state_dict())
+        old = TokenAgent.from_checkpoint(self.space, saved).teacher
+        self.assertFalse(old.shared_hand_slot)
+        shared = TokenAgent.from_checkpoint(self.space, dict(saved, signature=dict(signature, shared_hand_slot=True))).teacher.eval()
+        torch.testing.assert_close(shared.hand_positions, old.hand_slot.weight[0].expand_as(old.hand_slot.weight))
+
+        obs = {k: v[:1].repeat(2, *([1] * (v.ndim - 1))) for k, v in self.obs().items()}
+        obs['combat_legal'].zero_()
+        obs['combat_legal'][:, [0, 6, 12]] = 1
+        obs['hand_costs'][0, :2] = torch.tensor([.25, .75])
+        for key in ('hand_ids', 'hand_upgrades', 'hand_costs', 'hand_damage', 'hand_block', 'select_hand_mask'):
+            obs[key][1, :2] = obs[key][0, :2].flip(0)
+        logits, values = shared(obs)
+        torch.testing.assert_close(logits[0, [0, 6, 12]], logits[1, [0, 12, 6]])
+        torch.testing.assert_close(values[0], values[1])
+        shared.combat_decision(obs).board.vectors[:, 1:3].sum().backward()
+        grad = shared.hand_slot.weight.grad
+        torch.testing.assert_close(grad[0], torch.full_like(grad[0], 4.))
+        self.assertEqual(grad[1:].count_nonzero().item(), 0)
+
+        obs['pending_card_slot'][:, 0] = torch.tensor([1, 2])
+        obs['arg_step'].fill_(vocab.ARG_STEP_VOCAB_INDEX['pick_target'])
+        obs['combat_legal'].zero_()
+        obs['combat_legal'][:, 1:3] = 1
+        target_logits, _ = shared(obs)
+        torch.testing.assert_close(target_logits[0, 1:3], target_logits[1, 1:3])
+
     @torch.no_grad()
     def test_search_scores_enter_each_teacher_block_on_action_tokens(self):
         from contextlib import ExitStack
@@ -534,6 +566,20 @@ class TokenDistillation(unittest.TestCase):
             student.head.bias.add_(.03)
             with self.assertRaisesRegex(ValueError, "frozen"):
                 packed(obs, owners)
+
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
+    def test_frozen_gpu_tokenizer_broadcasts_the_first_hand_slot(self):
+        from sts2.search.combat_tokens import FrozenCombatTokenizer
+        from tools.benchmark_upper_tokens import compare_tokenizers
+
+        teacher = WholeGameTokenPolicy(self.space, shared_hand_slot=True).cuda().eval()
+        student = TokenPlayoutStudent().cuda().eval()
+        obs = {k: v.cuda() for k, v in self.obs().items()}
+        with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
+            teacher.hand_slot.weight[1:].add_(4.)
+            tokenizer = FrozenCombatTokenizer(teacher)
+            memory = student.prepare_prefix(teacher.combat_root(obs).prefix).memory
+            compare_tokenizers(teacher.combat_decision(obs), tokenizer(obs), student, memory)
 
     @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("triton"), "CUDA Triton required")
     def test_frozen_gpu_tokenizer_tracks_live_rows_and_action_only_sources(self):

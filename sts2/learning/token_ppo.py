@@ -59,9 +59,11 @@ class TokenConfig:
 
 
 class TokenAgent(nn.Module):
-    def __init__(self, space, *, pool_student_piles=False, entity_student_depth=None, split_targets=False, policy_hidden=None):
+    def __init__(self, space, *, pool_student_piles=False, entity_student_depth=None, split_targets=False,
+                 policy_hidden=None, shared_hand_slot=False):
         super().__init__()
-        self.teacher = WholeGameTokenPolicy(space, split_targets=split_targets, policy_hidden=policy_hidden)
+        self.teacher = WholeGameTokenPolicy(space, split_targets=split_targets, policy_hidden=policy_hidden,
+                                            shared_hand_slot=shared_hand_slot)
         if split_targets and entity_student_depth is None:
             raise ValueError("the split-target search uses the entity student")
         if pool_student_piles and entity_student_depth is not None:
@@ -85,6 +87,7 @@ class TokenAgent(nn.Module):
         agent = cls(space, pool_student_piles=pool_student_piles,
                     split_targets=checkpoint["signature"].get("split_targets", False),
                     policy_hidden=checkpoint["signature"].get("policy_hidden"),
+                    shared_hand_slot=checkpoint["signature"].get("shared_hand_slot", False),
                     entity_student_depth=checkpoint["signature"].get("entity_student_depth"))
         agent.load_state_dict(checkpoint["agent"])
         return agent

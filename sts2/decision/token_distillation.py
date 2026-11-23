@@ -76,9 +76,10 @@ class WholeGameTokenPolicy(UpperTokens):
                    "pick_remaining", "can_pick_zero", "can_pick_any")
     monster_keys = ("monster_id", "monster_move", "monster_intent_cat")
 
-    def __init__(self, space, *, split_targets=False, policy_hidden=None):
+    def __init__(self, space, *, split_targets=False, policy_hidden=None, shared_hand_slot=False):
         super().__init__(space)
         self.split_targets = split_targets
+        self.shared_hand_slot = shared_hand_slot
         if policy_hidden is not None:
             self.policy_head = nn.Sequential(nn.Linear(WIDTH, policy_hidden), nn.ReLU(), nn.Linear(policy_hidden, 1))
         if C.policy_contract(space) != C.AUTOREGRESSIVE_CONTRACT:
@@ -98,6 +99,12 @@ class WholeGameTokenPolicy(UpperTokens):
             self.target_request = nn.Parameter(torch.randn(WIDTH) * .02)
         self.search_features = nn.Linear(2, WIDTH, bias=False)
         self.register_buffer("references", _combat_references(split_targets), persistent=False)
+
+    @property
+    def hand_positions(self):
+        # Keep the legacy parameter and Adam layout. A broadcast gives row zero every hand gradient.
+        weight = self.hand_slot.weight
+        return weight[:1].expand_as(weight) if self.shared_hand_slot else weight
 
     def _piles(self, obs):
         # One public (pile, card identity) per token, with its count and upgrade data.
@@ -148,7 +155,7 @@ class WholeGameTokenPolicy(UpperTokens):
         player, enemy = self.combat_characters(obs)
         hand_index = torch.arange(A.HAND_SLOTS, device=legal.device)
         pending = obs["pending_card_slot"] == (hand_index + 1)
-        hand = self.entities.cards(obs["hand_ids"], obs["hand_upgrades"]) + self.hand_slot.weight
+        hand = self.entities.cards(obs["hand_ids"], obs["hand_upgrades"]) + self.hand_positions
         hand = hand + self.hand_features(torch.stack((obs["hand_costs"], obs["hand_damage"],
                                                      obs["hand_block"], obs["select_hand_mask"], pending), -1).float())
         picks = (obs["select_native_indices"] > 0) | (obs["select_card_ids"] != 0)

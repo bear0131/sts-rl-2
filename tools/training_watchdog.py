@@ -207,6 +207,11 @@ def volumes(path, now, ranks):
 def debounce(issues, state, now, grace):
     since = state.setdefault("since", {})
     notified = state.setdefault("notified", [])
+    if windows := issues.get("trend"):
+        end = windows[-1]["end"]
+        if state.get("trend_event_end", end) != end and "trend" in notified:
+            notified.remove("trend")
+        state["trend_event_end"] = end
     for key in list(since):
         if key not in issues and ("monitor" not in issues or key in {"monitor", "disk", "disk_monitor"}):
             del since[key]
@@ -219,33 +224,58 @@ def debounce(issues, state, now, grace):
     return ready
 
 
+def open_queued_chat(queued, thread):
+    opened = queued.with_name(queued.name.replace("queued-", "opened-", 1))
+    if not opened.exists():
+        os.startfile(f"codex://threads/{thread}", "open", show_cmd=0)
+        opened.write_text(f"requested desktop chat {thread}", encoding="utf8")
+
+
 def wake_if_unattended(directory, event, config, now):
     if not config.get("wake_thread") or now - event["at"] < 90:
+        return
+    thread = str(UUID(config["wake_thread"]))
+    marker = directory / f"delivery-{event['at']:.6f}"
+    if marker.exists():
+        return
+    queued = directory / f"queued-{event['at']:.6f}"
+    open_desktop = os.name == "nt" and config.get("open_queued_chat", False)
+    if queued.exists():
+        if open_desktop:
+            open_queued_chat(queued, thread)
         return
     executable = config["codex_cli"]
     if isinstance(executable, list):
         executable = next((p for p in executable if shutil.which(p)), None)
         if executable is None:
             raise FileNotFoundError("configured Codex executable is unavailable")
-    marker = directory / f"delivery-{event['at']:.6f}"
     try:
         marker.touch(exist_ok=False)
     except FileExistsError:
         return
-    thread = str(UUID(config["wake_thread"]))
-    prompt = (f"训练监守触发一次接手，事件文件 {directory.resolve() / 'pending.json'}。"
+    prompt = (f"训练监守事件 {event['at']:.6f}，事件文件 {directory.resolve() / 'pending.json'}。"
+              "请先核对该时间戳，已处理的同一事件无需再次接手。"
               "先读取事件并核实当前状态，按本聊天最新要求修复训练或监控。"
               "事件处理完毕按时间戳确认，正常时交回本机监守并休眠。")
     try:
+        result = subprocess.run([executable, "queue", "--thread", thread, "--message", prompt, "--resume"],
+                                cwd=config["workspace"], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         with (directory / "wake.log").open("ab") as log:
-            child = subprocess.Popen([executable, "--no-daemon", "exec", "resume", thread, prompt],
-                                     cwd=config["workspace"], stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=log,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError:
-        marker.unlink()
+            log.write(result.stdout + result.stderr)
+        if result.returncode:
+            raise OSError(f"Codex queue exited {result.returncode}: {result.stderr.decode(errors='replace')[-400:]}")
+        if b"could not resume" in result.stderr.lower():
+            # The CLI persisted the input but could not wake an idle server. An attached waiter can still claim it.
+            queued.write_bytes(result.stdout + result.stderr)
+            marker.unlink()
+            if open_desktop:
+                open_queued_chat(queued, thread)
+            return
+        marker.write_text(f"queued and resumed {thread}", encoding="utf8")
+    except (OSError, subprocess.TimeoutExpired):
+        marker.unlink(missing_ok=True)
         raise
-    marker.write_text(f"resumed {thread} pid {child.pid}", encoding="utf8")
 
 
 def run(config, directory):
@@ -283,7 +313,7 @@ def run(config, directory):
         if event is not None:
             try:
                 wake_if_unattended(directory, event, config, now)
-            except OSError as exc:
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 state["wake_error"] = str(exc)
                 write_json(statefile, state)
             if "finished" in event["issues"] and (directory / f"delivery-{event['at']:.6f}").exists():
