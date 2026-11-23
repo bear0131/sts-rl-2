@@ -230,7 +230,10 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         return (x * present.unsqueeze(-1)).sum(1, dtype=torch.float32)
 
     def _read(self, total):
-        return self.value_head(total.to(self.value_head[0].weight.dtype))
+        # One HP can change a combat exit's value by less than one BF16 step.
+        # Both linear layers need the precision of the summed state.
+        with torch.autocast(total.device.type, enabled=False):
+            return self.value_head(total.to(self.value_head[0].weight.dtype))
 
     def _joint(self, state, resources, actions=None):
         groups = [state, resources] if actions is None else [state, resources, actions]

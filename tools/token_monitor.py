@@ -13,6 +13,7 @@ chart_snapshot = runpy.run_path(str(Path(__file__).with_name("monitor_lineage.py
 
 
 def dashboard_html(html):
+    resources = ["加 1 点血", "加 10 金币", "移除首瓶已有药水", "清零首个非零跨战斗遗物计数"]
     specs = [
         [
             "锚点价值对同一出口资源变化的响应",
@@ -22,7 +23,7 @@ def dashboard_html(html):
                 "anchor/remove_potion_mean_delta",
                 "anchor/clear_counter_mean_delta",
             ],
-            ["加 1 HP", "加 10 金币", "移除首个实有药水", "清零首个非零跨战斗计数"],
+            resources,
             False,
         ],
         [
@@ -33,7 +34,7 @@ def dashboard_html(html):
                 "anchor/remove_potion_positive_rate",
                 "anchor/clear_counter_positive_rate",
             ],
-            ["加 1 HP", "加 10 金币", "移除药水", "清零跨战斗计数"],
+            resources,
             True,
             [0, 1],
         ],
@@ -79,18 +80,45 @@ def dashboard_html(html):
             ["动态 token", "动作 token"], True, [0, 1],
         ],
     ]
-    marker = "const specs=["
-    if html.count(marker) != 1:
+    # The host reserves chart indices 0 and 1 for game win and floor scopes.
+    marker = "let state=null;"
+    declaration = "const specs=["
+    if html.count(declaration) != 1 or html.count(marker) != 1:
         raise ValueError("unknown dashboard layout")
+    # Older installations prepended our JSON chart rows to the host array.
+    # Move those rows too, so fixing an already installed page is idempotent.
+    start = html.index(declaration) + len(declaration)
+    owned = {spec[1][0] for spec in specs}
+    end = start
+    for line in html[start:].splitlines(keepends=True):
+        entry = line.strip().removesuffix(",")
+        if not entry:
+            end += len(line)
+            continue
+        if not entry.startswith('["'):
+            break
+        try:
+            key = json.loads(entry)[1][0]
+        except (ValueError, IndexError, KeyError, TypeError):
+            break
+        if key not in owned:
+            break
+        end += len(line)
+    if html[start:end].strip():
+        html = html[:start] + "\n" + html[end:]
+    html = html.replace(
+        "visible.length===1&&keys[0].endsWith('/explained_variance')",
+        "visible.length===1&&(keys[0].endsWith('/explained_variance')||keys[0].startsWith('anchor/'))",
+    )
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
     return html.replace(
         marker,
-        marker
-        + "\n"
+        "specs.splice(2,0,\n"
         + ",\n".join(json.dumps(s, ensure_ascii=False) for s in specs)
-        + ",",
+        + ");\n"
+        + marker,
     )
 
 

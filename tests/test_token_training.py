@@ -10,7 +10,7 @@ import torch
 from sts2.learning.token_ppo import evaluate_screen, EXIT
 from sts2.learning.token_rollout import TokenRollout
 from tests import test_token_distillation as fixtures
-from tools.token_monitor import combine
+from tools.token_monitor import combine, dashboard_html
 from sts2.token_train import recovery_round
 
 
@@ -508,6 +508,22 @@ class SearchConditionedPolicy(unittest.TestCase):
         np.testing.assert_allclose(b.returns[:, 0], [1, 1, 1])
         b.finish(last, np.ones(1, bool), np.zeros(1), True)
         np.testing.assert_allclose(b.returns[:, 0], [0.4, 1, 1])
+
+    def test_anchor_chart_legends_keep_game_scope_indices_on_fresh_and_existing_pages(self):
+        win = "['win',['display/game_win_rate'],['scope'],true],"
+        floor = "['floor',['display/game_floor_mean'],['scope'],false]"
+        start = "const specs=[\n"
+        page = start + win + "\n" + floor + "\n];\nlet state=null;\n"
+        page += "const palette=visible.length===1&&keys[0].endsWith('/explained_variance');"
+        old = '["old probe", ["anchor/hp_mean_delta"], ["old label"], false],\n'
+        for source in (page, page.replace(start, start + old)):
+            result = dashboard_html(source)
+            self.assertIn(start + win + "\n" + floor, result)
+            self.assertEqual(result.count("anchor/hp_mean_delta"), 1)
+            self.assertIn("specs.splice(2,0,", result)
+            self.assertIn("清零首个非零跨战斗遗物计数", result)
+            self.assertIn("keys[0].startsWith('anchor/')", result)
+            self.assertEqual(dashboard_html(result), result)
 
     def test_metrics_merge_by_real_denominators(self):
         def rank(i):

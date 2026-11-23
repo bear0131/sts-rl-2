@@ -232,7 +232,8 @@ def collect_tokens(
         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     ):
         tail = teacher.value(device_obs(last, device)).flatten().float().cpu().numpy()
+        if exit_probes:
+            stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
+            stats["anchor_probes_at_search_precision"] = len(exit_probes)
     buf.finish(last, starts, tail, number >= cfg.anchor_round)
-    if exit_probes:
-        stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
     return buf, stats, endings
