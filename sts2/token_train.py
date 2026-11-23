@@ -319,6 +319,8 @@ if __name__ == "__main__":
     cli.add_argument("--slots", type=int, default=128)
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
+    cli.add_argument("--epochs", type=int, default=TokenConfig.epochs, help="update passes over each rollout")
+    cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
     cli.add_argument("--anchor-round", type=int, default=65)
     cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
     cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
@@ -336,6 +338,8 @@ if __name__ == "__main__":
         slots=args.slots,
         horizon=args.horizon,
         batch=args.batch,
+        epochs=args.epochs,
+        lr=args.lr,
         anchor_round=args.anchor_round,
         room_lambda=args.room_lambda,
         adam_eps=args.adam_eps,

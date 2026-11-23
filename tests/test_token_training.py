@@ -234,12 +234,14 @@ class RoundRecovery(unittest.TestCase):
         legacy = {**full, "config": {k: v for k, v in full["config"].items()
                                      if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round")}}
         self.assertEqual(checkpoint_signature(legacy), full)
-        for changes in (dict(room_lambda=.97), dict(adam_eps=5e-6), dict(initial_lr=3e-5)):
+        for changes in (dict(room_lambda=.97), dict(adam_eps=5e-6), dict(initial_lr=3e-5),
+                        dict(lr=5e-5), dict(epochs=1)):
             changed = {**full, "config": asdict(replace(cfg, **changes))}
             self.assertNotEqual(checkpoint_signature(legacy), changed)
             self.assertEqual(checkpoint_signature(changed), changed)
         for changes in (dict(room_lambda=1.2), dict(room_lambda=float("nan")),
-                        dict(adam_eps=0.), dict(adam_eps=float("inf")), dict(initial_lr=-1)):
+                        dict(adam_eps=0.), dict(adam_eps=float("inf")), dict(initial_lr=-1),
+                        dict(epochs=0), dict(lr=0.), dict(lr=float("nan"))):
             with self.assertRaises(ValueError):
                 replace(cfg, **changes)
 
@@ -251,6 +253,8 @@ class RoundRecovery(unittest.TestCase):
         self.assertAlmostEqual(cfg.learning_rate(48), 2.75e-5)
         self.assertEqual([cfg.learning_rate(n) for n in (64, 65, 200)], [2.5e-5] * 3)
         self.assertEqual(TokenConfig().learning_rate(1), 2.5e-5)
+        single = TokenConfig(epochs=1, lr=5e-5, initial_lr=5e-5, anchor_round=128)
+        self.assertEqual({single.learning_rate(n) for n in (1, 32, 48, 64, 127, 128, 200)}, {5e-5})
         self.assertEqual(TokenConfig(initial_lr=3e-5, initial_lr_end_round=1).learning_rate(1), 2.5e-5)
 
     def test_future_search_switch_can_be_deferred_without_changing_learning_rate_or_past_rounds(self):

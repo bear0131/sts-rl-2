@@ -35,6 +35,10 @@ class TokenConfig:
     initial_lr_end_round: int = 64
 
     def __post_init__(self):
+        if self.epochs < 1:
+            raise ValueError("epochs must be positive")
+        if not np.isfinite(self.lr) or self.lr <= 0:
+            raise ValueError("lr must be finite and positive")
         if not 0 <= self.room_lambda <= 1:
             raise ValueError("room_lambda must be between zero and one")
         if not np.isfinite(self.adam_eps) or self.adam_eps <= 0:
