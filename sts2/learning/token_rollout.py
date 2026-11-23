@@ -31,7 +31,7 @@ class TokenRollout:
         self.rewards = np.empty(size, np.float32)
         self.starts = np.empty(size, bool)
 
-    def finish(self, last, starts, last_values, anchored):
+    def finish(self, last, starts, last_values, anchored, *, room_lambda=1.0):
         def units(obs, key, factor):
             return np.rint(obs[key][..., 0] * factor).astype(int)
 
@@ -45,7 +45,7 @@ class TokenRollout:
             last_dones=starts,
             last_acts=units(last, "act", encode.ACT_SCALE),
             last_floors=units(last, "floor", encode.FLOOR_SCALE),
-            room_lambda=1.0,
+            room_lambda=room_lambda,
         )
         if anchored:
             adv, ret = combat_anchor_returns(
@@ -235,5 +235,5 @@ def collect_tokens(
         if exit_probes:
             stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
             stats["anchor_probes_at_search_precision"] = len(exit_probes)
-    buf.finish(last, starts, tail, number >= cfg.anchor_round)
+    buf.finish(last, starts, tail, number >= cfg.anchor_round, room_lambda=cfg.room_lambda)
     return buf, stats, endings

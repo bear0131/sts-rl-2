@@ -224,6 +224,54 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_old_checkpoints_match_only_their_historical_optimizer_and_returns(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import checkpoint_signature
+
+        cfg = TokenConfig()
+        full = dict(world=4, config=asdict(cfg))
+        legacy = {**full, "config": {k: v for k, v in full["config"].items()
+                                     if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round")}}
+        self.assertEqual(checkpoint_signature(legacy), full)
+        for changes in (dict(room_lambda=.97), dict(adam_eps=5e-6), dict(initial_lr=3e-5)):
+            changed = {**full, "config": asdict(replace(cfg, **changes))}
+            self.assertNotEqual(checkpoint_signature(legacy), changed)
+            self.assertEqual(checkpoint_signature(changed), changed)
+        for changes in (dict(room_lambda=1.2), dict(room_lambda=float("nan")),
+                        dict(adam_eps=0.), dict(adam_eps=float("inf")), dict(initial_lr=-1)):
+            with self.assertRaises(ValueError):
+                replace(cfg, **changes)
+
+    def test_learning_rate_uses_absolute_round_across_resume_and_search_switch(self):
+        from sts2.learning.token_ppo import TokenConfig
+
+        cfg = TokenConfig(initial_lr=3e-5)
+        self.assertEqual([cfg.learning_rate(n) for n in (1, 32)], [3e-5] * 2)
+        self.assertAlmostEqual(cfg.learning_rate(48), 2.75e-5)
+        self.assertEqual([cfg.learning_rate(n) for n in (64, 65, 200)], [2.5e-5] * 3)
+        self.assertEqual(TokenConfig().learning_rate(1), 2.5e-5)
+        self.assertEqual(TokenConfig(initial_lr=3e-5, initial_lr_end_round=1).learning_rate(1), 2.5e-5)
+
+    def test_future_search_switch_can_be_deferred_without_changing_learning_rate_or_past_rounds(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume
+
+        cfg = TokenConfig(initial_lr=3e-5, room_lambda=.97, adam_eps=5e-6)
+        later = replace(cfg, anchor_round=128)
+        old = dict(run_id="fresh", config=asdict(cfg))
+        del old["config"]["initial_lr_end_round"]
+        new = dict(run_id="fresh", config=asdict(later))
+        self.assertTrue(can_resume(old, new, 64))
+        self.assertFalse(can_resume(old, new, 65))
+        self.assertFalse(can_resume(old, dict(new, run_id="other"), 1))
+        self.assertFalse(can_resume(old, dict(new, config=asdict(replace(later, adam_eps=1e-5))), 1))
+        self.assertFalse(can_resume(old, dict(new, config=asdict(replace(later, initial_lr_end_round=127))), 1))
+        self.assertEqual(old["config"]["anchor_round"], 65)
+        self.assertEqual([cfg.learning_rate(n) for n in range(1, 130)],
+                         [later.learning_rate(n) for n in range(1, 130)])
+
     def test_checkpoint_requires_report_and_common_generation(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -508,6 +556,13 @@ class SearchConditionedPolicy(unittest.TestCase):
         np.testing.assert_allclose(b.returns[:, 0], [1, 1, 1])
         b.finish(last, np.ones(1, bool), np.zeros(1), True)
         np.testing.assert_allclose(b.returns[:, 0], [0.4, 1, 1])
+        # Only the transition from the exit to the next room has lambda < 1.
+        b.obs["floor"][2] = 2 / encode.FLOOR_SCALE
+        b.values[2] = .2
+        b.finish(last, np.ones(1, bool), np.zeros(1), False, room_lambda=.97)
+        np.testing.assert_allclose(b.returns[:, 0], [.976, .976, 1])
+        b.finish(last, np.ones(1, bool), np.zeros(1), True, room_lambda=.97)
+        np.testing.assert_allclose(b.returns[:, 0], [.4, .976, 1])
 
     def test_anchor_chart_legends_keep_game_scope_indices_on_fresh_and_existing_pages(self):
         win = "['win',['display/game_win_rate'],['scope'],true],"

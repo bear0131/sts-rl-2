@@ -28,6 +28,24 @@ def weight_vector(net):
     return torch.nn.utils.parameters_to_vector(list(net.parameters())).detach().cpu()
 
 
+def checkpoint_signature(signature):
+    # Original schema 1 checkpoints used constant LR and fixed lambda and epsilon.
+    config = {"room_lambda": 1.0, "adam_eps": 1e-5, "initial_lr": None, **signature["config"]}
+    # The first early-LR launch finished its taper immediately before its original switch.
+    config.setdefault("initial_lr_end_round", max(1, config["anchor_round"] - 1)
+                      if config["initial_lr"] is not None else 64)
+    return {**signature, "config": config}
+
+
+def can_resume(saved, requested, saved_round):
+    saved = checkpoint_signature(saved)
+    previous = saved["config"]["anchor_round"]
+    requested_round = requested["config"]["anchor_round"]
+    if saved_round < previous < requested_round:
+        saved["config"]["anchor_round"] = requested_round
+    return saved == requested
+
+
 def gather(exchange, item):
     if exchange is None:
         return [item]
@@ -86,7 +104,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     games = [Session(None) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
                        entity_student_depth=entity_student_depth).to(device)
-    adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=1e-5)
+    adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=cfg.adam_eps)
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
     action_rng = [np.random.default_rng(s) for s in streams[: cfg.slots]]
@@ -124,11 +142,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         state = torch.load(
             out / f"checkpoint-{number}.pt", weights_only=False, map_location="cpu"
         )
-        if (state["signature"], state["round"], state["rank"]) != (
-            signature,
-            number,
-            rank,
-        ):
+        if ((state["round"], state["rank"]) != (number, rank)
+                or not can_resume(state["signature"], signature, number)):
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
         adam.load_state_dict(state["adam"])
@@ -169,6 +184,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     for_rounds = 0
     while rounds is None or for_rounds < rounds:
         n = number + 1
+        learning_rate = cfg.learning_rate(n)
+        for group in adam.param_groups:
+            group["lr"] = learning_rate
         start = time.monotonic()
         search = None
         if n >= cfg.anchor_round:
@@ -246,6 +264,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             world=world,
             weight_sha256=digest,
             search_runtime=search_runtime,
+            learning_rate=learning_rate,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
             completed=completed,
@@ -301,6 +320,12 @@ if __name__ == "__main__":
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
     cli.add_argument("--anchor-round", type=int, default=65)
+    cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
+    cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
+    cli.add_argument("--initial-lr", type=float,
+                     help="early learning rate, held for half the taper period then reduced linearly")
+    cli.add_argument("--initial-lr-end-round", type=int, default=TokenConfig.initial_lr_end_round,
+                     help="first round at the base learning rate, independent of the search switch")
     cli.add_argument("--pool-student-piles", action="store_true")
     cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
     args = cli.parse_args()
@@ -312,6 +337,10 @@ if __name__ == "__main__":
         horizon=args.horizon,
         batch=args.batch,
         anchor_round=args.anchor_round,
+        room_lambda=args.room_lambda,
+        adam_eps=args.adam_eps,
+        initial_lr=args.initial_lr,
+        initial_lr_end_round=args.initial_lr_end_round,
     )
     cluster = Cluster(args.cluster, args.run_id) if args.cluster else None
     try:

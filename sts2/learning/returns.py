@@ -96,7 +96,7 @@ def combat_anchor_returns(
 ):
     """Cut only combat rows at the frozen pre-reward V, not upstream upper rows.
 
-    Anchor rows themselves retain lambda=1 returns from the unchanged game.
+    Anchor and upper rows retain the supplied whole-game room-lambda returns.
     A collection cut inside an unfinished fight bootstraps its live old V;
     death uses the terminal reward. Neither case invents a successful exit.
     """

@@ -29,6 +29,29 @@ class TokenConfig:
     anchor_round: int = 65
     normal_budget: int = 256
     boss_budget: int = 1024
+    room_lambda: float = 1.0
+    adam_eps: float = 1e-5
+    initial_lr: float | None = None
+    initial_lr_end_round: int = 64
+
+    def __post_init__(self):
+        if not 0 <= self.room_lambda <= 1:
+            raise ValueError("room_lambda must be between zero and one")
+        if not np.isfinite(self.adam_eps) or self.adam_eps <= 0:
+            raise ValueError("adam_eps must be finite and positive")
+        if self.initial_lr is not None and (not np.isfinite(self.initial_lr) or self.initial_lr <= 0):
+            raise ValueError("initial_lr must be finite and positive")
+        if self.initial_lr_end_round < 1:
+            raise ValueError("initial_lr_end_round must be positive")
+
+    def learning_rate(self, number):
+        last = self.initial_lr_end_round
+        if self.initial_lr is None or number >= last:
+            return self.lr
+        hold = max(1, last // 2)
+        if number <= hold:
+            return self.initial_lr
+        return self.lr + (self.initial_lr - self.lr) * (last - number) / (last - hold)
 
 
 class TokenAgent(nn.Module):
