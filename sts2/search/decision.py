@@ -4,6 +4,7 @@ import numpy as np
 import gpu_search_bridge
 
 from .finite_plan import paired_worlds, PAIRED_TERMINAL
+from sts2.game import native_actions as C
 
 
 def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200):
@@ -17,10 +18,15 @@ def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200)
     keys = dict(zip(plan["action_bits"], plan["semantic"], strict=True))
     encoded = np.asarray([action for _, action in actions], np.uint32)
     plan.update(gpu_search_bridge.inventory(env.thick.gc))
+    prefix = sum(1 << i for i in (env._multi or ()))
+    if getattr(env, "split_targets", False):
+        prefix |= C.SPLIT_MODE
+        if env._pending is not None:
+            prefix |= (C.source_group(env._pending) + 1) << 10
     plan.update(
         contract=PAIRED_TERMINAL,
         worlds=paired_worlds(nonce, len(actions), budget),
-        prefix=sum(1 << j for j in (env._multi or ())),
+        prefix=prefix,
         action_bits=encoded,
         semantic=np.asarray([keys.get(bits, 0) for bits in encoded], np.uint64),
         order=np.arange(len(actions)),

@@ -483,7 +483,7 @@ def deck_subset(
 
 
 @triton.jit
-def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS):
+def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False):
     n = tl.load(COUNTS + 5)
     d = tl.arange(0, 64)
     for block in range(tl.program_id(0), tl.cdiv(n, 16), tl.num_programs(0)):
@@ -503,6 +503,8 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
             tl.where(group < 10, 1 + group, 16 + group - 10),
         )
         pointer = live & (action >= 1) & (action < 187)
+        if SPLIT_TARGETS:
+            slot = tl.where((action >= 1) & (action <= 5), 10 + action, slot)
         index = tl.load(MAP + sid * 161 + slot, pointer, -1)
         q = tl.load(Z + sid[:, None] * 225 + d[None, :], pointer[:, None], 0.0)
         key = tl.load(
@@ -511,37 +513,39 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
             0.0,
         )
         source = tl.sum(q * key, 1) * 0.125
-        target_live = live & targeted
-        source_q = tl.load(
-            TOKEN + (base[:, None] + index[:, None]) * 288 + 128 + d[None, :],
-            target_live[:, None],
-            0.0,
-        )
-        global_q = tl.load(
-            Z + sid[:, None] * 225 + 64 + d[None, :], target_live[:, None], 0.0
-        )
-        query = source_q + global_q
-        maximum = tl.full((16,), -float("inf"), tl.float32)
-        summed = tl.full((16,), 0.0, tl.float32)
-        chosen = tl.full((16,), 0.0, tl.float32)
-        for t in tl.static_range(6):
-            if t < 5:
-                ti = tl.load(MAP + sid * 161 + 11 + t, target_live, -1)
-                tk = tl.load(
-                    TOKEN + (base[:, None] + ti[:, None]) * 288 + 192 + d[None, :],
-                    target_live[:, None] & (ti[:, None] >= 0),
-                    0.0,
-                )
-                score = tl.sum(query * tk, 1) * 0.125
-            else:
-                score = tl.full((16,), 0.0, tl.float32)
-            allowed = tl.load(LEGAL + sid * 198 + 1 + group * 6 + t, target_live, 0)
-            score = tl.where(allowed != 0, score, -1.0e9)
-            next_max = tl.maximum(maximum, score)
-            summed = summed * tl.exp(maximum - next_max) + tl.exp(score - next_max)
-            maximum = next_max
-            chosen = tl.where(target == t, score, chosen)
-        value = source + tl.where(targeted, chosen - (maximum + tl.log(summed)), 0.0)
+        value = source
+        if not SPLIT_TARGETS:
+            target_live = live & targeted
+            source_q = tl.load(
+                TOKEN + (base[:, None] + index[:, None]) * 288 + 128 + d[None, :],
+                target_live[:, None],
+                0.0,
+            )
+            global_q = tl.load(
+                Z + sid[:, None] * 225 + 64 + d[None, :], target_live[:, None], 0.0
+            )
+            query = source_q + global_q
+            maximum = tl.full((16,), -float("inf"), tl.float32)
+            summed = tl.full((16,), 0.0, tl.float32)
+            chosen = tl.full((16,), 0.0, tl.float32)
+            for t in tl.static_range(6):
+                if t < 5:
+                    ti = tl.load(MAP + sid * 161 + 11 + t, target_live, -1)
+                    tk = tl.load(
+                        TOKEN + (base[:, None] + ti[:, None]) * 288 + 192 + d[None, :],
+                        target_live[:, None] & (ti[:, None] >= 0),
+                        0.0,
+                    )
+                    score = tl.sum(query * tk, 1) * 0.125
+                else:
+                    score = tl.full((16,), 0.0, tl.float32)
+                allowed = tl.load(LEGAL + sid * 198 + 1 + group * 6 + t, target_live, 0)
+                score = tl.where(allowed != 0, score, -1.0e9)
+                next_max = tl.maximum(maximum, score)
+                summed = summed * tl.exp(maximum - next_max) + tl.exp(score - next_max)
+                maximum = next_max
+                chosen = tl.where(target == t, score, chosen)
+            value = source + tl.where(targeted, chosen - (maximum + tl.log(summed)), 0.0)
         end = tl.load(AUX + sid * 24 + 11, live & (action == 0), 0.0)
         subset = tl.load(
             AUX + sid * 24 + action - 187, live & (action >= 187) & (action < 198), 0.0

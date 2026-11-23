@@ -8,7 +8,7 @@ from .game.run_env import SlayTheSpireEnv
 
 
 class Session:
-    def __init__(self, model_state, *, ascension=0):
+    def __init__(self, model_state, *, ascension=0, split_targets=False):
         fresh = model_state is None
         keys = {} if fresh else model_state["_last_obs"]
         self.env = SlayTheSpireEnv(
@@ -21,6 +21,7 @@ class Session:
             neow_observation=fresh or "neow_bonus_ids" in keys,
             event_option_observation=fresh or "event_option_ids" in keys,
             combat_action_contract="autoregressive-v2",
+            split_targets=split_targets,
             combat_exit_anchor=True,
             deck_latent_context=True,
             combat_rules="heavenly-punishment-v1",
@@ -69,7 +70,9 @@ class Session:
             done=terminated,
             censored=bool(truncated or info.get("dead_screen")),
         )
-        self.steps += 1
+        # Preserve the episode time limit in the original clock units. A pending
+        # target is a PPO decision but has not yet played the card or potion.
+        self.steps += int(not info.get("target_prefix", False))
         self.previous = now
         if terminated or truncated or self.steps >= self.max_steps:
             canonical = self.env.thick.obs_canonical()

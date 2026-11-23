@@ -6,6 +6,14 @@ from sts2.game import action_space as A
 from sts2.game import native_actions as C
 
 
+def pending_source_token(obs, hand, potions):
+    card = obs['pending_card_slot'].long()
+    potion = obs['pending_potion_slot'].long()
+    slot = torch.where(card > 0, card - 1, A.HAND_SLOTS + potion - 1)
+    sources = torch.cat((hand, potions), 1)
+    return sources.gather(1, slot.unsqueeze(-1).expand(-1, -1, sources.shape[-1])), (card + potion) > 0
+
+
 
 def conditional_log_probs(logits, legal):
     """Finite on empty groups; a sole legal target has log probability zero."""

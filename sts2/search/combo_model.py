@@ -453,6 +453,7 @@ class GraphScorer:
                 legal,
                 scores,
                 c,
+                getattr(self.net, "split_targets", False),
                 warps=4,
             )
             return

@@ -52,6 +52,7 @@ function label(action, b) {
   const target = j == null ? "" : " → " + (j+1) + "号 " + nameOf("monsters",b.monsters?.[j]?.id);
   switch(verb) {
     case "end": return "结束回合";
+    case "target": return "选择目标 · " + (i+1) + "号 " + nameOf("monsters", b.monsters?.[i]?.id);
     case "anchor": return "结算战斗奖励";
     case "play": return "手牌 " + (i+1) + " · " + cardName(b.hand?.[i]) + target;
     case "potion": case "use_potion": return "使用 " + nameOf("potions",b.potions?.[i]) + target;
@@ -100,12 +101,13 @@ async function api(msg) {
 }
 function actionDescriptor(id, b) {
   if(id===0) return ["end"];
+  if(b.pending_target && id<=5) return ["target",id-1];
   if(id<91){const base=id<61?1:61;const offset=id-base;return [base===1?"play":"potion",Math.floor(offset/6),offset%6===5?null:offset%6];}
   if(id<187) return ["pick",id-91];
   if(id<197) return ["multi",id-187];
   return ["confirm"];
 }
-function cardTile(card, slot) {
+function cardTile(card, slot, board) {
   const item=catalog.cards?.[cardId(card)]||{}, n=el("button",null,"vector-card game-card "+(item.kind||""));
   n.type="button";n.dataset.slot=slot;
   const effect=(item.effect||"").replace(/([0-9X]+)\/([0-9X]+)/g,(_m,l,r)=>card.up?r:l);
@@ -121,7 +123,7 @@ function cardTile(card, slot) {
     if(moves.length===1){step(moves[0].id);return;}
     if(moves.length){pickedCard=slot;drawBoard();tell("已选 "+cardName(card)+"，点击战场上亮起的敌人选择目标。");}
   });
-  n.classList.toggle("chosen",slot===pickedCard);
+  n.classList.toggle("chosen",(!branch && slot===pickedCard) || (board.pending_target?.[0]==="play" && board.pending_target[1]===slot));
   return n;
 }
 function powersText(powers) {
@@ -148,6 +150,7 @@ function drawBattle(b, panel) {
   // The original Watch arena uses separate energy, player, enemy, hand and pile layers.
   const stage=el("div",null,"watch-arena");stage.setAttribute("aria-label","模拟战斗场景");
   const hud=el("div",null,"run-hud");hud.append(el("span","第 "+b.turn+" 回合"),el("span",b.gold+" 金币"),el("span",(b.deck?.length||0)+" 张牌"));stage.append(hud);
+  if(b.pending_target){const [verb,i]=b.pending_target;hud.append(el("strong","选择"+(verb==="play"?cardName(b.hand[i]):nameOf("potions",b.potions[i]))+"的目标"));}
   const field=el("div",null,"combat-field"), avatar=el("div",null,"player-avatar");
   const orb=el("div",null,"energy-orb");orb.append(el("strong",String(b.player.energy)),el("span","能量"));
   const core=el("div",null,"player-core");
@@ -162,13 +165,14 @@ function drawBattle(b, panel) {
     n.dataset.slot=i;
     n.append(intent,el("div",String(i+1),"monster-figure"),el("strong",nameOf("monsters",m.id),"monster-name"),
       resourceBar("生命",m.hp,m.max_hp,"hp-resource"),el("small","格挡 "+m.block,"monster-stats"),el("small",powersText(m.powers),"power-row"));
-    const move=pickedCard==null ? null:data.state.decision.actions?.find(a=>a.label[0]==="play"&&a.label[1]===pickedCard&&a.label[2]===i);
+    const move=data.state.decision.actions?.find(a=>a.label[0]==="target" ? a.label[1]===i :
+      pickedCard!=null && a.label[0]==="play" && a.label[1]===pickedCard && a.label[2]===i);
     if(move&&!branch&&!busy&&data.state.index===data.tip){n.classList.add("target");n.tabIndex=0;n.setAttribute("role","button");n.setAttribute("aria-label","对 "+nameOf("monsters",m.id)+" 出牌");
       n.onclick=()=>step(move.id);n.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();step(move.id);}};}
     monsters.append(n);
   });
   field.append(monsters);stage.append(field);
-  const cards=el("div",null,"battle-hand");cards.setAttribute("aria-label","当前手牌");(b.hand||[]).forEach((c,i)=>cards.append(cardTile(c,i)));stage.append(cards);
+  const cards=el("div",null,"battle-hand");cards.setAttribute("aria-label","当前手牌");(b.hand||[]).forEach((c,i)=>cards.append(cardTile(c,i,b)));stage.append(cards);
   if(b.piles)stage.append(el("div","抽牌 "+b.piles.draw+"　弃牌 "+b.piles.discard+"　消耗 "+b.piles.exhaust,"piles"));
   panel.append(stage);
 }

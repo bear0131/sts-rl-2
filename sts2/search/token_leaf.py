@@ -272,7 +272,12 @@ class TokenLeafDecoder:
             select_native_indices=c[:, 127:223],
             select_zone=c[:, 223:224],
         )
-        for key in ("pending_card_slot", "pending_potion_slot", "player_buffs", "monster_buffs"):
+        group = (prefix[:, None] >> 10) & 15
+        o["pending_card_slot"] = torch.where(group <= 10, group, 0).to(roots["pending_card_slot"].dtype)
+        o["pending_potion_slot"] = (group - 10).clamp_min(0).to(roots["pending_potion_slot"].dtype)
+        o["arg_step"] = torch.where(group > 0, vocab.ARG_STEP_VOCAB_INDEX["pick_target"],
+                                    vocab.ARG_STEP_VOCAB_INDEX["root"]).to(roots["arg_step"].dtype)
+        for key in ("player_buffs", "monster_buffs"):
             o[key] = roots[key].new_zeros((n, *roots[key].shape[1:]))
         native, target = self.status_columns["player_status_columns"]
         o["player_buffs"][:, target] = (

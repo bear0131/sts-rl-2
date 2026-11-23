@@ -26,7 +26,7 @@ def measure_own_rollout(checkpoint, steps):
     if steps < 1 or cfg.slots != len(state["games"]):
         raise ValueError("positive steps and the original number of environments are required")
     torch.set_num_threads(1)
-    games = [Session(None) for _ in state["games"]]
+    games = [Session(None, split_targets=state["signature"].get("split_targets", False)) for _ in state["games"]]
     engine = None
     try:
         obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
@@ -96,7 +96,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if from_checkpoint and roots > len(state["games"]):
         raise ValueError("requested more roots than saved environments")
-    games = [Session(None) for _ in range(roots)]
+    games = [Session(None, split_targets=state["signature"].get("split_targets", False)) for _ in range(roots)]
     obs = []
     for i, game in enumerate(games):
         o = game.restore(state["games"][i]) if from_checkpoint else game.reset(seed + i)

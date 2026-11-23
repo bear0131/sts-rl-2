@@ -85,6 +85,9 @@ def watch_board(env):
     board.update(room=thick.gc.cur_room.name, phase=canon["phase"], options=canon.get("options", {}))
     if canon.get("player"):
         board = combat_board(canon, board)
+    if getattr(env, "split_targets", False):
+        board["split_targets"] = True
+        board["pending_target"] = env._pending
     if env._at_combat_exit_anchor():
         board["phase"] = "anchor"
     if board["room"] == "INVALID":
@@ -104,6 +107,8 @@ def action_label(env, aid, board, legal):
     if board["phase"] == "combat":
         if aid == C.AUTOREGRESSIVE_END:
             return ["end"]
+        if board.get("pending_target"):
+            return ["target", aid - 1]
         if aid < C.AUTOREGRESSIVE_PICK:
             potion = aid >= C.AUTOREGRESSIVE_POTION
             slot, target = divmod(aid - (C.AUTOREGRESSIVE_POTION if potion else C.AUTOREGRESSIVE_PLAY), 6)
@@ -381,8 +386,9 @@ def decide(model, cfg, number, game, obs, seed, index, board):
 
 
 class Play:
-    def __init__(self, seed, number):
-        self.game = Session(None)
+    def __init__(self, seed, number, *, split_targets=False):
+        self.split_targets = split_targets
+        self.game = Session(None, split_targets=True) if split_targets else Session(None)
         self.obs = self.game.reset(seed)
         self.seed, self.number = seed, number
         self.nodes, self.actions, self.tapes = [], [], []
@@ -428,7 +434,7 @@ class Play:
             root = self.game
             try:
                 if index != len(self.actions):
-                    root = clone = Session(None)
+                    root = clone = Session(None, split_targets=True) if self.split_targets else Session(None)
                     clone.reset(self.seed)
                     for action in self.actions[:index]:
                         clone.step(action)
@@ -499,6 +505,9 @@ class Viewer:
             game = Play(msg["seed"], msg["round"])
             try:
                 model, cfg, digest = self.activate(game.number, game.game.env.observation_space)
+                if getattr(model.teacher, "split_targets", False):
+                    game.game.close()
+                    game = Play(msg["seed"], msg["round"], split_targets=True)
                 game.append(model, cfg)
             except BaseException:
                 game.game.close()
@@ -546,6 +555,8 @@ class Viewer:
             game=key,
             run=self.run.name,
             round=game.number,
+            anchor_round=cfg.anchor_round,
+            split_targets=game.split_targets,
             digest=digest,
             seed=game.seed,
             tip=tip,

@@ -318,7 +318,7 @@ class SlayTheSpireEnv(gym.Env):
                  interactive_reasoning=False, combat_action_contract='legacy',
                  nosl_is_az_boss_transition_target=False, outer_return_context=False,
                  combat_value_objective=None, combat_exit_anchor=False, reward_flow='full',
-                 deck_latent_context=False, combat_rules='standard-v1'):
+                 deck_latent_context=False, combat_rules='standard-v1', split_targets=False):
         super().__init__()
         if combat_rules not in ('standard-v1', 'heavenly-punishment-v1'):
             raise ValueError('unsupported combat rules')
@@ -352,6 +352,9 @@ class SlayTheSpireEnv(gym.Env):
         if combat_action_contract not in ('legacy', 'native-v1', *C.NEURAL_CONTRACTS):
             raise ValueError('combat_action_contract must be legacy, native-v1 or joint-v2')
         self.combat_action_contract = combat_action_contract
+        self.split_targets = bool(split_targets)
+        if self.split_targets and combat_action_contract != C.AUTOREGRESSIVE_CONTRACT:
+            raise ValueError('split targeting requires the autoregressive combat transport')
         self._joint_actions = combat_action_contract in C.NEURAL_CONTRACTS
         self._autoregressive_actions = combat_action_contract == C.AUTOREGRESSIVE_CONTRACT
         self.combat_exit_anchor = bool(combat_exit_anchor)
@@ -573,6 +576,7 @@ class SlayTheSpireEnv(gym.Env):
             "schema_version": 2 if self.thick.is_over else 1,
             "terminal": bool(self.thick.is_over),
             "combat_action_contract": self.combat_action_contract,
+            **({'split_targets': True} if self.split_targets else {}),
             "combat_rules": self.combat_rules,
             "combat_rules_start_action": self._combat_rules_start_action,
             "combat_exit_anchor": self.combat_exit_anchor,
@@ -611,6 +615,8 @@ class SlayTheSpireEnv(gym.Env):
             raise ValueError('terminal environment schema requires an explicit terminal state')
         if state.get("combat_action_contract") != self.combat_action_contract:
             raise ValueError("environment combat action contract mismatch")
+        if state.get('split_targets', False) != self.split_targets:
+            raise ValueError('environment targeting contract mismatch')
         if state.get('combat_rules', 'standard-v1') != self.combat_rules:
             raise ValueError('environment combat rules mismatch')
         rules_start = state.get('combat_rules_start_action', 0)
@@ -1117,7 +1123,8 @@ class SlayTheSpireEnv(gym.Env):
         if self._autoregressive_actions:
             self._multi_desc()
             prefix = sum(1 << i for i in (self._multi or ()))
-            return self.thick.bc.autoregressive_policy_actions(prefix)
+            actions = self.thick.bc.autoregressive_policy_actions(prefix)
+            return C.split_policy_actions(actions, self._pending) if self.split_targets else actions
         return self.thick.bc.joint_policy_actions()
 
     def native_combat_actions(self):
@@ -1254,15 +1261,22 @@ class SlayTheSpireEnv(gym.Env):
                 raise ValueError(f'illegal joint combat action: {aid}')
             if self._autoregressive_actions:
                 bits = int(mapping[aid])
-                if bits >> 29 == 5:
-                    self._multi.add(bits & 0xffff)
+                if bits >> 29 in (5, 7):
+                    if bits >> 29 == 7:
+                        group = bits & 0xffff
+                        self._pending = ('play', group) if group < A.HAND_SLOTS else ('potion', group - A.HAND_SLOTS)
+                    else:
+                        self._multi.add(bits & 0xffff)
                     self._nosl_cpp_pending = None
                     self._invalidate_thin_cache()
                     info = self._info()
+                    if bits >> 29 == 7:
+                        info['target_prefix'] = True
                     info['simulator_transition'] = False
                     return self._obs(), 0.0, False, False, info
                 if bits >> 29 == 6:
                     bits = (3 << 29) | sum(1 << i for i in self._multi)
+                self._pending = None
                 self._multi = None
                 self._nosl_cpp_pending = None
                 _canon, reward, terminated, tinfo = self._backend_step_native_combat(bits)
@@ -1525,7 +1539,7 @@ class SlayTheSpireEnv(gym.Env):
     # ---------------------------------------------------------------- obs/mask
     def _arg_step(self):
         if self._joint_actions and self._phase() == 'combat':
-            return A.ROOT
+            return A.PICK_TARGET if self._pending is not None else A.ROOT
         # On a combat MULTI screen the sub-step is pick_hand regardless of the
         # autoregressive play machine (they never overlap — different screens).
         if self._multi is not None:

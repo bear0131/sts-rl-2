@@ -28,6 +28,7 @@
 #include "small_redeterminize.cuh"
 constexpr int POLICY_STATS=12;
 #ifdef STS_FULL480_DECK
+#include "split_targets.cuh"
 namespace paired_pcg {
 inline unsigned long long next(unsigned long long*s){
  const unsigned long long lo=s[0],hi=s[1],ml=0x4385df649fccf645ull,mh=0x2360ed051fc65da4ull;
@@ -40,11 +41,16 @@ inline double uniform(unsigned long long*s){return double(next(s)>>11)*0x1.0p-53
 }
 namespace deck_chain {
 __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
+ if((bits>>29)==7){
+  const unsigned group=bits&0xffff;
+  device_state::require(prefix==split_target::mode && group<15);
+  prefix|=int(group+1)<<10; return false;
+ }
  const sts::search::Action action(bits);
  if(action.getActionType()==sts::search::kSelectNext){prefix|=1<<action.getSourceIdx();return false;}
- if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix).execute(s);
+ if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
  else action.execute(s);
- prefix=0;return true;
+ prefix&=split_target::mode;return true;
 }
 inline void permanent_card(const sts::CardInstance&c,unsigned long long*out){
  if(c.id==sts::CardId::RITUAL_DAGGER&&c.uniqueId>=0&&c.uniqueId<sts::Deck::MAX_SIZE)out[c.uniqueId]=static_cast<unsigned>(c.specialData);
@@ -277,7 +283,8 @@ extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*bud
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
  unsigned bits=initial_bits[i];
 #ifdef STS_FULL480_DECK
- if((bits>>29)>=5)device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits),s,prefix[i]));
+ if((bits>>29)==7)device_state::require(prefix[i]==split_target::mode && (bits&0xffff)<15);
+ else if((bits>>29)>=5)device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits),s,prefix[i]&split_target::hand_mask));
  else bits=battle_actions::resolve(s,bits,ordered_semantic[r*action_cap+j%action_counts[r]]);
 #else
  bits=battle_actions::resolve(s,bits,ordered_semantic[r*action_cap+j%action_counts[r]]);

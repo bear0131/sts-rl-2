@@ -2,6 +2,7 @@
 #pragma once
 #include "deck_schema.h"
 #include "compact-observation-device.h"
+#include "split_targets.cuh"
 
 namespace deck_input {
 using namespace sts;
@@ -20,12 +21,17 @@ template<class Actions> inline void prepare(const BattleContext&b,const Actions&
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
  float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only){
- const int na=actions.size();device_state::require(na>0&&na<=198);
+ int na=0;const int pending=split_target::pending(prefix);
  unsigned by_id[198]{};bool mask[198]{};
- for(int k=0;k<na;++k){const auto a=actions[k];
+ for(int k=0;k<int(actions.size());++k){const auto a=actions[k];
   int id=sts::search::jointActionId(a,b)-sts::search::kJointEnd;
-  device_state::require(id>=0&&id<198&&!mask[id]);mask[id]=true;by_id[id]=a.bits;
+  device_state::require(id>=0&&id<198);
+  unsigned choice=a.bits;id=split_target::project(id,prefix,choice);
+  if(id<0)continue;
+  if(mask[id]){device_state::require((choice>>29)==7&&by_id[id]==choice);continue;}
+  mask[id]=true;by_id[id]=choice;++na;
  }
+ device_state::require(na>0&&na<=198);
  int start=atomicAdd(allocator,na);meta[i*4]=na;meta[i*4+1]=0;meta[i*4+2]=start;meta[i*4+3]=0;
  atomicMax(allocator+4,na);
  if(start>action_capacity-na){atomicOr(allocator+2,1);return;}
@@ -35,7 +41,8 @@ template<class Actions> inline void prepare(const BattleContext&b,const Actions&
   int at=start+a++;bits[at]=by_id[id];
   for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
   int source=-1,target=-1;
-  if(id>=1&&id<=90){int g=(id-1)/6,t=(id-1)%6;source=g<10?1+g:16+g-10;if(t<5)target=11+t;}
+  if(pending>=0)source=10+id;
+  else if(id>=1&&id<=90){int g=(id-1)/6,t=(id-1)%6;source=split_target::source(g);if(t<5)target=11+t;}
   else if(id>=91&&id<187)source=25+id-91;
   else if(id>=187&&id<197)source=1+id-187;
   source_rows[at*10]=source;targets[at]=target;
@@ -58,14 +65,14 @@ template<class Actions> inline void prepare(const BattleContext&b,const Actions&
   atomicMax(allocator+3,needed);atomicOr(allocator+2,66);return;
  }
  for(int j=0;j<10;++j)selected[i*10+j]=(prefix>>j)&1;
- remaining[i]=max(0,int(packed.scalars[PICK])-__popc(unsigned(prefix)));
+ remaining[i]=max(0,int(packed.scalars[PICK])-__popc(unsigned(prefix&split_target::hand_mask)));
  bool queried[TOKENS]{},present[TOKENS]{};queried[0]=true;
  for(int j=0;j<TOKENS;++j){
   present[j]=true;
   if(j>=1&&j<=10)present[j]=packed.categorical[j-1]!=0;
   else if(j>=11&&j<=15)present[j]=packed.categorical[j-1]!=0;
   else if(j>=16&&j<=20){int p=packed.categorical[j+9];present[j]=p!=0&&p!=1;}
-  else if(j>=25)present[j]=packed.categorical[127+j-25]>0;
+  else if(j>=25)present[j]=packed.categorical[127+j-25]>0 || (j==25&&pending>=0);
  }
  for(int j=0;j<na;++j){int src=source_rows[(start+j)*10],tgt=targets[start+j];if(src>=0)queried[src]=true;if(tgt>=0)queried[tgt]=true;}
  for(int j=0;j<10;++j)if((prefix>>j)&1)queried[1+j]=true;
@@ -106,7 +113,7 @@ inline float player_feature(const unsigned long long*w,const float*s,const float
  if(k==SCALAR_POST_ENEMY_TURN_BOUNDARY)return s[6+PS+24];
  if(k==SCALAR_ASCENSION)return root[67];
  if(k==SCALAR_GOLD)return s[5]/GOLD_SCALE;
- if(k==SCALAR_PICK_REMAINING)return float(max(0,int(s[PICK])-__popc(unsigned(prefix))))/PICK_SCALE;
+ if(k==SCALAR_PICK_REMAINING)return float(max(0,int(s[PICK])-__popc(unsigned(prefix&split_target::hand_mask))))/PICK_SCALE;
  if(k==SCALAR_CAN_PICK_ZERO)return s[PICK+1];if(k==SCALAR_CAN_PICK_ANY)return s[PICK+2];
  if(k>=SCALAR_RUN_KEYS&&k<SCALAR_RUN_KEYS+3)return root[64+k-SCALAR_RUN_KEYS];
  if(k>=SCALAR_COMBAT_EXIT_ANCHOR&&k<SCALAR_EXTRA)return 0.f;
@@ -137,6 +144,7 @@ inline float pile_value(const PackedPiles&b,const unsigned long long*w,int slot,
 template<bool warp_features=false,class Piles> inline float token(const Piles&b,const unsigned long long*w,const float*s,const int*c,
  const float*root,const int*relic_ids,const float*relic_counts,int prefix,int slot,int dim){
  int role=slot==0?0:slot<=10?1:slot<=15?2:slot<=20?3:slot==21?4:slot<=24?slot-17:8;
+ if(slot==25 && split_target::pending(prefix)>=0){role=9;slot=split_target::source(split_target::pending(prefix));}
  float value=roles(w)[role*64+dim];
  if(slot==0){
   float p=player_bias(w)[dim];

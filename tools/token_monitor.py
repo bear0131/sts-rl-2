@@ -305,6 +305,9 @@ def combine(reports):
             ),
         }
     )
+    if all("target_decisions" in r["stats"] for r in reports):
+        row["token/target_decisions"] = stats["target_decisions"]
+        row["token/target_nonforced"] = stats["target_nonforced"]
     if all("search_computed_student_rows" in r["stats"] for r in reports):
         computed = stats["search_computed_student_rows"]
         shared = stats["search_shared_student_rows"]

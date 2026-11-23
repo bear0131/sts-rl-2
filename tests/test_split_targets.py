@@ -1,0 +1,189 @@
+import importlib.util
+import os
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from sts2.game import native_actions as C
+
+
+class Codec(unittest.TestCase):
+    def test_sources_targets_potion_and_ordinary_actions(self):
+        pairs = [
+            (0, 4 << 29),
+            (1, 0),
+            (2, 1 << 16),
+            (12, 1),
+            (68, (1 << 29) | (1 << 16) | 1),
+        ]
+        original = dict(pairs)
+        self.assertEqual(
+            dict(C.split_policy_actions(pairs, None)),
+            {
+                0: original[0],
+                6: C.SELECT_SOURCE_BITS,
+                12: original[12],
+                72: C.SELECT_SOURCE_BITS | 11,
+            },
+        )
+        self.assertEqual(
+            dict(C.split_policy_actions(pairs, ("play", 0))),
+            {1: original[1], 2: original[2]},
+        )
+        self.assertEqual(
+            dict(C.split_policy_actions(pairs, ("potion", 1))), {2: original[68]}
+        )
+        self.assertEqual(
+            C.split_policy_actions([(197, 6 << 29)], None), [(197, 6 << 29)]
+        )
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("slaythespire"), "requires the native training game"
+)
+class LiveCombat(unittest.TestCase):
+    def test_pending_restore_fork_and_native_transition(self):
+        from sts2.checkpoint import observation_digest
+        from sts2.game import vocab
+        from sts2.session import Session
+
+        old, new, restore = (
+            Session(None),
+            Session(None, split_targets=True),
+            Session(None, split_targets=True),
+        )
+        self.addCleanup(old.close)
+        self.addCleanup(new.close)
+        self.addCleanup(restore.close)
+        oldobs, obs = old.reset(43), new.reset(43)
+        for _ in range(60):
+            legal = np.flatnonzero(obs["combat_legal"])
+            if new.env.thick.bc is not None and new.env._phase() == "combat":
+                break
+            oldobs = old.step(legal[0])[0]
+            obs = new.step(legal[0])[0]
+        original = dict(old.env._joint_policy_actions())
+        pairs = [
+            (aid, bits)
+            for aid, bits in original.items()
+            if 1 <= aid <= 60 and (aid - 1) % 6 < 5
+        ]
+        self.assertTrue(pairs)
+        aid, bits = pairs[0]
+        slot, target = divmod(aid - 1, 6)
+        elapsed = new.steps
+        obs, reward, term, trunc, info = new.step(6 * (slot + 1))
+        self.assertEqual(new.steps, elapsed)
+        self.assertEqual(
+            (reward, term, trunc, info["simulator_transition"]),
+            (0.0, False, False, False),
+        )
+        for k in ("hand_ids", "player_scalars", "monster_scalars"):
+            np.testing.assert_array_equal(obs[k], oldobs[k])
+        self.assertEqual(
+            (int(obs["pending_card_slot"][0]), int(obs["arg_step"][0])),
+            (slot + 1, vocab.ARG_STEP_VOCAB_INDEX["pick_target"]),
+        )
+        np.testing.assert_array_equal(
+            np.flatnonzero(obs["combat_legal"]),
+            sorted((a - 1) % 6 + 1 for a, _ in pairs if (a - 1) // 6 == slot),
+        )
+        with self.assertRaises(ValueError):
+            new.step(0)
+        snapshot = new.snapshot(obs)
+        self.assertEqual(
+            observation_digest(restore.restore(snapshot)), observation_digest(obs)
+        )
+        with self.assertRaisesRegex(ValueError, "targeting contract"):
+            old.restore(snapshot)
+        fork = new.env.fork_run()
+        self.addCleanup(fork.close)
+        expected = old.step(aid)[0]
+        obs, _, _, _, info = new.step(1 + target)
+        self.assertEqual(new.steps, old.steps)
+        self.assertTrue(info["simulator_transition"])
+        self.assertEqual(info["native_action"], bits)
+        for k in ("hand_ids", "player_scalars", "monster_scalars", "gold"):
+            np.testing.assert_array_equal(obs[k], expected[k])
+        self.assertEqual(
+            observation_digest(fork.step(1 + target)[0]), observation_digest(obs)
+        )
+        self.assertEqual(
+            observation_digest(restore.step(1 + target)[0]), observation_digest(obs)
+        )
+
+    @unittest.skipUnless(
+        os.environ.get("STS_SPLIT_GPU_TEST"),
+        "requires the compiled split-target kernels",
+    )
+    def test_full_budget_and_pending_cutoff(self):
+        import torch
+        from dataclasses import replace
+        from sts2.learning.token_ppo import TokenAgent, TokenConfig, device_obs
+        from sts2.learning.token_rollout import stacked
+        from sts2.search.decision import root_request
+        from sts2.search.token_search import TokenSearch
+        from sts2.session import Session
+
+        torch.manual_seed(31)
+        torch.set_num_threads(1)
+        g = Session(None, split_targets=True)
+        self.addCleanup(g.close)
+        for seed in range(43, 110):
+            obs = g.reset(seed)
+            for _ in range(20):
+                if g.env.thick.bc is not None:
+                    break
+                obs = g.step(np.flatnonzero(obs["combat_legal"])[0])[0]
+            if g.env.thick.bc is None:
+                continue
+            raw = g.env.thick.bc.autoregressive_policy_actions(0)
+            ids = [i for i, _ in raw]
+            sources = [
+                6 * (h + 1)
+                for h in range(10)
+                if sum(1 + 6 * h <= i <= 5 + 6 * h for i in ids) > 1
+            ]
+            if sources:
+                break
+        self.assertTrue(sources)
+        agent = (
+            TokenAgent(
+                g.env.observation_space,
+                entity_student_depth=2,
+                split_targets=True,
+                policy_hidden=64,
+            )
+            .cuda()
+            .eval()
+        )
+        # A fresh critic is zero everywhere. Use a nonconstant readout to expose a lost source or target mask.
+        with torch.no_grad():
+            torch.nn.init.normal_(agent.teacher.value_head[-1].weight, std=0.01)
+        search = TokenSearch(
+            agent, replace(TokenConfig(), slots=2), np.random.default_rng(7201)
+        )
+        self.addCleanup(search.close)
+        g2 = Session(None, split_targets=True)
+        self.addCleanup(g2.close)
+        g2.restore(g.snapshot(obs))
+        pending = g2.step(sources[0])[0]
+        batch = stacked([obs, pending])
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            expected = float(
+                agent.teacher.value(device_obs(stacked([pending]), "cuda")).item()
+            )
+
+            def short(*args, **kwargs):
+                return root_request(*args, **kwargs, depth=1)
+
+            with patch("sts2.search.decision.root_request", short):
+                q, visits, counts = search([g, g2], batch)
+            self.assertAlmostEqual(float(q[0, sources[0]]), expected, delta=0.002)
+            q, visits, counts = search([g, g2], batch)
+        np.testing.assert_array_equal(visits > 0, batch["combat_legal"])
+        np.testing.assert_array_equal(visits.sum(1), [256, 256])
+        self.assertTrue(np.isfinite(q).all())
+        self.assertEqual(counts["search_leaves"], 512)
+        self.assertGreater(counts["search_game_actions"], counts["search_transitions"])

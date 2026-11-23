@@ -46,13 +46,15 @@ extern "C" __global__ void token_frame(unsigned char* states,const int* lanes,in
     for(int j=0;j<buttons;++j)bits[j]=-1;
     counts[row]=0;
     if (b.outcome==sts::Outcome::UNDECIDED) {
-        auto actions=sts::search::autoregressiveActions(b,prefix[i]);
+        auto actions=sts::search::autoregressiveActions(b,prefix[i]&split_target::hand_mask);
         device_state::require(actions.size()>0);
-        counts[row]=actions.size();
         for(const auto& a:actions) {
             int id=sts::search::jointActionId(a,b)-sts::search::kJointEnd;
             device_state::require(id>=0&&id<buttons);
-            bits[id]=a.bits;
+            unsigned choice=a.bits;id=split_target::project(id,prefix[i],choice);
+            if(id<0)continue;
+            if(bits[id]==-1)++counts[row];
+            bits[id]=int(choice);
         }
     }
     int kind=int(b.outcome);

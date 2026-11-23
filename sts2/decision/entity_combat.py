@@ -279,9 +279,20 @@ class EntityCombatNetwork(nn.Module):
             source[:, A.END_TURN] = self.end(state).flatten()
             for start, role in ((A._PLAY,'hand'),(A._POTION,'potion'),(A._PICK,'select')):
                 source[:,start:start+blocks[role].shape[1]] = self._pointer(state,blocks[role])
-        logits = self.complete_head(source,state,torch.cat((blocks['hand'],blocks['potion']),1),
-            blocks['monster'],obs['combat_legal'],evaluate_subsets=evaluate_subsets,
-            selected=obs['select_hand_mask'], remaining=(obs['pick_remaining']*encode.PICK_SCALE).round())
+        remaining = (obs['pick_remaining']*encode.PICK_SCALE).round()
+        if getattr(self, 'split_targets', False):
+            # A target is a pointer to just the enemy in the conditioned state.
+            logits = source.new_zeros(obs['combat_legal'].shape)
+            logits[:, 0] = source[:, 0]
+            logits[:, 1:6] = self._pointer(state, blocks['monster'])
+            logits[:, 6:91:6] = source[:, 1:16]
+            logits[:, 91:187] = source[:, 16:]
+            logits[:, 187:] = self.complete_head.subset.step(state, blocks['hand'], obs['select_hand_mask'],
+                                                              remaining, obs['combat_legal'][:, 187:])
+        else:
+            logits = self.complete_head(source,state,torch.cat((blocks['hand'],blocks['potion']),1),
+                blocks['monster'],obs['combat_legal'],evaluate_subsets=evaluate_subsets,
+                selected=obs['select_hand_mask'], remaining=remaining)
         values, outputs = self._value(state, obs)
         if auxiliary_actions is not None and self.config.auxiliary_loss_coef:
             actions = auxiliary_actions.long() + (C.JOINT_END if self.autoregressive_actions else 0)

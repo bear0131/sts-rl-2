@@ -93,7 +93,7 @@ def value_moments(buf):
 
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
-        entity_student_depth=None):
+        entity_student_depth=None, split_targets=False, policy_hidden=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -101,9 +101,10 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
     torch.manual_seed(cfg.seed)
-    games = [Session(None) for _ in range(cfg.slots)]
+    games = [Session(None, split_targets=split_targets) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
-                       entity_student_depth=entity_student_depth).to(device)
+                       entity_student_depth=entity_student_depth, split_targets=split_targets,
+                       policy_hidden=policy_hidden).to(device)
     adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=cfg.adam_eps)
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
@@ -116,6 +117,10 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         signature["student_pile_layout"] = POOLED_PILE_LAYOUT
     if entity_student_depth is not None:
         signature["entity_student_depth"] = entity_student_depth
+    if split_targets:
+        signature["split_targets"] = True
+    if policy_hidden is not None:
+        signature["policy_hidden"] = policy_hidden
     number = recovery_round(out, exchange)
     starts = np.ones(cfg.slots, bool)
     balances = np.zeros(cfg.slots, np.float64)
@@ -303,7 +308,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         # Retire only our own older recovery files, after every rank has committed two successors.
         for p in out.glob("checkpoint-*.pt"):
-            if int(p.stem.split("-")[1]) < n - 1:
+            saved_number = int(p.stem.split("-")[1])
+            if saved_number < n - 1 and not (split_targets and saved_number == cfg.anchor_round - 1):
                 p.unlink()
         for_rounds += 1
         if (output / name / "stop-after-round").exists():
@@ -330,6 +336,8 @@ if __name__ == "__main__":
                      help="first round at the base learning rate, independent of the search switch")
     cli.add_argument("--pool-student-piles", action="store_true")
     cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
+    cli.add_argument("--split-targets", action="store_true")
+    cli.add_argument("--policy-hidden", type=int, help="hidden width of the two-layer teacher policy readout")
     args = cli.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", args.run_id):
         cli.error("invalid run ID")
@@ -349,7 +357,8 @@ if __name__ == "__main__":
     cluster = Cluster(args.cluster, args.run_id) if args.cluster else None
     try:
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
-            pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth)
+            pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
+            split_targets=args.split_targets, policy_hidden=args.policy_hidden)
     finally:
         if cluster:
             cluster.close()

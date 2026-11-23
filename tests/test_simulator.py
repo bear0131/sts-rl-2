@@ -103,6 +103,8 @@ class LiveSearch(unittest.TestCase):
     def test_every_search_leaf_matches_its_action_and_history_is_read_only(self):
         s = self.call(op="new", seed=43)
         game = s["game"]
+        if s["round"] + 1 < s["anchor_round"]:
+            self.skipTest("this live checkpoint is in the no-search training phase")
         while not s["state"]["decision"]["worlds"]:
             self.assertLess(s["tip"], 30)
             s = self.call(op="step", game=game, index=s["tip"], after=s["tip"])
@@ -129,3 +131,30 @@ class LiveSearch(unittest.TestCase):
         self.assertEqual(history["taken"], chosen)
         self.assertEqual(tail["tip"], root + 1)
         self.assertEqual(self.call(op="view", game=game)["state"], tail["state"])
+
+    def test_split_target_is_an_independent_worldline_node(self):
+        s = self.call(op="new", seed=43)
+        if not s["split_targets"]:
+            self.skipTest("this checkpoint uses combined card-target actions")
+        game = s["game"]
+        for _ in range(60):
+            board, decision = s["state"]["board"], s["state"]["decision"]
+            if s["round"] + 1 < s["anchor_round"]:
+                self.assertEqual(decision["visits"], 0)
+            candidates = [a for a in decision["actions"] if a["label"][0] == "play"]
+            strike = next((a for a in candidates if "STRIKE" in str(board["hand"][a["label"][1]]).upper()), None)
+            if strike:
+                break
+            s = self.call(op="step", game=game, index=s["tip"], action=decision["actions"][0]["id"])
+        else:
+            self.fail("seed 43 did not reach a hand with a playable Strike")
+        pending = self.call(op="step", game=game, index=s["tip"], action=strike["id"])
+        b = pending["state"]["board"]
+        self.assertEqual(b["pending_target"], ["play", strike["label"][1]])
+        for name in ("hand", "monsters", "hp", "player"):
+            self.assertEqual(board[name], b[name])
+        targets = pending["state"]["decision"]["actions"]
+        self.assertTrue(targets and all(a["label"][0] == "target" for a in targets))
+        end = self.call(op="step", game=game, index=pending["tip"], action=targets[0]["id"])
+        self.assertEqual(end["tip"], s["tip"] + 2)
+        self.assertEqual(self.call(op="view", game=game, index=pending["tip"])["state"], pending["state"])

@@ -7,6 +7,7 @@ from torch import nn
 
 from sts2.game import action_space as A, native_actions as C
 from .entity_action_playout import EntityBlock
+from .complete_combat import pending_source_token
 from .split_policy import _active_prefix_width
 from .upper_tokens import (EXIT, WIDTH, TokenMemory, Tokens, UpperPrefix, UpperTokens,
                            _gather, _indices, action_logits, encode_groups)
@@ -52,7 +53,7 @@ def _score_branches(teacher, obs, owners, cache, memory, convert_prefix, score, 
     return torch.cat(outputs)[torch.cat(rows).argsort()]
 
 
-def _combat_references():
+def _combat_references(split_targets=False):
     """Native policy column -> verb, source entity slot, target entity slot. Slot zero denotes none."""
     descriptors = [(0, 0, 0)]
     for kind, offset, slots in ((1, 1, A.HAND_SLOTS), (2, 1 + A.HAND_SLOTS, A.P_MAX)):
@@ -63,6 +64,9 @@ def _combat_references():
     descriptors.extend((4, 1 + i, 0) for i in range(A.HAND_SLOTS))
     descriptors.append((5, 0, 0))
     assert len(descriptors) == C.AUTOREGRESSIVE_SIZE
+    if split_targets:
+        for target in range(A.MAX_MONSTERS):
+            descriptors[1 + target] = (6, 0, 1 + target)
     return torch.tensor(descriptors)
 
 
@@ -72,8 +76,11 @@ class WholeGameTokenPolicy(UpperTokens):
                    "pick_remaining", "can_pick_zero", "can_pick_any")
     monster_keys = ("monster_id", "monster_move", "monster_intent_cat")
 
-    def __init__(self, space):
+    def __init__(self, space, *, split_targets=False, policy_hidden=None):
         super().__init__(space)
+        self.split_targets = split_targets
+        if policy_hidden is not None:
+            self.policy_head = nn.Sequential(nn.Linear(WIDTH, policy_hidden), nn.ReLU(), nn.Linear(policy_hidden, 1))
         if C.policy_contract(space) != C.AUTOREGRESSIVE_CONTRACT:
             raise ValueError("the combat tokenizer requires the autoregressive-v2 action layout")
         self.player = nn.Linear(3 + sum(space[k].shape[0] for k in self.player_keys), WIDTH)
@@ -86,9 +93,11 @@ class WholeGameTokenPolicy(UpperTokens):
         self.enemy_slot = nn.Embedding(A.MAX_MONSTERS, WIDTH)
         self.pile_zone = nn.Embedding(3, WIDTH)
         self.pile_counts = nn.Linear(3, WIDTH)
-        self.combat_verb = nn.Embedding(6, WIDTH)
+        self.combat_verb = nn.Embedding(7 if split_targets else 6, WIDTH)
+        if split_targets:
+            self.target_request = nn.Parameter(torch.randn(WIDTH) * .02)
         self.search_features = nn.Linear(2, WIDTH, bias=False)
-        self.register_buffer("references", _combat_references(), persistent=False)
+        self.register_buffer("references", _combat_references(split_targets), persistent=False)
 
     def _piles(self, obs):
         # One public (pile, card identity) per token, with its count and upgrade data.
@@ -148,6 +157,9 @@ class WholeGameTokenPolicy(UpperTokens):
         select = select + self.select_cost(obs["select_card_costs"][:, :width, None].float()) + self.roles["select"]
         characters = [(player[:, None], torch.ones_like(legal[:, :1])), (hand, obs["hand_ids"] != 0),
                       (enemy, obs["monster_id"] != 0)]
+        if self.split_targets:
+            marker, active = pending_source_token(obs, hand, potion)
+            characters.append((marker + self.target_request, active))
         choices = (select, picks[:, :width])
         piles = self.pooled_piles(obs) if pool_piles else self._piles(obs)
         board = Tokens.pack([*characters, piles, choices])
@@ -338,7 +350,7 @@ class EntityPlayoutStudent(TokenPlayoutStudent):
     combat_encoder = "entity-kv"
     pool_piles = False
 
-    def __init__(self, space, depth=2):
+    def __init__(self, space, depth=2, *, split_targets=False):
         from .deck_latent import TransformerCombatNetwork
         from .shared_wholerun import LearnedCardTable
 
@@ -346,7 +358,7 @@ class EntityPlayoutStudent(TokenPlayoutStudent):
         if depth not in (2, 3):
             raise ValueError("the entity student supports two or three blocks")
         cards = LearnedCardTable(int(space["hand_ids"].high.max()) + 1)
-        self.combat = TransformerCombatNetwork(space, cards, WIDTH)
+        self.combat = TransformerCombatNetwork(space, cards, WIDTH, split_targets=split_targets)
         del self.combat.context_projection
         self.combat.value_head.requires_grad_(False)
         self.teacher_layers = tuple((4 * (i + 1) - 1) // depth for i in range(depth))

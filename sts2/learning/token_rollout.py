@@ -141,6 +141,11 @@ def collect_tokens(
 
     for t in range(cfg.horizon):
         batch = stacked(observations)
+        if getattr(teacher, "split_targets", False):
+            targets = (batch["pending_card_slot"] > 0) | (batch["pending_potion_slot"] > 0)
+            target_legal = batch["combat_legal"][targets[:, 0]]
+            stats["target_decisions"] += len(target_legal)
+            stats["target_nonforced"] += int((target_legal.sum(1) > 1).sum())
         if search is not None:
             means, visits, counters = search(games, batch)
             buf.obs["search_mean"][t] = means

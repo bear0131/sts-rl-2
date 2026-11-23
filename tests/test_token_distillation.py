@@ -49,6 +49,56 @@ class TokenDistillation(unittest.TestCase):
         o["combat_legal"][:, ids] = 1
         return o
 
+    def test_split_target_state_conditions_enemy_only_action_tokens(self):
+        from sts2.learning.token_ppo import TokenAgent
+
+        agent = TokenAgent(self.space, entity_student_depth=2, split_targets=True, policy_hidden=64).eval()
+        obs = self.obs()
+        obs = {k: v[:1].expand(3, *v.shape[1:]).clone() for k, v in obs.items()}
+        obs["combat_legal"].zero_()
+        obs["select_native_indices"].zero_()
+        obs["combat_legal"][0, [0, 6, 12]] = 1
+        obs["combat_legal"][1:, 1:3] = 1
+        obs["pending_card_slot"][1:, 0] = torch.tensor([1, 2])
+        obs["arg_step"][1:] = vocab.ARG_STEP_VOCAB_INDEX["pick_target"]
+        root = agent.teacher.combat_root(obs)
+        board = root.decision.board
+        self.assertEqual(board.present.sum(1).tolist(), [int(board.present[0].sum()) + i for i in [0, 1, 1]])
+        torch.testing.assert_close(root.decision.actions.vectors[1], root.decision.actions.vectors[2])
+        self.assertFalse(torch.equal(board.vectors[1], board.vectors[2]))
+        self.assertFalse(torch.equal(root.logits[1, 1:3], root.logits[2, 1:3]))
+        logits = agent.student(obs, agent.student.prepare_prefix(root.prefix).memory)
+        self.assertTrue(torch.equal(logits.isfinite(), obs["combat_legal"].bool()))
+        self.assertFalse(torch.equal(logits[1, 1:3], logits[2, 1:3]))
+        self.assertEqual([p.out_features for p in agent.teacher.policy_head if isinstance(p, torch.nn.Linear)], [64, 1])
+        fresh = TokenAgent.from_checkpoint(self.space, dict(signature=dict(entity_student_depth=2,
+            split_targets=True, policy_hidden=64), agent=agent.state_dict())).eval()
+        torch.testing.assert_close(fresh.teacher(obs)[0], root.logits)
+
+    @torch.no_grad()
+    def test_search_scores_enter_each_teacher_block_on_action_tokens(self):
+        from contextlib import ExitStack
+
+        obs = self.obs()
+        obs = {k: v[:1].expand(2, *v.shape[1:]).clone() for k, v in obs.items()}
+        legal = obs["combat_legal"].bool()
+        actions = legal[0].nonzero().flatten()
+        obs["search_seen"] = legal
+        obs["search_mean"] = torch.zeros_like(obs["combat_legal"])
+        obs["search_mean"][0, actions] = torch.linspace(0, 1, len(actions))
+        obs["search_mean"][1, actions] = obs["search_mean"][0, actions].flip([0])
+        inputs = []
+        with ExitStack() as hooks:
+            for layer in self.teacher.layers:
+                hooks.enter_context(layer.norm1.register_forward_pre_hook(lambda _, args: inputs.append(args[0])))
+            logits, values = self.teacher(obs)
+        self.assertEqual(len(inputs), 4)
+        for tokens in inputs:
+            torch.testing.assert_close(tokens[0, :-len(actions)], tokens[1, :-len(actions)])
+            self.assertGreater((tokens[0, -len(actions):] - tokens[1, -len(actions):]).abs().max().item(), 1e-4)
+        torch.testing.assert_close(values[0], values[1])
+        self.assertFalse(torch.allclose(logits[0, actions], logits[1, actions]))
+
     def test_student_can_pool_cards_by_zone_without_changing_actions_or_root(self):
         obs = self.obs()
         obs["draw_counts"][1, 5] = 3
