@@ -580,6 +580,30 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertIn("keys[0].startsWith('anchor/')", result)
             self.assertEqual(dashboard_html(result), result)
 
+    def test_history_picker_scopes_defaults_and_plots_raw_metrics_for_selected_runs(self):
+        page = """const specs=[];
+let state=null;
+const item={curveKey:JSON.stringify([root,origin.run_id])};
+function onlyCurrent(){if(state){selection.clear();saveSelection();renderCurves()}}
+let catalogRows=null;
+function renderRawMetric(sets){
+ if(catalogRows!==state.rows){
+  for(const row of state.rows)for(const [key,value] of Object.entries(row)){}
+  catalogRows=state.rows;
+ }
+ if(key)plot('raw',sets.filter(run=>run.mainline),[key]);
+}
+function renderCurves(runs){renderRawMetric(sets);}
+"""
+        updated = dashboard_html(page)
+        self.assertIn("[root,origin.run_id,state.run_id]:[root,origin.run_id]", updated)
+        self.assertIn("selection.set(run.curveKey,run.active)", updated)
+        self.assertIn("for(const run of selected)for(const row of run.rows)", updated)
+        self.assertIn("catalogSelection=signature", updated)
+        self.assertIn("plot('raw',sets,[key])", updated)
+        self.assertIn("renderRawMetric(sets,runs);", updated)
+        self.assertEqual(dashboard_html(updated), updated)
+
     def test_metrics_merge_by_real_denominators(self):
         def rank(i):
             return dict(

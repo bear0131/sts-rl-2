@@ -110,6 +110,26 @@ def dashboard_html(html):
         "visible.length===1&&keys[0].endsWith('/explained_variance')",
         "visible.length===1&&(keys[0].endsWith('/explained_variance')||keys[0].startsWith('anchor/'))",
     )
+    # Explicit defaults belong to the active experiment. An old checkbox choice
+    # for the same checkpoint must not hide a newly requested reference.
+    html = html.replace("curveKey:JSON.stringify([root,origin.run_id])",
+                        "curveKey:JSON.stringify(run===state||run.default_visible?"
+                        "[root,origin.run_id,state.run_id]:[root,origin.run_id])")
+    html = html.replace("if(state){selection.clear();saveSelection();renderCurves()}",
+                        "if(state){for(const run of displayRuns())selection.set(run.curveKey,run.active);"
+                        "saveSelection();renderCurves()}")
+    # The raw metric picker uses the original rows for all visible runs, so a
+    # metric first recorded after the current round can still be inspected.
+    html = html.replace("let catalogRows=null;", "let catalogRows=null,catalogSelection='';")
+    html = html.replace("function renderRawMetric(sets){", "function renderRawMetric(sets,runs){")
+    html = html.replace("if(catalogRows!==state.rows){",
+                        "const selected=runs.filter(isSelected),signature=JSON.stringify(selected.map(run=>run.curveKey));\n"
+                        " if(catalogRows!==state.rows||catalogSelection!==signature){")
+    html = html.replace("for(const row of state.rows)for(const [key,value] of Object.entries(row)){",
+                        "for(const run of selected)for(const row of run.rows)for(const [key,value] of Object.entries(row)){")
+    html = html.replace("  catalogRows=state.rows;\n", "  catalogRows=state.rows;catalogSelection=signature;\n")
+    html = html.replace("plot('raw',sets.filter(run=>run.mainline),", "plot('raw',sets,")
+    html = html.replace("renderRawMetric(sets);", "renderRawMetric(sets,runs);")
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
