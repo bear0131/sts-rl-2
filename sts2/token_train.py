@@ -30,7 +30,8 @@ def weight_vector(net):
 
 def checkpoint_signature(signature):
     # Original schema 1 checkpoints used constant LR and fixed lambda and epsilon.
-    config = {"room_lambda": 1.0, "adam_eps": 1e-5, "initial_lr": None, **signature["config"]}
+    config = {"room_lambda": 1.0, "adam_eps": 1e-5, "initial_lr": None,
+              "combat_return": "anchor", **signature["config"]}
     # The first early-LR launch finished its taper immediately before its original switch.
     config.setdefault("initial_lr_end_round", max(1, config["anchor_round"] - 1)
                       if config["initial_lr"] is not None else 64)
@@ -43,6 +44,10 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["config"]["lr"] = requested["config"]["lr"]
     if requested.get("shared_hand_slot") and not saved.get("shared_hand_slot"):
         saved["shared_hand_slot"] = True
+    parent = requested.get("fork_from")
+    if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
+        saved["config"]["combat_return"] = requested["config"]["combat_return"]
+        return dict(saved, run_id=requested["run_id"], fork_from=parent) == requested
     previous = saved["config"]["anchor_round"]
     requested_round = requested["config"]["anchor_round"]
     if saved_round < previous < requested_round:
@@ -66,7 +71,7 @@ def gather(exchange, item):
     return [json.loads(payloads[i]) for i in range(exchange.world_size)]
 
 
-def recovery_round(out, exchange):
+def recovery_round(out, exchange, base_round=0):
     checkpoints = {int(p.stem.split("-")[1]) for p in out.glob("checkpoint-*.pt")}
     reports = {int(p.stem.split("-")[1]) for p in out.glob("round-*.json")}
     local = dict(
@@ -75,13 +80,19 @@ def recovery_round(out, exchange):
     )
     ranks = gather(exchange, local)
     common = set.intersection(*(set(rank["committed"]) for rank in ranks))
-    if common:
+    if common and max(common) > base_round:
         return max(common)
-    if max(rank["latest"] for rank in ranks) > 1:
+    if max(rank["latest"] for rank in ranks) > base_round + 1:
         raise RuntimeError("no common generation to resume")
-    # The first generation may only be committed on a subset of ranks. All
-    # ranks can reproduce the original model, optimizer and environment seeds.
-    return 0
+    # A partially saved first update can be replayed from the same initial state.
+    return base_round
+
+
+def fork_source(value):
+    match = re.fullmatch(r"([a-zA-Z0-9_-]{1,60}):([1-9][0-9]*)", value)
+    if not match:
+        raise argparse.ArgumentTypeError("use RUN:ROUND for the parent checkpoint")
+    return {"run_id": match[1], "round": int(match[2])}
 
 
 def value_moments(buf):
@@ -107,7 +118,7 @@ def value_moments(buf):
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
-        resume_from_lr=None):
+        resume_from_lr=None, fork_from=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -137,7 +148,11 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         signature["policy_hidden"] = policy_hidden
     if shared_hand_slot:
         signature["shared_hand_slot"] = True
-    number = recovery_round(out, exchange)
+    if fork_from:
+        if fork_from["run_id"] == name:
+            raise ValueError("a fork needs a different run ID from its parent")
+        signature["fork_from"] = fork_from
+    number = recovery_round(out, exchange, fork_from["round"] if fork_from else 0)
     if resume_from_lr is not None and not number:
         raise ValueError("a learning rate handoff requires a common checkpoint")
     starts = np.ones(cfg.slots, bool)
@@ -161,11 +176,21 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             ),
         )
 
+    parent_report = None
     if number:
+        source = out
+        if fork_from and number == fork_from["round"]:
+            source = output / fork_from["run_id"] / out.name
+            parent_report = json.loads((source / f"round-{number}.json").read_bytes())
+            if (parent_report["run_id"], parent_report["round"], parent_report["rank"], parent_report["world"]) != (
+                fork_from["run_id"], number, rank, world
+            ):
+                raise ValueError("parent round report does not match the requested checkpoint")
         state = torch.load(
-            out / f"checkpoint-{number}.pt", weights_only=False, map_location="cpu"
+            source / f"checkpoint-{number}.pt", weights_only=False, map_location="cpu"
         )
         if ((state["round"], state["rank"]) != (number, rank)
+                or (parent_report is not None and state["signature"]["run_id"] != fork_from["run_id"])
                 or not can_resume(state["signature"], signature, number, resume_from_lr=resume_from_lr)):
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
@@ -191,6 +216,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         ]
     start_weights = weight_vector(agent)
     start_hash = hashlib.sha256(start_weights.numpy()).hexdigest()
+    if parent_report is not None and start_hash != parent_report["weight_sha256"]:
+        raise RuntimeError("parent checkpoint weights differ from the committed round report")
     if len(set(gather(exchange, start_hash))) != 1:
         raise RuntimeError("ranks started with different model parameters")
     log(
@@ -290,6 +317,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             learning_rate=learning_rate,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
+            combat_return="anchor" if cfg.uses_exit_return(n) else "room-gae",
             completed=completed,
             stats=dict(stats),
             train=dict(losses),
@@ -349,6 +377,10 @@ if __name__ == "__main__":
     cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
     cli.add_argument("--resume-from-lr", type=float, help="allow a checkpoint with this base LR to continue at --lr")
     cli.add_argument("--anchor-round", type=int, default=65)
+    cli.add_argument("--combat-return", choices=("anchor", "room-gae"), default=TokenConfig.combat_return,
+                     help="PPO return for combat actions after search starts")
+    cli.add_argument("--fork-from", type=fork_source, metavar="RUN:ROUND",
+                     help="restore the named parent's complete checkpoint when starting this run")
     cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
     cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
     cli.add_argument("--initial-lr", type=float,
@@ -372,6 +404,7 @@ if __name__ == "__main__":
         epochs=args.epochs,
         lr=args.lr,
         anchor_round=args.anchor_round,
+        combat_return=args.combat_return,
         room_lambda=args.room_lambda,
         adam_eps=args.adam_eps,
         initial_lr=args.initial_lr,
@@ -382,7 +415,7 @@ if __name__ == "__main__":
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
-            resume_from_lr=args.resume_from_lr)
+            resume_from_lr=args.resume_from_lr, fork_from=args.fork_from)
     finally:
         if cluster:
             cluster.close()

@@ -240,5 +240,5 @@ def collect_tokens(
         if exit_probes:
             stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
             stats["anchor_probes_at_search_precision"] = len(exit_probes)
-    buf.finish(last, starts, tail, number >= cfg.anchor_round, room_lambda=cfg.room_lambda)
+    buf.finish(last, starts, tail, cfg.uses_exit_return(number), room_lambda=cfg.room_lambda)
     return buf, stats, endings

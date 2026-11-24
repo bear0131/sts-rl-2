@@ -113,6 +113,9 @@ def assess(config, page, state, now):
         issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
     if rows:
         r = rows[-1]
+        expected_return = config.get("combat_return")
+        if expected_return and r.get("token/combat_return") != expected_return:
+            issues["combat_return"] = {"round": n, "expected": expected_return, "observed": r.get("token/combat_return")}
         required = config["numeric_keys"]
         if config.get("anchor_round") and n >= config["anchor_round"] and r.get("token/search_roots"):
             required = [*required, *config.get("search_profile_keys", ())]

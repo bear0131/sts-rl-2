@@ -148,11 +148,19 @@ def dashboard_html(html):
 
 
 def initialise(state, config):
+    parent = config.get("token_parent")
+    boundary = parent["round"] if parent else 0
+    if parent:
+        history = next(c for c in state["comparisons"] if c["run_id"] == parent["run_id"])
+        prefix = [r for r in history["rows"] if r["rollout_round"] <= boundary]
+        if [r["rollout_round"] for r in prefix] != list(range(1, boundary + 1)):
+            raise ValueError("incomplete token parent history")
+        state["rows"] = prefix + [r for r in state["rows"] if r["rollout_round"] > boundary]
     state.update(
         mainline=True,
         original_mainline=True,
-        history_through=0,
-        history_step=0,
+        history_through=boundary,
+        history_step=boundary * config["iteration_steps"] if boundary else 0,
         training_curve_scopes={
             "legacy_last_400": "各机按完成顺序取最近 100 个自然终局"
         },
@@ -216,7 +224,7 @@ def rank_command(config, rank, cursor):
         config["root"],
         config["run_id"],
         rank,
-        cursor.get("round", 0),
+        max(cursor.get("round", 0), config.get("token_parent", {}).get("round", 0)),
         config["iteration_steps"],
     )
     return (
@@ -305,6 +313,11 @@ def combine(reports):
             ),
         }
     )
+    return_modes = {r.get("combat_return") for r in reports}
+    if len(return_modes) != 1:
+        raise ValueError("inconsistent combat returns within round")
+    if first.get("combat_return") is not None:
+        row["token/combat_return"] = first["combat_return"]
     if all("target_decisions" in r["stats"] for r in reports):
         row["token/target_decisions"] = stats["target_decisions"]
         row["token/target_nonforced"] = stats["target_nonforced"]

@@ -53,6 +53,10 @@ class TrainingWatchdogTest(unittest.TestCase):
         page = dict(run_id="run", rows=data, ranks=[rank], updated_at=1)
         state = {}
         self.assertFalse(assess(c, page, state, 1))
+        c["combat_return"] = "room-gae"
+        self.assertIn("combat_return", assess(c, page, state, 1))
+        data[0]["token/combat_return"] = "room-gae"
+        self.assertFalse(assess(c, page, state, 1))
         c["search_profile_keys"] = ["token/profile_student"]
         self.assertEqual(assess(c, page, state, 1)["curves"]["missing"], c["search_profile_keys"])
         data[0].update({"token/profile_student": .41, "token/profile_sampled_batches": 12})

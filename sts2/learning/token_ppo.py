@@ -33,6 +33,7 @@ class TokenConfig:
     adam_eps: float = 1e-5
     initial_lr: float | None = None
     initial_lr_end_round: int = 64
+    combat_return: str = "anchor"
 
     def __post_init__(self):
         if self.epochs < 1:
@@ -47,6 +48,11 @@ class TokenConfig:
             raise ValueError("initial_lr must be finite and positive")
         if self.initial_lr_end_round < 1:
             raise ValueError("initial_lr_end_round must be positive")
+        if self.combat_return not in ("anchor", "room-gae"):
+            raise ValueError("combat_return must be anchor or room-gae")
+
+    def uses_exit_return(self, number):
+        return self.combat_return == "anchor" and number >= self.anchor_round
 
     def learning_rate(self, number):
         last = self.initial_lr_end_round

@@ -103,6 +103,12 @@ flowchart LR
 
 要从四卡共同存档切换学习率，各卡在原启动参数中设置 `--resume-from-lr 旧基础学习率 --lr 新基础学习率`。训练器核对存档中的原学习率，载入已有对局、随机数、权重和 Adam 动量，从下一轮开始按新配置计算学习率并写入轮报。该轮保存后，以新学习率即可常规恢复。使用初期学习率调度的实验仍按相应轮次取值。
 
+从已保留的共同存档派生训练线时，使用新的 `--run-id`，并传入 `--fork-from 原训练名:已完成轮次`。四卡各自载入对应的对局、随机数、参数和优化器状态，核对轮报的权重摘要后再采样。新线首次保存过程中若只有部分卡写完，可从指定的原存档重做首轮。之后从新线最近的四卡共同存档恢复。若同时启用 `--shared-hand-slot`，第一次采样就给所有手牌使用第一个手牌槽的向量。Adam 继承该向量及其余活跃参数的动量，清零其余手牌槽已停用的动量行。
+
+`--anchor-round` 控制开始搜索的轮次。`--combat-return anchor` 是原设置，从该轮起，实战战斗 PPO 在胜利出口使用教师估值补尾。`--combat-return room-gae` 让实战战斗动作与战斗外动作沿同一次采样计算跨房间回报，房内 λ=1、跨房间使用 `--room-lambda`，采样段末的未结束对局仍用价值估计补尾。两种设置都用教师估值给搜索出口打分，都将各动作的搜索结果交给实战策略。逐卡轮报的 `combat_return` 和 8773 的 `token/combat_return` 记录实际采用的标签方式。
+
+在 8773 配置里将原线加入历史对照，并设 `token_parent` 的 `run_id` 和 `round`，主线会沿用原线从第 1 轮至共同存档的逐轮记录，随后接新线。监守配置的 `first_round` 取新线第一次更新的轮次，`combat_return` 可指定该轮起应核对的标签方式。
+
 ```sh
 python -m tools.build_token_wave /path/to/cuda-input.tgz /path/to/libnvrtc.so /path/to/source/cuda/token_wave.cubin
 python -m sts2.token_train /path/to/token-training --run-id token4x256-512-20261122 --cluster /path/to/cluster.json

@@ -224,6 +224,68 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_transient_peer_probe_timeout_uses_the_remaining_startup_window(self):
+        import subprocess
+        from sts2.learning.cluster import wait_for_listener
+
+        command = ["ssh", "peer", "test -f marker"]
+        slow_probe = subprocess.TimeoutExpired(command, 12)
+        ok = subprocess.CompletedProcess(command, 0)
+        with patch("sts2.learning.cluster.time.monotonic", side_effect=[0, 0, 12]), \
+             patch("sts2.learning.cluster.subprocess.run", side_effect=[slow_probe, ok]) as run:
+            wait_for_listener(command, timeout=20)
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [12, 8])
+
+        with patch("sts2.learning.cluster.time.monotonic", side_effect=[0, 0, 12]), \
+             patch("sts2.learning.cluster.subprocess.run", side_effect=slow_probe):
+            with self.assertRaisesRegex(TimeoutError, "next rank"):
+                wait_for_listener(command, timeout=12)
+
+    def test_monitor_reuses_only_the_committed_parent_prefix(self):
+        from tools.token_monitor import initialise
+
+        def row(n, name):
+            return dict(rollout_round=n, training_source=name,
+                        **{"game/round_completed_wins": 1, "game/round_completed_games": 4})
+
+        parent = [row(n, "parent") for n in range(1, 5)]
+        child = row(3, "child")
+        state = dict(comparisons=[dict(run_id="parent", rows=parent)], rows=[child])
+        cfg = dict(token_parent=dict(run_id="parent", round=2), iteration_steps=100, ports=[1])
+        for _ in range(2):
+            initialise(state, cfg)
+            self.assertEqual(state["rows"], [*parent[:2], child])
+            self.assertEqual(state["history_step"], 200)
+
+    def test_named_fork_changes_only_combat_returns_and_retries_from_its_parent(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume, fork_source
+
+        cfg = TokenConfig(anchor_round=128, room_lambda=.97)
+        whole = replace(cfg, combat_return="room-gae")
+        parent = dict(run_id="baseline", world=4, config=asdict(cfg))
+        del parent["config"]["combat_return"]  # Historical production checkpoint.
+        fork = dict(parent, run_id="new", config=asdict(whole), fork_from=fork_source("baseline:127"))
+        self.assertTrue(can_resume(parent, fork, 127))
+        self.assertFalse(can_resume(parent, fork, 128))
+        self.assertFalse(can_resume(dict(parent, run_id="other"), fork, 127))
+        self.assertFalse(can_resume(parent, dict(fork, config=asdict(replace(whole, epochs=3))), 127))
+        larger_lr = dict(fork, config=asdict(replace(whole, lr=1e-4)))
+        self.assertFalse(can_resume(parent, larger_lr, 127))
+        self.assertTrue(can_resume(parent, larger_lr, 127, resume_from_lr=cfg.lr))
+        self.assertTrue(can_resume(parent, dict(larger_lr, shared_hand_slot=True), 127, resume_from_lr=cfg.lr))
+        self.assertTrue(can_resume(fork, fork, 128))
+        self.assertFalse(can_resume(fork, dict(fork, config=asdict(cfg)), 128))
+        self.assertTrue(cfg.uses_exit_return(128))
+        self.assertFalse(whole.uses_exit_return(128))
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "checkpoint-128.pt").touch()
+            self.assertEqual(recovery_round(out, None, 127), 127)
+            (out / "round-128.json").touch()
+            self.assertEqual(recovery_round(out, None, 127), 128)
+
     def test_explicit_lr_handoff_accepts_only_the_named_old_lr_and_preserves_the_signature(self):
         from dataclasses import asdict, replace
         from sts2.learning.token_ppo import TokenConfig
@@ -284,7 +346,7 @@ class RoundRecovery(unittest.TestCase):
         cfg = TokenConfig()
         full = dict(world=4, config=asdict(cfg))
         legacy = {**full, "config": {k: v for k, v in full["config"].items()
-                                     if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round")}}
+                                     if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round", "combat_return")}}
         self.assertEqual(checkpoint_signature(legacy), full)
         for changes in (dict(room_lambda=.97), dict(adam_eps=5e-6), dict(initial_lr=3e-5),
                         dict(lr=5e-5), dict(epochs=1)):
@@ -589,6 +651,7 @@ class SearchConditionedPolicy(unittest.TestCase):
     def test_full_game_targets_switch_only_for_live_combat(self):
         from types import SimpleNamespace
         from sts2.game import encode
+        from sts2.learning.token_ppo import TokenConfig
 
         sample = dict(
             phase=np.array([EXIT]),
@@ -615,7 +678,8 @@ class SearchConditionedPolicy(unittest.TestCase):
         # Only the transition from the exit to the next room has lambda < 1.
         b.obs["floor"][2] = 2 / encode.FLOOR_SCALE
         b.values[2] = .2
-        b.finish(last, np.ones(1, bool), np.zeros(1), False, room_lambda=.97)
+        cfg = TokenConfig(anchor_round=128, combat_return="room-gae", room_lambda=.97)
+        b.finish(last, np.ones(1, bool), np.zeros(1), cfg.uses_exit_return(128), room_lambda=cfg.room_lambda)
         np.testing.assert_allclose(b.returns[:, 0], [.976, .976, 1])
         b.finish(last, np.ones(1, bool), np.zeros(1), True, room_lambda=.97)
         np.testing.assert_allclose(b.returns[:, 0], [.4, .976, 1])
@@ -701,11 +765,17 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertEqual(row["pure_rl/value_pre/all/explained_variance"], 1.0)
         self.assertEqual(row["token/real_transitions"], 190)
         self.assertNotIn("token/search_student_reuse_rate", row)
+        self.assertNotIn("token/combat_return", row)
+        with self.assertRaisesRegex(ValueError, "inconsistent combat returns"):
+            combine([rank(0), dict(rank(1), combat_return="room-gae")])
         reports = [rank(0), rank(1)]
+        for report in reports:
+            report["combat_return"] = "room-gae"
         for data, computed, shared in zip(reports, (8, 10), (2, 10)):
             data["stats"].update(search_decisions=computed + shared,
                                  search_computed_student_rows=computed, search_shared_student_rows=shared)
         row = combine(reports)
+        self.assertEqual(row["token/combat_return"], "room-gae")
         self.assertEqual(row["token/search_computed_student_rows"], 18)
         self.assertEqual(row["token/search_shared_student_rows"], 12)
         self.assertAlmostEqual(row["token/search_student_reuse_rate"], 0.4)
