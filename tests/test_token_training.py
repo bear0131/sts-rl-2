@@ -224,6 +224,21 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_explicit_lr_handoff_accepts_only_the_named_old_lr_and_preserves_the_signature(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume
+
+        cfg = TokenConfig(lr=5e-5, epochs=1)
+        old = dict(run_id="line", shared_hand_slot=True, config=asdict(cfg))
+        new = dict(old, config=asdict(replace(cfg, lr=1e-4)))
+        self.assertFalse(can_resume(old, new, 234))
+        self.assertFalse(can_resume(old, new, 234, resume_from_lr=2.5e-5))
+        self.assertTrue(can_resume(old, new, 234, resume_from_lr=5e-5))
+        self.assertTrue(can_resume(new, new, 235, resume_from_lr=5e-5))
+        self.assertFalse(can_resume(old, dict(new, config=dict(new["config"], epochs=2)), 234, resume_from_lr=5e-5))
+        self.assertEqual(old["config"]["lr"], 5e-5)
+
     def test_shared_hand_resume_preserves_active_adam_moments_and_freezes_retired_rows(self):
         from dataclasses import asdict
         from types import SimpleNamespace

@@ -37,8 +37,10 @@ def checkpoint_signature(signature):
     return {**signature, "config": config}
 
 
-def can_resume(saved, requested, saved_round):
+def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     saved = checkpoint_signature(saved)
+    if resume_from_lr is not None and saved["config"]["lr"] == resume_from_lr:
+        saved["config"]["lr"] = requested["config"]["lr"]
     if requested.get("shared_hand_slot") and not saved.get("shared_hand_slot"):
         saved["shared_hand_slot"] = True
     previous = saved["config"]["anchor_round"]
@@ -104,7 +106,8 @@ def value_moments(buf):
 
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
-        entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False):
+        entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
+        resume_from_lr=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -135,6 +138,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     if shared_hand_slot:
         signature["shared_hand_slot"] = True
     number = recovery_round(out, exchange)
+    if resume_from_lr is not None and not number:
+        raise ValueError("a learning rate handoff requires a common checkpoint")
     starts = np.ones(cfg.slots, bool)
     balances = np.zeros(cfg.slots, np.float64)
     recent = deque(maxlen=400 // world)
@@ -161,7 +166,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             out / f"checkpoint-{number}.pt", weights_only=False, map_location="cpu"
         )
         if ((state["round"], state["rank"]) != (number, rank)
-                or not can_resume(state["signature"], signature, number)):
+                or not can_resume(state["signature"], signature, number, resume_from_lr=resume_from_lr)):
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
         restore_optimizer(agent, adam, state)
@@ -342,6 +347,7 @@ if __name__ == "__main__":
     cli.add_argument("--batch", type=int, default=49152)
     cli.add_argument("--epochs", type=int, default=TokenConfig.epochs, help="update passes over each rollout")
     cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
+    cli.add_argument("--resume-from-lr", type=float, help="allow a checkpoint with this base LR to continue at --lr")
     cli.add_argument("--anchor-round", type=int, default=65)
     cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
     cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
@@ -375,7 +381,8 @@ if __name__ == "__main__":
     try:
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
-            split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot)
+            split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
+            resume_from_lr=args.resume_from_lr)
     finally:
         if cluster:
             cluster.close()

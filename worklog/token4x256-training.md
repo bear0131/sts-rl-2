@@ -101,6 +101,8 @@ flowchart LR
 
 在备有本项目原生模拟器、训练运行时和四卡环形通信配置的机器上，每卡使用其各自的 `cluster.json` 启动同一条命令。运行名相同时须沿用训练参数。
 
+要从四卡共同存档切换学习率，各卡在原启动参数中设置 `--resume-from-lr 旧基础学习率 --lr 新基础学习率`。训练器核对存档中的原学习率，载入已有对局、随机数、权重和 Adam 动量，从下一轮开始按新配置计算学习率并写入轮报。该轮保存后，以新学习率即可常规恢复。使用初期学习率调度的实验仍按相应轮次取值。
+
 ```sh
 python -m tools.build_token_wave /path/to/cuda-input.tgz /path/to/libnvrtc.so /path/to/source/cuda/token_wave.cubin
 python -m sts2.token_train /path/to/token-training --run-id token4x256-512-20261122 --cluster /path/to/cluster.json
