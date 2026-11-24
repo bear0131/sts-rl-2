@@ -176,6 +176,30 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, 
         return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon)
 
 
+def _backward_with_retry(agent, accumulate, group, microbatch, observe):
+    """Replay just this rank's unsynchronized group if activations exhaust memory."""
+    from .loss_gradients import LossGradients
+
+    retries = 0
+    while True:
+        agent.zero_grad(set_to_none=True)
+        audit = LossGradients(agent.teacher) if observe else None
+        try:
+            totals = accumulate(group, microbatch, audit)
+        except torch.OutOfMemoryError:
+            if microbatch == 1:
+                raise
+        else:
+            return totals, audit, microbatch, retries
+        # Leave the except block before releasing storage held by its traceback.
+        del audit
+        agent.zero_grad(set_to_none=True)
+        if next(agent.parameters()).is_cuda:
+            torch.cuda.empty_cache()
+        microbatch = max(1, microbatch // 2)
+        retries += 1
+
+
 def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
@@ -200,85 +224,88 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
     sync_seconds = 0.0
     import time
 
+    def accumulate(group, microbatch, audit):
+        totals = count.copy()
+        for screen in np.unique(phase[group]):
+            selected = group[phase[group] == screen]
+            for start in range(0, len(selected), microbatch):
+                ids = torch.as_tensor(
+                    selected[start : start + microbatch], device=device
+                )
+                part = {k: x.index_select(0, ids) for k, x in obs.items()}
+                logits, value, root = evaluate_screen(
+                    agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
+                )
+                distill = torch.zeros((), device=device)
+                if root is not None:
+                    kl_rows, matched = agent.student.distillation_rows(
+                        root, old_logits[ids]
+                    )
+                    distill = kl_rows.sum()
+                legal = part["combat_legal"].bool()
+                lp = logits.float().log_softmax(1)
+                taken_lp = lp.gather(1, actions[ids, None]).flatten()
+                delta = taken_lp - old_lp[ids]
+                ratio = delta.exp()
+                a = advantages[ids]
+                policy = -torch.minimum(
+                    a * ratio, a * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
+                ).sum()
+                mse = (value.reshape(-1).float() - returns[ids]).square().sum()
+                entropy = -(lp.exp() * lp.masked_fill(~legal, 0.0)).sum()
+                loss = (
+                    policy
+                    + cfg.value_weight * mse
+                    - cfg.entropy * entropy
+                    + distill
+                ) / local_group
+                if audit is not None:
+                    audit.accumulate(policy / local_group, cfg.value_weight * mse / local_group)
+                loss.backward()
+                scope = (
+                    "lower"
+                    if screen == EXIT
+                    else ("anchor" if screen == -1 else "upper")
+                )
+                ent_rows = (legal.sum(1) > 1).sum()
+                values = torch.stack(
+                    (
+                        policy.detach(),
+                        mse.detach(),
+                        entropy.detach(),
+                        ((ratio - 1) - delta).detach().sum(),
+                        ((ratio - 1).abs() > cfg.clip).sum(),
+                        ent_rows,
+                        distill.detach(),
+                        matched.sum() if root is not None else ent_rows * 0,
+                    )
+                ).tolist()
+                for key, val in zip(
+                    (
+                        "policy_sum",
+                        "mse_sum",
+                        "entropy_" + scope,
+                        "kl_sum",
+                        "clip_sum",
+                        "choices_" + scope,
+                        "distill_sum",
+                        "student_matches",
+                    ),
+                    values,
+                    strict=True,
+                ):
+                    totals[key] += val
+                totals["optimizer_rows"] += len(ids)
+        return totals
+
+    microbatch = cfg.microbatch
     for _ in range(cfg.epochs):
         permutation = rng.permutation(rows)
         for offset in range(0, rows, local_group):
             group = permutation[offset : offset + local_group]
-            audit = None
-            if loss_gradients is not None and steps + 1 == cfg.epochs * (rows // local_group):
-                from .loss_gradients import LossGradients
-                audit = LossGradients(agent.teacher)
-            agent.zero_grad(set_to_none=True)
-            for screen in np.unique(phase[group]):
-                selected = group[phase[group] == screen]
-                for start in range(0, len(selected), cfg.microbatch):
-                    ids = torch.as_tensor(
-                        selected[start : start + cfg.microbatch], device=device
-                    )
-                    part = {k: x.index_select(0, ids) for k, x in obs.items()}
-                    logits, value, root = evaluate_screen(
-                        agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
-                    )
-                    distill = torch.zeros((), device=device)
-                    if root is not None:
-                        kl_rows, matched = agent.student.distillation_rows(
-                            root, old_logits[ids]
-                        )
-                        distill = kl_rows.sum()
-                    legal = part["combat_legal"].bool()
-                    lp = logits.float().log_softmax(1)
-                    taken_lp = lp.gather(1, actions[ids, None]).flatten()
-                    delta = taken_lp - old_lp[ids]
-                    ratio = delta.exp()
-                    a = advantages[ids]
-                    policy = -torch.minimum(
-                        a * ratio, a * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
-                    ).sum()
-                    mse = (value.reshape(-1).float() - returns[ids]).square().sum()
-                    entropy = -(lp.exp() * lp.masked_fill(~legal, 0.0)).sum()
-                    loss = (
-                        policy
-                        + cfg.value_weight * mse
-                        - cfg.entropy * entropy
-                        + distill
-                    ) / local_group
-                    if audit is not None:
-                        audit.accumulate(policy / local_group, cfg.value_weight * mse / local_group)
-                    loss.backward()
-                    scope = (
-                        "lower"
-                        if screen == EXIT
-                        else ("anchor" if screen == -1 else "upper")
-                    )
-                    ent_rows = (legal.sum(1) > 1).sum()
-                    values = torch.stack(
-                        (
-                            policy.detach(),
-                            mse.detach(),
-                            entropy.detach(),
-                            ((ratio - 1) - delta).detach().sum(),
-                            ((ratio - 1).abs() > cfg.clip).sum(),
-                            ent_rows,
-                            distill.detach(),
-                            matched.sum() if root is not None else ent_rows * 0,
-                        )
-                    ).tolist()
-                    for key, val in zip(
-                        (
-                            "policy_sum",
-                            "mse_sum",
-                            "entropy_" + scope,
-                            "kl_sum",
-                            "clip_sum",
-                            "choices_" + scope,
-                            "distill_sum",
-                            "student_matches",
-                        ),
-                        values,
-                        strict=True,
-                    ):
-                        count[key] += val
-                    count["optimizer_rows"] += len(ids)
+            observe = loss_gradients is not None and steps + 1 == cfg.epochs * (rows // local_group)
+            count, audit, microbatch, retries = _backward_with_retry(agent, accumulate, group, microbatch, observe)
+            count["optimizer_oom_retries"] += retries
             if exchange:
                 before = time.monotonic()
                 exchange.gradients(agent)
@@ -302,4 +329,5 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
                 if muon is not None:
                     loss_gradients["attribution_scope"] = "Adam-managed teacher parameters"
             steps += 1
+    count["optimizer_microbatch_min"] = microbatch
     return count, steps, sync_seconds

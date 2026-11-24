@@ -224,6 +224,31 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_oom_replays_only_the_unsynchronized_group(self):
+        from sts2.learning.token_ppo import _backward_with_retry
+
+        net = torch.nn.Linear(1, 1, bias=False)
+        rows = torch.tensor([[1.], [2.], [8.], [16.]])
+        order = torch.tensor([3, 0, 2, 1])
+        sizes = []
+        def accumulate(group, size, audit):
+            sizes.append(size)
+            self.assertIsNone(audit)
+            for chunk in group.split(size):
+                net(rows[chunk]).sum().backward()
+                if size > 2:
+                    raise torch.OutOfMemoryError("synthetic partial backward")
+            return {"optimizer_rows": len(group)}
+
+        totals, _, size, retries = _backward_with_retry(net, accumulate, order, 4, False)
+        self.assertEqual((sizes, totals, size, retries), ([4, 2], {"optimizer_rows": 4}, 2, 1))
+        torch.testing.assert_close(net.weight.grad, torch.tensor([[27.]]), rtol=0, atol=0)
+
+        def always_fails(*args):
+            raise torch.OutOfMemoryError("one row does not fit")
+        with self.assertRaisesRegex(torch.OutOfMemoryError, "one row"):
+            _backward_with_retry(net, always_fails, order, 1, False)
+
     def test_transient_peer_probe_timeout_uses_the_remaining_startup_window(self):
         import subprocess
         from sts2.learning.cluster import wait_for_listener

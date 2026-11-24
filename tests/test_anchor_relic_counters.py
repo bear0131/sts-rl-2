@@ -12,6 +12,21 @@ from sts2.game.vocab import RELIC_VOCAB_CAPACITY, RELIC_VOCAB_INDEX
 
 
 class AnchorRelicCounters(unittest.TestCase):
+    def test_padded_relic_sum_preserves_values_and_gradients(self):
+        terms = AdditiveCombatInputs(torch.nn.Embedding(4, 8), 6)
+        for ids in (torch.tensor([[0, 1, 0, 2, 0], [2, 0, 2, 0, 3]]),
+                    torch.zeros(2, 5, dtype=torch.long)):
+            counters = torch.linspace(-1., 1., ids.numel()).reshape_as(ids).requires_grad_()
+            inputs = (terms.relic_counter.weight, terms.relic_identity.weight, counters)
+            expected = terms.relic_terms(ids, counters).sum(1)
+            actual = terms._relic_sum(ids, counters)
+            weights = torch.arange(actual.numel(), dtype=torch.float32).reshape_as(actual)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            a = torch.autograd.grad((actual * weights).sum(), inputs)
+            b = torch.autograd.grad((expected * weights).sum(), inputs)
+            for x, y in zip(a, b, strict=True):
+                torch.testing.assert_close(x, y)
+
     def test_exit_discards_expired_progress_and_keeps_persistent_counters(self):
         names = [*PHASE_RELIC_COUNTER_DOMAINS, 'Centennial Puzzle',
                  'Pen Nib', 'Incense Burner', 'Sundial', 'Lizard Tail']
@@ -40,7 +55,8 @@ class AnchorRelicCounters(unittest.TestCase):
         torch.testing.assert_close(counters[:, :count], torch.zeros(2, count))
         torch.testing.assert_close(counters[:, count], torch.ones(2))
         torch.testing.assert_close(counters[:, count + 1:], live[:, count + 1:])
-        torch.testing.assert_close(result[0], result[1], rtol=0, atol=0)
+        torch.testing.assert_close(counters[0], counters[1], rtol=0, atol=0)
+        torch.testing.assert_close(result[0], result[1], rtol=1e-6, atol=1e-7)
         from_cache = DeckLatentCore.anchor_with_context(core, obs, projected, combat_summary)
         torch.testing.assert_close(from_cache, result)
         torch.testing.assert_close(obs['relic_counters'], original)

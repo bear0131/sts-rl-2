@@ -188,9 +188,27 @@ class LiveCombat(unittest.TestCase):
             with patch("sts2.search.decision.root_request", short):
                 q, visits, counts = search([g, g2], batch)
             self.assertAlmostEqual(float(q[0, sources[0]]), expected, delta=0.002)
+            random_state = search.random.bit_generator.state
             q, visits, counts = search([g, g2], batch)
         np.testing.assert_array_equal(visits > 0, batch["combat_legal"])
         np.testing.assert_array_equal(visits.sum(1), [256, 256])
         self.assertTrue(np.isfinite(q).all())
         self.assertEqual(counts["search_leaves"], 512)
         self.assertGreater(counts["search_game_actions"], counts["search_transitions"])
+        search.close()
+        from sts2.search.run_device import _stack_limit, optimizer_stack
+        native_limit = _stack_limit()
+        with optimizer_stack("cuda"):
+            self.assertLessEqual(_stack_limit(), native_limit)
+            self.assertEqual(float(torch.ones(1, device="cuda").sum()), 1.)
+        self.assertEqual(_stack_limit(), native_limit)
+        grouped = TokenSearch(agent, replace(TokenConfig(), slots=2), np.random.default_rng(),
+                              batch_completed_roots=True, step_batch=8)
+        self.addCleanup(grouped.close)
+        grouped.random.bit_generator.state = random_state
+        with torch.no_grad():
+            q2, visits2, counts2 = grouped([g, g2], batch)
+        np.testing.assert_array_equal(visits2, visits)
+        np.testing.assert_allclose(q2, q, rtol=1e-5, atol=2e-6)
+        for key in ("search_roots", "search_leaves", "search_decisions", "search_transitions", "search_game_actions"):
+            self.assertEqual(counts2[key], counts[key])

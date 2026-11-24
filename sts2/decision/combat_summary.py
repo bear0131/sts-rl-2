@@ -71,6 +71,17 @@ class AdditiveCombatInputs(nn.Module):
         result = self.relic_identity(ids.long()) + (gates * basis[..., None]).sum(-2)
         return result * ids.ne(0)[..., None]
 
+    def _relic_sum(self, ids, counters):
+        if not self.training or not torch.is_grad_enabled():
+            return self.relic_terms(ids, counters).sum(1)
+        # The observation reserves every relic slot. Only occupied slots need
+        # the ten counter-by-channel products saved for backward. Restore the
+        # original slots so the final FP32 reduction keeps its original order.
+        slots = ids.reshape(-1).nonzero().flatten()
+        terms = self.relic_terms(ids.reshape(-1)[slots], counters.reshape(-1)[slots])
+        full = terms.new_zeros((ids.numel(), self.width))
+        return full.index_copy_(0, slots, terms).view(*ids.shape, self.width).sum(1)
+
     def rebuild(self, obs):
         piles, sizes = [], []
         n_cards = self.card.num_embeddings
@@ -95,7 +106,7 @@ class AdditiveCombatInputs(nn.Module):
                 total = total + up_sum * self.upgrade_projection
             piles.append(total)
             sizes.append(counts[:, 1:].sum(1, keepdim=True))
-        relics = self.relic_terms(obs['relics'], obs['relic_counters']).sum(1)
+        relics = self._relic_sum(obs['relics'], obs['relic_counters'])
         return CombatSummary(torch.stack(piles, 1), torch.stack(sizes, 1), relics)
 
     def features(self, summary):

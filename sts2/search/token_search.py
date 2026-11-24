@@ -46,10 +46,14 @@ class TokenObservationKernels:
 
 
 class TokenSearch(PairedTokenRoots):
-    def __init__(self, agent, config, random):
+    def __init__(self, agent, config, random, *, batch_completed_roots=False, step_batch=4):
         import slaythespire as simulator
 
         self.agent, self.teacher, self.cfg, self.random = agent, agent.teacher, config, random
+        if not 1 <= step_batch <= 8:
+            raise ValueError("native search checks its state every 1 to 8 simulation ticks")
+        self.batch_completed_roots = batch_completed_roots
+        self.step_batch = step_batch
         self.pool_student_piles = agent.student.pool_piles
         self.steps = 0
         self.native = TokenObservationKernels()
@@ -174,7 +178,7 @@ class TokenSearch(PairedTokenRoots):
             self.pool = BattlePool(
                 self.arena, self.cfg.boss_budget, search_slots=search_slots(self.cfg.slots, calibrated=False),
                 net=net, flat=flat,
-                frame=min(self.cfg.slots * 1024, 32768), tile=16384, step_batch=4,
+                frame=min(self.cfg.slots * 1024, 32768), tile=16384, step_batch=self.step_batch,
                 policy_frame=policy_frame,
             )
             if self.entity_bank is not None:

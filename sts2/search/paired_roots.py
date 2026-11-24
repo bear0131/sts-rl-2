@@ -202,6 +202,11 @@ class PairedTokenRoots:
 
         queue.submit(requests, send)
         while queue.outstanding:
+            if getattr(self, "batch_completed_roots", False) and not queue.waiting:
+                # No waiting root needs a slot. Finished games keep their
+                # leases and immutable final pages while the others play on.
+                while self.pool.active_count:
+                    self.pool.tick()
             finished = self.pool.receive()
             for owner, result in finished.items():
                 ids = all_buttons[owner][: len(result["action_bits"])]

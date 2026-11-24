@@ -129,8 +129,9 @@ def value_moments(buf):
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
         resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
-        reuse_target_observation=False):
+        reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4):
     from .session import Session
+    from .search.run_device import optimizer_stack
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
     out = output / name / f"rank{rank}"
@@ -267,18 +268,10 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         search = None
         if n >= cfg.anchor_round:
             from .search.token_search import TokenSearch
-            search = TokenSearch(agent, cfg, search_rng)
+            search = TokenSearch(agent, cfg, search_rng, batch_completed_roots=batch_completed_roots,
+                                 step_batch=search_step_batch)
         buf, stats, endings = collect_tokens(
-            agent,
-            games,
-            obs,
-            starts,
-            balances,
-            recent,
-            cfg,
-            n,
-            action_rng,
-            log,
+            agent, games, obs, starts, balances, recent, cfg, n, action_rng, log,
             search=search.sample_with_timings if search is not None else None,
             reuse_target_observation=reuse_target_observation,
         )
@@ -301,8 +294,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         train_start = time.monotonic()
         agent.train()
         loss_gradients = {} if n == observe_loss_round else None
-        losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
-                                            loss_gradients=loss_gradients, muon=muon)
+        with optimizer_stack(device) as released_stack_bytes:
+            losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
+                                                loss_gradients=loss_gradients, muon=muon)
         if torch.device(device).type == "cuda":
             update_peak = torch.cuda.max_memory_allocated(device)
         del buf, search
@@ -360,6 +354,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             adam_steps=steps,
             microbatch=cfg.microbatch,
             reuse_target_observation=reuse_target_observation,
+            batch_completed_roots=batch_completed_roots,
+            search_step_batch=search_step_batch,
+            optimizer_stack_released_bytes=released_stack_bytes,
             combat_return=cfg.combat_return if cfg.combat_return != "anchor" or cfg.uses_exit_return(n) else "room-gae",
             completed=completed,
             stats=dict(stats),
@@ -446,6 +443,8 @@ if __name__ == "__main__":
     cli.add_argument("--initial-lr-end-round", type=int, default=TokenConfig.initial_lr_end_round,
                      help="first round at the base learning rate, independent of the search switch")
     cli.add_argument("--pool-student-piles", action="store_true")
+    cli.add_argument("--batch-completed-roots", action="store_true", help="collect finished roots together when no root is waiting for a slot")
+    cli.add_argument("--search-step-batch", type=int, choices=range(1, 9), default=4, help="native simulation ticks between host checks")
     cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
     cli.add_argument("--split-targets", action="store_true")
     cli.add_argument("--policy-hidden", type=int, help="hidden width of the two-layer teacher policy readout")
@@ -479,7 +478,8 @@ if __name__ == "__main__":
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
             resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
-            value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation)
+            value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation,
+            batch_completed_roots=args.batch_completed_roots, search_step_batch=args.search_step_batch)
     finally:
         if cluster:
             cluster.close()
