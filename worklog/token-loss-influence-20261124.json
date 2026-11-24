@@ -1,0 +1,92 @@
+{
+  "run": "token4x256-roomgae-q25-lr5e5-512-20261124",
+  "reference": "token4x256-split-roomgae-512-20261124",
+  "reference_final": 177,
+  "round": 128,
+  "parent_round": 127,
+  "initial_sha256": "69e2d03d8772b417cadfd1f36dcc666a710c5b953ec9001b23488f6d70f5cadb",
+  "result_sha256": "771d1f0d8662e9742be39eb0fae8e5dabd6b716f6965b31cfb876f759dd837b8",
+  "lr": 5e-05,
+  "normal_budget": 64,
+  "boss_budget": 256,
+  "slots": 512,
+  "horizon": 768,
+  "batch": 49152,
+  "optimizer_steps": 8,
+  "game_actions": 393216,
+  "recent_games": 400,
+  "rollout_seconds": 184.117555096047,
+  "wall_seconds": 223.797029546462,
+  "reference_rollout_seconds": 229.7329793779645,
+  "reference_wall_seconds": 265.95197095163167,
+  "transitions": 283464,
+  "search_roots": 181690,
+  "search_boss_roots": 33796,
+  "search_leaves": 18116992,
+  "search_transitions": 308673254,
+  "loss_gradients": {
+    "batch": 49152,
+    "optimizer_step_in_round": 8,
+    "raw_teacher_l2": 1.1834796667099,
+    "clip_factor": 0.8449652183841923,
+    "value_weight": 0.5,
+    "entropy_weight": 0.016,
+    "groups": {
+      "inputs": {
+        "policy_l2": 0.014557197484740747,
+        "value_l2": 0.00669962856096331,
+        "cosine": -0.1169492974025686,
+        "policy_step_l2": 0.002020636624917793,
+        "value_step_l2": 0.000546670867428098,
+        "step_cosine": -0.007412270436002068,
+        "adam_step_l2": 0.003992990591159331,
+        "policy_step_projection": 0.21141742857746448,
+        "value_step_projection": 0.03635412458157001
+      },
+      "teacher": {
+        "policy_l2": 0.04198739627947064,
+        "value_l2": 1.1825220963569751,
+        "cosine": 2.6328481059646564e-05,
+        "policy_step_l2": 0.003974685130700791,
+        "value_step_l2": 0.006277827175530671,
+        "step_cosine": -0.00594983327235052,
+        "adam_step_l2": 0.012302593403689749,
+        "policy_step_projection": -0.01341790441979738,
+        "value_step_projection": 0.3473803691716587
+      },
+      "layers": {
+        "policy_l2": 0.03803044009557782,
+        "value_l2": 0.028487439628899207,
+        "cosine": 0.011734506662683638,
+        "policy_step_l2": 0.0034025400763428543,
+        "value_step_l2": 0.006146038621691705,
+        "step_cosine": -0.006707814428872206,
+        "adam_step_l2": 0.011471604517362372,
+        "policy_step_projection": -0.04209949737245973,
+        "value_step_projection": 0.3812613834126851
+      },
+      "value_head": {
+        "policy_l2": 0.0,
+        "value_l2": 1.1821599253624826,
+        "cosine": null,
+        "policy_step_l2": 0.0,
+        "value_step_l2": 0.0011569244872552155,
+        "step_cosine": null,
+        "adam_step_l2": 0.001635998965730655,
+        "policy_step_projection": 0.0,
+        "value_step_projection": 0.6817079183769222
+      },
+      "policy_head": {
+        "policy_l2": 0.010233038349201537,
+        "value_l2": 0.0,
+        "cosine": null,
+        "policy_step_l2": 0.00037130923384096016,
+        "value_step_l2": 0.0,
+        "step_cosine": null,
+        "adam_step_l2": 0.001065658377146735,
+        "policy_step_projection": 0.12197008645569407,
+        "value_step_projection": 0.0
+      }
+    }
+  }
+}

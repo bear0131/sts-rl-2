@@ -50,6 +50,8 @@ class TokenConfig:
             raise ValueError("initial_lr_end_round must be positive")
         if self.combat_return not in ("anchor", "room-gae"):
             raise ValueError("combat_return must be anchor or room-gae")
+        if not 1 <= self.normal_budget <= self.boss_budget <= 100_000:
+            raise ValueError("search budgets require 1 <= normal_budget <= boss_budget <= 100000")
 
     def uses_exit_return(self, number):
         return self.combat_return == "anchor" and number >= self.anchor_round
@@ -126,7 +128,7 @@ def evaluate_screen(teacher, obs, screen, *, capture=False, distill_pooled=False
     return scores, value, None
 
 
-def update_tokens(agent, adam, buf, cfg, exchange, rng):
+def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
@@ -161,6 +163,10 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng):
         permutation = rng.permutation(rows)
         for offset in range(0, rows, local_group):
             group = permutation[offset : offset + local_group]
+            audit = None
+            if loss_gradients is not None and steps + 1 == cfg.epochs * (rows // local_group):
+                from .loss_gradients import LossGradients
+                audit = LossGradients(agent.teacher)
             adam.zero_grad(set_to_none=True)
             for screen in np.unique(phase[group]):
                 selected = group[phase[group] == screen]
@@ -198,6 +204,8 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng):
                         - cfg.entropy * entropy
                         + distill
                     ) / local_group
+                    if audit is not None:
+                        audit.accumulate(policy / local_group, cfg.value_weight * mse / local_group)
                     loss.backward()
                     scope = (
                         "lower"
@@ -239,9 +247,17 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng):
                 sync_seconds += time.monotonic() - before
             # Student gradients cannot alter the PPO gradient scale through joint clipping.
             for net in (agent.teacher, agent.student):
-                nn.utils.clip_grad_norm_(
+                norm = nn.utils.clip_grad_norm_(
                     net.parameters(), cfg.max_grad_norm, error_if_nonfinite=True
                 )
+                if audit is not None and net is agent.teacher:
+                    teacher_norm = float(norm)
             adam.step()
+            if audit is not None:
+                clip_factor = min(1.0, cfg.max_grad_norm / (teacher_norm + 1e-6))
+                loss_gradients.update(batch=cfg.batch, optimizer_step_in_round=steps + 1,
+                                      raw_teacher_l2=teacher_norm, clip_factor=clip_factor,
+                                      value_weight=cfg.value_weight, entropy_weight=cfg.entropy,
+                                      groups=audit.after_adam(adam, exchange, clip_factor))
             steps += 1
     return count, steps, sync_seconds

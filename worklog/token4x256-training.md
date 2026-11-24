@@ -109,6 +109,10 @@ flowchart LR
 
 在 8773 配置里将原线加入历史对照，并设 `token_parent` 的 `run_id` 和 `round`，主线会沿用原线从第 1 轮至共同存档的逐轮记录，随后接新线。监守配置的 `first_round` 取新线第一次更新的轮次，`combat_return` 可指定该轮起应核对的标签方式。
 
+`--normal-budget` 指定每个合格普通战和精英战根的分支数，`--boss-budget` 指定每个合格 Boss 根的分支数。具名分叉可在共同存档处改变这两个数。各卡在轮报写入预算，8773 汇总时核对卡间一致，并以 `token/normal_budget` 和 `token/boss_budget` 发布。有旧轮报时沿用已有实测根数和叶数。监守按普通根数 × 普通预算 + Boss 根数 × Boss 预算核对实测叶数。
+
+`--observe-loss-round N` 在第 N 轮最后一个正式 Adam 批次分开读取教师的策略梯度与已乘价值系数的 MSE 梯度。按训练的微批权重累加，在四卡间先平均向量，再计算各组 L2 和余弦。轮报的 `loss_gradients.groups` 分别记录四个共享层、输入、两个头和整个教师。`policy_step_l2`、`value_step_l2` 使用该步实际的联合裁剪系数、Adam 二阶矩和 ε，只计算本批新梯度的位移分量。`adam_step_l2` 包含继承的一阶动量和熵梯度。`*_step_projection` 是新分量与实际步的内积除以实际步长度平方。两项的梯度分开反传时沿用训练精度，末位可能受舍入影响。[采集实现](../sts2/learning/loss_gradients.py) · [微批加总与 Adam 位移回归](../tests/test_loss_gradients.py)
+
 ```sh
 python -m tools.build_token_wave /path/to/cuda-input.tgz /path/to/libnvrtc.so /path/to/source/cuda/token_wave.cubin
 python -m sts2.token_train /path/to/token-training --run-id token4x256-512-20261122 --cluster /path/to/cluster.json
@@ -124,6 +128,8 @@ python -m unittest tests.test_token_training tests.test_token_distillation tests
 ```
 
 监守读取同一条 8773 主线，检查四卡是否在运行、指标是否断档、两块盘的可用空间、实际搜索预算，以及连续窗口里的胜率、楼层和奖励。满预算采样时，如果在同一轮持续观察到采样超过 335.9 秒，会在该轮结束前触发告警。第 65 轮的正式整轮耗时以 8773 实测为准。[启动数据、真实搜索与短段采样记录](token4x256-start-20261122.json)
+
+存档停滞按四台机器最近一次成功采集的共同轮次计时。本机长时间未轮询或远端读数一度失效时，从下一次完整读数重新计时。接口过期、连接失败和训练进程停止各有对应告警。
 
 开启 `trend_all_endings` 时，窗口内的胜率、平均奖励和平均楼层均按自然终局计数。楼层取各轮 `game/round_floor_mean` 乘 `game/round_completed_games`，合计后除以窗口终局数。零终局轮对楼层权重为零。窗口报告的 `floor_scope` 为 `all_endings`。整窗历史数据均无逐轮全量楼层字段时，使用原来的最近完成局指标，标记为 `recent_games`。窗口两端楼层口径相同才用楼层与奖励的共同增长解除停滞提示。[监守实现](../tools/training_watchdog.py) · [窗口加权、旧存档和真实停滞回归](../tests/test_training_watchdog.py)
 

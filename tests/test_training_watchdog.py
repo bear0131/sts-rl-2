@@ -179,14 +179,37 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertIn("collector_code", debounce(assess(config,page,state,20),{},20,120))
         machines[0].pop("connection_error")
         self.assertIn("trainer", assess(config, page, state, 20))
-        self.assertIn("stalled", assess(config, page, state, 1021))
-        page.update(rows=rows([160, 162, 165]), updated_at=1022)
+        self.assertNotIn("stalled", assess(config, page, state, 1021))
+        page["updated_at"] = 1022
+        self.assertNotIn("stalled", assess(config, page, state, 1022))
+        page["updated_at"] = 2023
+        self.assertIn("stalled", assess(config, page, state, 2023))
+        page.update(rows=rows([160, 162, 165]), updated_at=2024)
         for m in machines:
             m.update(alive=False, saved_round=3)
-        self.assertEqual(set(assess(config, page, state, 1022)), {"finished"})
-        self.assertEqual(set(assess(dict(config,target_round=None), page, state, 1022)), {"trainer"})
+        self.assertEqual(set(assess(config, page, state, 2024)), {"finished"})
+        self.assertEqual(set(assess(dict(config,target_round=None), page, state, 2024)), {"trainer"})
         del page["rows"][-1]["game/floor_mean"]
-        self.assertIn("curves", assess(config, page, state, 1023))
+        self.assertIn("curves", assess(config, page, state, 2025))
+
+    def test_desktop_poll_gap_and_remote_progress_do_not_report_frozen_chart_as_stalled(self):
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=2, stall_seconds=1000,
+                 numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                 trend_window=12, poll_seconds=45)
+        ranks = [dict(rank=i, alive=True, saved_round=1) for i in range(2)]
+        page = dict(run_id="run", rows=rows([0]), ranks=ranks, updated_at=10)
+        state = {"checked_at": 10}
+        self.assertFalse(assess(c, page, state, 10))
+        page["updated_at"] = 1321
+        self.assertNotIn("stalled", assess(c, page, state, 1321))
+        state["checked_at"] = 2290
+        page["updated_at"] = 2332
+        for r in ranks:
+            r["saved_round"] = 5
+        self.assertNotIn("stalled", assess(c, page, state, 2332))
+        state["checked_at"] = 3300
+        page["updated_at"] = 3333
+        self.assertEqual(assess(c, page, state, 3333)["stalled"]["last_saved"], 5)
 
     def test_trend_uses_complete_windows_and_rearms_after_recovery(self):
         flat = rows([160] * 36)

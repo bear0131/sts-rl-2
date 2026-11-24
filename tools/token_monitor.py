@@ -318,6 +318,11 @@ def combine(reports):
         raise ValueError("inconsistent combat returns within round")
     if first.get("combat_return") is not None:
         row["token/combat_return"] = first["combat_return"]
+    budgets = {(r.get("normal_budget"), r.get("boss_budget")) for r in reports}
+    if len(budgets) != 1 or any((normal is None) != (boss is None) for normal, boss in budgets):
+        raise ValueError("inconsistent search budgets within round")
+    if first.get("normal_budget") is not None:
+        row["token/normal_budget"], row["token/boss_budget"] = budgets.pop()
     if all("target_decisions" in r["stats"] for r in reports):
         row["token/target_decisions"] = stats["target_decisions"]
         row["token/target_nonforced"] = stats["target_nonforced"]

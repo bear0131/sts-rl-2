@@ -46,7 +46,8 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["shared_hand_slot"] = True
     parent = requested.get("fork_from")
     if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
-        saved["config"]["combat_return"] = requested["config"]["combat_return"]
+        for field in ("combat_return", "normal_budget", "boss_budget"):
+            saved["config"][field] = requested["config"][field]
         return dict(saved, run_id=requested["run_id"], fork_from=parent) == requested
     previous = saved["config"]["anchor_round"]
     requested_round = requested["config"]["anchor_round"]
@@ -118,7 +119,7 @@ def value_moments(buf):
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
-        resume_from_lr=None, fork_from=None):
+        resume_from_lr=None, fork_from=None, observe_loss_round=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -269,7 +270,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         train_start = time.monotonic()
         agent.train()
-        losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng)
+        loss_gradients = {} if n == observe_loss_round else None
+        losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
+                                            loss_gradients=loss_gradients)
         del buf, search
         weights = weight_vector(agent)
         digest = hashlib.sha256(weights.numpy()).hexdigest()
@@ -315,6 +318,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             weight_sha256=digest,
             search_runtime=search_runtime,
             learning_rate=learning_rate,
+            normal_budget=cfg.normal_budget,
+            boss_budget=cfg.boss_budget,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
             combat_return="anchor" if cfg.uses_exit_return(n) else "room-gae",
@@ -340,6 +345,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         if shared_hand_slot:
             report["shared_hand_slot"] = True
+        if loss_gradients:
+            report["loss_gradients"] = loss_gradients
         write_json(out / f"round-{n}.json", report)
         if gather(exchange, n) != [n] * world:
             raise RuntimeError("ranks committed different rounds")
@@ -370,6 +377,8 @@ if __name__ == "__main__":
     cli.add_argument("--run-id", required=True)
     cli.add_argument("--cluster", type=Path)
     cli.add_argument("--rounds", type=int)
+    cli.add_argument("--observe-loss-round", type=int,
+                     help="record teacher loss gradients on the final real Adam batch of this round")
     cli.add_argument("--slots", type=int, default=128)
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
@@ -377,6 +386,10 @@ if __name__ == "__main__":
     cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
     cli.add_argument("--resume-from-lr", type=float, help="allow a checkpoint with this base LR to continue at --lr")
     cli.add_argument("--anchor-round", type=int, default=65)
+    cli.add_argument("--normal-budget", type=int, default=TokenConfig.normal_budget,
+                     help="search leaves per eligible ordinary or elite combat root")
+    cli.add_argument("--boss-budget", type=int, default=TokenConfig.boss_budget,
+                     help="search leaves per eligible boss combat root")
     cli.add_argument("--combat-return", choices=("anchor", "room-gae"), default=TokenConfig.combat_return,
                      help="PPO return for combat actions after search starts")
     cli.add_argument("--fork-from", type=fork_source, metavar="RUN:ROUND",
@@ -404,6 +417,8 @@ if __name__ == "__main__":
         epochs=args.epochs,
         lr=args.lr,
         anchor_round=args.anchor_round,
+        normal_budget=args.normal_budget,
+        boss_budget=args.boss_budget,
         combat_return=args.combat_return,
         room_lambda=args.room_lambda,
         adam_eps=args.adam_eps,
@@ -415,7 +430,7 @@ if __name__ == "__main__":
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
-            resume_from_lr=args.resume_from_lr, fork_from=args.fork_from)
+            resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round)
     finally:
         if cluster:
             cluster.close()

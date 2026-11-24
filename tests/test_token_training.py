@@ -277,6 +277,14 @@ class RoundRecovery(unittest.TestCase):
         self.assertTrue(can_resume(parent, dict(larger_lr, shared_hand_slot=True), 127, resume_from_lr=cfg.lr))
         self.assertTrue(can_resume(fork, fork, 128))
         self.assertFalse(can_resume(fork, dict(fork, config=asdict(cfg)), 128))
+        quarter = dict(fork, config=asdict(replace(whole, normal_budget=64, boss_budget=256)))
+        self.assertTrue(can_resume(parent, quarter, 127))
+        self.assertTrue(can_resume(quarter, quarter, 128))
+        self.assertFalse(can_resume(fork, quarter, 128))
+        self.assertFalse(can_resume(parent, dict(quarter, config=dict(quarter["config"], slots=64)), 127))
+        for normal, boss in ((0, 256), (257, 256), (64, 100001)):
+            with self.assertRaisesRegex(ValueError, "budget"):
+                replace(whole, normal_budget=normal, boss_budget=boss)
         self.assertTrue(cfg.uses_exit_return(128))
         self.assertFalse(whole.uses_exit_return(128))
         with TemporaryDirectory() as tmp:
@@ -766,16 +774,21 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertEqual(row["token/real_transitions"], 190)
         self.assertNotIn("token/search_student_reuse_rate", row)
         self.assertNotIn("token/combat_return", row)
+        self.assertNotIn("token/normal_budget", row)
+        with self.assertRaisesRegex(ValueError, "inconsistent search budgets"):
+            combine([rank(0), dict(rank(1), normal_budget=64, boss_budget=256)])
         with self.assertRaisesRegex(ValueError, "inconsistent combat returns"):
             combine([rank(0), dict(rank(1), combat_return="room-gae")])
         reports = [rank(0), rank(1)]
         for report in reports:
             report["combat_return"] = "room-gae"
+            report.update(normal_budget=64, boss_budget=256)
         for data, computed, shared in zip(reports, (8, 10), (2, 10)):
             data["stats"].update(search_decisions=computed + shared,
                                  search_computed_student_rows=computed, search_shared_student_rows=shared)
         row = combine(reports)
         self.assertEqual(row["token/combat_return"], "room-gae")
+        self.assertEqual((row["token/normal_budget"], row["token/boss_budget"]), (64, 256))
         self.assertEqual(row["token/search_computed_student_rows"], 18)
         self.assertEqual(row["token/search_shared_student_rows"], 12)
         self.assertAlmostEqual(row["token/search_student_reuse_rate"], 0.4)

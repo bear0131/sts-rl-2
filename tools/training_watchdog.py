@@ -90,8 +90,7 @@ def assess(config, page, state, now):
     n = rows[-1]["rollout_round"] if rows else first - 1
     if config.get("target_step") and rows and n >= config["target_min_round"] and rows[-1]["global_timesteps"] >= config["target_step"]:
         target = n
-    if state.get("round") != n:
-        state.update(round=n, moved_at=now)
+    state["round"] = n
     issues = {}
     if [r["rollout_round"] for r in rows] != list(range(first, n + 1)) or any(
             r.get("training_source") != config["run_id"] for r in rows):
@@ -109,8 +108,18 @@ def assess(config, page, state, now):
                (r.get("errors") or not r.get("alive") and (target is None or r.get("saved_round", 0) < target))]
     if stopped:
         issues["trainer"] = {"stopped_or_error_ranks": stopped}
-    if (target is None or n < target) and now - state.setdefault("moved_at", now) > config["stall_seconds"]:
-        issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
+    fresh = "monitor" not in issues and not read_errors
+    poll_gap = now - state.get("checked_at", now) > max(180, 3 * config.get("poll_seconds", 45))
+    if fresh and ranks:
+        common = min(r.get("saved_round", n) for r in ranks)
+        if state.get("observed_common_round") != common or poll_gap:
+            state.update(observed_common_round=common, moved_at=now)
+        if (target is None or common < target) and now - state["moved_at"] > config["stall_seconds"]:
+            issues["stalled"] = {"last_saved": common, "seconds": int(now - state["moved_at"])}
+    else:
+        state.pop("observed_common_round", None)
+    if poll_gap or not fresh:
+        state["sampling_since"] = {}
     if rows:
         r = rows[-1]
         expected_return = config.get("combat_return")
@@ -147,7 +156,7 @@ def assess(config, page, state, now):
         limit = config["sampling_limit"]
         if config.get("anchor_round"):
             active_sampling = {}
-            for rank in ranks:
+            for rank in ranks if fresh else ():
                 progress = rank.get("progress", {})
                 number = progress.get("round", 0)
                 if (not rank.get("alive") or rank.get("connection_error")
