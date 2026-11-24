@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="1350" viewBox="0 0 1560 1350" role="img" aria-labelledby="fig-title fig-desc" xml:lang="zh-CN" font-family="Microsoft YaHei, Noto Sans CJK SC, Noto Sans SC, sans-serif">
+<title id="fig-title">整局模型架构：价值 token、搜索条件策略与战斗内外双 GAE</title><desc id="fig-desc">教师为四层宽 256 的共享 Transformer。动作与价值查询彼此隔离。搜索学生为两层宽 64，通过教师静态缓存推进分支。每动作的平均叶值进入教师动作输入。战斗内外的优势分别估计和标准化。</desc>
+<g role="group"><title>整局模型架构 · 2026 年 11 月 24 日训练线</title>
+<rect x="0" y="0" width="1560" height="1350" rx="0" fill="#F4F6F6"/>
+<rect x="44" y="30" width="7" height="44" rx="3" fill="#126554"/>
+<text x="69" y="70" text-anchor="start" fill="#142E35" font-size="44" font-weight="700">整局模型架构</text>
+<text x="45" y="113" text-anchor="start" fill="#4B656A" font-size="21" font-weight="400">共享教师负责实战决策和估值。开启战斗搜索后，学生展开分支，教师把搜索建议作为动作输入。</text>
+<text x="1516" y="53" text-anchor="end" fill="#142E35" font-size="23" font-weight="700">2026.11.24</text>
+<text x="1516" y="81" text-anchor="end" fill="#4B656A" font-size="17" font-weight="400">四卡 · 512 环境</text>
+</g>
+<g role="group"><title>教师的输入、共享 Transformer、策略读出和价值读出</title>
+<rect x="44" y="143" width="990" height="508" rx="16" fill="#FFFFFF" stroke="#CCD9D9" stroke-width="1"/>
+<text x="70" y="186" text-anchor="start" fill="#142E35" font-size="29" font-weight="700">共享教师</text>
+<text x="1008" y="184" text-anchor="end" fill="#4B656A" font-size="17" font-weight="400">战斗内、战斗外与战斗出口共用权重</text>
+<text x="70" y="222" text-anchor="start" fill="#142E35" font-size="18" font-weight="700">输入序列</text>
+<text x="165" y="222" text-anchor="start" fill="#4B656A" font-size="17" font-weight="400">每个 token 为 256 维</text>
+<rect x="70" y="237" width="178" height="103" rx="10" fill="#EDF4F8" stroke="#C4D7E3" stroke-width="1"/>
+<text x="83" y="269" text-anchor="start" fill="#2D5875" font-size="24" font-weight="700">S</text>
+<text x="113" y="268" text-anchor="start" fill="#142E35" font-size="19" font-weight="700">整局状态</text>
+<text x="83" y="298" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">地图、牌组、遗物身份</text>
+<text x="83" y="321" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">楼层、角色、Boss</text>
+<polyline points="159,340 159,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="260" y="237" width="178" height="103" rx="10" fill="#EDF4F8" stroke="#C4D7E3" stroke-width="1"/>
+<text x="273" y="269" text-anchor="start" fill="#2D5875" font-size="24" font-weight="700">B</text>
+<text x="303" y="268" text-anchor="start" fill="#142E35" font-size="19" font-weight="700">当前战场</text>
+<text x="273" y="298" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">手牌、敌人、牌堆</text>
+<text x="273" y="321" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">能量、待选目标</text>
+<polyline points="349,340 349,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="450" y="237" width="178" height="103" rx="10" fill="#E8F5EF" stroke="#B6DACA" stroke-width="1"/>
+<text x="463" y="269" text-anchor="start" fill="#126554" font-size="24" font-weight="700">R</text>
+<text x="493" y="268" text-anchor="start" fill="#142E35" font-size="19" font-weight="700">常用资源</text>
+<text x="463" y="298" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">血量、金币、钥匙</text>
+<text x="463" y="321" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">药水、遗物计数</text>
+<polyline points="539,340 539,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="640" y="237" width="178" height="103" rx="10" fill="#FFF2DC" stroke="#E9C893" stroke-width="1"/>
+<text x="653" y="269" text-anchor="start" fill="#86490B" font-size="24" font-weight="700">A</text>
+<text x="683" y="268" text-anchor="start" fill="#142E35" font-size="19" font-weight="700">合法动作</text>
+<text x="653" y="298" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">每个候选一个 token</text>
+<text x="653" y="321" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">可加入该动作的搜索值</text>
+<polyline points="729,340 729,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="830" y="237" width="178" height="103" rx="10" fill="#E8F5EF" stroke="#B6DACA" stroke-width="1"/>
+<text x="843" y="269" text-anchor="start" fill="#126554" font-size="24" font-weight="700">V</text>
+<text x="873" y="268" text-anchor="start" fill="#142E35" font-size="19" font-weight="700">价值查询</text>
+<text x="843" y="298" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">一个可学习的 token</text>
+<text x="843" y="321" text-anchor="start" fill="#29454C" font-size="15" font-weight="400">战斗内外共用</text>
+<polyline points="919,340 919,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="159,359 919,359" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="539,359 539,380" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="539.00,380.00 535.00,372.00 543.00,372.00" fill="#719695"/>
+<rect x="70" y="383" width="938" height="85" rx="11" fill="#183B43"/>
+<text x="91" y="416" text-anchor="start" fill="#FFFFFF" font-size="26" font-weight="700">4 层 Transformer</text>
+<text x="983" y="414" text-anchor="end" fill="#C6E5DD" font-size="19" font-weight="400">宽 256　·　4 个注意力头 × 64 维</text>
+<text x="91" y="447" text-anchor="start" fill="#DEECEA" font-size="18" font-weight="400">Pre-LN  →  分块自注意力 + 残差  →  Pre-LN  →  ReLU 前馈 256 → 512 → 256 + 残差</text>
+<polyline points="299,469 299,491" fill="none" stroke="#86490B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="299.00,491.00 295.00,483.00 303.00,483.00" fill="#86490B"/>
+<polyline points="777,469 777,491" fill="none" stroke="#126554" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="777.00,491.00 773.00,483.00 781.00,483.00" fill="#126554"/>
+<rect x="70" y="494" width="458" height="108" rx="10" fill="#FFF2DC" stroke="#E9C893" stroke-width="1"/>
+<rect x="543" y="494" width="465" height="108" rx="10" fill="#E8F5EF" stroke="#B6DACA" stroke-width="1"/>
+<text x="87" y="526" text-anchor="start" fill="#86490B" font-size="23" font-weight="700">策略头  π(a | s, 搜索建议)</text>
+<text x="87" y="556" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">每个 A 的末层向量各算一个分数，256 → 64 → 1。</text>
+<text x="87" y="582" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">隐藏层用 ReLU，经 softmax 采样实战动作。</text>
+<text x="560" y="526" text-anchor="start" fill="#126554" font-size="23" font-weight="700">价值头  V(s)</text>
+<text x="560" y="556" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">取 V 的末层向量，经过 256 → 128 → 1。</text>
+<text x="560" y="582" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">隐藏层用 GELU，FP32 输出一个状态估值。</text>
+<text x="70" y="633" text-anchor="start" fill="#4B656A" font-size="17" font-weight="400">所有手牌共享位置向量。需选目标的牌分两步执行，第二步在状态中标出刚选的牌。</text>
+</g>
+<g role="group"><title>分组注意力矩阵，行查询列。动作与价值相互隔离</title>
+<rect x="1054" y="143" width="462" height="508" rx="16" fill="#FFFFFF" stroke="#CCD9D9" stroke-width="1"/>
+<text x="1081" y="186" text-anchor="start" fill="#142E35" font-size="29" font-weight="700">注意力可见性</text>
+<text x="1081" y="222" text-anchor="start" fill="#4B656A" font-size="18" font-weight="400">行是查询组，列是它能读取的组。</text>
+<text x="1209" y="264" text-anchor="middle" fill="#2D5875" font-size="19" font-weight="700">S</text>
+<text x="1267" y="264" text-anchor="middle" fill="#2D5875" font-size="19" font-weight="700">B</text>
+<text x="1325" y="264" text-anchor="middle" fill="#126554" font-size="19" font-weight="700">R</text>
+<text x="1383" y="264" text-anchor="middle" fill="#86490B" font-size="19" font-weight="700">A</text>
+<text x="1441" y="264" text-anchor="middle" fill="#126554" font-size="19" font-weight="700">V</text>
+<text x="1082" y="301" text-anchor="start" fill="#142E35" font-size="17" font-weight="400">整局 S</text>
+<rect x="1183" y="278" width="52" height="34" rx="5" fill="#EDF4F8"/>
+<circle cx="1209" cy="295" r="5" fill="#2D5875"/>
+<rect x="1241" y="278" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1263,295 1271,295" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1299" y="278" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1321,295 1329,295" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1357" y="278" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1379,295 1387,295" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1415" y="278" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1437,295 1445,295" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1082" y="343" text-anchor="start" fill="#142E35" font-size="17" font-weight="400">战场 B</text>
+<rect x="1183" y="320" width="52" height="34" rx="5" fill="#EDF4F8"/>
+<circle cx="1209" cy="337" r="5" fill="#2D5875"/>
+<rect x="1241" y="320" width="52" height="34" rx="5" fill="#EDF4F8"/>
+<circle cx="1267" cy="337" r="5" fill="#2D5875"/>
+<rect x="1299" y="320" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1321,337 1329,337" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1357" y="320" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1379,337 1387,337" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1415" y="320" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1437,337 1445,337" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1082" y="385" text-anchor="start" fill="#142E35" font-size="17" font-weight="400">资源 R</text>
+<rect x="1183" y="362" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1209" cy="379" r="5" fill="#126554"/>
+<rect x="1241" y="362" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1267" cy="379" r="5" fill="#126554"/>
+<rect x="1299" y="362" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1325" cy="379" r="5" fill="#126554"/>
+<rect x="1357" y="362" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1379,379 1387,379" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1415" y="362" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1437,379 1445,379" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1082" y="427" text-anchor="start" fill="#142E35" font-size="17" font-weight="700">动作 A</text>
+<rect x="1183" y="404" width="52" height="34" rx="5" fill="#FFF2DC"/>
+<circle cx="1209" cy="421" r="5" fill="#86490B"/>
+<rect x="1241" y="404" width="52" height="34" rx="5" fill="#FFF2DC"/>
+<circle cx="1267" cy="421" r="5" fill="#86490B"/>
+<rect x="1299" y="404" width="52" height="34" rx="5" fill="#FFF2DC"/>
+<circle cx="1325" cy="421" r="5" fill="#86490B"/>
+<rect x="1357" y="404" width="52" height="34" rx="5" fill="#FFF2DC"/>
+<circle cx="1383" cy="421" r="5" fill="#86490B"/>
+<rect x="1415" y="404" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1437,421 1445,421" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1082" y="469" text-anchor="start" fill="#142E35" font-size="17" font-weight="700">价值 V</text>
+<rect x="1183" y="446" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1209" cy="463" r="5" fill="#126554"/>
+<rect x="1241" y="446" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1267" cy="463" r="5" fill="#126554"/>
+<rect x="1299" y="446" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1325" cy="463" r="5" fill="#126554"/>
+<rect x="1357" y="446" width="52" height="34" rx="5" fill="#F4F6F6"/>
+<polyline points="1379,463 1387,463" fill="none" stroke="#B6C4C7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1415" y="446" width="52" height="34" rx="5" fill="#E8F5EF"/>
+<circle cx="1441" cy="463" r="5" fill="#126554"/>
+<circle cx="1090" cy="511" r="5" fill="#126554"/>
+<text x="1106" y="517" text-anchor="start" fill="#4B656A" font-size="16" font-weight="400">可读</text>
+<polyline points="1186,511 1196,511" fill="none" stroke="#8A9DA0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1208" y="517" text-anchor="start" fill="#4B656A" font-size="16" font-weight="400">屏蔽</text>
+<polyline points="1081,540 1489,540" fill="none" stroke="#CCD9D9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1081" y="570" text-anchor="start" fill="#142E35" font-size="18" font-weight="700">动作之间可互读，A 与 V 双向隔离。</text>
+<text x="1081" y="599" text-anchor="start" fill="#4B656A" font-size="17" font-weight="400">战斗外决策省略 B。</text>
+<text x="1081" y="626" text-anchor="start" fill="#4B656A" font-size="17" font-weight="400">领奖前出口复用 S 的缓存，只用 S、R、V。</text>
+</g>
+<g role="group"><title>战斗搜索的分支、叶值和搜索条件策略</title>
+<rect x="44" y="671" width="1472" height="299" rx="16" fill="#FFFFFF" stroke="#CCD9D9" stroke-width="1"/>
+<text x="70" y="714" text-anchor="start" fill="#142E35" font-size="29" font-weight="700">战斗搜索</text>
+<text x="1490" y="713" text-anchor="end" fill="#86490B" font-size="19" font-weight="700">第 1–127 轮无搜索　 /　 第 128 轮起满预算</text>
+<text x="70" y="748" text-anchor="start" fill="#4B656A" font-size="18" font-weight="400">候选动作在配对的隐藏世界中比较。每个符合条件的普通战或精英战根用 256 条分支，Boss 战根用 1,024 条。</text>
+<rect x="70" y="771" width="253" height="136" rx="10" fill="#EDF4F8" stroke="#C4D7E3" stroke-width="1"/>
+<text x="85" y="802" text-anchor="start" fill="#2D5875" font-size="22" font-weight="700">教师缓存战斗根</text>
+<text x="85" y="833" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">缓存 S 的逐 token K/V</text>
+<text x="85" y="859" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">学生读教师第 2、4 层</text>
+<text x="85" y="885" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">每头 K/V 从 64 维投影到 16 维</text>
+<polyline points="327,839 348,839" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="348.00,839.00 340.00,843.00 340.00,835.00" fill="#719695"/>
+<rect x="353" y="771" width="330" height="136" rx="10" fill="#F3EFFA" stroke="#D5CBE7" stroke-width="1"/>
+<text x="368" y="802" text-anchor="start" fill="#594488" font-size="22" font-weight="700">实体学生展开分支</text>
+<text x="368" y="833" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">2 层 × 64 宽，4 头，前馈宽 128</text>
+<text x="368" y="859" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">抽牌、弃牌、消耗堆各用 1 个汇总 token</text>
+<text x="368" y="885" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">固定首动作，后续由学生采样</text>
+<polyline points="687,839 708,839" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="708.00,839.00 700.00,843.00 700.00,835.00" fill="#719695"/>
+<rect x="713" y="771" width="368" height="136" rx="10" fill="#E8F5EF" stroke="#B6DACA" stroke-width="1"/>
+<text x="728" y="802" text-anchor="start" fill="#126554" font-size="22" font-weight="700">教师给搜索叶估值</text>
+<text x="728" y="833" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">胜利或逃离 → 领奖前的 V(S, R)</text>
+<text x="728" y="859" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">死亡 → 0</text>
+<text x="728" y="885" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">到 200 步仍在战斗 → 当前战场 V(s)</text>
+<polyline points="1085,839 1106,839" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1106.00,839.00 1098.00,843.00 1098.00,835.00" fill="#719695"/>
+<rect x="1111" y="771" width="379" height="136" rx="10" fill="#FFF2DC" stroke="#E9C893" stroke-width="1"/>
+<text x="1126" y="802" text-anchor="start" fill="#86490B" font-size="22" font-weight="700">搜索建议回到动作 A</text>
+<text x="1126" y="833" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">按首动作平均叶值，得到 Q(a)</text>
+<text x="1126" y="859" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">将 [Q(a), 访问位] 无偏置投影到 256 维</text>
+<text x="1126" y="885" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">加到对应 A，再进入教师第 1 层</text>
+<text x="70" y="943" text-anchor="start" fill="#594488" font-size="17" font-weight="700">学生的训练目标</text>
+<text x="212" y="943" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">在有多个合法动作的战斗根，用实战教师的完整动作分布蒸馏学生，最小化 KL(教师 ∥ 学生)。</text>
+</g>
+<g role="group"><title>搜索建议沿橙色箭头反馈到教师第一个 Transformer 块之前的动作 token</title>
+<circle cx="1131" cy="771" r="3" fill="#AC6C26"/>
+<polyline points="1131,771 1131,760 1044,760 1044,222 729,222 729,236" fill="none" stroke="#AC6C26" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="729.00,236.00 725.00,228.00 733.00,228.00" fill="#AC6C26"/>
+<text x="1008" y="214" text-anchor="end" fill="#86490B" font-size="15" font-weight="700">搜索建议 [Q(a), 访问位]</text>
+</g>
+<g role="group"><title>战斗内外的优势估计、策略与价值目标、优化器和更新规模</title>
+<rect x="44" y="990" width="1472" height="322" rx="16" fill="#FFFFFF" stroke="#CCD9D9" stroke-width="1"/>
+<text x="70" y="1034" text-anchor="start" fill="#142E35" font-size="29" font-weight="700">战斗内外的训练信号</text>
+<text x="1490" y="1032" text-anchor="end" fill="#126554" font-size="19" font-weight="700">两条 GAE 共用 γ = 1、λ = 0.95</text>
+<rect x="70" y="1055" width="705" height="68" rx="8" fill="#F0F6F5" stroke="#D4E3DF" stroke-width="1"/>
+<text x="88" y="1096" text-anchor="start" fill="#126554" font-size="21" font-weight="700">战斗内</text>
+<polyline points="172,1070 172,1108" fill="none" stroke="#C1D8D0" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="190" y="1083" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">沿真实出牌步骤累计，覆盖战后领奖。</text>
+<text x="190" y="1107" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">到下次选路或提前进入新战斗时，用当时的 V(s) 补尾。</text>
+<rect x="70" y="1134" width="705" height="68" rx="8" fill="#F0F6F5" stroke="#D4E3DF" stroke-width="1"/>
+<text x="88" y="1175" text-anchor="start" fill="#126554" font-size="21" font-weight="700">战斗外</text>
+<polyline points="172,1149 172,1187" fill="none" stroke="#C1D8D0" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="190" y="1162" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">两次上层决策间的实际奖励归给前一次上层决策。</text>
+<text x="190" y="1186" text-anchor="start" fill="#29454C" font-size="16" font-weight="400">λ 只在上层决策处推进，打牌步数不增加衰减。</text>
+<polyline points="776,1089 808,1089 808,1168 776,1168" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="808,1129 842,1129" fill="none" stroke="#719695" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="842.00,1129.00 834.00,1133.00 834.00,1125.00" fill="#719695"/>
+<rect x="846" y="1055" width="644" height="147" rx="10" fill="#EFF4F5" stroke="#CCD9D9" stroke-width="1"/>
+<text x="867" y="1088" text-anchor="start" fill="#142E35" font-size="23" font-weight="700">PPO 更新同一教师</text>
+<text x="867" y="1121" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">策略用两组各自在四卡上标准化的优势。</text>
+<text x="867" y="1150" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">价值头拟合各组未经标准化的回报目标。</text>
+<text x="867" y="1179" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">强制战斗出口只做价值监督，两条优势链在此均不衰减。</text>
+<polyline points="70,1224 1490,1224" fill="none" stroke="#CCD9D9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="70" y="1253" text-anchor="start" fill="#142E35" font-size="17" font-weight="700">每轮采样与更新</text>
+<text x="233" y="1253" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">512 环境 × 768 步 = 393,216 个实战决策　 ·　 全局 batch 16,384　 ·　 每个样本学一遍，共 24 次同步更新</text>
+<text x="70" y="1285" text-anchor="start" fill="#142E35" font-size="17" font-weight="700">参数优化</text>
+<text x="233" y="1285" text-anchor="start" fill="#29454C" font-size="17" font-weight="400">Muon  7.5e−5 更新教师主干的 16 个投影矩阵。其余教师参数和整个学生使用 Adam，学习率 3.75e−5。</text>
+</g>
+</svg>
