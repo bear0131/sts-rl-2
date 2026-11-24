@@ -20,9 +20,9 @@ def write_json(path, value):
     os.replace(temp, path)
 
 
-def fetch(url):
+def fetch(url, *, timeout=20):
     request = Request(url, headers={"Accept-Encoding": "gzip"})
-    with opener.open(request, timeout=20) as reply:
+    with opener.open(request, timeout=timeout) as reply:
         raw = reply.read()
         if reply.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
@@ -243,6 +243,26 @@ def open_queued_chat(queued, thread):
         opened.write_text(f"requested desktop chat {thread}", encoding="utf8")
 
 
+def wake_executable(configured):
+    if isinstance(configured, str):
+        return configured
+    for candidate in configured:
+        if shutil.which(candidate):
+            return candidate
+    if os.name == "nt":
+        # Desktop updates change the versioned WindowsApps directory.
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                 "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+                                capture_output=True, text=True, timeout=15,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode == 0:
+            for location in result.stdout.splitlines():
+                candidate = os.path.join(location.strip(), "app", "resources", "codex.exe")
+                if os.path.isabs(location.strip()) and shutil.which(candidate):
+                    return candidate
+    raise FileNotFoundError("configured Codex executable is unavailable")
+
+
 def wake_if_unattended(directory, event, config, now):
     if not config.get("wake_thread") or now - event["at"] < 90:
         return
@@ -256,11 +276,7 @@ def wake_if_unattended(directory, event, config, now):
         if open_desktop:
             open_queued_chat(queued, thread)
         return
-    executable = config["codex_cli"]
-    if isinstance(executable, list):
-        executable = next((p for p in executable if shutil.which(p)), None)
-        if executable is None:
-            raise FileNotFoundError("configured Codex executable is unavailable")
+    executable = wake_executable(config["codex_cli"])
     try:
         marker.touch(exist_ok=False)
     except FileExistsError:
@@ -302,7 +318,7 @@ def run(config, directory):
         now = time.time()
         page = {}
         try:
-            page = fetch(config["url"])
+            page = fetch(config["url"], timeout=config.get("request_timeout_seconds", 20))
             issues = assess(config, page, state, now)
         except Exception as exc:
             issues = {"monitor": f"{type(exc).__name__}: {str(exc)[:180]}"}
@@ -310,6 +326,8 @@ def run(config, directory):
                          {"checked_at": page.get("updated_at") or 0, "ranks": page.get("ranks", [])})
         issues.update(volumes(volume_source, now, config["ranks"]))
         ready = debounce(issues, state, now, config["grace_seconds"])
+        if not pending.exists():
+            state.pop("wake_error", None)
         state.update(checked_at=now, checks=state.get("checks", 0) + 1, issues=list(issues))
         if ready and not pending.exists():
             event = dict(run_id=config["run_id"], round=state.get("round"), at=now, issues=ready)

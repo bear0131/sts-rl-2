@@ -398,6 +398,19 @@ class RoundRecovery(unittest.TestCase):
         self.assertEqual([cfg.learning_rate(n) for n in range(1, 130)],
                          [later.learning_rate(n) for n in range(1, 130)])
 
+    def test_search_budget_can_change_only_before_the_first_searched_round(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume
+
+        cfg = TokenConfig(anchor_round=128, normal_budget=64, boss_budget=256, combat_return="dual-gae")
+        saved = dict(run_id="same", config=asdict(cfg), value_token=True, muon_lr=7.5e-5)
+        requested = dict(saved, config=asdict(replace(cfg, normal_budget=256, boss_budget=1024)))
+        self.assertTrue(can_resume(saved, requested, 127))
+        self.assertFalse(can_resume(saved, requested, 128))
+        self.assertFalse(can_resume(saved, dict(requested, muon_lr=1e-4), 1))
+        self.assertEqual(saved["config"]["normal_budget"], 64)
+
     def test_checkpoint_requires_report_and_common_generation(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -775,6 +788,15 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertNotIn("token/search_student_reuse_rate", row)
         self.assertNotIn("token/combat_return", row)
         self.assertNotIn("token/normal_budget", row)
+        self.assertNotIn("token/muon_learning_rate", row)
+        dual = [dict(rank(i), combat_return="dual-gae", muon_learning_rate=7.5e-5) for i in range(2)]
+        for report, advantage in zip(dual, (1., 5.)):
+            report["moments"]["combat"] = [1, 0, 0, advantage, advantage**2]
+        combined = combine(dual)
+        self.assertEqual(combined["token/advantage_std_combat"], 2.)
+        self.assertEqual(combined["token/muon_learning_rate"], 7.5e-5)
+        with self.assertRaisesRegex(ValueError, "inconsistent Muon"):
+            combine([dual[0], dict(dual[1], muon_learning_rate=None)])
         with self.assertRaisesRegex(ValueError, "inconsistent search budgets"):
             combine([rank(0), dict(rank(1), normal_budget=64, boss_budget=256)])
         with self.assertRaisesRegex(ValueError, "inconsistent combat returns"):

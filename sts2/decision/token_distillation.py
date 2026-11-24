@@ -76,8 +76,9 @@ class WholeGameTokenPolicy(UpperTokens):
                    "pick_remaining", "can_pick_zero", "can_pick_any")
     monster_keys = ("monster_id", "monster_move", "monster_intent_cat")
 
-    def __init__(self, space, *, split_targets=False, policy_hidden=None, shared_hand_slot=False):
-        super().__init__(space)
+    def __init__(self, space, *, split_targets=False, policy_hidden=None, shared_hand_slot=False,
+                 value_token=False):
+        super().__init__(space, value_token=value_token)
         self.split_targets = split_targets
         self.shared_hand_slot = shared_hand_slot
         if policy_hidden is not None:
@@ -187,17 +188,12 @@ class WholeGameTokenPolicy(UpperTokens):
     def _combat(self, obs, capture=False, value_only=False, *, distill_pooled=False):
         static, _ = self._state(obs, EXIT)
         decision, student_decision = self._decisions(obs, distill_pooled=capture and distill_pooled)
-        conditioned = self.condition_actions(decision, obs)
-        groups = (static, *conditioned.groups())
-        if value_only:
-            groups = groups[:-1]
-        encoded, memory = encode_groups(self.layers, groups, capture_first=capture)
-        total = self._sum(encoded[0], static.present)
-        value = self._read(total + self._sum(encoded[1], decision.board.present)
-                           + self._sum(encoded[2], decision.resources.present))
+        actions = None if value_only else self.condition_actions(decision, obs).actions
+        value, encoded, memory, total = self._state_readouts(
+            (static, decision.board, decision.resources), actions, capture=capture)
         if value_only:
             return None, value
-        logits = action_logits(self.policy_head, encoded[3], decision.actions, decision.ids, decision.legal)
+        logits = action_logits(self.policy_head, encoded, decision.actions, decision.ids, decision.legal)
         if capture:
             return TeacherRoot(logits, value, self._make_prefix(obs, EXIT, memory, total), student_decision, obs)
         return logits, value

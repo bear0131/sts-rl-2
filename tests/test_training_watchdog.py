@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.training_watchdog import assess, debounce, training_windows, trend, volumes, wake_if_unattended, write_json
+from tools.training_watchdog import assess, debounce, training_windows, trend, volumes, wake_executable, wake_if_unattended, write_json
 
 
 def rows(wins):
@@ -17,6 +17,18 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_updated_desktop_package_resolves_after_the_configured_version_disappears(self):
+        import os
+
+        installed = os.path.abspath("new-desktop-version")
+        exe = os.path.join(installed, "app", "resources", "codex.exe")
+        found = subprocess.CompletedProcess([], 0, stdout=installed + "\n")
+        with patch("tools.training_watchdog.os.name", "nt"), \
+             patch("tools.training_watchdog.shutil.which", side_effect=lambda p: p if p == exe else None), \
+             patch("tools.training_watchdog.subprocess.run", return_value=found) as probe:
+            self.assertEqual(wake_executable(["superseded.exe"]), exe)
+            probe.assert_called_once()
+
     def test_ack_accepts_the_delivered_timestamp_or_exact_time_but_rejects_a_neighbor(self):
         event = {"at": 1795485840.4595768, "round": 240}
         displayed = f"{event['at']:.6f}"

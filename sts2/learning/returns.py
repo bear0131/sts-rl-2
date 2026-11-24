@@ -81,6 +81,44 @@ def room_gae(
     return advantages, returns, lambdas
 
 
+def dual_gae(rewards, values, episode_starts, phases, anchors, *, last_values, last_dones,
+             last_phases, last_anchors, lam):
+    """Gamma-one GAE on two clocks. Forced pre-reward observations tick neither clock."""
+    rewards, values = (np.asarray(x, dtype=np.float64) for x in (rewards, values))
+    shape = rewards.shape
+    if (len(shape) != 2 or not 0 <= lam <= 1 or
+            any(np.shape(x) != shape for x in (values, episode_starts, phases, anchors)) or
+            any(np.shape(x) != (shape[1],) for x in (last_values, last_dones, last_phases, last_anchors))):
+        raise ValueError("invalid dual GAE inputs")
+    combat = vocab.PHASE_VOCAB_INDEX["combat"]
+    map_screen = vocab.PHASE_VOCAB_INDEX["map"]
+    phases, anchors = np.asarray(phases), np.asarray(anchors, dtype=bool)
+    next_phase, next_anchor = np.asarray(last_phases), np.asarray(last_anchors, dtype=bool)
+    if np.any(anchors & (phases != combat)) or np.any(next_anchor & (next_phase != combat)):
+        raise ValueError("exit anchor must retain its combat phase")
+    next_value = np.asarray(last_values, dtype=np.float64)
+    micro_tail = macro_tail = next_value
+    done = np.asarray(last_dones, dtype=bool)
+    targets = np.empty_like(values)
+    for t in range(len(rewards) - 1, -1, -1):
+        active = (phases[t] == combat) & ~anchors[t]
+        next_combat = (next_phase == combat) & ~next_anchor
+        # The previous fight can see its loot up to the map, or the next fight's entry V.
+        cut = (next_phase == map_screen) | (next_combat & ~active)
+        micro = rewards[t] + np.where(done, 0., np.where(cut, next_value, micro_tail))
+        macro = rewards[t] + np.where(done, 0., macro_tail)
+        targets[t] = np.where(active, micro, macro)
+        micro_tail = np.where(anchors[t], micro, values[t] + lam * (micro - values[t]))
+        # All intervening rewards accrue to the last upper action, regardless of fight length.
+        upper = phases[t] != combat
+        macro_tail = np.where(upper, values[t] + lam * (macro - values[t]), macro)
+        next_value, next_phase, next_anchor = values[t], phases[t], anchors[t]
+        done = np.asarray(episode_starts[t], dtype=bool)
+    if not np.isfinite(targets).all() or not np.isfinite(values).all():
+        raise ValueError("nonfinite dual GAE returns")
+    return targets - values, targets
+
+
 def combat_anchor_returns(
     rewards,
     values,

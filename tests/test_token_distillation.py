@@ -49,6 +49,71 @@ class TokenDistillation(unittest.TestCase):
         o["combat_legal"][:, ids] = 1
         return o
 
+    def test_value_token_reads_state_only_and_agrees_with_search_prefix(self):
+        from sts2.learning.token_ppo import TokenAgent
+
+        signature = dict(entity_student_depth=2, split_targets=True, shared_hand_slot=True,
+                         policy_hidden=64, value_token=True)
+        agent = TokenAgent(self.space, **signature).eval()
+        net = agent.teacher
+        torch.nn.init.normal_(net.value_head[-1].weight, std=.03)
+        obs = self.obs()
+        root = net.combat_root(obs)
+        self.assertIsNone(root.prefix.total)
+        legal = obs["combat_legal"].bool()
+        changed = {**obs, "search_seen": legal, "search_mean": torch.randn_like(legal.float())}
+        with torch.no_grad():
+            logits, value = net(changed)
+            torch.testing.assert_close(value, root.value)
+            self.assertFalse(torch.allclose(logits[legal], root.logits[legal]))
+            torch.testing.assert_close(net.value(obs), root.value)
+            owners = torch.tensor([2, 0, 2, 1])
+            exits = {k: v[owners].clone() for k, v in obs.items()}
+            exits["combat_exit_anchor"][:, 0] = 1
+            exits["player_scalars"][0, 0] += .01
+            exits["deck_ids"][1, 0] = 8
+            dense = net.value(exits, EXIT)
+            torch.testing.assert_close(net.value_from_prefix(root.prefix, exits, owners), dense, atol=2e-6, rtol=1e-5)
+            self.assertNotEqual(dense[0].item(), dense[2].item())
+            restored = TokenAgent.from_checkpoint(self.space, dict(signature=signature, agent=agent.state_dict())).eval()
+            torch.testing.assert_close(restored.teacher.value(obs), root.value)
+            net.value_token.add_(torch.linspace(-.1, .1, 256))
+            new_logits, new_value = net(obs)
+            torch.testing.assert_close(new_logits, root.logits)
+            self.assertFalse(torch.allclose(new_value, root.value))
+
+    def test_mixed_optimizer_restores_both_momenta(self):
+        from copy import deepcopy
+        from sts2.learning.token_ppo import TokenAgent, TokenConfig, token_optimizers
+        from sts2.token_train import restore_optimizer
+
+        if not hasattr(torch.optim, "Muon"):
+            self.skipTest("requires native Muon")
+        model = TokenAgent(self.space)
+        cfg = TokenConfig(lr=3.75e-5)
+        adam, muon = token_optimizers(model, cfg, 7.5e-5)
+        matrices = set(muon.param_groups[0]["params"])
+        rest = set(adam.param_groups[0]["params"])
+        self.assertEqual(len(matrices), 16)
+        self.assertFalse(matrices & rest)
+        self.assertEqual(matrices | rest, set(model.parameters()))
+
+        def advance(agent, optimizers):
+            checked = (agent.teacher.layers[0].mix.weight, agent.teacher.value_head[-1].weight)
+            for p in checked:
+                p.grad = torch.ones_like(p)
+            for optimizer in optimizers:
+                optimizer.step()
+            return [p.detach().clone() for p in checked]
+
+        advance(model, (adam, muon))
+        saved = deepcopy(dict(adam=adam.state_dict(), muon=muon.state_dict(), signature={}))
+        fresh = deepcopy(model)
+        a2, m2 = token_optimizers(fresh, cfg, 7.5e-5)
+        restore_optimizer(fresh, a2, saved, m2)
+        for original, recovered in zip(advance(model, (adam, muon)), advance(fresh, (a2, m2)), strict=True):
+            torch.testing.assert_close(original, recovered, atol=0, rtol=0)
+
     def test_split_target_state_conditions_enemy_only_action_tokens(self):
         from sts2.learning.token_ppo import TokenAgent
 

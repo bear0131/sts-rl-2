@@ -48,8 +48,8 @@ class TokenConfig:
             raise ValueError("initial_lr must be finite and positive")
         if self.initial_lr_end_round < 1:
             raise ValueError("initial_lr_end_round must be positive")
-        if self.combat_return not in ("anchor", "room-gae"):
-            raise ValueError("combat_return must be anchor or room-gae")
+        if self.combat_return not in ("anchor", "room-gae", "dual-gae"):
+            raise ValueError("combat_return must be anchor, room-gae or dual-gae")
         if not 1 <= self.normal_budget <= self.boss_budget <= 100_000:
             raise ValueError("search budgets require 1 <= normal_budget <= boss_budget <= 100000")
 
@@ -68,10 +68,10 @@ class TokenConfig:
 
 class TokenAgent(nn.Module):
     def __init__(self, space, *, pool_student_piles=False, entity_student_depth=None, split_targets=False,
-                 policy_hidden=None, shared_hand_slot=False):
+                 policy_hidden=None, shared_hand_slot=False, value_token=False):
         super().__init__()
         self.teacher = WholeGameTokenPolicy(space, split_targets=split_targets, policy_hidden=policy_hidden,
-                                            shared_hand_slot=shared_hand_slot)
+                                            shared_hand_slot=shared_hand_slot, value_token=value_token)
         if split_targets and entity_student_depth is None:
             raise ValueError("the split-target search uses the entity student")
         if pool_student_piles and entity_student_depth is not None:
@@ -96,6 +96,7 @@ class TokenAgent(nn.Module):
                     split_targets=checkpoint["signature"].get("split_targets", False),
                     policy_hidden=checkpoint["signature"].get("policy_hidden"),
                     shared_hand_slot=checkpoint["signature"].get("shared_hand_slot", False),
+                    value_token=checkpoint["signature"].get("value_token", False),
                     entity_student_depth=checkpoint["signature"].get("entity_student_depth"))
         agent.load_state_dict(checkpoint["agent"])
         return agent
@@ -107,6 +108,27 @@ def screens(obs):
 
 def device_obs(obs, device):
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
+
+
+def normalize_advantages(values, phase, *, separate=False, exchange=None):
+    raw = np.asarray(values, dtype=np.float64).ravel()
+    phase = np.asarray(phase).ravel()
+    groups = ((phase == EXIT, (phase >= 0) & (phase != EXIT)) if separate
+              else (np.ones(len(raw), dtype=bool),))
+    moments = {}
+    for i, mask in enumerate(groups):
+        part = raw[mask]
+        moments.update({f"n{i}": len(part), f"sum{i}": part.sum(), f"sq{i}": np.square(part).sum()})
+    if exchange:
+        moments = exchange.scalars(moments)
+    out = np.zeros(len(raw), dtype=np.float32)
+    for i, mask in enumerate(groups):
+        n = moments[f"n{i}"]
+        if n:
+            mean = moments[f"sum{i}"] / n
+            std = max(0., moments[f"sq{i}"] / n - mean**2) ** .5
+            out[mask] = (raw[mask] - mean) / max(std, 1e-8)
+    return out
 
 
 def evaluate_screen(teacher, obs, screen, *, capture=False, distill_pooled=False):
@@ -128,7 +150,23 @@ def evaluate_screen(teacher, obs, screen, *, capture=False, distill_pooled=False
     return scores, value, None
 
 
-def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None):
+def token_optimizers(agent, cfg, muon_lr=None):
+    matrices = []
+    muon = None
+    if muon_lr is not None:
+        if not np.isfinite(muon_lr) or muon_lr <= 0:
+            raise ValueError("Muon learning rate must be finite and positive")
+        matrices = [projection.weight for layer in agent.teacher.layers
+                    for projection in (layer.qkv, layer.mix, layer.ff1, layer.ff2)]
+        muon = torch.optim.Muon(matrices, lr=muon_lr, weight_decay=0., momentum=.95, nesterov=True,
+                                ns_steps=5, adjust_lr_fn="match_rms_adamw")
+    matrix_ids = {id(p) for p in matrices}
+    adam = torch.optim.Adam([p for p in agent.parameters() if id(p) not in matrix_ids],
+                            lr=cfg.lr, betas=(.9, .999), eps=cfg.adam_eps)
+    return adam, muon
+
+
+def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
@@ -141,19 +179,12 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None):
     obs = device_obs(
         {k: x.reshape(rows, *x.shape[2:]) for k, x in buf.obs.items()}, device
     )
-    old_lp, old_logits, returns, advantages, actions = (
+    old_lp, old_logits, returns, actions = (
         torch.as_tensor(x.reshape(rows, *x.shape[2:]), device=device)
-        for x in (buf.logp, buf.behavior, buf.returns, buf.advantages, buf.actions)
+        for x in (buf.logp, buf.behavior, buf.returns, buf.actions)
     )
-    moments = dict(
-        mean=float(buf.advantages.mean(dtype=np.float64)),
-        square=float(np.square(buf.advantages, dtype=np.float64).mean()),
-    )
-    if exchange:
-        moments = exchange.scalars(moments)
-    advantages = (advantages - moments["mean"]) / max(
-        1e-8, (max(0.0, moments["square"] - moments["mean"] ** 2)) ** 0.5
-    )
+    advantages = torch.as_tensor(normalize_advantages(buf.advantages, phase,
+                                 separate=cfg.combat_return == "dual-gae", exchange=exchange), device=device)
     count = Counter()
     steps = 0
     sync_seconds = 0.0
@@ -167,7 +198,7 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None):
             if loss_gradients is not None and steps + 1 == cfg.epochs * (rows // local_group):
                 from .loss_gradients import LossGradients
                 audit = LossGradients(agent.teacher)
-            adam.zero_grad(set_to_none=True)
+            agent.zero_grad(set_to_none=True)
             for screen in np.unique(phase[group]):
                 selected = group[phase[group] == screen]
                 for start in range(0, len(selected), cfg.microbatch):
@@ -253,11 +284,15 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None):
                 if audit is not None and net is agent.teacher:
                     teacher_norm = float(norm)
             adam.step()
+            if muon is not None:
+                muon.step()
             if audit is not None:
                 clip_factor = min(1.0, cfg.max_grad_norm / (teacher_norm + 1e-6))
                 loss_gradients.update(batch=cfg.batch, optimizer_step_in_round=steps + 1,
                                       raw_teacher_l2=teacher_norm, clip_factor=clip_factor,
                                       value_weight=cfg.value_weight, entropy_weight=cfg.entropy,
                                       groups=audit.after_adam(adam, exchange, clip_factor))
+                if muon is not None:
+                    loss_gradients["attribution_scope"] = "Adam-managed teacher parameters"
             steps += 1
     return count, steps, sync_seconds

@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from .learning.cluster import Cluster
-from .learning.token_ppo import EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens, update_tokens
+from .learning.token_ppo import EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens, token_optimizers, update_tokens
 from .learning.token_rollout import collect_tokens
 
 
@@ -53,11 +53,17 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     requested_round = requested["config"]["anchor_round"]
     if saved_round < previous < requested_round:
         saved["config"]["anchor_round"] = requested_round
+    if saved_round < min(previous, requested_round):
+        # These budgets have not yet been used to generate any rollout or target.
+        for field in ("normal_budget", "boss_budget"):
+            saved["config"][field] = requested["config"][field]
     return saved == requested
 
 
-def restore_optimizer(agent, adam, checkpoint):
+def restore_optimizer(agent, adam, checkpoint, muon=None):
     adam.load_state_dict(checkpoint["adam"])
+    if muon is not None:
+        muon.load_state_dict(checkpoint["muon"])
     if agent.teacher.shared_hand_slot and not checkpoint["signature"].get("shared_hand_slot"):
         weight = agent.teacher.hand_slot.weight
         for moment in adam.state.get(weight, {}).values():
@@ -119,7 +125,7 @@ def value_moments(buf):
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
-        resume_from_lr=None, fork_from=None, observe_loss_round=None):
+        resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -130,8 +136,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     games = [Session(None, split_targets=split_targets) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
                        entity_student_depth=entity_student_depth, split_targets=split_targets,
-                       policy_hidden=policy_hidden, shared_hand_slot=shared_hand_slot).to(device)
-    adam = torch.optim.Adam(agent.parameters(), lr=cfg.lr, betas=(0.9, 0.999), eps=cfg.adam_eps)
+                       policy_hidden=policy_hidden, shared_hand_slot=shared_hand_slot, value_token=value_token).to(device)
+    adam, muon = token_optimizers(agent, cfg, muon_lr)
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
     action_rng = [np.random.default_rng(s) for s in streams[: cfg.slots]]
@@ -149,6 +155,10 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         signature["policy_hidden"] = policy_hidden
     if shared_hand_slot:
         signature["shared_hand_slot"] = True
+    if value_token:
+        signature["value_token"] = True
+    if muon_lr is not None:
+        signature["muon_lr"] = muon_lr
     if fork_from:
         if fork_from["run_id"] == name:
             raise ValueError("a fork needs a different run ID from its parent")
@@ -195,7 +205,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
                 or not can_resume(state["signature"], signature, number, resume_from_lr=resume_from_lr)):
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
-        restore_optimizer(agent, adam, state)
+        restore_optimizer(agent, adam, state, muon)
         obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
         starts, balances, completed = (
             state["starts"],
@@ -238,6 +248,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         learning_rate = cfg.learning_rate(n)
         for group in adam.param_groups:
             group["lr"] = learning_rate
+        if muon is not None:
+            for group in muon.param_groups:
+                group["lr"] = muon_lr * (learning_rate / cfg.lr)
         start = time.monotonic()
         search = None
         if n >= cfg.anchor_round:
@@ -272,12 +285,12 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         agent.train()
         loss_gradients = {} if n == observe_loss_round else None
         losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
-                                            loss_gradients=loss_gradients)
+                                            loss_gradients=loss_gradients, muon=muon)
         del buf, search
         weights = weight_vector(agent)
         digest = hashlib.sha256(weights.numpy()).hexdigest()
         if len(set(gather(exchange, digest))) != 1:
-            raise RuntimeError("ranks disagree after the Adam update")
+            raise RuntimeError("ranks disagree after the optimizer update")
         delta = weights - start_weights
         cosine = (
             float(torch.nn.functional.cosine_similarity(delta, previous_delta, dim=0))
@@ -306,6 +319,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             games=[g.snapshot(o) for g, o in zip(games, obs, strict=True)],
             rng=[g.bit_generator.state for g in [*action_rng, search_rng, update_rng]],
         )
+        if muon is not None:
+            state["muon"] = muon.state_dict()
         tmp = out / "checkpoint.tmp"
         torch.save(state, tmp)
         os.replace(tmp, out / f"checkpoint-{n}.pt")
@@ -318,11 +333,12 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             weight_sha256=digest,
             search_runtime=search_runtime,
             learning_rate=learning_rate,
+            muon_learning_rate=muon.param_groups[0]["lr"] if muon is not None else None,
             normal_budget=cfg.normal_budget,
             boss_budget=cfg.boss_budget,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
-            combat_return="anchor" if cfg.uses_exit_return(n) else "room-gae",
+            combat_return=cfg.combat_return if cfg.combat_return != "anchor" or cfg.uses_exit_return(n) else "room-gae",
             completed=completed,
             stats=dict(stats),
             train=dict(losses),
@@ -390,8 +406,8 @@ if __name__ == "__main__":
                      help="search leaves per eligible ordinary or elite combat root")
     cli.add_argument("--boss-budget", type=int, default=TokenConfig.boss_budget,
                      help="search leaves per eligible boss combat root")
-    cli.add_argument("--combat-return", choices=("anchor", "room-gae"), default=TokenConfig.combat_return,
-                     help="PPO return for combat actions after search starts")
+    cli.add_argument("--combat-return", choices=("anchor", "room-gae", "dual-gae"), default=TokenConfig.combat_return,
+                     help="value/advantage targets; dual-gae uses separate combat and noncombat clocks from round one")
     cli.add_argument("--fork-from", type=fork_source, metavar="RUN:ROUND",
                      help="restore the named parent's complete checkpoint when starting this run")
     cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
@@ -404,6 +420,8 @@ if __name__ == "__main__":
     cli.add_argument("--entity-student-depth", type=int, choices=(2, 3))
     cli.add_argument("--split-targets", action="store_true")
     cli.add_argument("--policy-hidden", type=int, help="hidden width of the two-layer teacher policy readout")
+    cli.add_argument("--value-token", action="store_true", help="read the critic's learned token at all decision and search exits")
+    cli.add_argument("--muon-lr", type=float, help="use Muon for the teacher Transformer projections at this base rate")
     cli.add_argument("--shared-hand-slot", action="store_true",
                      help="use the first hand position vector for every card, including on checkpoint resume")
     args = cli.parse_args()
@@ -430,7 +448,8 @@ if __name__ == "__main__":
         run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
-            resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round)
+            resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
+            value_token=args.value_token, muon_lr=args.muon_lr)
     finally:
         if cluster:
             cluster.close()

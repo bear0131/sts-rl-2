@@ -50,6 +50,16 @@ def dashboard_html(html):
             False,
         ],
         [
+            "标准化前的优势标准差",
+            ["token/advantage_std_combat", "token/advantage_std_upper"],
+            ["战斗内真实决策", "战斗外真实决策"], False,
+        ],
+        [
+            "教师优化器学习率",
+            ["token/muon_learning_rate", "pure_rl/learning_rate"],
+            ["Muon · Transformer 隐藏矩阵", "Adam"], False,
+        ],
+        [
             "学生与大策略首选动作一致率",
             ["token/student_top1"],
             ["多选战斗根"],
@@ -318,6 +328,11 @@ def combine(reports):
         raise ValueError("inconsistent combat returns within round")
     if first.get("combat_return") is not None:
         row["token/combat_return"] = first["combat_return"]
+    muon_rates = {r.get("muon_learning_rate") for r in reports}
+    if len(muon_rates) != 1:
+        raise ValueError("inconsistent Muon learning rates within round")
+    if first.get("muon_learning_rate") is not None:
+        row["token/muon_learning_rate"] = first["muon_learning_rate"]
     budgets = {(r.get("normal_budget"), r.get("boss_budget")) for r in reports}
     if len(budgets) != 1 or any((normal is None) != (boss is None) for normal, boss in budgets):
         raise ValueError("inconsistent search budgets within round")
@@ -393,6 +408,8 @@ def combine(reports):
         denom = y2 - y * y / count if count else 0.0
         prefix = "pure_rl/value_pre/" + part + "/"
         row[prefix + "mse"] = ratio(e2, count)
+        if part in ("combat", "upper") and count:
+            row["token/advantage_std_" + part] = max(0., e2 / count - (e / count) ** 2) ** .5
         row[prefix + "explained_variance"] = (
             1 - (e2 - e * e / count) / denom if denom > 1e-12 else None
         )

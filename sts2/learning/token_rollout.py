@@ -8,7 +8,7 @@ import torch
 
 from sts2.decision.upper_tokens import EXIT
 from sts2.game import action_space as A, encode, game_actions as ga
-from .returns import room_gae, combat_anchor_returns
+from .returns import room_gae, combat_anchor_returns, dual_gae
 from .token_ppo import device_obs
 
 
@@ -31,10 +31,18 @@ class TokenRollout:
         self.rewards = np.empty(size, np.float32)
         self.starts = np.empty(size, bool)
 
-    def finish(self, last, starts, last_values, anchored, *, room_lambda=1.0):
+    def finish(self, last, starts, last_values, anchored, *, room_lambda=1.0, separate_advantages=False):
         def units(obs, key, factor):
             return np.rint(obs[key][..., 0] * factor).astype(int)
 
+        if separate_advantages:
+            adv, ret = dual_gae(
+                self.rewards, self.values, self.starts, self.obs["phase"][..., 0],
+                self.obs["combat_exit_anchor"].any(-1), last_values=last_values, last_dones=starts,
+                last_phases=last["phase"][:, 0], last_anchors=last["combat_exit_anchor"].any(-1),
+                lam=room_lambda)
+            self.advantages, self.returns = adv.astype(np.float32), ret.astype(np.float32)
+            return
         adv, ret, _ = room_gae(
             self.rewards,
             self.values,
@@ -240,5 +248,6 @@ def collect_tokens(
         if exit_probes:
             stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
             stats["anchor_probes_at_search_precision"] = len(exit_probes)
-    buf.finish(last, starts, tail, cfg.uses_exit_return(number), room_lambda=cfg.room_lambda)
+    buf.finish(last, starts, tail, cfg.uses_exit_return(number), room_lambda=cfg.room_lambda,
+               separate_advantages=cfg.combat_return == "dual-gae")
     return buf, stats, endings
