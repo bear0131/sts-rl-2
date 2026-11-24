@@ -379,8 +379,9 @@ if __name__ == "__main__":
     elif args.mode == "ack":
         pending = args.state_dir / "pending.json"
         current = json.loads(pending.read_bytes())
-        if current["at"] != args.event_at:
+        displayed_at = f"{current['at']:.6f}"
+        if args.event_at not in (current["at"], float(displayed_at)):
             parser.error("ack needs the timestamp of the handled event")
-        os.replace(pending, args.state_dir / f"handled-{current['at']:.6f}.json")
+        os.replace(pending, args.state_dir / f"handled-{displayed_at}.json")
     else:
         wait(args.state_dir)

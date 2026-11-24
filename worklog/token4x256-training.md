@@ -121,4 +121,4 @@ python -m unittest tests.test_token_training tests.test_token_distillation tests
 
 开启 `trend_all_endings` 时，窗口内的胜率、平均奖励和平均楼层均按自然终局计数。楼层取各轮 `game/round_floor_mean` 乘 `game/round_completed_games`，合计后除以窗口终局数。零终局轮对楼层权重为零。窗口报告的 `floor_scope` 为 `all_endings`。整窗历史数据均无逐轮全量楼层字段时，使用原来的最近完成局指标，标记为 `recent_games`。窗口两端楼层口径相同才用楼层与奖励的共同增长解除停滞提示。[监守实现](../tools/training_watchdog.py) · [窗口加权、旧存档和真实停滞回归](../tests/test_training_watchdog.py)
 
-已有聊天可用 `python -m tools.training_watchdog wait <监守目录>` 等待异常。健康检查由本机进程完成。异常等待 90 秒后仍无人接手时，监守向 `wake_thread` 指定的聊天入队并请求恢复。若客户端仅确认入队，保留待办并记录队列收据，前台等待者仍能接收；Windows 可通过 `open_queued_chat` 请求打开目标聊天。处理后用 `python -m tools.training_watchdog ack <监守目录> --event-at <原事件时间戳>` 确认。持续的趋势异常每个新完成的统计窗口最多再提示一次。
+已有聊天可用 `python -m tools.training_watchdog wait <监守目录>` 等待异常。健康检查由本机进程完成。异常等待 90 秒后仍无人接手时，监守向 `wake_thread` 指定的聊天入队并请求恢复。若客户端仅确认入队，保留待办并记录队列收据，前台等待者仍能接收。Windows 可通过 `open_queued_chat` 请求打开目标聊天。处理后用 `python -m tools.training_watchdog ack <监守目录> --event-at '消息中的时间戳'` 确认。入口接受消息中保留六位小数的编号或事件文件中的完整时间戳。PowerShell 中给时间戳加引号可保留原始数字。持续的趋势异常每个新完成的统计窗口最多再提示一次。

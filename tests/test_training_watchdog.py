@@ -17,6 +17,23 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_ack_accepts_the_delivered_timestamp_or_exact_time_but_rejects_a_neighbor(self):
+        event = {"at": 1795485840.4595768, "round": 240}
+        displayed = f"{event['at']:.6f}"
+        self.assertNotEqual(float(displayed), event["at"])
+        for accepted in (displayed, str(event["at"])):
+            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pending = root / "pending.json"
+                write_json(pending, event)
+                command = [sys.executable, "-m", "tools.training_watchdog", "ack", tmp, "--event-at"]
+                rejected = subprocess.run([*command, "1795485840.459578"], capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(json.loads(pending.read_bytes()), event)
+                subprocess.run([*command, accepted], check=True, capture_output=True)
+                self.assertFalse(pending.exists())
+                self.assertEqual(json.loads((root / f"handled-{displayed}.json").read_bytes()), event)
+
     def test_persistent_trend_alerts_once_for_each_completed_window(self):
         state = {}
         issue = {'trend': [{'end': 120}]}
