@@ -62,6 +62,7 @@ class TokenSearch(PairedTokenRoots):
         if isinstance(self.student, EntityPlayoutStudent):
             from .entity_prefix import EntityPrefixBank
             self.entity_bank = EntityPrefixBank(self)
+        self.bf16_prefix = self.entity_bank is None
         self.checked_exits = 0
         self.max_exit_error = 0.
         self.cutoff_decoder = None
@@ -135,7 +136,7 @@ class TokenSearch(PairedTokenRoots):
         from .combo_runtime import BattleArena, BattlePool
         from .token_pool import TokenPolicyFrame
 
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with self.teacher_precision():
             prefix = self.teacher.prepare_prefix(self.roots, EXIT)
             fresh = self.student.prepare_prefix(prefix)
             if self.entity_bank is not None:
@@ -183,7 +184,7 @@ class TokenSearch(PairedTokenRoots):
 
     @torch.no_grad()
     def __call__(self, games, observation):
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with self.teacher_precision():
             result = super().__call__(games, observation)
         if self.entity_bank is not None and self.pool is not None:
             frame = self.pool.frame_pipeline

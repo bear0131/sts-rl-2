@@ -25,6 +25,12 @@ def order_request(plan, buttons, permutation, nonce, budget):
 
 
 class PairedTokenRoots:
+    # The original packed-student replay requires a BF16 prefix. The entity backend uses FP32.
+    bf16_prefix = True
+
+    def teacher_precision(self):
+        return torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.bf16_prefix)
+
     def live_observations(self, chosen, owners):
         """Decode selected live native pages without consuming an action or a branch RNG draw."""
         from sts2.search.token_search import TokenLeafDecoder, TokenObservationKernels
@@ -130,11 +136,11 @@ class PairedTokenRoots:
                 self.audit_rows = target[won][idx]
                 dense = {key: value[owners[idx]] for key, value in self.roots.items()}
                 dense.update({key: value[idx] for key, value in observed.items()})
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with self.teacher_precision():
                     self.audit_values = self.teacher.value(dense, EXIT).flatten().float()
                 self.checked_exits += len(idx)
         if len(cutoff):
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with self.teacher_precision():
                 live = self.cutoff_values(jobs[cutoff], self.owners[target[cutoff]])
             self.values[target[cutoff]] = live
             pool.values[jobs[cutoff].long()] = live.to(pool.values.dtype)
@@ -208,7 +214,7 @@ class PairedTokenRoots:
                     search_game_actions=result["atomic_decisions"],
                 )
             queue.complete(finished, send)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with self.teacher_precision():
             self.counts["search_distinct_exits"] = self.exits.finish(self.values)
         if self.audit_rows is not None:
             self.max_exit_error = max(

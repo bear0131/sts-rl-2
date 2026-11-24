@@ -21,6 +21,8 @@ def compare(path, permutations=32):
     torch.set_num_threads(1)
     state = torch.load(path, map_location="cpu", weights_only=False)
     sig, rank = state["signature"], state["rank"]
+    precision = state.get("precision", {})
+    rollout_bf16 = precision.get("rollout_teacher", "bfloat16") == "bfloat16"
     cfg = TokenConfig(**sig["config"])
     games = [
         Session(None, split_targets=True) if sig.get("split_targets") else Session(None)
@@ -46,6 +48,7 @@ def compare(path, permutations=32):
         native_rng = np.random.default_rng()
         native_rng.bit_generator.state = state["rng"][-2]
         engine = TokenSearch(model, cfg, native_rng)
+        engine.bf16_prefix = precision.get("search_teacher", "bfloat16") == "bfloat16"
         try:
             q, visits, counts = engine(games, batch)
             held, held_visits, _ = engine(games, batch)
@@ -75,7 +78,7 @@ def compare(path, permutations=32):
                     search_seen=x["combat_legal"].bool(),
                 )
             )
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=rollout_bf16):
                 logits = model.teacher(inp)[0]
             return logits.double().softmax(1).cpu().numpy()
 

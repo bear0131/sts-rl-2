@@ -116,7 +116,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
             raise RuntimeError("no independent multi-choice combat root found")
         obs.append(o)
     agent = TokenAgent.from_checkpoint(games[0].env.observation_space, state).cuda().eval()
-    cfg = TokenConfig()
+    cfg = replace(TokenConfig(**state["signature"]["config"]), slots=roots)
     search = TokenSearch(agent, cfg, rng)
     batch = stacked(obs)
     before = [g.env.export_training_state()["observation_sha256"] for g in games]
@@ -136,7 +136,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
     def tensor(o):
         return device_obs(o, "cuda")
 
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.no_grad(), torch.autocast("cuda", enabled=False):
         prior, pre = agent.teacher(tensor(batch))
         o = tensor(dict(batch, search_mean=q, search_seen=visits > 0))
         logits, post = agent.teacher(o)
@@ -157,6 +157,8 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
         counts=dict(counts),
         visits=visits.sum(1).tolist(),
         q_range=[float(q[visits > 0].min()), float(q[visits > 0].max())],
+        checked_exits=search.checked_exits,
+        max_exit_error=search.max_exit_error,
         max_logit_change=float(d.abs().max()),
         max_replay_error=float((lp - repeated).abs().max()),
         max_value_change=float((pre - post).abs().max()),

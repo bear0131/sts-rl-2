@@ -9,6 +9,7 @@ from torch import nn
 
 from sts2.decision.token_distillation import EntityPlayoutStudent, TokenPlayoutStudent, WholeGameTokenPolicy
 from sts2.decision.upper_tokens import EXIT
+from sts2.search.precision import full_precision
 
 POOLED_PILE_LAYOUT = "weighted-card-mean-per-zone-v1"
 
@@ -154,12 +155,14 @@ def token_optimizers(agent, cfg, muon_lr=None):
     matrices = []
     muon = None
     if muon_lr is not None:
+        from .muon import Float32Muon
+
         if not np.isfinite(muon_lr) or muon_lr <= 0:
             raise ValueError("Muon learning rate must be finite and positive")
         matrices = [projection.weight for layer in agent.teacher.layers
                     for projection in (layer.qkv, layer.mix, layer.ff1, layer.ff2)]
-        muon = torch.optim.Muon(matrices, lr=muon_lr, weight_decay=0., momentum=.95, nesterov=True,
-                                ns_steps=5, adjust_lr_fn="match_rms_adamw")
+        muon = Float32Muon(matrices, lr=muon_lr, weight_decay=0., momentum=.95, nesterov=True,
+                           ns_steps=5, adjust_lr_fn="match_rms_adamw")
     matrix_ids = {id(p) for p in matrices}
     adam = torch.optim.Adam([p for p in agent.parameters() if id(p) not in matrix_ids],
                             lr=cfg.lr, betas=(.9, .999), eps=cfg.adam_eps)
@@ -167,6 +170,11 @@ def token_optimizers(agent, cfg, muon_lr=None):
 
 
 def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None):
+    with full_precision(next(agent.parameters()).device):
+        return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon)
+
+
+def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
@@ -206,18 +214,15 @@ def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, 
                         selected[start : start + cfg.microbatch], device=device
                     )
                     part = {k: x.index_select(0, ids) for k, x in obs.items()}
-                    with torch.autocast(
-                        device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
-                    ):
-                        logits, value, root = evaluate_screen(
-                            agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
+                    logits, value, root = evaluate_screen(
+                        agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
+                    )
+                    distill = torch.zeros((), device=device)
+                    if root is not None:
+                        kl_rows, matched = agent.student.distillation_rows(
+                            root, old_logits[ids]
                         )
-                        distill = torch.zeros((), device=device)
-                        if root is not None:
-                            kl_rows, matched = agent.student.distillation_rows(
-                                root, old_logits[ids]
-                            )
-                            distill = kl_rows.sum()
+                        distill = kl_rows.sum()
                     legal = part["combat_legal"].bool()
                     lp = logits.float().log_softmax(1)
                     taken_lp = lp.gather(1, actions[ids, None]).flatten()

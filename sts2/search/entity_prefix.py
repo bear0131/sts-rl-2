@@ -63,7 +63,7 @@ class EntityPrefixBank:
             selected = unique[unseen]
             part = {k: x[selected[:, 0].long()] for k, x in self.search.roots.items()}
             part["outer_deck_misc"] = selected[:, 1:].contiguous()
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with self.search.teacher_precision():
                 fresh = self.search.student.prepare_prefix(self.search.teacher.prepare_prefix(part, EXIT))
             offset = self.used
             self.store(fresh.memory, offset)

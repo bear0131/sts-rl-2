@@ -37,7 +37,7 @@ def audit_entity_frames(engine):
             layout = frame.run(0, len(lanes), selected=lanes, worlds=physical)
             owners = engine.entity_bank.root_ids[physical.long()].long()
             obs = engine.live_observations(lanes, owners)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with engine.teacher_precision():
                 prefix = engine.student.prepare_prefix(engine.teacher.prepare_prefix(obs, EXIT)).memory
             with torch.autocast("cuda", enabled=False):
                 empty = engine.student(obs, None).softmax(1)

@@ -235,7 +235,7 @@ def cpu_search(model, cfg, game, batch, rng, device):
     order = order_request(plan, legal, rng.permutation(len(legal)), nonce, budget)
     worlds = plan["worlds"]
     draw_select = int(obs["select_zone"].item()) == 2
-    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda" and model.search_bf16):
         prefix = model.student.prepare_prefix(model.teacher.prepare_prefix(device_obs(batch, device), EXIT))
     leaves = []
     values = np.empty(budget, dtype=np.float32)
@@ -284,7 +284,7 @@ def cpu_search(model, cfg, game, batch, rng, device):
                     if not rows:
                         continue
                     tensor = device_obs(stacked([row["obs"] for row in rows]), device)
-                    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda" and model.search_bf16):
                         if use_value:
                             result = model.teacher.value(tensor).flatten()
                         else:
@@ -322,6 +322,9 @@ def load_model(run, rank, number, space):
         raise RuntimeError("存档身份与请求不一致")
     cfg = replace(TokenConfig(**sig["config"]), slots=1)
     model = TokenAgent.from_checkpoint(space, saved).eval()
+    precision = saved.get("precision", {})
+    model.rollout_bf16 = precision.get("rollout_teacher", "bfloat16") == "bfloat16"
+    model.search_bf16 = precision.get("search_teacher", "bfloat16") == "bfloat16"
     digest = hashlib.sha256(weight_vector(model).numpy()).hexdigest()
     if digest != report["weight_sha256"] or report["run_id"] != run.name or report["round"] != number:
         raise RuntimeError("权重与共同轮报的摘要不一致")
@@ -345,7 +348,7 @@ def decide(model, cfg, number, game, obs, seed, index, board):
         and "Runic Dome" not in board["relics"]
     ):
         means, visits, trace = cpu_search(model, cfg, game, batch, np.random.default_rng(search_seed), device)
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda" and model.rollout_bf16):
         x = device_obs(batch, device)
         before, value = model.teacher(x)
         logits = before
@@ -569,6 +572,7 @@ class Viewer:
 
 if __name__ == "__main__":
     torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
     sample_world = load_world_sampler(Path(sys.argv[1]))
     service = Viewer(Path(sys.argv[1]), int(sys.argv[2]))
     for line in sys.stdin:

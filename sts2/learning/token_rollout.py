@@ -164,9 +164,7 @@ def collect_tokens(
         batch.update(
             search_mean=buf.obs["search_mean"][t], search_seen=buf.obs["search_seen"][t]
         )
-        with torch.autocast(
-            device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
-        ):
+        with torch.autocast(device.type, enabled=False):
             logits, values = teacher(device_obs(batch, device))
         lp = logits.float().log_softmax(1)
         # Use independent persistent per-game random streams, including across checkpoints.
@@ -241,11 +239,13 @@ def collect_tokens(
             )
             last_report = time.monotonic()
     last = stacked(observations)
-    with torch.autocast(
-        device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
-    ):
+    with torch.autocast(device.type, enabled=False):
         tail = teacher.value(device_obs(last, device)).flatten().float().cpu().numpy()
-        if exit_probes:
+    if exit_probes:
+        # Match native leaf scoring, including the archived packed-student backend.
+        search_owner = getattr(search, "__self__", None)
+        with torch.autocast(device.type, dtype=torch.bfloat16,
+                            enabled=device.type == "cuda" and getattr(search_owner, "bf16_prefix", False)):
             stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
             stats["anchor_probes_at_search_precision"] = len(exit_probes)
     buf.finish(last, starts, tail, cfg.uses_exit_return(number), room_lambda=cfg.room_lambda,

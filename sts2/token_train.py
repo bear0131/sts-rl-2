@@ -132,12 +132,16 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     out = output / name / f"rank{rank}"
     out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
     torch.manual_seed(cfg.seed)
     games = [Session(None, split_targets=split_targets) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
                        entity_student_depth=entity_student_depth, split_targets=split_targets,
                        policy_hidden=policy_hidden, shared_hand_slot=shared_hand_slot, value_token=value_token).to(device)
     adam, muon = token_optimizers(agent, cfg, muon_lr)
+    precision = dict(rollout_teacher="float32", ppo="float32",
+                     muon_direction="float32" if muon is not None else None,
+                     search_teacher="float32" if entity_student_depth is not None else "bfloat16")
     seed = np.random.SeedSequence([cfg.seed, rank])
     streams = seed.spawn(cfg.slots * 2 + 2)
     action_rng = [np.random.default_rng(s) for s in streams[: cfg.slots]]
@@ -239,6 +243,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             teacher_parameters=sum(p.numel() for p in agent.teacher.parameters()),
             student_parameters=sum(p.numel() for p in agent.student.parameters()),
             search_runtime=search_runtime,
+            precision=precision,
             **signature,
         )
     )
@@ -252,6 +257,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             for group in muon.param_groups:
                 group["lr"] = muon_lr * (learning_rate / cfg.lr)
         start = time.monotonic()
+        if torch.device(device).type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
         search = None
         if n >= cfg.anchor_round:
             from .search.token_search import TokenSearch
@@ -273,6 +280,10 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             search.close()
         moments = value_moments(buf)
         collection = time.monotonic() - start
+        rollout_peak = update_peak = None
+        if torch.device(device).type == "cuda":
+            rollout_peak = torch.cuda.max_memory_allocated(device)
+            torch.cuda.reset_peak_memory_stats(device)
         log(
             dict(
                 event="update",
@@ -286,6 +297,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         loss_gradients = {} if n == observe_loss_round else None
         losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
                                             loss_gradients=loss_gradients, muon=muon)
+        if torch.device(device).type == "cuda":
+            update_peak = torch.cuda.max_memory_allocated(device)
         del buf, search
         weights = weight_vector(agent)
         digest = hashlib.sha256(weights.numpy()).hexdigest()
@@ -306,6 +319,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         log(dict(event="checkpoint", round=n, updates=steps))
         state = dict(
             signature=signature,
+            precision=precision,
             rank=rank,
             round=n,
             agent=agent.state_dict(),
@@ -355,6 +369,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             ),
             rollout_sec=collection,
             update_sec=update_sec,
+            precision=precision,
+            rollout_peak_allocated_bytes=rollout_peak,
+            update_peak_allocated_bytes=update_peak,
             sync_sec=sync,
             checkpoint_sec=time.monotonic() - save_start,
             iteration_wall_sec=time.monotonic() - start,

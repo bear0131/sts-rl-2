@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import numpy as np
 import torch
 from gymnasium import spaces
 
@@ -113,6 +114,88 @@ class TokenDistillation(unittest.TestCase):
         restore_optimizer(fresh, a2, saved, m2)
         for original, recovered in zip(advance(model, (adam, muon)), advance(fresh, (a2, m2)), strict=True):
             torch.testing.assert_close(original, recovered, atol=0, rtol=0)
+
+    def test_fp32_muon_resumes_native_momentum_and_keeps_sub_bf16_differences(self):
+        if not hasattr(torch.optim, "Muon"):
+            self.skipTest("requires native Muon")
+        from copy import deepcopy
+        from sts2.learning.muon import Float32Muon
+
+        for shape in [(5, 3), (3, 5)]:
+            with self.subTest(shape=shape):
+                p = torch.nn.Parameter(torch.zeros(shape))
+                native = torch.optim.Muon([p], lr=.01, weight_decay=0., adjust_lr_fn="match_rms_adamw")
+                p.grad = torch.randn_like(p)
+                native.step()
+                opt = Float32Muon([p])
+                opt.load_state_dict(deepcopy(native.state_dict()))
+                group = opt.param_groups[0]
+                grad = torch.randn_like(p)
+                beta = group["momentum"]
+                momentum = native.state[p]["momentum_buffer"].lerp(grad, 1 - beta)
+                x = grad.lerp(momentum, beta).double()
+                if shape[0] > shape[1]:
+                    x = x.T
+                x = x / x.norm().clamp_min(group["eps"])
+                a, b, c = group["ns_coefficients"]
+                for _ in range(group["ns_steps"]):
+                    gram = x @ x.T
+                    x = a*x + (b*gram + c*(gram @ gram)) @ x
+                if shape[0] > shape[1]:
+                    x = x.T
+                expected = p.detach().double() - x * (.01 * .2 * max(shape)**.5)
+                p.grad = grad
+                with torch.autocast("cpu", dtype=torch.bfloat16):
+                    opt.step()
+                torch.testing.assert_close(p, expected.float(), atol=2e-8, rtol=2e-5)
+                torch.testing.assert_close(opt.state[p]["momentum_buffer"], momentum, atol=0, rtol=0)
+
+    def test_ppo_and_student_update_use_fp32_even_under_autocast(self):
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            with self.subTest(device=device):
+                self.check_fp32_update(device)
+
+    def check_fp32_update(self, device):
+        from types import SimpleNamespace
+        from torch.utils._python_dispatch import TorchDispatchMode
+        from torch.utils._pytree import tree_leaves
+        from sts2.learning.token_ppo import TokenAgent, TokenConfig, token_optimizers, update_tokens
+
+        class RejectBF16(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                result = func(*args, **(kwargs or {}))
+                for x in tree_leaves((args, kwargs, result)):
+                    if isinstance(x, torch.Tensor) and x.dtype == torch.bfloat16:
+                        raise AssertionError(f"{func} used BF16 during a parameter update")
+                return result
+
+        model = TokenAgent(self.space, entity_student_depth=2, value_token=True).to(device)
+        obs = {k: v.to(device) for k, v in self.obs().items()}
+        with torch.no_grad():
+            lp = model.teacher(obs)[0].log_softmax(1)
+        actions = lp.argmax(1)
+        buf = SimpleNamespace(obs={k: v.cpu().numpy()[None] for k, v in obs.items()}, behavior=lp.cpu().numpy()[None],
+                              logp=lp.gather(1, actions[:, None]).cpu().numpy().T, actions=actions.cpu().numpy()[None],
+                              returns=np.zeros((1, 3), np.float32), advantages=np.array([[1., 0., -1.]], np.float32))
+        cfg = TokenConfig(batch=3, epochs=1)
+        adam, muon = token_optimizers(model, cfg, 7.5e-5 if hasattr(torch.optim, "Muon") else None)
+        layers = (model.teacher.layers[0].qkv, model.teacher.value_head[-1], model.student.keys[0])
+        observed = {layer: set() for layer in layers}
+        def record(layer, inputs, output):
+            observed[layer].add(output.dtype)
+        hooks = [layer.register_forward_hook(record) for layer in layers]
+        try:
+            with torch.autocast(device, dtype=torch.bfloat16), RejectBF16():
+                stats, steps, _ = update_tokens(model, adam, buf, cfg, None, np.random.default_rng(11), muon=muon)
+                self.assertTrue(torch.is_autocast_enabled(device))
+        finally:
+            for hook in hooks:
+                hook.remove()
+        self.assertEqual(steps, 1)
+        self.assertAlmostEqual(stats["kl_sum"], 0., places=5)
+        for layer in layers:
+            self.assertEqual(observed[layer], {torch.float32})
+            self.assertEqual(layer.weight.grad.dtype, torch.float32)
 
     def test_split_target_state_conditions_enemy_only_action_tokens(self):
         from sts2.learning.token_ppo import TokenAgent
