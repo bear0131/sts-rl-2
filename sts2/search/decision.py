@@ -7,16 +7,25 @@ from .finite_plan import paired_worlds, PAIRED_TERMINAL
 from sts2.game import native_actions as C
 
 
-def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200):
+def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200, button_order=None):
+    """An explicit public button order uses the entire tier, including its partial last world."""
     actions = sorted(env._joint_policy_actions())
     if not actions or tier_budget < 1:
         raise ValueError("expected legal actions and a positive search budget")
-    budget = len(actions) * max(1, tier_budget // len(actions))
+    if button_order is None:
+        budget = len(actions) * max(1, tier_budget // len(actions))
+        bits = [native for _, native in actions]
+    else:
+        if sorted(button_order) != [button for button, _ in actions]:
+            raise ValueError("native dispatch and public root legality differ")
+        budget = tier_budget
+        by_button = dict(actions)
+        bits = [by_button[button] for button in button_order]
     plan = gpu_search_bridge.State(env.thick.bc).root_plan(
         nonce, budget, 1.0, depth, boss
     )
     keys = dict(zip(plan["action_bits"], plan["semantic"], strict=True))
-    encoded = np.asarray([action for _, action in actions], np.uint32)
+    encoded = np.asarray(bits, np.uint32)
     plan.update(gpu_search_bridge.inventory(env.thick.gc))
     prefix = sum(1 << i for i in (env._multi or ()))
     if getattr(env, "split_targets", False):

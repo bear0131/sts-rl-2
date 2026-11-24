@@ -97,10 +97,15 @@ def aggregate(roots, plan, values, outcomes, statistics):
     rows = []
     assert len(values) == sum(int(r["budget"]) for r in roots) == len(plan["root"])
     for i, root in enumerate(roots):
-        select = np.flatnonzero(plan["root"] == i)
+        if len(roots) == 1:
+            assert not np.any(plan["root"])
+            select = slice(None)
+        else:
+            select = np.flatnonzero(plan["root"] == i)
         idx = plan["action_index"][select]
         n = len(root["action_bits"])
-        assert len(select) == root["budget"]
+        size = len(idx)
+        assert size == root["budget"]
         outcome = np.asarray(outcomes)[select]
         terminal = outcome != 0
         v = np.asarray(values)[select]
@@ -128,8 +133,8 @@ def aggregate(roots, plan, values, outcomes, statistics):
                 visits=visits,
                 terminal_visits=terminal_visits,
                 values=means,
-                simulations=len(select),
-                actual_transitions=int(stats[0]) + len(select),
+                simulations=size,
+                actual_transitions=int(stats[0]) + size,
                 nonforced_decisions=int(stats[1]),
                 forced_actions=int(stats[2]),
                 depth_cuts=int((~terminal).sum()) - turn_boundaries,

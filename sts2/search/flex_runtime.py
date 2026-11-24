@@ -500,8 +500,10 @@ class BattlePool(CollectionPool):
         )
         self.grow_inventory(max(len(r["inventory"]["ids"]) for r in rows.values()))
         entries = list(zip(handles, rows.values()))
-        ordered = np.zeros((count, self.action_width), np.uint32)
-        semantics = np.zeros((count, self.action_width), np.uint64)
+        # The native kernels index each row through its own action count.
+        width = max(len(r["action_bits"]) for _, r in entries)
+        ordered = np.zeros((count, width), np.uint32)
+        semantics = np.zeros((count, width), np.uint64)
         imported = []
         mirrored = []
         for k, (h, r) in enumerate(entries):
@@ -555,7 +557,7 @@ class BattlePool(CollectionPool):
                 [len(mirrored)],
                 grid=len(mirrored),
             )
-        self.ordered_semantic.index_copy_(0, indices, self.upload(semantics))
+        self.ordered_semantic[:, :width].index_copy_(0, indices, self.upload(semantics))
         for name, key, dtype in [
             ("root_nonce", "nonce", np.uint64),
             ("budgets", "budget", np.int32),
@@ -577,7 +579,7 @@ class BattlePool(CollectionPool):
             0, indices, self.upload([h.generation for h in handles], np.uint64)
         )
         self.root_done[indices] = 0
-        self.ordered_bits.index_copy_(0, indices, self.upload(ordered))
+        self.ordered_bits[:, :width].index_copy_(0, indices, self.upload(ordered))
         for k, (name, tail, dtype) in enumerate(
             [
                 ("ids", (), np.int32),

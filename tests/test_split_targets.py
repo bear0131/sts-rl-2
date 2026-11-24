@@ -177,6 +177,18 @@ class LiveCombat(unittest.TestCase):
         g2.restore(g.snapshot(obs))
         pending = g2.step(sources[0])[0]
         batch = stacked([obs, pending])
+        from sts2.search.paired_roots import order_request
+        buttons = np.flatnonzero(batch["combat_legal"][0])
+        permutation = np.arange(len(buttons))[::-1]
+        budget = len(buttons) * 2 + 1
+        old = root_request(g.env, obs, 32, budget)
+        shuffled = order_request(old, buttons, permutation, 32, budget)
+        exact = root_request(g.env, obs, 32, budget, button_order=shuffled.tolist())
+        self.assertEqual(exact["budget"], budget)
+        for field in ("action_bits", "semantic", "worlds"):
+            np.testing.assert_array_equal(old[field], exact[field])
+        with self.assertRaisesRegex(ValueError, "legality"):
+            root_request(g.env, obs, 32, budget, button_order=shuffled[:-1].tolist())
         with torch.no_grad(), search.teacher_precision():
             expected = float(
                 agent.teacher.value(device_obs(stacked([pending]), "cuda")).item()

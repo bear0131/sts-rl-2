@@ -231,3 +231,4 @@ class TokenSearch(PairedTokenRoots):
         if self.entity_bank is not None:
             self.entity_bank.close()
         self.pool = self.arena = None
+        self._root_layout = self._root_upload = None

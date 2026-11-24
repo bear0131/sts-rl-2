@@ -29,6 +29,57 @@ def capture_policy_graph(graph, **kwargs):
         torch._C._cuda_clearCublasWorkspaces()
 
 
+class ObservationBuffers:
+    """Contiguous fields sharing one pinned host/device allocation per dtype."""
+
+    @torch.inference_mode(False)
+    def __init__(self, observations, capacity, device):
+        self.capacity = capacity
+        self.device = torch.device(device)
+        self.buffers, self.tensors, self.host_views = [], {}, {}
+        self.pending_copy = None
+        groups = {}
+        for key, value in observations.items():
+            groups.setdefault(value.dtype, []).append((key, value.shape[1:]))
+        for dtype, fields in groups.items():
+            size = sum(capacity * int(np.prod(tail)) for _, tail in fields)
+            torch_dtype = torch.from_numpy(np.empty(0, dtype=dtype)).dtype
+            host = torch.empty(size, dtype=torch_dtype, pin_memory=True)
+            target = torch.empty_like(host, device=device)
+            array = host.numpy()
+            offset, layout = 0, []
+            for key, tail in fields:
+                shape = (capacity, *tail)
+                end = offset + int(np.prod(shape))
+                self.tensors[key] = target[offset:end].view(shape)
+                view = array[offset:end].reshape(shape)
+                self.host_views[key] = view
+                layout.append((key, view))
+                offset = end
+            self.buffers.append((host, target, layout))
+
+    def upload(self, observations, slots=None):
+        """Publish on the consuming stream. The device views last until the next upload."""
+        if self.pending_copy is not None:
+            self.pending_copy.synchronize()
+        else:
+            self.pending_copy = torch.cuda.Event()
+        rows = len(next(iter(observations.values()))) if slots is None else len(slots)
+        for key, value in observations.items():
+            dest = self.host_views[key][:rows]
+            if slots is None:
+                np.copyto(dest, value, casting='no')
+            else:
+                # The caller supplies indices from flatnonzero of the same batch.
+                np.take(value, slots, axis=0, out=dest, mode='clip')
+        for host, target, _ in self.buffers:
+            target.copy_(host, non_blocking=True)
+        self.pending_copy.record(torch.cuda.current_stream(self.device))
+        if rows == self.capacity:
+            return self.tensors
+        return {k: v[:rows] for k, v in self.tensors.items()}
+
+
 class CombatLeafGraphs:
     def __init__(
         self,
@@ -381,30 +432,9 @@ class CombatLeafGraphs:
             self._scratch_pool = torch.cuda.graph_pool_handle()
             if self._scratch_stream is None:
                 self._scratch_stream = torch.cuda.Stream(device=self.device)
-        groups = {}
-        for key, value in observations.items():
-            groups.setdefault(value.dtype, []).append((key, value))
-        buffers, tensors = [], {}
-        for dtype, fields in groups.items():
-            count = sum(padded * int(np.prod(v.shape[1:])) for _, v in fields)
-            torch_dtype = torch.from_numpy(np.empty(0, dtype=dtype)).dtype
-            host = torch.empty(count, dtype=torch_dtype, pin_memory=True)
-            array = host.numpy()
-            device = torch.empty(count, dtype=torch_dtype, device=self.device)
-            offset, layout = 0, []
-            for key, value in fields:
-                shape = (padded, *value.shape[1:])
-                end = offset + int(np.prod(shape))
-                tensors[key] = device[offset:end].view(shape)
-                layout.append((key, array[offset:end].reshape(shape)))
-                offset = end
-            buffers.append((host, device, layout))
-        entry = dict(
-            buffers=buffers,
-            host_views={
-                key: array for _, _, layout in buffers for key, array in layout
-            },
-        )
+        bank = ObservationBuffers(observations, padded, self.device)
+        buffers, tensors = bank.buffers, bank.tensors
+        entry = dict(buffers=buffers, host_views=bank.host_views)
         self._copy(entry, observations, writer=writer)
         for host, device, _ in buffers:
             device.copy_(host, non_blocking=True)

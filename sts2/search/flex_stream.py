@@ -250,7 +250,10 @@ class StreamingPool(ScoringPool):
             a = a.view(np.int64)
         if a.dtype == np.uint32:
             a = a.view(np.int32)
-        return torch.from_numpy(a).cuda()
+        source = torch.from_numpy(a)
+        # Pageable inputs are staged by CUDA. A caller can reuse pinned inputs
+        # as soon as this method returns, so complete their copy here.
+        return source.cuda(non_blocking=not source.is_pinned())
 
     def grow_inventory(self, required):
         if required <= self.I:
@@ -317,6 +320,9 @@ class StreamingPool(ScoringPool):
     def pending(self):
         return bool(len(self.ledger))
 
+    def root_result(self, root, plan, values, outcomes, stats):
+        return aggregate([root], plan, values, outcomes, stats)[0]
+
     def reap(self):
         if not self.pending:
             return {}
@@ -377,14 +383,15 @@ class StreamingPool(ScoringPool):
             if not handles:
                 return {}
         indices = self.upload([h.slot for h in handles], np.int64)
+        width = max(self.bank[h.slot]["budget"] for h in handles)
         stats = (
-            self.stats.view(self.m, self.budget_cap, STAT)[indices]
+            self.stats.view(self.m, self.budget_cap, STAT)[indices, :width]
             .cpu()
             .numpy()
             .view(np.uint64)
         )
-        values = self.values.view(self.m, self.budget_cap)[indices].cpu().numpy()
-        outcomes = self.outcomes.view(self.m, self.budget_cap)[indices].cpu().numpy()
+        values = self.values.view(self.m, self.budget_cap)[indices, :width].cpu().numpy()
+        outcomes = self.outcomes.view(self.m, self.budget_cap)[indices, :width].cpu().numpy()
         contexts = (
             self.root_inputs[indices, :64].cpu().numpy()
             if getattr(self.flat, "consumer", None) == "deck-latent-combat-v1" else None
@@ -398,9 +405,7 @@ class StreamingPool(ScoringPool):
                 root=np.zeros(b, np.int32),
                 action_index=np.asarray(r["order"], np.int32)[np.arange(b) % na],
             )
-            result = aggregate([r], plan, values[k, :b], outcomes[k, :b], stats[k, :b])[
-                0
-            ]
+            result = self.root_result(r, plan, values[k, :b], outcomes[k, :b], stats[k, :b])
             if r.get("combat_exit_evaluator") == "hp-boss-win":
                 result["value_statistic"] = "hp-boss-win"
                 self.completed_counts["manual_exit_leaves"] += int(result["terminal_visits"].sum())

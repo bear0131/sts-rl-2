@@ -1,6 +1,7 @@
 """Run the token teacher and a paired policy through the production root queue and branch pool."""
 
 from collections import Counter
+from collections.abc import Mapping
 
 import numpy as np
 import torch
@@ -8,7 +9,28 @@ import torch
 from sts2.decision.upper_tokens import EXIT
 from .dispatch import RootQueue
 from .finite_plan import paired_worlds
+from .inference import ObservationBuffers
 from .token_leaf import read_pool_exits
+
+
+class ObservationRow(Mapping):
+    """Read one environment's fields on demand. A queued root owns only that row."""
+
+    def __init__(self, batch, index):
+        self.batch = batch
+        self.index = index
+
+    def __getitem__(self, key):
+        return self.batch[key][self.index]
+
+    def __len__(self):
+        return len(self.batch)
+
+    def __iter__(self):
+        return iter(self.batch)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
 
 
 def order_request(plan, buttons, permutation, nonce, budget):
@@ -163,9 +185,11 @@ class PairedTokenRoots:
         self.counts = Counter()
         if not slots:
             return means, visits, self.counts
-        self.roots = {
-            key: torch.as_tensor(value[slots], device="cuda") for key, value in observation.items()
-        }
+        layout = tuple((key, value.shape[1:], value.dtype) for key, value in observation.items())
+        if getattr(self, "_root_layout", None) != layout or len(slots) > self._root_upload.capacity:
+            self._root_upload = ObservationBuffers(observation, len(legal), "cuda")
+            self._root_layout = layout
+        self.roots = self._root_upload.upload(observation, slots)
         self.prepare_roots(slots, observation)
         self.audit_rows = None
         requests, all_buttons, budgets = {}, [], []
@@ -175,17 +199,12 @@ class PairedTokenRoots:
             env = games[slot].env
             budget = self.cfg.boss_budget if boss[owner] else self.cfg.normal_budget
             nonce = int(self.random.integers(2**63 - 1))
-            obs = {key: value[slot] for key, value in observation.items()}
-            plan = root_request(env, obs, nonce, budget, boss=bool(boss[owner]))
             buttons = np.flatnonzero(legal[slot])
-            if (
-                not plan["eligible"]
-                or [i for i, _ in sorted(env._joint_policy_actions())] != buttons.tolist()
-            ):
+            buttons = buttons[self.random.permutation(len(buttons))]
+            plan = root_request(env, ObservationRow(observation, slot), nonce, budget,
+                                boss=bool(boss[owner]), button_order=buttons.tolist())
+            if not plan["eligible"]:
                 raise ValueError("native dispatch and public root legality differ")
-            buttons = order_request(
-                plan, buttons, self.random.permutation(len(buttons)), nonce, budget
-            )
             all_buttons.append(np.resize(buttons, budget))
             budgets.append(budget)
             plan["leaf_offset"] = total

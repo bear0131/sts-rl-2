@@ -141,6 +141,7 @@ def collect_tokens(
                 or np.any(replay_actions >= observations[0]["combat_legal"].size)):
             raise ValueError("expected an integer game action per rollout step and slot")
     buf = TokenRollout(observations[0], cfg, on_policy=replay_actions is None)
+    input_buffers = None
     stats = Counter()
     endings, exit_probes = [], []
     last_report = time.monotonic()
@@ -165,8 +166,15 @@ def collect_tokens(
         batch.update(
             search_mean=buf.obs["search_mean"][t], search_seen=buf.obs["search_seen"][t]
         )
+        if device.type == "cuda":
+            if input_buffers is None:
+                from sts2.search.inference import ObservationBuffers
+                input_buffers = ObservationBuffers(batch, cfg.slots, device)
+            inputs = input_buffers.upload(batch)
+        else:
+            inputs = device_obs(batch, device)
         with torch.autocast(device.type, enabled=False):
-            logits, values = teacher(device_obs(batch, device))
+            logits, values = teacher(inputs)
         lp = logits.float().log_softmax(1)
         # Use independent persistent per-game random streams, including across checkpoints.
         host = lp.cpu().numpy()

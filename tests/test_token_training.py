@@ -15,6 +15,22 @@ from sts2.token_train import recovery_round
 
 
 class TokenPoolInputs(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for pinned transfers")
+    def test_rollout_buffers_keep_each_field_and_selected_row(self):
+        from sts2.search.inference import ObservationBuffers
+
+        obs = dict(card=np.arange(24, dtype=np.int32).reshape(6, 4),
+                   legal=np.eye(6, dtype=bool), values=np.arange(6, dtype=np.float32))
+        with torch.inference_mode():
+            buffers = ObservationBuffers(obs, 6, "cuda")
+        for slots in (None, [4, 1], [5], [2, 0, 3]):
+            obs["values"] += 1
+            values = buffers.upload(obs, slots)
+            for key, tensor in values.items():
+                expect = obs[key] if slots is None else obs[key][slots]
+                np.testing.assert_array_equal(tensor.cpu().numpy(), expect)
+                self.assertTrue(tensor.is_contiguous())
+
     @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
     def test_depth_cutoff_writes_queue_value_and_root_relative_value(self):
         from collections import Counter
@@ -471,6 +487,19 @@ class RoundRecovery(unittest.TestCase):
 
 
 class FixedGameActions(unittest.TestCase):
+    def test_waiting_root_owns_only_its_observation_row(self):
+        import pickle
+        from sts2.search.paired_roots import ObservationRow
+
+        batch = {"x": np.arange(128 * 128, dtype=np.int64).reshape(128, 128)}
+        row = ObservationRow(batch, 33)
+        encoded = pickle.dumps(row, protocol=5)
+        self.assertLess(len(encoded), batch["x"].nbytes // 8)
+        saved = pickle.loads(encoded)
+        np.testing.assert_array_equal(saved["x"], row["x"])
+        batch["x"][33, 0] = -1
+        self.assertNotEqual(saved["x"][0], row["x"][0])
+
     def test_compressed_action_order_keeps_semantics_and_partial_paired_world(self):
         from sts2.search.finite_plan import paired_worlds
         from tools.compressed_search_replay import order_request
