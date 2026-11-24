@@ -98,7 +98,7 @@ class PageLedger:
 
 
 class DevicePages:
-    """Own nonmoving blocks; allocator accepts the number of physical states."""
+    """Own nonmoving blocks and release the allocator and its owner on close."""
 
     def __init__(
         self,
@@ -195,4 +195,5 @@ class DevicePages:
             raise RuntimeError("cannot release live battle-state blocks")
         self.blocks.clear()
         self.page_addresses = np.empty(0, np.uint64)
+        self.allocator = None
         self.closed = True
