@@ -60,8 +60,12 @@ class Session:
         self.previous.pop("$type", None)
         return {key: obs[key] for key in self.keys}
 
-    def step(self, action):
-        obs, raw, terminated, truncated, info = self.env.step(int(action))
+    def step(self, action, *, previous_observation=None):
+        if previous_observation is None:
+            transition = self.env.step(int(action))
+        else:
+            transition = self.env.step(int(action), previous_observation=previous_observation)
+        obs, raw, terminated, truncated, info = transition
         now = self._position()
         reward = strategic_reward(
             self.previous["act"],

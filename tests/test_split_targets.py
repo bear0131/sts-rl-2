@@ -73,7 +73,14 @@ class LiveCombat(unittest.TestCase):
         aid, bits = pairs[0]
         slot, target = divmod(aid - 1, 6)
         elapsed = new.steps
-        obs, reward, term, trunc, info = new.step(6 * (slot + 1))
+        previous = obs
+        previous_hash = observation_digest(previous)
+        restore.restore(new.snapshot(previous))
+        full = restore.step(6 * (slot + 1))[0]
+        obs, reward, term, trunc, info = new.step(6 * (slot + 1), previous_observation=previous)
+        self.assertEqual(observation_digest(obs), observation_digest(full))
+        self.assertEqual(observation_digest(previous), previous_hash)
+        self.assertFalse(any(np.shares_memory(obs[k], previous[k]) for k in obs))
         self.assertEqual(new.steps, elapsed)
         self.assertEqual(
             (reward, term, trunc, info["simulator_transition"]),
@@ -170,7 +177,7 @@ class LiveCombat(unittest.TestCase):
         g2.restore(g.snapshot(obs))
         pending = g2.step(sources[0])[0]
         batch = stacked([obs, pending])
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.no_grad(), search.teacher_precision():
             expected = float(
                 agent.teacher.value(device_obs(stacked([pending]), "cuda")).item()
             )

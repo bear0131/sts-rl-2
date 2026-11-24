@@ -64,6 +64,7 @@ from . import combat_env
 from . import encode
 from . import game_actions as ga
 from . import intents
+from .vocab import ARG_STEP_VOCAB_INDEX
 from .boss_value import context_value_mode
 from .game_env import SimGameEnv
 
@@ -1243,7 +1244,7 @@ class SlayTheSpireEnv(gym.Env):
         self._step_observation_buffer_used = destination is not None
         return observation, reward, terminated, False, info
 
-    def _step_impl(self, action_id):
+    def _step_impl(self, action_id, *, previous_observation=None):
         if self._sequential_rewards is not None and self._phase() == 'combat_reward':
             return self._sequential_rewards.step(self, int(action_id))
         if self._at_combat_exit_anchor():
@@ -1273,6 +1274,16 @@ class SlayTheSpireEnv(gym.Env):
                     if bits >> 29 == 7:
                         info['target_prefix'] = True
                     info['simulator_transition'] = False
+                    if (info.get('target_prefix') and previous_observation is not None and
+                            all(k in previous_observation for k in ('arg_step', 'pending_card_slot', 'pending_potion_slot', 'combat_legal'))):
+                        # The backend has not advanced. Only the sub-step, source and legal targets change.
+                        observation = {key: value.copy() for key, value in previous_observation.items()}
+                        observation['arg_step'][0] = ARG_STEP_VOCAB_INDEX[A.PICK_TARGET]
+                        key = 'pending_card_slot' if self._pending[0] == 'play' else 'pending_potion_slot'
+                        observation[key][0] = self._pending[1] + 1
+                        observation['combat_legal'] = self.action_masks()[self._policy_offset:]
+                        info['reused_target_observation'] = True
+                        return observation, 0.0, False, False, info
                     return self._obs(), 0.0, False, False, info
                 if bits >> 29 == 6:
                     bits = (3 << 29) | sum(1 << i for i in self._multi)
@@ -1360,9 +1371,12 @@ class SlayTheSpireEnv(gym.Env):
         _canon, reward, terminated, tinfo = self._backend_step(semantic)
         return self._post_step(reward, terminated, tinfo, action_id=aid)
 
-    def step(self, action_id):
+    def step(self, action_id, *, previous_observation=None):
         pending_native = self._nosl_cpp_pending
-        result = self._step_impl(action_id)
+        if previous_observation is None:
+            result = self._step_impl(action_id)
+        else:
+            result = self._step_impl(action_id, previous_observation=previous_observation)
         self._episode_action_journal.append({
             "kind": "thin",
             "action": int(action_id),

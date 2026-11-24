@@ -40,6 +40,9 @@ def checkpoint_signature(signature):
 
 def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     saved = checkpoint_signature(saved)
+    # Microbatches accumulate into the same optimizer group before clipping and stepping.
+    if "microbatch" in requested["config"]:
+        saved["config"]["microbatch"] = requested["config"]["microbatch"]
     if resume_from_lr is not None and saved["config"]["lr"] == resume_from_lr:
         saved["config"]["lr"] = requested["config"]["lr"]
     if requested.get("shared_hand_slot") and not saved.get("shared_hand_slot"):
@@ -125,7 +128,8 @@ def value_moments(buf):
 
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
-        resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None):
+        resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
+        reuse_target_observation=False):
     from .session import Session
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
@@ -243,6 +247,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             teacher_parameters=sum(p.numel() for p in agent.teacher.parameters()),
             student_parameters=sum(p.numel() for p in agent.student.parameters()),
             search_runtime=search_runtime,
+            reuse_target_observation=reuse_target_observation,
             precision=precision,
             **signature,
         )
@@ -275,6 +280,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             action_rng,
             log,
             search=search.sample_with_timings if search is not None else None,
+            reuse_target_observation=reuse_target_observation,
         )
         if search is not None:
             search.close()
@@ -352,6 +358,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             boss_budget=cfg.boss_budget,
             rows=cfg.slots * cfg.horizon,
             adam_steps=steps,
+            microbatch=cfg.microbatch,
+            reuse_target_observation=reuse_target_observation,
             combat_return=cfg.combat_return if cfg.combat_return != "anchor" or cfg.uses_exit_return(n) else "room-gae",
             completed=completed,
             stats=dict(stats),
@@ -416,6 +424,10 @@ if __name__ == "__main__":
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
     cli.add_argument("--epochs", type=int, default=TokenConfig.epochs, help="update passes over each rollout")
+    cli.add_argument("--microbatch", type=int, default=TokenConfig.microbatch,
+                     help="maximum rows per forward/backward within one optimizer group on each rank")
+    cli.add_argument("--reuse-target-observation", action="store_true",
+                     help="reuse unchanged combat inputs between choosing a source and choosing its target")
     cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
     cli.add_argument("--resume-from-lr", type=float, help="allow a checkpoint with this base LR to continue at --lr")
     cli.add_argument("--anchor-round", type=int, default=65)
@@ -449,6 +461,7 @@ if __name__ == "__main__":
         slots=args.slots,
         horizon=args.horizon,
         batch=args.batch,
+        microbatch=args.microbatch,
         epochs=args.epochs,
         lr=args.lr,
         anchor_round=args.anchor_round,
@@ -466,7 +479,7 @@ if __name__ == "__main__":
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
             resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
-            value_token=args.value_token, muon_lr=args.muon_lr)
+            value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation)
     finally:
         if cluster:
             cluster.close()

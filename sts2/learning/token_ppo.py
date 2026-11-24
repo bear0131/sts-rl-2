@@ -37,6 +37,8 @@ class TokenConfig:
     combat_return: str = "anchor"
 
     def __post_init__(self):
+        if self.microbatch < 1:
+            raise ValueError("microbatch must be positive")
         if self.epochs < 1:
             raise ValueError("epochs must be positive")
         if not np.isfinite(self.lr) or self.lr <= 0:

@@ -129,6 +129,7 @@ def collect_tokens(
     search=None,
     *,
     replay_actions=None,
+    reuse_target_observation=False,
 ):
     agent.eval()
     teacher = agent.teacher
@@ -193,7 +194,11 @@ def collect_tokens(
                         stats["camp_" + kind + "_n"] += 1
                         stats["camp_" + kind + "_sum"] += probs[i, button]
                         stats["camp_" + kind + "_chosen"] += int(action == button)
-            obs, reward, term, trunc, info = game.step(action)
+            if reuse_target_observation:
+                obs, reward, term, trunc, info = game.step(action, previous_observation=before)
+                stats["target_observations_reused"] += int(info.get("reused_target_observation", False))
+            else:
+                obs, reward, term, trunc, info = game.step(action)
             stats["transitions"] += int(info.get("simulator_transition") is not False)
             event = info.get("reward_flow", {})
             kind = event.get("kind")

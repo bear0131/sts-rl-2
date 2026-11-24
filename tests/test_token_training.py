@@ -282,6 +282,7 @@ class RoundRecovery(unittest.TestCase):
         self.assertTrue(can_resume(quarter, quarter, 128))
         self.assertFalse(can_resume(fork, quarter, 128))
         self.assertFalse(can_resume(parent, dict(quarter, config=dict(quarter["config"], slots=64)), 127))
+
         for normal, boss in ((0, 256), (257, 256), (64, 100001)):
             with self.assertRaisesRegex(ValueError, "budget"):
                 replace(whole, normal_budget=normal, boss_budget=boss)
@@ -293,6 +294,21 @@ class RoundRecovery(unittest.TestCase):
             self.assertEqual(recovery_round(out, None, 127), 127)
             (out / "round-128.json").touch()
             self.assertEqual(recovery_round(out, None, 127), 128)
+
+    def test_microbatch_can_change_at_a_checkpoint_with_the_same_optimizer_group(self):
+        from dataclasses import asdict, replace
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume
+
+        cfg = TokenConfig(batch=16384, microbatch=192)
+        old = dict(run_id="main", world=4, config=asdict(cfg))
+        new = dict(old, config=asdict(replace(cfg, microbatch=1536)))
+        self.assertTrue(can_resume(old, new, 227))
+        self.assertTrue(can_resume(new, old, 228))
+        self.assertEqual(old["config"]["microbatch"], 192)
+        self.assertFalse(can_resume(old, dict(new, config=dict(new["config"], batch=8192)), 227))
+        with self.assertRaisesRegex(ValueError, "microbatch"):
+            replace(cfg, microbatch=0)
 
     def test_explicit_lr_handoff_accepts_only_the_named_old_lr_and_preserves_the_signature(self):
         from dataclasses import asdict, replace
