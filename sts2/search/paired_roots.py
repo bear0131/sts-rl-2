@@ -192,7 +192,7 @@ class PairedTokenRoots:
         self.roots = self._root_upload.upload(observation, slots)
         self.prepare_roots(slots, observation)
         self.audit_rows = None
-        requests, all_buttons, budgets = {}, [], []
+        requests, all_buttons, budgets, offsets = {}, [], [], []
         total = 0
         boss = observation["combat_is_boss"][slots].any(1)
         for owner, slot in enumerate(slots):
@@ -202,16 +202,18 @@ class PairedTokenRoots:
             buttons = np.flatnonzero(legal[slot])
             buttons = buttons[self.random.permutation(len(buttons))]
             plan = root_request(env, ObservationRow(observation, slot), nonce, budget,
-                                boss=bool(boss[owner]), button_order=buttons.tolist())
+                                boss=bool(boss[owner]), button_order=buttons.tolist(),
+                                include_inventory=self.entity_bank is None)
             if not plan["eligible"]:
                 raise ValueError("native dispatch and public root legality differ")
-            all_buttons.append(np.resize(buttons, budget))
+            all_buttons.append(buttons)
             budgets.append(budget)
+            offsets.append(total)
             plan["leaf_offset"] = total
+            plan["token_training_stats"] = True
             total += budget
             requests[owner] = plan
-        owners = np.repeat(np.arange(len(slots)), budgets)
-        self.owners = torch.as_tensor(owners, device="cuda")
+        self.owners = torch.repeat_interleave(torch.as_tensor(budgets, device="cuda"), output_size=total)
         self.values = torch.full((total,), torch.nan, dtype=torch.float32, device="cuda")
         # A root's hidden world and action assignments were fixed before scheduling.
         queue = RootQueue(self.pool.m)
@@ -224,12 +226,13 @@ class PairedTokenRoots:
             if getattr(self, "batch_completed_roots", False) and not queue.waiting:
                 # No waiting root needs a slot. Finished games keep their
                 # leases and immutable final pages while the others play on.
-                while self.pool.active_count:
-                    self.pool.tick()
+                if self.entity_bank is not None:
+                    self.pool.frame_pipeline.drain()
+                else:
+                    while self.pool.active_count:
+                        self.pool.tick()
             finished = self.pool.receive()
-            for owner, result in finished.items():
-                ids = all_buttons[owner][: len(result["action_bits"])]
-                visits[slots[owner], ids] = result["visits"]
+            for result in finished.values():
                 self.counts.update(
                     search_roots=1,
                     search_leaves=result["simulations"],
@@ -247,12 +250,10 @@ class PairedTokenRoots:
             )
             if self.max_exit_error > 0.002:
                 raise ValueError(f"cached exit differs from dense teacher by {self.max_exit_error}")
-        values = self.values.cpu().numpy()
-        if not np.isfinite(values).all():
-            raise ValueError("nonfinite token teacher search value")
-        indices = np.asarray(slots)[owners], np.concatenate(all_buttons)
-        sums = np.zeros_like(means, dtype=np.float64)
-        np.add.at(sums, indices, values)
-        np.divide(sums, visits, out=means, where=visits > 0)
+        from .root_totals import action_means
+        owners, buttons, counts, scores = action_means(self.values, offsets, all_buttons, budgets)
+        indices = np.asarray(slots)[owners], buttons
+        means[indices] = scores
+        visits[indices] = counts
         self.counts["search_boss_roots"] = int(boss.sum())
         return means, visits, self.counts

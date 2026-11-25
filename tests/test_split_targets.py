@@ -43,6 +43,52 @@ class Codec(unittest.TestCase):
     importlib.util.find_spec("slaythespire"), "requires the native training game"
 )
 class LiveCombat(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
+    def test_policy_only_readout_matches_all_action_families(self):
+        import torch
+        from sts2.search.combo_kernels import final_head, deck_global, deck_subset, deck_actions
+
+        gen = torch.Generator(device="cuda").manual_seed(49)
+
+        def rand(*shape):
+            return torch.randn(shape, generator=gen, device="cuda")
+
+        def ints(data):
+            return torch.as_tensor(data, dtype=torch.int32, device="cuda")
+
+        # End turn, card/potion sources, enemy targets, choice list, multi-pick and stop.
+        actions = [[0, 6, 66], [1, 3], [91, 92], [187, 190, 197]]
+        states, length = len(actions), 30
+        keys = ints([[a] + [0] * 9 for row in actions for a in row])
+        owners = ints([i for i, row in enumerate(actions) for _ in row])
+        legal = ints([[int(k in row) for k in range(198)] for row in actions])
+        counts = ints([0, states * length, 0, 0, states, len(keys)])
+        starts = ints([[0, i * length, 0, 0] for i in range(states)])
+        meta = ints([[len(row), length, 0, 1] for row in actions])
+        mapping = ints([[i % length for i in range(161)]] * states)
+        x, nw, nb = rand(states * length, 64), rand(64), rand(64)
+        weight, bias, sw, sb = rand(288, 64), rand(288), rand(225, 64), rand(225)
+        selected, remaining = rand(states, 10), ints([0, 0, 0, 2])
+        subset = [rand(32, 32), rand(32, 32), rand(32), rand(1),
+                  rand(11, 11).abs() + 1, rand(64), rand(1)]
+        def logits(policy_only):
+            def output(*shape):
+                return torch.full(shape, float("nan"), device="cuda")
+            tokens, z, aux = output(states * length, 288), output(states, 225), output(states, 24)
+            out = output(len(keys))
+            final_head[(1, 3 if policy_only else 5)](
+                x, nw, nb, weight, tokens, counts, 1e-5, 288, bias, policy_only)
+            deck_global[(1, 2 if policy_only else 4)](
+                tokens, starts, mapping, meta, sw, sb, z, counts, policy_only)
+            deck_subset[(states,)](tokens, starts, mapping, meta, z, legal, selected, remaining,
+                                   *subset, aux, counts, policy_only)
+            deck_actions[(1,)](keys, owners, meta, mapping, starts, z, aux, tokens, legal, out,
+                               counts, True, policy_only)
+            return out
+        full = logits(False)
+        self.assertTrue(torch.isfinite(full).all())
+        torch.testing.assert_close(logits(True), full, atol=0, rtol=0)
+
     def test_pending_restore_fork_and_native_transition(self):
         from sts2.checkpoint import observation_digest
         from sts2.game import vocab
@@ -185,8 +231,12 @@ class LiveCombat(unittest.TestCase):
         shuffled = order_request(old, buttons, permutation, 32, budget)
         exact = root_request(g.env, obs, 32, budget, button_order=shuffled.tolist())
         self.assertEqual(exact["budget"], budget)
+        with patch("gpu_search_bridge.inventory", side_effect=AssertionError("unused entity inventory")):
+            entity = root_request(g.env, obs, 32, budget, button_order=shuffled.tolist(),
+                                  include_inventory=False)
         for field in ("action_bits", "semantic", "worlds"):
             np.testing.assert_array_equal(old[field], exact[field])
+            np.testing.assert_array_equal(exact[field], entity[field])
         with self.assertRaisesRegex(ValueError, "legality"):
             root_request(g.env, obs, 32, budget, button_order=shuffled[:-1].tolist())
         with torch.no_grad(), search.teacher_precision():
@@ -200,6 +250,8 @@ class LiveCombat(unittest.TestCase):
             with patch("sts2.search.decision.root_request", short):
                 q, visits, counts = search([g, g2], batch)
             self.assertAlmostEqual(float(q[0, sources[0]]), expected, delta=0.002)
+            # The reference takes a separate graph step at every forced target.
+            search.pool.step_status[30].zero_()
             random_state = search.random.bit_generator.state
             q, visits, counts = search([g, g2], batch)
         np.testing.assert_array_equal(visits > 0, batch["combat_legal"])
@@ -224,3 +276,5 @@ class LiveCombat(unittest.TestCase):
         np.testing.assert_allclose(q2, q, rtol=1e-5, atol=2e-6)
         for key in ("search_roots", "search_leaves", "search_decisions", "search_transitions", "search_game_actions"):
             self.assertEqual(counts2[key], counts[key])
+        self.assertGreater(grouped.pool.step_counts["fused_targets"], 0)
+        self.assertGreater(grouped.pool.step_counts["fused_end_turns"], 0)

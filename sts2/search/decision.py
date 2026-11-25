@@ -7,7 +7,8 @@ from .finite_plan import paired_worlds, PAIRED_TERMINAL
 from sts2.game import native_actions as C
 
 
-def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200, button_order=None):
+def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200,
+                 button_order=None, include_inventory=True):
     """An explicit public button order uses the entire tier, including its partial last world."""
     actions = sorted(env._joint_policy_actions())
     if not actions or tier_budget < 1:
@@ -26,7 +27,8 @@ def root_request(env, observation, nonce, tier_budget, *, boss=False, depth=200,
     )
     keys = dict(zip(plan["action_bits"], plan["semantic"], strict=True))
     encoded = np.asarray(bits, np.uint32)
-    plan.update(gpu_search_bridge.inventory(env.thick.gc))
+    if include_inventory:
+        plan.update(gpu_search_bridge.inventory(env.thick.gc))
     prefix = sum(1 << i for i in (env._multi or ()))
     if getattr(env, "split_targets", False):
         prefix |= C.SPLIT_MODE

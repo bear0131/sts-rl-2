@@ -6,7 +6,8 @@ import triton.language as tl
 
 # Control: active, cursor, enabled, error, compact, ticks, applied, choices,
 # forced, model_frames, tokens, queries, actions, attention_blocks, frames,
-# overflows, first_failed_summary[10], failed_count, context_pause, tick_limit.
+# overflows, first_failed_summary[10], failed_count, context_pause, tick_limit,
+# fused single targets, enable deterministic continuation, fused end turns.
 @triton.jit
 def compact_local(
     ALIVE,
@@ -17,17 +18,25 @@ def compact_local(
     N: tl.constexpr,
     B: tl.constexpr,
     DECK: tl.constexpr,
+    LIVE=None, CANDIDATES=None, ACTIVE_LIST: tl.constexpr = False,
 ):
     if tl.load(C + 4):
         b = tl.program_id(0)
         i = b * B + tl.arange(0, B)
-        x = (tl.load(ALIVE + i, i < N, 0) != 0).to(tl.int32)
+        valid = i < N
+        if ACTIVE_LIST:
+            valid &= i < tl.load(C)
+            job = tl.load(LIVE + i, valid, 0)
+            tl.store(CANDIDATES + i, job, valid)
+        else:
+            job = i
+        x = (tl.load(ALIVE + job, valid, 0) != 0).to(tl.int32)
         y = tl.cumsum(x, 0)
         tl.store(PREFIX + i, y, i < N)
         tl.store(TOTALS + b, tl.sum(x, 0))
         dirty = tl.full((B,), 0, tl.int32)
         if DECK:
-            dirty = ((x != 0) & (tl.load(DIRTY + i, i < N, 0) != 0)).to(tl.int32)
+            dirty = ((x != 0) & (tl.load(DIRTY + job, valid, 0) != 0)).to(tl.int32)
         tl.store(TOTALS + tl.cdiv(N, B) + b, tl.sum(dirty, 0))
 
 
@@ -43,16 +52,23 @@ def compact_scatter(
     ROOT_BUDGET: tl.constexpr,
     B: tl.constexpr,
     CB: tl.constexpr,
+    CANDIDATES=None, ACTIVE_LIST: tl.constexpr = False,
 ):
     if tl.load(C + 4):
         b = tl.program_id(0)
         i = b * B + tl.arange(0, B)
         q = tl.arange(0, CB)
         offset = tl.sum(tl.load(TOTALS + q, q < b, 0), 0)
-        valid = (i < N) & (tl.load(ALIVE + i, i < N, 0) != 0)
+        valid = i < N
+        if ACTIVE_LIST:
+            valid &= i < tl.load(C)
+            job = tl.load(CANDIDATES + i, valid, 0)
+        else:
+            job = i
+        valid &= tl.load(ALIVE + job, valid, 0) != 0
         dst = offset + tl.load(PREFIX + i, i < N, 0) - 1
-        tl.store(LIVE + dst, i, valid)
-        tl.store(WORLDS + dst, i // ROOT_BUDGET, valid)
+        tl.store(LIVE + dst, job, valid)
+        tl.store(WORLDS + dst, job // ROOT_BUDGET, valid)
 
 
 @triton.jit

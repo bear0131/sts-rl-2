@@ -65,6 +65,18 @@ class FrameModules:
                 f = ptr()
                 check(lib.cuModuleGetFunction(ctypes.byref(f), h, name.encode()), name)
                 self.functions[name] = f
+            if kind == "observer":
+                # Older verified observer binaries use the uncached entry point.
+                fn = ptr()
+                status = lib.cuModuleGetFunction(ctypes.byref(fn), h, b"deck_prepare_mask")
+                if status == 0:
+                    self.functions["deck_prepare_mask"] = fn
+                    for symbol in ("deck_mask_features", "deck_cache_relics"):
+                        fn = ptr()
+                        check(lib.cuModuleGetFunction(ctypes.byref(fn), h, symbol.encode()), symbol)
+                        self.functions[symbol] = fn
+                elif status != 500:  # CUDA_ERROR_NOT_FOUND
+                    check(status, "deck_prepare_mask")
         lib.cuFuncSetAttribute.argtypes = [ptr, ctypes.c_int, ctypes.c_int]
         for name, cap in [("pack_short", 32), ("pack_medium", 64), ("pack_long", 161)]:
             check(

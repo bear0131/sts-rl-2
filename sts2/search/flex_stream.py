@@ -384,6 +384,17 @@ class StreamingPool(ScoringPool):
                 return {}
         indices = self.upload([h.slot for h in handles], np.int64)
         width = max(self.bank[h.slot]["budget"] for h in handles)
+        if all(self.bank[h.slot].get("token_training_stats") for h in handles):
+            from .root_totals import training_stats
+
+            output = {}
+            for h, totals in zip(handles, training_stats(self, indices, width), strict=True):
+                nonforced, forced, decisions, selections, cuts = totals
+                output[h.key] = dict(simulations=self.bank[h.slot]["budget"],
+                                     nonforced_decisions=nonforced, forced_actions=forced,
+                                     atomic_decisions=decisions, actual_transitions=decisions-selections,
+                                     depth_cuts=cuts)
+            return self.release_results(handles, output)
         stats = (
             self.stats.view(self.m, self.budget_cap, STAT)[indices, :width]
             .cpu()
@@ -420,6 +431,13 @@ class StreamingPool(ScoringPool):
                 result.update(root_logits=r["root_logits"], root_value=r["root_value"])
             if contexts is not None:
                 result["combat_context"] = contexts[k]
+            output[h.key] = result
+        return self.release_results(handles, output)
+
+    def release_results(self, handles, output):
+        for h in handles:
+            result = output[h.key]
+            b = self.bank[h.slot]["budget"]
             result["root_generation"] = h.generation
             result["root_slot"] = h.slot
             assert (
@@ -434,7 +452,6 @@ class StreamingPool(ScoringPool):
                 forced=result["forced_actions"],
                 cuts=result["depth_cuts"],
             )
-            output[h.key] = result
             self.ledger.release(h)
             self.bank[h.slot] = None
             if self.deck_consumer:

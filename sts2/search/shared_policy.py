@@ -221,10 +221,11 @@ def scatter(META, SCORE, DISPATCH, SUMMARY, REPS, SAVED, TOTAL):
         tl.atomic_add(TOTAL, sumrows, sem="relaxed")
 
 
-def prepare(p, w, n):
-    cap = w["shared_table"].numel()
-    w["shared_table"].fill_(2147483647)
-    w["shared_rep"].fill_(-1)
+def prepare(p, w, n, rows=None):
+    rows = len(w["shared_rep"]) if rows is None else rows
+    cap = 4 * triton.next_power_of_2(rows)
+    w["shared_table"][:cap].fill_(2147483647)
+    w["shared_rep"][:rows].fill_(-1)
     propose[(n,)](
         p.meta,
         p.chunks,

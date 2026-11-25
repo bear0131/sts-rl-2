@@ -17,66 +17,90 @@ constexpr int PICK=HAND+20+3*compact_leaf::kCardIds;
 inline float scaled_cost(float cost){return (cost==-3.f?-2.f:cost)/ENERGY_SCALE;}
 inline int physical(const int*chunks,int row,int slot){return chunks[row*16+slot/64]+slot%64;}
 
-template<class Actions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
+template<int Size> struct Slots {
+ unsigned words[(Size+31)/32]{};
+ void add(int i){words[i/32]|=1u<<(i%32);}
+ bool has(int i)const{return (words[i/32]>>(i%32))&1u;}
+};
+
+template<bool compact_mask=false,class Actions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
  float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only){
  int na=0;const int pending=split_target::pending(prefix);
- unsigned by_id[198]{};bool mask[198]{};
+ unsigned by_id[198];Slots<198> mask;
  for(int k=0;k<int(actions.size());++k){const auto a=actions[k];
   int id=sts::search::jointActionId(a,b)-sts::search::kJointEnd;
   device_state::require(id>=0&&id<198);
   unsigned choice=a.bits;id=split_target::project(id,prefix,choice);
   if(id<0)continue;
-  if(mask[id]){device_state::require((choice>>29)==7&&by_id[id]==choice);continue;}
-  mask[id]=true;by_id[id]=choice;++na;
+  if(mask.has(id)){device_state::require((choice>>29)==7&&by_id[id]==choice);continue;}
+  mask.add(id);by_id[id]=choice;++na;
  }
  device_state::require(na>0&&na<=198);
  int start=atomicAdd(allocator,na);meta[i*4]=na;meta[i*4+1]=0;meta[i*4+2]=start;meta[i*4+3]=0;
  atomicMax(allocator+4,na);
  if(start>action_capacity-na){atomicOr(allocator+2,1);return;}
+ if constexpr(!compact_mask)for(int id=0;id<198;++id)legal[i*198+id]=mask.has(id);
  int a=0;
- for(int id=0;id<198;++id){
-  legal[i*198+id]=mask[id];if(!mask[id])continue;
-  int at=start+a++;bits[at]=by_id[id];
-  for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
-  int source=-1,target=-1;
-  if(pending>=0)source=10+id;
-  else if(id>=1&&id<=90){int g=(id-1)/6,t=(id-1)%6;source=split_target::source(g);if(t<5)target=11+t;}
-  else if(id>=91&&id<187)source=25+id-91;
-  else if(id>=187&&id<197)source=1+id-187;
-  source_rows[at*10]=source;targets[at]=target;
+ for(int word=0;word<7;++word){
+  unsigned candidates=mask.words[word];
+  if constexpr(compact_mask)legal[i*198+word]=int(candidates);
+  while(candidates){
+   const int id=32*word+__ffs(candidates)-1;
+   candidates&=candidates-1;
+   int at=start+a++;bits[at]=by_id[id];
+   for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
+   int source=-1,target=-1;
+   if(pending>=0)source=10+id;
+   else if(id>=1&&id<=90){int g=(id-1)/6,t=(id-1)%6;source=split_target::source(g);if(t<5)target=11+t;}
+   else if(id>=91&&id<187)source=25+id-91;
+   else if(id>=187&&id<197)source=1+id-187;
+   source_rows[at*10]=source;targets[at]=target;
+  }
  }
  // The original packer bypasses all neural inputs for a forced action.
  // Value-only consumers still require the complete observation and tokens.
  if(na==1&&!value_only){meta[i*4+3]=1;return;}
- // Use the canonical writer directly on the original frame's destination.
- // Do not materialize and copy a second full Row in every GPU thread.
  struct Output {int*categorical;float*scalars;int selectionCount;};
  Output packed{cat+i*CAT,raw+i*RAW,0};
- for(int j=0;j<HAND+20;++j)packed.scalars[j]=0.f;
- for(int j=PICK;j<RAW;++j)packed.scalars[j]=0.f;
- for(int j=0;j<CAT;++j)packed.categorical[j]=0;
+ if(compact_mask && !value_only && b.inputState==InputState::PLAYER_NORMAL && !(prefix&split_target::hand_mask)){
+  // The embedding consumes only present entities. packInto overwrites all their
+  // fields on normal turns. These two optional columns also feed relic_value.
+  packed.scalars[PICK+198]=0.f;
+  packed.scalars[PICK+199]=0.f;
+ }else{
+  for(int j=0;j<HAND+20;++j)packed.scalars[j]=0.f;
+  for(int j=PICK;j<RAW;++j)packed.scalars[j]=0.f;
+  for(int j=0;j<CAT;++j)packed.categorical[j]=0;
+ }
  compact_leaf::packInto<false>(b,packed);
- int needed=0;
- for(int j=0;j<10;++j)needed=max(needed,int(packed.scalars[HAND+2*j])+1);
+ int needed=1;
+ for(int j=0;j<b.cards.cardsInHand;++j)needed=max(needed,b.cards.hand[j].getUpgradeCount()+1);
  if(needed>upgrade_levels(w)[0]){
   // Bit 2 already prevents packing and apply; bit 64 identifies table growth.
   atomicMax(allocator+3,needed);atomicOr(allocator+2,66);return;
  }
  for(int j=0;j<10;++j)selected[i*10+j]=(prefix>>j)&1;
  remaining[i]=max(0,int(packed.scalars[PICK])-__popc(unsigned(prefix&split_target::hand_mask)));
- bool queried[TOKENS]{},present[TOKENS]{};queried[0]=true;
- for(int j=0;j<TOKENS;++j){
-  present[j]=true;
-  if(j>=1&&j<=10)present[j]=packed.categorical[j-1]!=0;
-  else if(j>=11&&j<=15)present[j]=packed.categorical[j-1]!=0;
-  else if(j>=16&&j<=20){int p=packed.categorical[j+9];present[j]=p!=0&&p!=1;}
-  else if(j>=25)present[j]=packed.categorical[127+j-25]>0 || (j==25&&pending>=0);
+ Slots<TOKENS> queried,present;
+ queried.words[0]=1u|((prefix&split_target::hand_mask)<<1);
+ present.words[0]=1u|(15u<<21);
+ for(int j=0;j<b.cards.cardsInHand;++j)present.add(1+j);
+ for(int j=0;j<b.monsters.monsterCount;++j){
+  auto id=b.monsters.arr[j].id;
+  if(id!=MonsterId::INVALID && int(id)!=0)present.add(11+j);
  }
- for(int j=0;j<na;++j){int src=source_rows[(start+j)*10],tgt=targets[start+j];if(src>=0)queried[src]=true;if(tgt>=0)queried[tgt]=true;}
- for(int j=0;j<10;++j)if((prefix>>j)&1)queried[1+j]=true;
- int ne=0;for(int j=0;j<TOKENS;++j)ne+=present[j]||queried[j];
+ for(int j=0;j<b.potionCapacity;++j){int id=int(b.potions[j]);if(id!=0&&id!=1)present.add(16+j);}
+ for(int j=0;j<packed.selectionCount;++j)present.add(25+j);
+ if(pending>=0)present.add(25);
+ for(int j=0;j<na;++j){
+  int src=source_rows[(start+j)*10],tgt=targets[start+j];
+  if(src>=0)queried.add(src);
+  if(tgt>=0)queried.add(tgt);
+ }
+ int ne=0;
+ for(int k=0;k<(TOKENS+31)/32;++k)ne+=__popc(present.words[k]|queried.words[k]);
  meta[i*4+1]=ne;atomicMax(allocator+3,ne);
  for(int ch=0;ch<(ne+63)/64;++ch){
   int at=atomicAdd(allocator+1,64);chunks[i*16+ch]=at;
@@ -85,14 +109,20 @@ template<class Actions> inline void prepare(const BattleContext&b,const Actions&
  // IDs carry canonical logical slots; zones carry key presence. Queries are
  // derived independently, including legal PAD candidates and prefix members.
  int row=0;
- for(int j=0;j<TOKENS;++j)if(present[j]||queried[j]){
-  int at=physical(chunks,i,row++);
-  ids[at]=j;zones[at]=present[j];monsters[at]=queried[j];
+ for(int k=0;k<(TOKENS+31)/32;++k){
+  unsigned used=present.words[k]|queried.words[k];
+  while(used){
+   const int j=32*k+__ffs(used)-1;
+   const int at=physical(chunks,i,row++);
+   ids[at]=j;zones[at]=present.has(j);monsters[at]=queried.has(j);
+   used&=used-1;
+  }
  }
  meta[i*4+3]=1;
 }
 
 inline float relic_value(const unsigned long long*w,int id,float initial,const float*s){
+ if(!s)return initial;
  for(int k=0;k<LIVE_RELIC_COUNT;++k)if(live_relic_ids(w)[k]==id){
   int column=live_relic_counter_columns(w)[k],mod=live_relic_counter_moduli(w)[k],stop=live_relic_counter_stop_turns(w)[k];
   float v=column==-5?s[RAW-1]:column==-4?s[RAW-2]:column==-3?s[4]+1.f:column<0?s[PICK+197-column]:s[6+PS+column];
@@ -100,6 +130,20 @@ inline float relic_value(const unsigned long long*w,int id,float initial,const f
   return column==-1||column==-2?v:v/COUNTER_SCALE;
  }
  return initial;
+}
+constexpr int RELIC_CACHE=65+LIVE_RELIC_COUNT;
+static_assert(LIVE_RELIC_COUNT<=32);
+
+inline bool same_root_relics(const unsigned long long*w,const float*s,const int*ids,
+                             const float*counts,const float*cache,int lane){
+ const int n=int(cache[64]);
+ if(n>LIVE_RELIC_COUNT)return false;
+ bool changed=false;
+ if(lane<n){
+  const int j=int(cache[65+lane]);
+  changed=__float_as_uint(relic_value(w,ids[j],counts[j],s))!=__float_as_uint(counts[j]);
+ }
+ return !__any_sync(0xffffffffu,changed);
 }
 
 inline float player_feature(const unsigned long long*w,const float*s,const float*root,int prefix,int k){
@@ -152,10 +196,18 @@ template<bool warp_features=false,class Piles> inline float token(const Piles&b,
    for(int base=0;base<SCALAR_WIDTH;base+=32){
     int lane=dim%32,k=base+lane;
     float feature=k<SCALAR_WIDTH?player_feature(w,s,root,prefix,k):0.f;
-    for(int j=0;j<32 && base+j<SCALAR_WIDTH;++j){
+    unsigned nonzero=__ballot_sync(0xffffffffu,feature!=0.f);
+    while(nonzero){
+     const int j=__ffs(nonzero)-1;
      float x=__shfl_sync(0xffffffffu,feature,j);
      p+=player_weight(w)[dim*SCALAR_WIDTH+base+j]*x;
+     nonzero&=nonzero-1;
     }
+   }
+   // A sum that cancels to zero can inherit the sign of a skipped zero term.
+   if(p==0.f){
+    p=player_bias(w)[dim];
+    for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[dim*SCALAR_WIDTH+k]*player_feature(w,s,root,prefix,k);
    }
   }else for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[dim*SCALAR_WIDTH+k]*player_feature(w,s,root,prefix,k);
   int turn=std::clamp(int(s[4]+1.f),0,31),reason_id=select_context(w)[c[30]];
@@ -182,7 +234,24 @@ template<bool warp_features=false,class Piles> inline float token(const Piles&b,
   const float*m=s+6+PS+24+1+j*6;const float*weight=monster_weight(w)+dim*(6+MONSTER_BUFF_WIDTH);
   const float numeric[6]={m[0],fminf(m[1],HP_SCALE)/HP_SCALE,m[2]?m[1]/m[2]:0.f,m[3]/BLOCK_SCALE,explosion?0.f:m[4]/DMG_SCALE,explosion?0.f:m[5]/HITS_SCALE};
   for(int k=0;k<6;++k)total+=numeric[k]*weight[k];
-  for(int k=0;k<MONSTER_BUFF_WIDTH;++k){int at=monster_status_columns(w)[k];float v=(at<0||m[0]<=0)?0.f:s[6+PS+24+1+30+j*MS+at]/BUFF_SCALE;total+=v*weight[6+k];}
+  float before_buffs=total;
+  if constexpr(warp_features){
+   for(int base=0;base<MONSTER_BUFF_WIDTH;base+=32){
+    const int k=base+dim%32;
+    const int at=k<MONSTER_BUFF_WIDTH?monster_status_columns(w)[k]:-1;
+    const float v=at<0||m[0]<=0?0.f:s[6+PS+25+30+j*MS+at]/BUFF_SCALE;
+    unsigned nonzero=__ballot_sync(0xffffffffu,v!=0.f);
+    while(nonzero){
+     const int index=__ffs(nonzero)-1;
+     total+=__shfl_sync(0xffffffffu,v,index)*weight[6+base+index];
+     nonzero&=nonzero-1;
+    }
+   }
+  }
+  if(!warp_features || total==0.f){
+   total=before_buffs;
+   for(int k=0;k<MONSTER_BUFF_WIDTH;++k){int at=monster_status_columns(w)[k];float v=(at<0||m[0]<=0)?0.f:s[6+PS+25+30+j*MS+at]/BUFF_SCALE;total+=v*weight[6+k];}
+  }
   return value+total;
  }
  if(slot<=20)return value+potion_token(w)[potion(w)[c[25+slot-16]]*64+dim];

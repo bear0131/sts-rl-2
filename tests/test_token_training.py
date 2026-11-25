@@ -922,7 +922,13 @@ function renderCurves(runs){renderRawMetric(sets);}
             report["stats"].update(profile_ms_native_observe_student_apply_compact=60,
                                    profile_ms_teacher_exit_values=25, profile_ms_queue_gathers_and_other_dispatch=15,
                                    profile_native_attention=.2, profile_native_observe=.1, profile_native_pack=.1)
+        reports[0]["stats"].update(profile_frame_tail_samples=2, profile_frame_tail_embedding_ms=0.3,
+                                   profile_frame_tail_observation_ms=0.1)
+        reports[1]["stats"].update(profile_frame_tail_samples=1, profile_frame_tail_embedding_ms=0.2,
+                                   profile_frame_tail_observation_ms=0.3)
         entity = combine(reports)
+        self.assertAlmostEqual(entity["token/native_tail_input_ms"], 0.3)
+        self.assertNotIn("token/native_middle_input_ms", entity)
         self.assertEqual(entity["token/profile_native_step"], .6)
         self.assertEqual(entity["token/native_frame_attention"], .5)
         self.assertNotIn("token/profile_student", entity)

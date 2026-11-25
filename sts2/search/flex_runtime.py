@@ -330,6 +330,9 @@ class BattlePool(CollectionPool):
         assert not self.closed
         if not rows:
             return {}
+        # Entity students receive the run inventory through the teacher K/V
+        # and the resource tables. Their native packer consumes no inventory rows.
+        needs_inventory = getattr(self.flat, "prefix_bank", None) is None
         # Validate every root before claiming or modifying any owned slot.
         for r in rows.values():
             stop_turn = r.get("stop_turn", 0)
@@ -387,14 +390,10 @@ class BattlePool(CollectionPool):
                 range(na)
             )
             assert len(r["snapshot"]["words"]) <= 8192
-            inv = r["inventory"]
-            assert set(inv) == {"ids", "zones", "monsters", "numbers"}
-            assert (
-                len(inv["ids"])
-                == len(inv["zones"])
-                == len(inv["monsters"])
-                == len(inv["numbers"])
-            )
+            if needs_inventory:
+                inv = r["inventory"]
+                assert set(inv) == {"ids", "zones", "monsters", "numbers"}
+                assert len(inv["ids"]) == len(inv["zones"]) == len(inv["monsters"]) == len(inv["numbers"])
         handles = self.ledger.claim(rows.keys())
         try:
             self.prepare_pages(handles, rows)
@@ -498,7 +497,8 @@ class BattlePool(CollectionPool):
             [count, self.budget_cap],
             grid=count * self.budget_cap,
         )
-        self.grow_inventory(max(len(r["inventory"]["ids"]) for r in rows.values()))
+        if needs_inventory:
+            self.grow_inventory(max(len(r["inventory"]["ids"]) for r in rows.values()))
         entries = list(zip(handles, rows.values()))
         # The native kernels index each row through its own action count.
         width = max(len(r["action_bits"]) for _, r in entries)
@@ -565,7 +565,6 @@ class BattlePool(CollectionPool):
             ("root_maximum", "max_hp", np.int32),
             ("root_limits", "depth_limit", np.int32),
             ("temperatures", "temperature", np.float64),
-            ("deck", "master_deck_size", np.int32),
         ]:
             getattr(self, name).index_copy_(
                 0, indices, self.upload([r[key] for r in rows.values()], dtype)
@@ -580,29 +579,20 @@ class BattlePool(CollectionPool):
         )
         self.root_done[indices] = 0
         self.ordered_bits[:, :width].index_copy_(0, indices, self.upload(ordered))
-        for k, (name, tail, dtype) in enumerate(
-            [
-                ("ids", (), np.int32),
-                ("zones", (), np.int32),
-                ("monsters", (), np.int32),
-                ("numbers", (16,), np.float32),
-            ]
-        ):
-            v = np.zeros((count, self.I) + tail, dtype)
-            for j, r in enumerate(rows.values()):
-                v[j, : len(r["inventory"][name])] = r["inventory"][name]
-            self.inv[k].index_copy_(0, indices, self.upload(v))
-        self.inv[4].index_copy_(
-            0,
-            indices,
-            self.upload([len(r["inventory"]["ids"]) for r in rows.values()], np.int32),
-        )
-        self.launch(
-            "pool_inventory_slots",
-            self.inv + [self.inv_slots],
-            [self.m, self.I],
-            grid=self.m,
-        )
+        if needs_inventory:
+            self.deck.index_copy_(0, indices, self.upload([r["master_deck_size"] for r in rows.values()], np.int32))
+            for k, (name, tail, dtype) in enumerate([
+                ("ids", (), np.int32), ("zones", (), np.int32),
+                ("monsters", (), np.int32), ("numbers", (16,), np.float32),
+            ]):
+                v = np.zeros((count, self.I) + tail, dtype)
+                for j, r in enumerate(rows.values()):
+                    v[j, : len(r["inventory"][name])] = r["inventory"][name]
+                self.inv[k].index_copy_(0, indices, self.upload(v))
+            self.inv[4].index_copy_(
+                0, indices, self.upload([len(r["inventory"]["ids"]) for r in rows.values()], np.int32)
+            )
+            self.launch("pool_inventory_slots", self.inv + [self.inv_slots], [self.m, self.I], grid=self.m)
         self.launch(
             "stream_start",
             [

@@ -79,6 +79,11 @@ def dashboard_html(html):
             True, [0, 1],
         ],
         [
+            "搜索分支生成学生输入耗时（每个抽样帧，毫秒）",
+            ["token/native_" + phase + "_input_ms" for phase in ("first", "middle", "tail")],
+            ["首帧", "存活分支 ≤ 50%", "存活分支 ≤ 10%"], False,
+        ],
+        [
             "学生打分内部耗时占比",
             ["token/profile_student_forward", "token/profile_student_layout", "token/profile_student_other"],
             ["前向 CUDA 图", "布局 CUDA 图", "其余打分耗时（含回退与调度）"], True, [0, 1],
@@ -380,6 +385,16 @@ def combine(reports):
             elapsed = sum(fields.values())
             for name, value in fields.items():
                 row["token/native_frame_" + name] = ratio(value, elapsed)
+            for phase in ("first", "middle", "tail"):
+                prefix = f"profile_frame_{phase}_"
+                samples = stats[prefix + "samples"]
+                if samples:
+                    for key, value in stats.items():
+                        if key.startswith(prefix) and key.endswith("_ms"):
+                            row[f"token/native_{phase}_" + key[len(prefix):]] = value / samples
+                    row[f"token/native_{phase}_input_ms"] = (
+                        stats[prefix + "observation_ms"] + stats[prefix + "embedding_ms"]
+                    ) / samples
         sizes = () if native else ("small", "medium", "large")
         for size in sizes:
             row["token/profile_batch_" + size] = ratio(stats[f"profile_{size}_ms"], stats["profile_ms_student_score"])

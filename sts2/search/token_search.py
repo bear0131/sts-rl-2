@@ -182,6 +182,7 @@ class TokenSearch(PairedTokenRoots):
                 policy_frame=policy_frame,
             )
             if self.entity_bank is not None:
+                self.pool.step_status[30].fill_(1)
                 self.entity_bank.bind(self.pool)
                 self.pool.frame_pipeline.score_roots = self.entity_bank.assign
                 self.pool.frame_pipeline.complete_values = self.complete_values
@@ -216,6 +217,10 @@ class TokenSearch(PairedTokenRoots):
             work.update({f"profile_{group}_{key}": val for key, val in fields.items()})
         for name, duration in profile.get("native_frame_ms", {}).items():
             work["profile_native_" + name] = duration
+        for phase, sample in profile.get("native_phases", {}).items():
+            work[f"profile_frame_{phase}_samples"] = 1
+            for name, duration in sample["ms"].items():
+                work[f"profile_frame_{phase}_{name}_ms"] = duration
         return means, visits, work
 
     def close(self):

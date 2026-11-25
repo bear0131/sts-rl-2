@@ -46,12 +46,19 @@ class EntityPrefixBank:
         self.pool = pool
         self.owners = pool.arr((pool.n,)).zero_()
         self.root_ids = pool.arr((pool.m,)).zero_()
+        if "deck_cache_relics" in pool.frame_pipeline.modules.functions:
+            width = 65 + pool.flat.input_tables.defines["LIVE_RELIC_COUNT"]
+            pool.relic_cache = pool.arr((pool.m, width), torch.float32)
 
     def assign(self, handles):
         p = self.pool
         indices = p.upload([h.slot for h in handles], np.int64)
         logical = p.upload([h.key for h in handles], np.int32)
         self.root_ids[indices] = logical
+        if hasattr(p, "relic_cache"):
+            p.frame_pipeline.modules.launch("deck_cache_relics", [
+                indices.int(), p.flat.input_tables.bindings, p.root_relics,
+                p.root_counters, p.relic_cache], [], len(handles), threads=64)
         self.owners.view(p.m, p.budget_cap).index_copy_(0, indices, logical[:, None].expand(-1, p.budget_cap))
 
     def refresh_branches(self, lanes, physical, misc):

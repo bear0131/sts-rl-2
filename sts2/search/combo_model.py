@@ -257,7 +257,7 @@ class GraphScorer:
             shared_bytes=compiled.metadata.shared,
         )
 
-    def execute(self):
+    def execute(self, row_limit=None, *, action_scores_only=False):
         (
             feat,
             symbols,
@@ -280,6 +280,13 @@ class GraphScorer:
         w = self.buffers
         c = w["counts"]
         ct, cq, cs = self.capacity
+        # Persistent kernels iterate to the device counts. These estimates only
+        # size the grid and never truncate a long hand or a large candidate list.
+        action_grid = len(actions)
+        if row_limit is not None:
+            cs = min(cs, row_limit)
+            ct, cq = min(ct, 24 * cs), min(cq, 8 * cs)
+            action_grid = min(action_grid, 8 * cs)
         if self.deck:
             self.launch(
                 "input",
@@ -386,10 +393,11 @@ class GraphScorer:
             legal, selected, remaining = self.deck_inputs
             flat = self.flat
             subset = net.complete_head.subset
+            policy_only = action_scores_only and getattr(net, "split_targets", False)
             self.launch(
                 "final",
                 final_head,
-                (self.grid(cq)[0], 5),
+                (self.grid(cq)[0], 3 if policy_only else 5),
                 w["second"],
                 net.norm.weight,
                 net.norm.bias,
@@ -399,12 +407,13 @@ class GraphScorer:
                 net.norm.eps,
                 288,
                 flat.head_bias,
+                policy_only,
                 warps=4,
             )
             self.launch(
                 "state",
                 deck_global,
-                (self.grid(cs, 16)[0], 4),
+                (self.grid(cs, 16)[0], 2 if policy_only else 4),
                 w["token"],
                 w["starts"],
                 query_map,
@@ -413,6 +422,7 @@ class GraphScorer:
                 flat.state_bias,
                 w["z"],
                 c,
+                policy_only,
                 warps=4,
             )
             self.launch(
@@ -436,12 +446,13 @@ class GraphScorer:
                 net.value_head[2].bias,
                 w["coef"],
                 c,
+                policy_only,
                 warps=4,
             )
             self.launch(
                 "action",
                 deck_actions,
-                self.grid(len(actions), 16),
+                self.grid(action_grid, 16),
                 keys,
                 owners,
                 meta,
@@ -454,6 +465,7 @@ class GraphScorer:
                 scores,
                 c,
                 getattr(self.net, "split_targets", False),
+                policy_only,
                 warps=4,
             )
             return
@@ -492,7 +504,7 @@ class GraphScorer:
         self.launch(
             "action",
             action_head,
-            self.grid(len(actions), 16),
+            self.grid(action_grid, 16),
             actions,
             keys,
             owners,

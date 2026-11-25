@@ -369,7 +369,7 @@ struct NormalActionSink {
  int size()const{return n;}
  Action operator[](int i)const{device_state::require(i>=0&&i<n);return Action(bits[i]);}
 };
-NormalActionSink normal_legal(const BattleContext&bc){
+NormalActionSink normal_legal(const BattleContext&bc, int selected_group=-1, bool source_only=false){
  device_state::require(bc.inputState==InputState::PLAYER_NORMAL&&bc.outcome==Outcome::UNDECIDED);
  device_state::require(bc.cards.cardsInHand<=10&&bc.potionCapacity<=5&&bc.monsters.monsterCount<=5);
  NormalActionSink actions;
@@ -378,6 +378,7 @@ NormalActionSink normal_legal(const BattleContext&bc){
 
     if (bc.isCardPlayAllowed()) {
         for (int handIdx = 0; handIdx < bc.cards.cardsInHand; ++handIdx) {
+            if (selected_group >= 0 && selected_group != handIdx) continue;
             const auto &card = bc.cards.hand[handIdx];
             if (!card.canUseOnAnyTarget(bc)) {
                 continue;
@@ -386,6 +387,7 @@ NormalActionSink normal_legal(const BattleContext&bc){
                 for (int targetIdx = 0; targetIdx < bc.monsters.monsterCount; ++targetIdx) {
                     if (bc.monsters.arr[targetIdx].isTargetable()) {
                         actions.emplace_back(ActionType::CARD, handIdx, targetIdx);
+                        if (source_only) break;
                     }
                 }
             } else {
@@ -396,6 +398,7 @@ NormalActionSink normal_legal(const BattleContext&bc){
 
     const bool hasValidTarget = bc.monsters.getTargetableCount() > 0;
     for (int potionIdx = 0; potionIdx < bc.potionCapacity; ++potionIdx) {
+        if (selected_group >= 0 && selected_group != 10 + potionIdx) continue;
         const auto potion = bc.potions[potionIdx];
         if (potion == Potion::INVALID || potion == Potion::EMPTY_POTION_SLOT) {
             continue;
@@ -409,11 +412,12 @@ NormalActionSink normal_legal(const BattleContext&bc){
             for (int targetIdx = 0; targetIdx < bc.monsters.monsterCount; ++targetIdx) {
                 if (bc.monsters.arr[targetIdx].isTargetable()) {
                     actions.emplace_back(ActionType::POTION, potionIdx, targetIdx);
+                    if (source_only) break;
                 }
             }
         }
     }
-    actions.emplace_back(ActionType::END_TURN);
+    if (selected_group < 0) actions.emplace_back(ActionType::END_TURN);
 
  return actions;
 }
@@ -427,7 +431,9 @@ extern "C" __global__ void normal_prepare(unsigned char*arena,int*worlds,int*liv
  const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,live[base+i]));
  if(!parallel_capable(b))return;
 #ifdef STS_FULL480_DECK
- auto deck_actions=sts::search::normal_legal(b);
+ const int prefix=prefixes[live[base+i]];
+ const int selected_group=split_target::pending(prefix);
+ auto deck_actions=sts::search::normal_legal(b,selected_group,(prefix&split_target::mode)&&selected_group<0);
  deck_input::prepare(b,deck_actions,i,prefixes[live[base+i]],weights,bits,keys,source_rows,targets,ids,zones,monsters,meta,chunks,allocator,action_capacity,entity_capacity,raw,cat,legal_mask,selected,remaining,*value_mode!=0);
  if(*value_mode&&meta[i*4+3])meta[i*4+3]=2;
  return;
@@ -459,26 +465,105 @@ int parallel_compare(const sts::search::PlayoutEntity&a,const sts::search::Playo
  for(int k=0;k<16;++k){if(a.numbers[k]<b.numbers[k])return -1;if(a.numbers[k]>b.numbers[k])return 1;}
  return 0;
 }
+#ifdef STS_FULL480_DECK
+// Only the integrated entity-policy graph uses this intermediate mask. Its
+// feature kernel expands it to the canonical 198 buttons before any reader.
+extern "C" __global__ void deck_prepare_mask(unsigned char*arena,const int*live,
+ const int*prefixes,const unsigned long long*weights,unsigned*bits,int*keys,int*sources,int*targets,
+ int*ids,int*zones,int*monsters,int*meta,int*chunks,int*allocator,float*raw,int*cat,int*legal,
+ float*selected,int*remaining,const int*count,const int*value_mode,int action_capacity,int entity_capacity){
+ const int i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i>=count[0])return;
+ const int lane=live[i],prefix=prefixes[lane],group=split_target::pending(prefix);
+ const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lane));
+ if(parallel_capable(b)){
+  const auto actions=sts::search::normal_legal(b,group,(prefix&split_target::mode)&&group<0);
+  deck_input::prepare<true>(b,actions,i,prefix,weights,bits,keys,sources,targets,ids,zones,monsters,
+    meta,chunks,allocator,action_capacity,entity_capacity,raw,cat,legal,selected,remaining,*value_mode!=0);
+ }else{
+  const auto actions=sts::search::autoregressiveActions(b,prefix&split_target::hand_mask);
+  deck_input::prepare<true>(b,actions,i,prefix,weights,bits,keys,sources,targets,ids,zones,monsters,
+    meta,chunks,allocator,action_capacity,entity_capacity,raw,cat,legal,selected,remaining,*value_mode!=0);
+ }
+ if(*value_mode&&meta[i*4+3])meta[i*4+3]=2;
+}
+extern "C" __global__ void deck_cache_relics(const int*slot_ids,const unsigned long long*weights,
+ const int*all_ids,const float*all_counts,float*cache){
+ const int root=slot_ids[blockIdx.x],dim=threadIdx.x;
+ const int* ids=all_ids+root*deck_input::RELIC_WIDTH;
+ const float* counts=all_counts+root*deck_input::RELIC_WIDTH;
+ float* row=cache+root*deck_input::RELIC_CACHE;
+ row[dim]=deck_input::token<true>(deck_input::PackedPiles{},weights,nullptr,nullptr,nullptr,ids,counts,0,21,dim);
+ if(dim==0){
+  int dynamic=0;
+  for(int j=0;j<deck_input::RELIC_WIDTH;++j)if(ids[j]){
+   for(int k=0;k<deck_input::LIVE_RELIC_COUNT;++k)if(ids[j]==deck_input::live_relic_ids(weights)[k]){
+    if(dynamic<deck_input::LIVE_RELIC_COUNT)row[65+dynamic]=float(j);
+    ++dynamic;break;
+   }
+  }
+  row[64]=float(dynamic);
+ }
+}
+
+inline void write_deck_features(unsigned char*arena,const int*worlds,const int*live,const int*meta,
+ const int*chunks,const int*ids,float*numbers,const int*frame_count,const int*prefixes,
+ const unsigned long long*weights,const float*raw,const int*cat,const int*root_relics,
+ const float*root_counters,const float*chain_inputs,const int*value_mode,int base,int root_count,
+ const float*root_cache,int*packed_mask=nullptr){
+ for(int i=blockIdx.x;i<frame_count[0];i+=gridDim.x){
+  const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,live[base+i]));
+  if(packed_mask && threadIdx.x<32){
+   const int lane=threadIdx.x;
+   int*row=packed_mask+198*i;
+   const unsigned word=lane<7?unsigned(row[lane]):0u;
+   __syncwarp();
+   for(int group=0;group<7;++group){
+    const unsigned current=__shfl_sync(0xffffffffu,word,group);
+    if(group*32+lane<198)row[group*32+lane]=(current>>lane)&1u;
+   }
+  }
+  if(meta[i*4]==1&&!*value_mode)continue;
+  device_state::require(meta[i*4+3]);
+  int root=worlds[base+i]%root_count;
+  const auto* relic_ids=root_relics+root*deck_input::RELIC_WIDTH;
+  const auto* counters=root_counters+root*deck_input::RELIC_WIDTH;
+  const float* cache=root_cache?root_cache+root*deck_input::RELIC_CACHE:nullptr;
+  // Each 64-thread group owns one token. Its channels keep their original arithmetic order.
+  constexpr int channels=64;
+  const int dim=threadIdx.x%channels;
+  const float* scalars=raw+i*deck_input::RAW;
+  const int* categories=cat+i*deck_input::CAT;
+  for(int row=threadIdx.x/channels;row<meta[i*4+1];row+=blockDim.x/channels){
+   int at=deck_input::physical(chunks,i,row),slot=ids[at];
+   if(slot==21 && cache && deck_input::same_root_relics(weights,scalars,relic_ids,counters,cache,dim%32))
+    numbers[at*channels+dim]=cache[dim];
+   else
+    numbers[at*channels+dim]=deck_input::token<true>(b,weights,scalars,categories,
+      chain_inputs+live[base+i]*68,relic_ids,counters,prefixes[live[base+i]],slot,dim);
+  }
+ }
+}
+extern "C" __global__ void deck_mask_features(unsigned char*arena,const int*worlds,const int*live,
+ const int*meta,const int*chunks,const int*ids,float*numbers,const int*count,const int*prefixes,
+ const unsigned long long*weights,const float*raw,const int*cat,const int*relics,const float*counters,
+ const float*inputs,const int*value_mode,const float*cache,const int*allocator,int*legal,int root_count){
+ if(!allocator[2])write_deck_features(arena,worlds,live,meta,chunks,ids,numbers,count,prefixes,weights,
+   raw,cat,relics,counters,inputs,value_mode,0,root_count,cache,legal);
+}
+#endif
 extern "C" __global__ void normal_features(unsigned char*arena,int*worlds,int*live,int*deck_sizes,
  float*state,unsigned*bits,float*action_numbers,int*keys,int*source_rows,int*targets,
  int*ids,int*zones,int*monsters,float*numbers,int*meta,int*chunks,int*allocator,
  const int*frame_count,DECK_EXTRA int*desc,int base,int root_count,int action_capacity,int entity_capacity){
  if(allocator[2])return;
+#ifdef STS_FULL480_DECK
+ write_deck_features(arena,worlds,live,meta,chunks,ids,numbers,frame_count,prefixes,weights,
+   raw,cat,root_relics,root_counters,chain_inputs,value_mode,base,root_count,nullptr);
+ return;
+#endif
  for(int i=blockIdx.x;i<frame_count[0];i+=gridDim.x){
   const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,live[base+i]));
-  #ifdef STS_FULL480_DECK
-  if(meta[i*4]==1&&!*value_mode)continue;
-  device_state::require(meta[i*4+3]);
-  int root=worlds[base+i]%root_count;
-  // Each 64-thread group owns one token. Its channels keep their original arithmetic order.
-  constexpr int channels=64;
-  const int dim=threadIdx.x%channels;
-  for(int row=threadIdx.x/channels;row<meta[i*4+1];row+=blockDim.x/channels){
-   int at=deck_input::physical(chunks,i,row),slot=ids[at];
-   numbers[at*channels+dim]=deck_input::token<true>(b,weights,raw+i*deck_input::RAW,cat+i*deck_input::CAT,chain_inputs+live[base+i]*68,root_relics+root*deck_input::RELIC_WIDTH,root_counters+root*deck_input::RELIC_WIDTH,prefixes[live[base+i]],slot,dim);
-  }
-  continue;
-#endif
   if(!parallel_capable(b))continue;
   device_state::require(meta[i*4+3]);
   const auto&c=b.cards;int na=meta[i*4],start=meta[i*4+2],head=desc[i*8],known=desc[i*8+6],tail=desc[i*8+7];

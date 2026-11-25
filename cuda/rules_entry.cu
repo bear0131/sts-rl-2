@@ -67,6 +67,27 @@ inline void context_changed(const sts::BattleContext&s,int i,int root,unsigned l
  unsigned long long current[sts::Deck::MAX_SIZE];permanent_state(s,current);
  for(int j=0;j<sts::Deck::MAX_SIZE;++j){auto&old=previous[i*sts::Deck::MAX_SIZE+j];if(old!=current[j]){old=current[j];dirty[i]=1;}}
 }
+inline int only_target(const sts::BattleContext& s){
+ int target=-1;
+ for(int i=0;i<s.monsters.monsterCount;++i)if(s.monsters.arr[i].isTargetable()){
+  if(target>=0)return -1;
+  target=i;
+ }
+ return target;
+}
+// A normal, zero-energy state can still play free cards or drink a potion.
+// Leave ambiguous cases to the complete action enumerator in the observer.
+inline bool forced_end_turn(const sts::BattleContext& s){
+ if(s.inputState!=sts::InputState::PLAYER_NORMAL || s.player.energy!=0)return false;
+ if(s.player.cardsPlayedThisTurn>=device_state::TURN_CARD_LIMIT)return true;
+ if(s.isCardPlayAllowed())
+  for(int j=0;j<s.cards.cardsInHand;++j)if(s.cards.hand[j].canUseOnAnyTarget(s))return false;
+ for(int j=0;j<s.potionCapacity;++j){
+  const auto p=s.potions[j];
+  if(p!=sts::Potion::INVALID && p!=sts::Potion::EMPTY_POTION_SLOT && s.canDrinkPotion(j))return false;
+ }
+ return true;
+}
 }
 extern "C" __global__ void paired_pcg_probe(unsigned long long*state,unsigned long long*out,int count,int draws){
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
@@ -291,8 +312,8 @@ extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*bud
 #endif
  root_executed[i]=bits;
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(bits,s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,r,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(bits,s,prefix[i]))deck_chain::context_changed(s,i,r,context_hash,context_dirty,context_roots);
+ else ++st[11];
  st[7]=1;
 #else
  sts::search::Action(bits).execute(s);
@@ -338,8 +359,8 @@ extern "C" __global__ void packed_apply(unsigned char*arena,int*live,int*job_roo
  }
  chosen[i]=bits[start+pick];
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(chosen[i],s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ else ++st[11];
 #else
  sts::search::Action(chosen[i]).execute(s);
 #endif
@@ -375,13 +396,37 @@ extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int
  }
  chosen[i]=bits[start+pick];
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(chosen[i],s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ else ++st[11];
 #else
  sts::search::Action(chosen[i]).execute(s);
 #endif
  ++st[0];++st[na>1?1:2];++st[7];st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+#ifdef STS_FULL480_DECK
+ // finish() above owns the decision-depth and turn boundary, even between
+ // choosing a source and executing its single target. Forced actions draw no RNG.
+ if(control[30]){
+  for(int extra=0;extra<3 && alive[i] && !context_dirty[i];++extra){
+   const int group=split_target::pending(prefix[i]);
+   using sts::search::ActionType;
+   if(group>=0){
+    const int target=deck_chain::only_target(s);
+    if(target<0)break;
+    chosen[i]=sts::search::Action(group<10?ActionType::CARD:ActionType::POTION,group<10?group:group-10,target).bits;
+   }else{
+    if(!deck_chain::forced_end_turn(s))break;
+    chosen[i]=sts::search::Action(ActionType::END_TURN).bits;
+   }
+   draws[i]=-1.;
+   device_state::require(deck_chain::execute(chosen[i],s,prefix[i]));
+   deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+   ++st[0];++st[2];++st[7];
+   atomicAdd(reinterpret_cast<unsigned long long*>(control+(group>=0?29:31)),1ull);
+   stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+  }
+ }
+#endif
 }
 extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
 #endif
