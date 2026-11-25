@@ -223,6 +223,14 @@ class TokenSearch(PairedTokenRoots):
                 work[f"profile_frame_{phase}_{name}_ms"] = duration
         return means, visits, work
 
+    def sample_during(self, games, observation, host_work):
+        """Offer work on independent real environments to one in-flight search batch."""
+        self.idle_host_work = host_work
+        try:
+            return self.sample_with_timings(games, observation)
+        finally:
+            self.idle_host_work = None
+
     def close(self):
         self.release_frames()
         if self.pool is not None and not self.pool.closed:

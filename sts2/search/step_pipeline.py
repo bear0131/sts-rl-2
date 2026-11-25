@@ -301,6 +301,9 @@ class StepPipeline(FramePipeline):
             self.inference_stream.wait_stream(torch.cuda.current_stream())
         launch()
         launched = time.perf_counter()
+        if getattr(self, "host_work", None) is not None:
+            run, self.host_work = self.host_work, None
+            run()
         finished = False
 
         @torch.inference_mode()

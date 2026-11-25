@@ -22,8 +22,11 @@ class EntityPrefixBank:
             cap = max(self.capacity, ((length + 31) // 32) * 32)
             count = max(2 * self.search.cfg.slots, 1 << (end - 1).bit_length(),
                         len(self.lengths) if self.lengths is not None else 0)
-            new = [(k.new_empty(count, k.shape[1], cap, k.shape[3]),
-                    v.new_empty(count, v.shape[1], cap, v.shape[3])) for k, v in memory.layers]
+            # attention_tile consumes static keys and values as FP16. Convert
+            # each frozen prefix once, at publication, before any branch reads it.
+            new = [(k.new_empty((count, k.shape[1], cap, k.shape[3]), dtype=torch.float16),
+                    v.new_empty((count, v.shape[1], cap, v.shape[3]), dtype=torch.float16))
+                   for k, v in memory.layers]
             lengths = memory.present.new_zeros(count, dtype=torch.int32)
             if offset:
                 lengths[:offset].copy_(self.lengths[:offset])

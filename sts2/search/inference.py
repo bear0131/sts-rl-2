@@ -79,6 +79,15 @@ class ObservationBuffers:
             return self.tensors
         return {k: v[:rows] for k, v in self.tensors.items()}
 
+    def update_fields(self, observations, order):
+        """Replace just the search results after the other inputs were published."""
+        self.pending_copy.synchronize()
+        for key, value in observations.items():
+            dest = self.host_views[key][:len(order)]
+            np.take(value, order, axis=0, out=dest, mode="clip")
+            self.tensors[key][:len(order)].copy_(torch.from_numpy(dest), non_blocking=True)
+        self.pending_copy.record(torch.cuda.current_stream(self.device))
+
 
 class CombatLeafGraphs:
     def __init__(

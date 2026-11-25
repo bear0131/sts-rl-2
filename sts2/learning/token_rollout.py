@@ -149,32 +149,83 @@ def collect_tokens(
     camp[A._PROCEED] = "skip"
     from sts2.game.vocab import PHASE_VOCAB_INDEX
 
+    live_rows = None
+    if reuse_target_observation and all(getattr(game, "can_batch_combat", False) for game in games):
+        from .live_combat_rows import LiveCombatRows
+        live_rows = LiveCombatRows()
+    search_owner = getattr(search, "__self__", None)
+    overlap = (live_rows is not None and replay_actions is None and search is not None
+               and search == getattr(search_owner, "sample_with_timings", None)
+               and hasattr(search_owner, "sample_during"))
+
+    grouped_upload = device.type == "cuda" and hasattr(teacher, "rollout_forward")
+    upper_stream = torch.cuda.Stream(device=device) if overlap and grouped_upload else None
     for t in range(cfg.horizon):
-        batch = stacked(observations)
+        # Pack directly into rollout storage. Search and teacher inference read
+        # the same snapshot that PPO will later consume.
+        batch = {key: np.stack([obs[key] for obs in observations], out=buf.obs[key][t])
+                 for key in observations[0]}
         if getattr(teacher, "split_targets", False):
             targets = (batch["pending_card_slot"] > 0) | (batch["pending_potion_slot"] > 0)
             target_legal = batch["combat_legal"][targets[:, 0]]
             stats["target_decisions"] += len(target_legal)
             stats["target_nonforced"] += int((target_legal.sum(1) > 1).sum())
-        if search is not None:
-            means, visits, counters = search(games, batch)
-            buf.obs["search_mean"][t] = means
-            buf.obs["search_seen"][t] = visits > 0
-            stats.update(counters)
-        for k, x in batch.items():
-            buf.obs[k][t] = x
-        batch.update(
-            search_mean=buf.obs["search_mean"][t], search_seen=buf.obs["search_seen"][t]
-        )
+        features = {"search_mean": buf.obs["search_mean"][t], "search_seen": buf.obs["search_seen"][t]}
+        ready = {}
         if device.type == "cuda":
             if input_buffers is None:
                 from sts2.search.inference import ObservationBuffers
-                input_buffers = ObservationBuffers(batch, cfg.slots, device)
-            inputs = input_buffers.upload(batch)
-        else:
-            inputs = device_obs(batch, device)
+                input_buffers = ObservationBuffers({**batch, **features}, cfg.slots, device)
+            if grouped_upload:
+                phase = batch["phase"][:, 0]
+                anchor = batch["combat_exit_anchor"].any(1)
+                if np.any(anchor & (phase != EXIT)):
+                    raise ValueError("pre-reward exits must be combat observations")
+                groups = np.where(anchor, -1, phase.astype(np.int64))
+                order = np.argsort(groups, kind="stable")
+                screens, sizes = np.unique(groups, return_counts=True)
+                screens = list(zip(screens.tolist(), sizes.tolist()))
+                inverse = torch.as_tensor(np.argsort(order), device=device)
+                inputs = input_buffers.upload({**batch, **features}, order)
+                if upper_stream is not None:
+                    upper_stream.wait_stream(torch.cuda.current_stream(device))
+        advanced = {}
+        if search is not None:
+            if overlap:
+                def advance_independent():
+                    if upper_stream is not None:
+                        with torch.cuda.stream(upper_stream), torch.autocast(device.type, enabled=False):
+                            start = 0
+                            for screen, count in screens:
+                                end = start + count
+                                if screen != EXIT:
+                                    part = {k: v[start:end] for k, v in inputs.items()}
+                                    ready[screen] = teacher._screen_output(part, screen, False)
+                                start = end
+                    for slot in np.flatnonzero(batch["combat_legal"].sum(1) == 1):
+                        button = int(batch["combat_legal"][slot].argmax())
+                        advanced[slot] = games[slot].step(
+                            button, previous_observation=observations[slot], batch_combat=True)
+                means, visits, counters = search_owner.sample_during(games, batch, advance_independent)
+                stats["overlapped_forced_steps"] += len(advanced)
+                stats["overlapped_upper_screens"] += len(ready)
+            else:
+                means, visits, counters = search(games, batch)
+            features["search_mean"][:] = means
+            features["search_seen"][:] = visits > 0
+            stats.update(counters)
+            if grouped_upload:
+                input_buffers.update_fields(features, order)
+        batch.update(features)
+        if not grouped_upload:
+            inputs = input_buffers.upload(batch) if device.type == "cuda" else device_obs(batch, device)
         with torch.autocast(device.type, enabled=False):
-            logits, values = teacher(inputs)
+            if grouped_upload:
+                if ready:
+                    torch.cuda.current_stream(device).wait_stream(upper_stream)
+                logits, values = teacher.rollout_forward(inputs, screens, inverse, ready)
+            else:
+                logits, values = teacher(inputs)
         lp = logits.float().log_softmax(1)
         # Use independent persistent per-game random streams, including across checkpoints.
         host = lp.cpu().numpy()
@@ -192,6 +243,7 @@ def collect_tokens(
         buf.values[t] = values.flatten().float().cpu().numpy()
         buf.starts[t] = starts
         buf.actions[t] = actions
+        deferred = []
         for i, (game, action) in enumerate(zip(games, actions, strict=True)):
             before = observations[i]
             if before["combat_exit_anchor"].any() and len(exit_probes) < 128:
@@ -203,7 +255,12 @@ def collect_tokens(
                         stats["camp_" + kind + "_sum"] += probs[i, button]
                         stats["camp_" + kind + "_chosen"] += int(action == button)
             if reuse_target_observation:
-                obs, reward, term, trunc, info = game.step(action, previous_observation=before)
+                if i in advanced:
+                    obs, reward, term, trunc, info = advanced[i]
+                elif live_rows is None:
+                    obs, reward, term, trunc, info = game.step(action, previous_observation=before)
+                else:
+                    obs, reward, term, trunc, info = game.step(action, previous_observation=before, batch_combat=True)
                 stats["target_observations_reused"] += int(info.get("reused_target_observation", False))
             else:
                 obs, reward, term, trunc, info = game.step(action)
@@ -239,7 +296,13 @@ def collect_tokens(
                         buf.rewards[t, i] += float(teacher.value(single).item())
                 balances[i] = 0.0
                 obs = game.reset(None)
-            observations[i] = obs
+            if obs is None:
+                deferred.append(i)
+            else:
+                observations[i] = obs
+        if deferred:
+            live_rows.publish(deferred, games, observations)
+            stats["batched_combat_observations"] += len(deferred)
         if time.monotonic() - last_report > 20 or t + 1 == cfg.horizon:
             log(
                 dict(

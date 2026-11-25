@@ -15,6 +15,60 @@ from sts2.token_train import recovery_round
 
 
 class TokenPoolInputs(unittest.TestCase):
+    def test_entity_prefix_growth_preserves_attention_operands(self):
+        from types import SimpleNamespace
+        from sts2.decision.upper_tokens import TokenMemory
+        from sts2.search.entity_prefix import EntityPrefixBank
+
+        bank = EntityPrefixBank(SimpleNamespace(cfg=SimpleNamespace(slots=2)))
+        def memory(rows, length):
+            x = torch.arange(rows * 4 * length * 16).reshape(rows, 4, length, 16).float() / 277
+            return TokenMemory([(x, -x)], torch.ones(rows, length, dtype=torch.bool))
+        short, long = memory(2, 9), memory(1, 37)
+        bank.store(short, 0)
+        bank.store(long, 2)
+        self.assertEqual(bank.lengths[:3].tolist(), [9, 9, 37])
+        for dest, a, b in zip(bank.layers[0], short.layers[0], long.layers[0], strict=True):
+            torch.testing.assert_close(dest[:2, :, :9], a.half(), rtol=0, atol=0)
+            torch.testing.assert_close(dest[2:3, :, :37], b.half(), rtol=0, atol=0)
+
+    def test_grouped_rollout_returns_mixed_screens_to_their_environment(self):
+        from sts2.game.vocab import PHASE_VOCAB_INDEX
+
+        fixtures.TokenDistillation.setUpClass()
+        model = fixtures.TokenDistillation.teacher
+        obs = fixtures.TokenDistillation().obs()
+        obs["phase"][0, 0] = PHASE_VOCAB_INDEX["map"]
+        obs["combat_exit_anchor"][1, 0] = 1
+        obs["combat_legal"][:2].zero_()
+        obs["combat_legal"][:2, 0] = 1
+        masks = torch.where(obs["combat_exit_anchor"].any(1), -1, obs["phase"][:, 0].long())
+        order = masks.argsort(stable=True)
+        sorted_obs = {k: v[order] for k, v in obs.items()}
+        screens, counts = masks.unique(return_counts=True)
+        with torch.no_grad():
+            reference = model(obs)
+            result = model.rollout_forward(sorted_obs, zip(screens.tolist(), counts.tolist()), order.argsort())
+        for actual, expect in zip(result, reference, strict=True):
+            torch.testing.assert_close(actual, expect, rtol=0., atol=0.)
+        # Pretend that the upper and forced-exit groups have already finished
+        # during search. The combat head still sees the newly published scores.
+        with torch.no_grad():
+            ready, start = {}, 0
+            for screen, count in zip(screens.tolist(), counts.tolist(), strict=True):
+                if screen != EXIT:
+                    ready[screen] = model._screen_output(
+                        {k: v[start:start + count] for k, v in sorted_obs.items()}, screen, False)
+                start += count
+            obs["search_seen"] = obs["combat_legal"].bool()
+            obs["search_mean"] = torch.arange(obs["combat_legal"].numel()).reshape_as(obs["combat_legal"]).float() * .001
+            sorted_obs.update({k: obs[k][order] for k in ("search_seen", "search_mean")})
+            with patch.object(model, "_screen_output", wraps=model._screen_output) as forward:
+                result = model.rollout_forward(sorted_obs, zip(screens.tolist(), counts.tolist()), order.argsort(), ready)
+            self.assertEqual(forward.call_count, 1)
+            for actual, expect in zip(result, model(obs), strict=True):
+                torch.testing.assert_close(actual, expect, rtol=0., atol=0.)
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for pinned transfers")
     def test_rollout_buffers_keep_each_field_and_selected_row(self):
         from sts2.search.inference import ObservationBuffers
@@ -30,6 +84,13 @@ class TokenPoolInputs(unittest.TestCase):
                 expect = obs[key] if slots is None else obs[key][slots]
                 np.testing.assert_array_equal(tensor.cpu().numpy(), expect)
                 self.assertTrue(tensor.is_contiguous())
+        before = {k: v.cpu().clone() for k, v in values.items()}
+        order = np.array([3, 2, 5])
+        changed = obs["values"] + 10
+        buffers.update_fields({"values": changed}, order)
+        np.testing.assert_array_equal(values["values"].cpu().numpy(), changed[order])
+        for key in ("card", "legal"):
+            torch.testing.assert_close(values[key].cpu(), before[key])
 
     @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
     def test_depth_cutoff_writes_queue_value_and_root_relative_value(self):
@@ -81,6 +142,55 @@ class TokenPoolInputs(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("slaythespire"), "requires the native simulator")
 class NativeSearchObservation(unittest.TestCase):
+    def test_batched_successors_match_full_game_rows_and_time_limit(self):
+        from sts2.learning.live_combat_rows import LiveCombatRows
+        from sts2.session import Session
+
+        games = [Session(None, split_targets=True) for _ in range(3)]
+        for game in games:
+            self.addCleanup(game.close)
+        rows = [game.reset(8217 + i) for i, game in enumerate(games)]
+        rng, codec = np.random.default_rng(445), LiveCombatRows()
+        published = prefixes = 0
+        for _ in range(120):
+            deferred = []
+            for i, game in enumerate(games):
+                previous = rows[i]
+                action = rng.choice(np.flatnonzero(previous["combat_legal"]))
+                obs, _, term, trunc, info = game.step(action, previous_observation=previous, batch_combat=True)
+                if obs is None:
+                    self.assertFalse(term or trunc)
+                    deferred.append(i)
+                elif term or trunc:
+                    rows[i] = game.reset(917 + i)
+                else:
+                    rows[i] = obs
+                    if info.get("target_prefix"):
+                        prefixes += 1
+                        self.assertFalse(previous["pending_card_slot"].any() or previous["pending_potion_slot"].any())
+            if deferred:
+                codec.publish(deferred, games, rows)
+                published += len(deferred)
+                for i in deferred:
+                    full = games[i].env._obs()
+                    self.assertEqual(rows[i].keys(), full.keys())
+                    for key, array in rows[i].items():
+                        self.assertEqual(array.dtype, full[key].dtype, key)
+                        self.assertEqual(array.shape, full[key].shape, key)
+                        self.assertEqual(array.tobytes(), full[key].tobytes(), key)
+        self.assertGreater(published, 10)
+        self.assertGreater(prefixes, 0)
+        game = games[0]
+        game.max_steps = game.steps + 1
+        for _ in range(3):
+            action = np.flatnonzero(rows[0]["combat_legal"])[0]
+            rows[0], _, term, trunc, _ = game.step(action, previous_observation=rows[0], batch_combat=True)
+            self.assertIsNotNone(rows[0])
+            if term or trunc:
+                break
+        self.assertTrue(term or trunc)
+        self.assertTrue(game.env._emit_nosl_value_observations)
+
     @unittest.skipUnless(torch.cuda.is_available() and find_spec("triton"), "CUDA Triton required")
     def test_captured_frame_reuses_the_live_native_observation_and_root(self):
         from sts2.game import encode

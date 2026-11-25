@@ -32,6 +32,9 @@ class Session:
         self.previous = None
         self.last_completed = None
         self.keys = self.env.observation_space.spaces.keys() if fresh else keys.keys()
+        self.can_batch_combat = (self.keys == self.env.observation_space.spaces.keys()
+                                 and not self.env._combat_language and not self.env._card_language
+                                 and not self.env.outer_return_context)
 
     def _position(self):
         game = self.env.thick.gc
@@ -60,11 +63,29 @@ class Session:
         self.previous.pop("$type", None)
         return {key: obs[key] for key in self.keys}
 
-    def step(self, action, *, previous_observation=None):
-        if previous_observation is None:
-            transition = self.env.step(int(action))
-        else:
-            transition = self.env.step(int(action), previous_observation=previous_observation)
+    def step(self, action, *, previous_observation=None, batch_combat=False):
+        # Token PPO consumes its own value labels. The standalone environment
+        # also exports an end-turn preview for older value learners.
+        if batch_combat:
+            from sts2.decision.upper_tokens import EXIT
+            preview = self.env._emit_nosl_value_observations
+            self.env._emit_nosl_value_observations = False
+            self.env._token_rollout_info = True
+            self.env._defer_normal_for_batch = (
+                previous_observation is not None and previous_observation["phase"][0] == EXIT
+                and not previous_observation["combat_exit_anchor"].any()
+                and self.env.thick.bc is not None and int(self.env.thick.bc.input_state) == 1
+                and self.steps + 1 < self.max_steps)
+        try:
+            if previous_observation is None:
+                transition = self.env.step(int(action))
+            else:
+                transition = self.env.step(int(action), previous_observation=previous_observation)
+        finally:
+            if batch_combat:
+                self.env._defer_normal_for_batch = False
+                self.env._token_rollout_info = False
+                self.env._emit_nosl_value_observations = preview
         obs, raw, terminated, truncated, info = transition
         now = self._position()
         reward = strategic_reward(
@@ -79,6 +100,8 @@ class Session:
         self.steps += int(not info.get("target_prefix", False))
         self.previous = now
         if terminated or truncated or self.steps >= self.max_steps:
+            if batch_combat:
+                info["run_stats"] = self.env.thick.run_stats()
             canonical = self.env.thick.obs_canonical()
             current = canonical.get("global", canonical)
             self.last_completed = deepcopy(
@@ -106,7 +129,7 @@ class Session:
                 )
             )
         return (
-            {k: obs[k] for k in self.keys},
+            None if obs is None else {k: obs[k] for k in self.keys},
             reward,
             terminated,
             truncated or self.steps >= self.max_steps,

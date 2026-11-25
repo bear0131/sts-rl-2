@@ -225,6 +225,36 @@ class WholeGameTokenPolicy(UpperTokens):
             raise ValueError("combat search requires the original frozen teacher")
         return _score_branches(self, obs, owners, cache, cache, lambda p: p, self._cached_policy)
 
+    def _screen_output(self, part, screen, value_only):
+        if screen == -1:
+            legal = part["combat_legal"].bool()
+            if (legal.sum(1) != 1).any():
+                raise ValueError("a pre-reward exit must have one forced action")
+            value = super().value(part, EXIT)
+            scores = None if value_only else value.new_zeros(legal.shape).masked_fill(~legal, -torch.inf)
+            return scores, value
+        if screen == EXIT:
+            return self._combat(part, value_only=value_only)
+        if value_only:
+            return None, super().value(part, screen)
+        return super().forward(part, screen)
+
+    def rollout_forward(self, obs, screens, inverse, ready=None):
+        """The uploader has grouped the rows by screen, preserving order within each group."""
+        logits, values = [], []
+        start = 0
+        for screen, count in screens:
+            end = start + count
+            if ready and screen in ready:
+                scores, value = ready[screen]
+            else:
+                part = {k: v[start:end] for k, v in obs.items()}
+                scores, value = self._screen_output(part, screen, False)
+            logits.append(scores)
+            values.append(value)
+            start = end
+        return torch.cat(logits).index_select(0, inverse), torch.cat(values).index_select(0, inverse)
+
     def _evaluate(self, obs, value_only):
         phase = obs["phase"].flatten().long()
         anchor = obs["combat_exit_anchor"].bool().any(1)
@@ -235,18 +265,7 @@ class WholeGameTokenPolicy(UpperTokens):
         for screen in groups.unique().tolist():
             indices = (groups == screen).nonzero().flatten()
             part = {k: v.index_select(0, indices) for k, v in obs.items()}
-            if screen == -1:
-                legal = part["combat_legal"].bool()
-                if (legal.sum(1) != 1).any():
-                    raise ValueError("a pre-reward exit must have one forced action")
-                value = super().value(part, EXIT)
-                scores = None if value_only else value.new_zeros(legal.shape).masked_fill(~legal, -torch.inf)
-            elif screen == EXIT:
-                scores, value = self._combat(part, value_only=value_only)
-            elif value_only:
-                scores, value = None, super().value(part, screen)
-            else:
-                scores, value = super().forward(part, screen)
+            scores, value = self._screen_output(part, screen, value_only)
             rows.append(indices)
             if scores is not None:
                 logits.append(scores)

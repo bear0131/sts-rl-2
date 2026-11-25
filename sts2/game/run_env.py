@@ -327,6 +327,8 @@ class SlayTheSpireEnv(gym.Env):
         # Owned only by NativeSearchVecEnv during one synchronous step_wait.
         # Ordinary Gym/evaluation calls always construct their observation here.
         self._defer_combat_observation = False
+        self._defer_normal_for_batch = False
+        self._token_rollout_info = False
         self._combat_observation_pending = False
         self._step_observation_buffer = None
         self._step_observation_buffer_used = False
@@ -419,6 +421,7 @@ class SlayTheSpireEnv(gym.Env):
         self._cached_combat_mask = _UNCACHED
         self._cached_combat_potions = _UNCACHED
         self._cached_action_mask = None
+        self._cached_joint_actions = None
         self._nosl_is_az_session = None
         # Native C++ NOSL returns a complete simulator action. Keep it beside
         # the thin root id until the collector submits that id through step().
@@ -842,6 +845,7 @@ class SlayTheSpireEnv(gym.Env):
 
     def _invalidate_thin_cache(self):
         self._cached_action_mask = None
+        self._cached_joint_actions = None
 
     def _invalidate_backend_cache(self):
         self._nosl_current_context = None
@@ -1121,12 +1125,18 @@ class SlayTheSpireEnv(gym.Env):
         return not self.action_masks().any()
 
     def _joint_policy_actions(self):
+        if self._cached_joint_actions is not None:
+            return self._cached_joint_actions
         if self._autoregressive_actions:
             self._multi_desc()
             prefix = sum(1 << i for i in (self._multi or ()))
             actions = self.thick.bc.autoregressive_policy_actions(prefix)
-            return C.split_policy_actions(actions, self._pending) if self.split_targets else actions
-        return self.thick.bc.joint_policy_actions()
+            if self.split_targets:
+                actions = C.split_policy_actions(actions, self._pending)
+        else:
+            actions = self.thick.bc.joint_policy_actions()
+        self._cached_joint_actions = tuple(actions)
+        return self._cached_joint_actions
 
     def native_combat_actions(self):
         """Complete legal bits for the current live root; no legacy slot mapping."""
@@ -1240,6 +1250,10 @@ class SlayTheSpireEnv(gym.Env):
             # Allowed wrappers only pass/project observations during step.
             return {}, reward, terminated, False, info
         destination = None if terminated else self._step_observation_buffer
+        if (self._defer_normal_for_batch and not terminated and self._phase() == 'combat'
+                and self.thick.bc is not None and not self._at_combat_exit_anchor()
+                and int(self.thick.bc.input_state) == 1):
+            return None, reward, False, False, info
         observation = self._obs() if destination is None else self._obs(_out=destination)
         self._step_observation_buffer_used = destination is not None
         return observation, reward, terminated, False, info
@@ -1277,9 +1291,15 @@ class SlayTheSpireEnv(gym.Env):
                     if (info.get('target_prefix') and previous_observation is not None and
                             all(k in previous_observation for k in ('arg_step', 'pending_card_slot', 'pending_potion_slot', 'combat_legal'))):
                         # The backend has not advanced. Only the sub-step, source and legal targets change.
-                        observation = {key: value.copy() for key, value in previous_observation.items()}
-                        observation['arg_step'][0] = ARG_STEP_VOCAB_INDEX[A.PICK_TARGET]
                         key = 'pending_card_slot' if self._pending[0] == 'play' else 'pending_potion_slot'
+                        if self._defer_normal_for_batch:
+                            # The collector treats published rows as immutable.
+                            observation = dict(previous_observation)
+                            observation['arg_step'] = observation['arg_step'].copy()
+                            observation[key] = observation[key].copy()
+                        else:
+                            observation = {k: v.copy() for k, v in previous_observation.items()}
+                        observation['arg_step'][0] = ARG_STEP_VOCAB_INDEX[A.PICK_TARGET]
                         observation[key][0] = self._pending[1] + 1
                         observation['combat_legal'] = self.action_masks()[self._policy_offset:]
                         info['reused_target_observation'] = True
@@ -1713,6 +1733,8 @@ class SlayTheSpireEnv(gym.Env):
         return mask.copy()
 
     def _info(self):
+        if self._token_rollout_info:
+            return {}
         info = {
             "combat_action_contract": self.combat_action_contract,
             "action_mask": self.action_masks(),

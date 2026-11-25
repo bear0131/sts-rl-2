@@ -227,7 +227,13 @@ class PairedTokenRoots:
                 # No waiting root needs a slot. Finished games keep their
                 # leases and immutable final pages while the others play on.
                 if self.entity_bank is not None:
-                    self.pool.frame_pipeline.drain()
+                    frame = self.pool.frame_pipeline
+                    frame.host_work = getattr(self, "idle_host_work", None)
+                    self.idle_host_work = None
+                    try:
+                        frame.drain()
+                    finally:
+                        frame.host_work = None
                 else:
                     while self.pool.active_count:
                         self.pool.tick()
