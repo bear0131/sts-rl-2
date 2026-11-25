@@ -18,7 +18,6 @@ from sts2.learning.token_ppo import (
     TokenConfig,
     device_obs,
     token_optimizers,
-    transformer_matrices,
 )
 from sts2.learning.token_rollout import stacked
 from sts2.session import Session
@@ -361,6 +360,8 @@ def switch_student_matrices(adam, muon, matrices, lr):
 
 
 def fit(args):
+    from sts2.learning.token_ppo import transformer_matrices
+
     src, out = args.panel, args.output
     meta = json.loads((src / "input.json").read_bytes())
     collection = json.loads((src / "collection.json").read_bytes())

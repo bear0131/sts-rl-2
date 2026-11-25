@@ -19,9 +19,88 @@ from tools.student_distill_holdout import (
     switch_student_matrices,
     update_groups,
 )
+from tools import student_capacity
 
 
 class StudentHoldout(unittest.TestCase):
+    def test_capacity_batches_share_presentations_and_update_checkpoints(self):
+        plans={b:student_capacity.update_budget(1012345,4,b) for b in (512,2048,8192)}
+        self.assertEqual(len({b*plan[0] for b,plan in plans.items()}),1)
+        for other in (2048,8192):
+            self.assertIn(plans[other][0],plans[512][1])
+
+    def test_physical_batches_accumulate_one_mean_gradient(self):
+        import copy
+        from sts2.decision.token_distillation import TokenPlayoutStudent
+
+        ref = torch.nn.Linear(2, 3, dtype=torch.float64)
+        acc = copy.deepcopy(ref)
+        x = torch.arange(14,dtype=torch.float64).reshape(7,2)/10
+        labels = torch.rand(7,3,dtype=torch.float64)
+        def score(ids, student, teacher):
+            return student(x[ids]), labels[ids], torch.ones_like(labels[ids],dtype=torch.bool)
+        for net,micro in ((ref,7),(acc,3)):
+            net.policy_divergence=TokenPlayoutStudent.policy_divergence
+            student_capacity.backward_batch(SimpleNamespace(scores=score),np.arange(7),net,None,micro)
+        for original,actual in zip(ref.parameters(),acc.parameters(),strict=True):
+            torch.testing.assert_close(actual.grad,original.grad,atol=1e-7,rtol=1e-6)
+
+    def test_capacity_gain_resamples_games_and_preserves_relative_scale(self):
+        base = np.array([.1,.1,.6,.3,.3,.2])
+        result = student_capacity.paired_gain(base, base * .75,
+                    np.array([1,1,2,3,3,4]), np.array([0,0,0,1,1,1]))
+        self.assertAlmostEqual(result["kl_reduction"], base.mean()*.25)
+        self.assertAlmostEqual(result["relative_reduction"], .25)
+        np.testing.assert_allclose(result["relative_ci95"], [.25,.25])
+
+    def test_offline_dictionary_preserves_bits_and_repeated_rows(self):
+        signs = np.zeros((250, 12), dtype=np.float32)
+        signs[1::3, 3] = -0.
+        signs[2::3, 8] = np.inf
+        table, ids = student_capacity.pack_rows(signs)
+        self.assertEqual(len(table), 3)
+        self.assertEqual(table[ids].tobytes(), signs.tobytes())
+        different = np.arange(1000, dtype=np.int32).reshape(100, 10)
+        table, ids = student_capacity.pack_rows(different)
+        np.testing.assert_array_equal(table[ids], different)
+
+    def test_capacity_split_keeps_every_game_across_shards_and_nests_training_sets(self):
+        seeds = np.tile(np.arange(100, 160, dtype=np.uint64), 3)
+        ranks = (seeds >= 130).astype(int)
+        full, valid, test = student_capacity.split_games(seeds, ranks, 11)
+        quarter = student_capacity.training_subset(full, seeds, ranks, .25, 13)
+        for a, b in ((full, valid), (full, test), (valid, test)):
+            self.assertFalse(set(seeds[a]) & set(seeds[b]))
+        np.testing.assert_array_equal(np.sort(np.r_[full, valid, test]), np.arange(len(seeds)))
+        self.assertTrue(set(quarter) < set(full))
+        np.testing.assert_array_equal(np.flatnonzero(np.isin(seeds, seeds[quarter])), quarter)
+        self.assertEqual(set(ranks[quarter]), {0, 1})
+        full, valid, test = student_capacity.split_games(seeds, ranks, 11, [103, 130, 141])
+        self.assertTrue({103, 130, 141} <= set(seeds[full]))
+        self.assertFalse({103, 130, 141} & set(seeds[np.r_[valid,test]]))
+        with self.assertRaises(ValueError):
+            student_capacity.split_games(np.tile(np.arange(30), 2), np.repeat([0, 1], 30), 11)
+
+    def test_middle_block_is_identity_and_can_learn_from_teacher_layer_three(self):
+        from tests import test_token_distillation as fixtures
+        from sts2.decision.token_distillation import EntityPlayoutStudent
+
+        fixtures.TokenDistillation.setUpClass()
+        teacher = fixtures.TokenDistillation.teacher
+        obs = fixtures.TokenDistillation().obs()
+        student = EntityPlayoutStudent(fixtures.TokenDistillation.space).eval()
+        prefix = teacher.prepare_prefix(obs, EXIT)
+        reference = student(obs, student._project(prefix)).softmax(1).detach()
+        first, last = student.combat.blocks
+        student_capacity.deepen(student)
+        self.assertIs(student.combat.blocks[0], first)
+        self.assertIs(student.combat.blocks[2], last)
+        self.assertEqual(student.teacher_layers, (1, 2, 3))
+        logits = student(obs, student._project(prefix))
+        torch.testing.assert_close(logits.softmax(1), reference, rtol=0., atol=0.)
+        logits.softmax(1)[:, 0].sum().backward()
+        self.assertGreater(student.combat.blocks[1].ff2.weight.grad.abs().sum().item(), 0.)
+
     def test_replay_uses_recorded_actions_and_verifies_endpoint(self):
         obs = [
             {
