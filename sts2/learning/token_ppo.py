@@ -153,6 +153,12 @@ def evaluate_screen(teacher, obs, screen, *, capture=False, distill_pooled=False
     return scores, value, None
 
 
+def transformer_matrices(blocks):
+    """The four matrix weights per attention block, in optimizer checkpoint order."""
+    return [projection.weight for block in blocks
+            for projection in (block.qkv, block.mix, block.ff1, block.ff2)]
+
+
 def token_optimizers(agent, cfg, muon_lr=None):
     matrices = []
     muon = None
@@ -161,8 +167,7 @@ def token_optimizers(agent, cfg, muon_lr=None):
 
         if not np.isfinite(muon_lr) or muon_lr <= 0:
             raise ValueError("Muon learning rate must be finite and positive")
-        matrices = [projection.weight for layer in agent.teacher.layers
-                    for projection in (layer.qkv, layer.mix, layer.ff1, layer.ff2)]
+        matrices = transformer_matrices(agent.teacher.layers)
         muon = Float32Muon(matrices, lr=muon_lr, weight_decay=0., momentum=.95, nesterov=True,
                            ns_steps=5, adjust_lr_fn="match_rms_adamw")
     matrix_ids = {id(p) for p in matrices}

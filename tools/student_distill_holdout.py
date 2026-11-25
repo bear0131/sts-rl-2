@@ -18,6 +18,7 @@ from sts2.learning.token_ppo import (
     TokenConfig,
     device_obs,
     token_optimizers,
+    transformer_matrices,
 )
 from sts2.learning.token_rollout import stacked
 from sts2.session import Session
@@ -256,7 +257,7 @@ def compare(base, new, seeds, repeats=5000):
 
 
 def update_groups(train, total_choices, online_steps, updates, seed):
-    """Replay shuffled whole passes. Preserve the online mean number of student roots per Adam step."""
+    """Replay shuffled whole passes with the online mean number of student roots per optimizer step."""
     if not len(train) or not (0 < online_steps <= total_choices) or updates <= 0:
         raise ValueError("expected nonempty training rows and positive update counts")
     rng = np.random.default_rng(seed)
@@ -319,6 +320,46 @@ def double_ffn(blocks, optimizer, seed):
     return sum(p.numel() for p in new_parameters)
 
 
+def switch_student_matrices(adam, muon, matrices, lr):
+    """Transfer only the specified matrix weights and their gradient EMAs to the checkpoint's FP32 Muon."""
+    if muon is None or not np.isfinite(lr) or lr <= 0:
+        raise ValueError(
+            "expected a checkpoint with a Muon group and a positive student LR"
+        )
+    matrix_ids = {id(p) for p in matrices}
+    selected_ids = [
+        id(p)
+        for group in adam.param_groups
+        for p in group["params"]
+        if id(p) in matrix_ids
+    ]
+    if (
+        not matrices
+        or len(matrix_ids) != len(matrices)
+        or len(selected_ids) != len(matrices)
+        or set(selected_ids) != matrix_ids
+    ):
+        raise ValueError("each selected student matrix must belong to Adam")
+    for p in matrices:
+        avg = adam.state.get(p, {}).get("exp_avg")
+        if (
+            p.ndim != 2
+            or p.dtype != torch.float32
+            or avg is None
+            or avg.shape != p.shape
+            or avg.dtype != p.dtype
+            or avg.device != p.device
+        ):
+            raise ValueError(
+                "expected an FP32 student matrix and its saved Adam first moment"
+            )
+    muon.add_param_group(dict(muon.param_groups[0], params=list(matrices), lr=lr))
+    for group in adam.param_groups:
+        group["params"] = [p for p in group["params"] if id(p) not in matrix_ids]
+    for p in matrices:
+        muon.state[p]["momentum_buffer"] = adam.state.pop(p)["exp_avg"].detach().clone()
+
+
 def fit(args):
     src, out = args.panel, args.output
     meta = json.loads((src / "input.json").read_bytes())
@@ -352,6 +393,11 @@ def fit(args):
     cfg = TokenConfig(**ck["signature"]["config"])
     opt, muon = token_optimizers(agent, cfg, ck["signature"]["muon_lr"])
     restore_optimizer(agent, opt, ck, muon)
+    blocks = agent.student.combat.blocks
+    matrices = transformer_matrices(blocks)
+    initial_matrices = torch.nn.utils.parameters_to_vector(matrices).detach().clone()
+    if args.student_muon_lr is not None:
+        switch_student_matrices(opt, muon, matrices, args.student_muon_lr)
     counts = json.loads(args.round_counts.read_bytes())
     assert len({r["rank"] for r in counts}) == len(counts) == ck["signature"]["world"]
     assert {r["round"] for r in counts} == {ck["round"] + 1}
@@ -459,15 +505,24 @@ def fit(args):
         widen_seed=args.widen_seed,
         initial_policy_error=initial_policy_error,
         student_parameters=sum(p.numel() for p in agent.student.parameters()),
+        matrix_parameters=initial_matrices.numel(),
+        student_muon_lr=args.student_muon_lr,
     )
+    if args.student_muon_lr is not None:
+        summary["student_muon"] = {
+            k: v for k, v in muon.param_groups[-1].items() if k != "params"
+        }
+        summary["momentum_source"] = "checkpoint Adam exp_avg"
     per_root = dict(seed=seeds[test], position=pos[test], rank=ranks[test])
     seen = 0
     batches = update_groups(train, total_choices, online_steps, args.updates, args.seed)
+    current_matrices = initial_matrices
     for step in range(args.updates + 1):
+        before_step = current_matrices
         if step:
             agent.student.train()
             group = next(batches)
-            opt.zero_grad(set_to_none=True)
+            agent.student.zero_grad(set_to_none=True)
             for j in range(0, len(group), 64):
                 kl, _ = score(group[j : j + 64])
                 (kl.sum() / cfg.batch).backward()
@@ -475,6 +530,9 @@ def fit(args):
                 agent.student.parameters(), cfg.max_grad_norm, error_if_nonfinite=True
             )
             opt.step()
+            if args.student_muon_lr is not None:
+                muon.step()
+            current_matrices = torch.nn.utils.parameters_to_vector(matrices).detach()
             seen += len(group)
         if step in (0, 1, 2, 4, 8, 16, args.updates):
             agent.student.eval()
@@ -489,6 +547,18 @@ def fit(args):
                 test_kl=float(test_kl.mean(dtype=np.float64)),
                 train_top1=train_match,
                 test_top1=test_match,
+                matrix_update_rms=(current_matrices - before_step)
+                .double()
+                .square()
+                .mean()
+                .sqrt()
+                .item(),
+                matrix_displacement_rms=(current_matrices - initial_matrices)
+                .double()
+                .square()
+                .mean()
+                .sqrt()
+                .item(),
                 paired=compare(per_root["kl_0"], test_kl, seeds[test]),
             )
             summary["updates"][step] = row
@@ -527,10 +597,16 @@ def main():
         type=Path,
         help="reuse the immutable teacher logits from the reference fit",
     )
-    f.add_argument(
+    variant = f.add_mutually_exclusive_group()
+    variant.add_argument(
         "--widen-seed",
         type=int,
         help="double only the two FFN hidden widths, starting with identical outputs",
+    )
+    variant.add_argument(
+        "--student-muon-lr",
+        type=float,
+        help="switch the two student blocks' matrix weights to the checkpoint Muon settings at this LR",
     )
     f.add_argument("--seed", type=int, default=2515531)
     args = parser.parse_args()

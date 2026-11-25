@@ -1,4 +1,4 @@
-"""Offline student fitting keeps the holdout independent and the online Adam cadence."""
+"""Offline student fitting keeps the holdout independent and the online update cadence."""
 
 from collections import Counter
 from types import SimpleNamespace
@@ -10,11 +10,13 @@ import torch
 from sts2.checkpoint import observation_digest
 from sts2.decision.entity_action_playout import EntityBlock
 from sts2.decision.upper_tokens import EXIT
+from sts2.learning.token_ppo import transformer_matrices
 from tools.student_distill_holdout import (
     compare,
     double_ffn,
     replay,
     split_games,
+    switch_student_matrices,
     update_groups,
 )
 
@@ -131,6 +133,54 @@ class StudentHoldout(unittest.TestCase):
         opt.step()
         self.assertEqual(opt.state[block.ff2.extra.weight]["step"].item(), 1)
         self.assertEqual(opt.state[old]["step"].item(), 2)
+
+    @unittest.skipUnless(hasattr(torch.optim, "Muon"), "requires native Muon")
+    def test_student_muon_moves_only_block_matrices_and_inherits_gradient_emas(self):
+        from sts2.learning.muon import Float32Muon
+
+        torch.manual_seed(29)
+        blocks = torch.nn.ModuleList([EntityBlock(8, 2) for _ in range(2)])
+        frozen = torch.nn.Parameter(torch.randn(8, 8), requires_grad=False)
+        teacher_before = frozen.detach().clone()
+        adam = torch.optim.Adam(blocks.parameters(), lr=3.75e-5)
+        muon = Float32Muon(
+            [frozen], lr=7.5e-5, weight_decay=0.0, adjust_lr_fn="match_rms_adamw"
+        )
+        for p in blocks.parameters():
+            p.grad = torch.randn_like(p)
+        adam.step()
+        weights = transformer_matrices(blocks)
+        self.assertEqual(len(weights), 8)
+        gradient_emas = [adam.state[p]["exp_avg"].clone() for p in weights]
+        bias = blocks[0].ff1.bias
+        bias_state = adam.state[bias]
+        switch_student_matrices(adam, muon, weights, 6e-5)
+        self.assertIs(adam.state[bias], bias_state)
+        self.assertEqual(muon.param_groups[-1]["lr"], 6e-5)
+        self.assertEqual(muon.param_groups[0]["lr"], 7.5e-5)
+        selected_ids = {id(p) for p in weights}
+        self.assertEqual({id(p) for p in muon.param_groups[-1]["params"]}, selected_ids)
+        self.assertEqual(
+            {id(p) for p in adam.param_groups[0]["params"]},
+            {id(p) for p in blocks.parameters()} - selected_ids,
+        )
+        for p, previous in zip(weights, gradient_emas):
+            self.assertNotIn(p, adam.state)
+            torch.testing.assert_close(
+                muon.state[p]["momentum_buffer"], previous, rtol=0, atol=0
+            )
+        with self.assertRaises(ValueError):
+            switch_student_matrices(adam, muon, weights, 6e-5)
+        old_weight = weights[0].detach().clone()
+        old_bias = bias.detach().clone()
+        adam.step()
+        self.assertFalse(torch.equal(bias, old_bias))
+        self.assertTrue(torch.equal(weights[0], old_weight))
+        new_bias = bias.detach().clone()
+        muon.step()
+        self.assertFalse(torch.equal(weights[0], old_weight))
+        self.assertTrue(torch.equal(bias, new_bias))
+        self.assertTrue(torch.equal(frozen, teacher_before))
 
 
 if __name__ == "__main__":
