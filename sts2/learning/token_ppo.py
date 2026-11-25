@@ -160,6 +160,12 @@ def transformer_matrices(blocks):
 
 
 def token_optimizers(agent, cfg, muon_lr=None):
+    return block_optimizers(agent.parameters(), agent.teacher.layers if muon_lr is not None else (),
+                            cfg, muon_lr)
+
+
+def block_optimizers(parameters, blocks, cfg, muon_lr=None):
+    """Assign only attention/FFN matrices of the selected blocks to FP32 Muon."""
     matrices = []
     muon = None
     if muon_lr is not None:
@@ -167,13 +173,53 @@ def token_optimizers(agent, cfg, muon_lr=None):
 
         if not np.isfinite(muon_lr) or muon_lr <= 0:
             raise ValueError("Muon learning rate must be finite and positive")
-        matrices = transformer_matrices(agent.teacher.layers)
+        matrices = transformer_matrices(blocks)
         muon = Float32Muon(matrices, lr=muon_lr, weight_decay=0., momentum=.95, nesterov=True,
                            ns_steps=5, adjust_lr_fn="match_rms_adamw")
     matrix_ids = {id(p) for p in matrices}
-    adam = torch.optim.Adam([p for p in agent.parameters() if id(p) not in matrix_ids],
+    adam = torch.optim.Adam([p for p in parameters if id(p) not in matrix_ids],
                             lr=cfg.lr, betas=(.9, .999), eps=cfg.adam_eps)
     return adam, muon
+
+
+def switch_student_matrices(adam, muon, matrices, lr, *, inherit_moments=True):
+    """Transfer only the specified matrix weights and their gradient EMAs to FP32 Muon."""
+    if muon is None or not np.isfinite(lr) or lr <= 0:
+        raise ValueError(
+            "expected a checkpoint with a Muon group and a positive student LR"
+        )
+    matrix_ids = {id(p) for p in matrices}
+    selected_ids = [
+        id(p)
+        for group in adam.param_groups
+        for p in group["params"]
+        if id(p) in matrix_ids
+    ]
+    if (
+        not matrices
+        or len(matrix_ids) != len(matrices)
+        or len(selected_ids) != len(matrices)
+        or set(selected_ids) != matrix_ids
+    ):
+        raise ValueError("each selected student matrix must belong to Adam")
+    for p in matrices:
+        avg = adam.state.get(p, {}).get("exp_avg")
+        if (
+            p.ndim != 2
+            or p.dtype != torch.float32
+            or (inherit_moments and (avg is None or avg.shape != p.shape
+                                     or avg.dtype != p.dtype or avg.device != p.device))
+        ):
+            raise ValueError(
+                "expected an FP32 student matrix and its saved Adam first moment"
+            )
+    muon.add_param_group(dict(muon.param_groups[0], params=list(matrices), lr=lr))
+    for group in adam.param_groups:
+        group["params"] = [p for p in group["params"] if id(p) not in matrix_ids]
+    for p in matrices:
+        old = adam.state.pop(p, {})
+        if inherit_moments:
+            muon.state[p]["momentum_buffer"] = old["exp_avg"].detach().clone()
 
 
 def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None):

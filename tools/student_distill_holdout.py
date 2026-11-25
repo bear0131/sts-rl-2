@@ -17,6 +17,7 @@ from sts2.learning.token_ppo import (
     TokenAgent,
     TokenConfig,
     device_obs,
+    switch_student_matrices,
     token_optimizers,
 )
 from sts2.learning.token_rollout import stacked
@@ -317,46 +318,6 @@ def double_ffn(blocks, optimizer, seed):
             new_parameters.extend(block.ff2.extra.parameters())
     optimizer.add_param_group(dict(optimizer.param_groups[0], params=new_parameters))
     return sum(p.numel() for p in new_parameters)
-
-
-def switch_student_matrices(adam, muon, matrices, lr):
-    """Transfer only the specified matrix weights and their gradient EMAs to the checkpoint's FP32 Muon."""
-    if muon is None or not np.isfinite(lr) or lr <= 0:
-        raise ValueError(
-            "expected a checkpoint with a Muon group and a positive student LR"
-        )
-    matrix_ids = {id(p) for p in matrices}
-    selected_ids = [
-        id(p)
-        for group in adam.param_groups
-        for p in group["params"]
-        if id(p) in matrix_ids
-    ]
-    if (
-        not matrices
-        or len(matrix_ids) != len(matrices)
-        or len(selected_ids) != len(matrices)
-        or set(selected_ids) != matrix_ids
-    ):
-        raise ValueError("each selected student matrix must belong to Adam")
-    for p in matrices:
-        avg = adam.state.get(p, {}).get("exp_avg")
-        if (
-            p.ndim != 2
-            or p.dtype != torch.float32
-            or avg is None
-            or avg.shape != p.shape
-            or avg.dtype != p.dtype
-            or avg.device != p.device
-        ):
-            raise ValueError(
-                "expected an FP32 student matrix and its saved Adam first moment"
-            )
-    muon.add_param_group(dict(muon.param_groups[0], params=list(matrices), lr=lr))
-    for group in adam.param_groups:
-        group["params"] = [p for p in group["params"] if id(p) not in matrix_ids]
-    for p in matrices:
-        muon.state[p]["momentum_buffer"] = adam.state.pop(p)["exp_avg"].detach().clone()
 
 
 def fit(args):

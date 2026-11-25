@@ -1,0 +1,187 @@
+{
+  "from_round": 313,
+  "start_weights": "3db629f8b93f191f4149876b1666f7096534c1747ccd086901d12d115382a2b2",
+  "checkpoint_sha256": [
+    "eb5b804e3c5bd0e5a96389ba43e2d275b66fdb30fbab5e3a8fcd7d5e5e60b9c4",
+    "f294912286c4efe2b7d549ea8320163b0d17beb3d6271ad9f8e2b07014beef80",
+    "1d6b6553aaacd191e30338942d6c61de9ae0f4466b0269230dd99cc1a9b814e9",
+    "c15ee560f46fdce1beb7336b2fbdf916b2301ce7ee319e1e43774a5acffee43f"
+  ],
+  "migration": [
+    {
+      "weights": "3db629f8b93f191f4149876b1666f7096534c1747ccd086901d12d115382a2b2",
+      "groups": [
+        16,
+        8
+      ],
+      "student_ema_norms": [
+        0.0022459784522652626,
+        0.0024065764155238867,
+        0.0070572723634541035,
+        0.006131752394139767,
+        0.002684712177142501,
+        0.003941745962947607,
+        0.008522587828338146,
+        0.00369457108899951
+      ],
+      "checkpoint_round": 313
+    },
+    {
+      "weights": "3db629f8b93f191f4149876b1666f7096534c1747ccd086901d12d115382a2b2",
+      "groups": [
+        16,
+        8
+      ],
+      "student_ema_norms": [
+        0.0022459784522652626,
+        0.0024065764155238867,
+        0.0070572723634541035,
+        0.006131752394139767,
+        0.002684712177142501,
+        0.003941745962947607,
+        0.008522587828338146,
+        0.00369457108899951
+      ],
+      "checkpoint_round": 313
+    },
+    {
+      "weights": "3db629f8b93f191f4149876b1666f7096534c1747ccd086901d12d115382a2b2",
+      "groups": [
+        16,
+        8
+      ],
+      "student_ema_norms": [
+        0.0022459784522652626,
+        0.0024065764155238867,
+        0.0070572723634541035,
+        0.006131752394139767,
+        0.002684712177142501,
+        0.003941745962947607,
+        0.008522587828338146,
+        0.00369457108899951
+      ],
+      "checkpoint_round": 313
+    },
+    {
+      "weights": "3db629f8b93f191f4149876b1666f7096534c1747ccd086901d12d115382a2b2",
+      "groups": [
+        16,
+        8
+      ],
+      "student_ema_norms": [
+        0.0022459784522652626,
+        0.0024065764155238867,
+        0.0070572723634541035,
+        0.006131752394139767,
+        0.002684712177142501,
+        0.003941745962947607,
+        0.008522587828338146,
+        0.00369457108899951
+      ],
+      "checkpoint_round": 313
+    }
+  ],
+  "ranks": [
+    {
+      "rank": 0,
+      "round": 314,
+      "weights": "c69fa84f085f6bf664e2dea11667def6dbd88cc616e3059a18d74ae100004c9b",
+      "student_lr": 7.5e-05,
+      "matrices": 8,
+      "teacher_lr": 7.5e-05,
+      "adam_lr": 3.75e-05,
+      "steps": 24,
+      "actions": 98304,
+      "transitions": 69489,
+      "leaves": 20192768,
+      "distill_sum": 9140.106142282486,
+      "choices": 48457.0,
+      "collection": 142.09938313206658,
+      "update": 29.29274616902694,
+      "wall": 171.7344772568904,
+      "microbatch": 1024,
+      "oom": 0
+    },
+    {
+      "rank": 1,
+      "round": 314,
+      "weights": "c69fa84f085f6bf664e2dea11667def6dbd88cc616e3059a18d74ae100004c9b",
+      "student_lr": 7.5e-05,
+      "matrices": 8,
+      "teacher_lr": 7.5e-05,
+      "adam_lr": 3.75e-05,
+      "steps": 24,
+      "actions": 98304,
+      "transitions": 69689,
+      "leaves": 20530432,
+      "distill_sum": 10029.005184277892,
+      "choices": 49287.0,
+      "collection": 144.053087499924,
+      "update": 27.340510641923174,
+      "wall": 171.7323974131141,
+      "microbatch": 1024,
+      "oom": 0
+    },
+    {
+      "rank": 2,
+      "round": 314,
+      "weights": "c69fa84f085f6bf664e2dea11667def6dbd88cc616e3059a18d74ae100004c9b",
+      "student_lr": 7.5e-05,
+      "matrices": 8,
+      "teacher_lr": 7.5e-05,
+      "adam_lr": 3.75e-05,
+      "steps": 24,
+      "actions": 98304,
+      "transitions": 69602,
+      "leaves": 19737088,
+      "distill_sum": 8945.227463722229,
+      "choices": 48515.0,
+      "collection": 144.98804853390902,
+      "update": 26.411107852123678,
+      "wall": 171.76887406408787,
+      "microbatch": 1024,
+      "oom": 0
+    },
+    {
+      "rank": 3,
+      "round": 314,
+      "weights": "c69fa84f085f6bf664e2dea11667def6dbd88cc616e3059a18d74ae100004c9b",
+      "student_lr": 7.5e-05,
+      "matrices": 8,
+      "teacher_lr": 7.5e-05,
+      "adam_lr": 3.75e-05,
+      "steps": 24,
+      "actions": 98304,
+      "transitions": 69732,
+      "leaves": 20506624,
+      "distill_sum": 9489.697698116302,
+      "choices": 48466.0,
+      "collection": 139.33923924155533,
+      "update": 32.09874754026532,
+      "wall": 171.79077670909464,
+      "microbatch": 1024,
+      "oom": 0
+    }
+  ],
+  "watchdog": {
+    "round": 314,
+    "issues": [],
+    "wake_thread_matches": true,
+    "poll_seconds": 45,
+    "last_saved": [
+      314,
+      314,
+      314,
+      314
+    ],
+    "rollout": 144.98804853390902,
+    "update": 32.09874754026532,
+    "student_kl": 0.19311355238618005,
+    "keys_checked": 33,
+    "disk": {
+      "system": 25.128377278645836,
+      "data": 25.157493591308594
+    },
+    "checked_at": 1795636658.9483068
+  }
+}

@@ -13,14 +13,14 @@ import numpy as np
 import torch
 
 from sts2.decision.upper_tokens import EXIT
-from sts2.learning.token_ppo import TokenAgent, TokenConfig
+from sts2.learning.token_ppo import TokenAgent, TokenConfig, block_optimizers
 from sts2.learning.token_rollout import collect_tokens
 from sts2.session import Session
 from tools.student_distill_holdout import compare, digest, update_groups, write_json
 
 
 @torch.no_grad()
-def collect(checkpoint, output, horizon, min_roots):
+def collect(checkpoint, output, horizon, min_roots, collection_seed=None):
     from sts2.search.token_search import TokenSearch
 
     ck = torch.load(checkpoint, weights_only=False, map_location="cpu")
@@ -30,18 +30,27 @@ def collect(checkpoint, output, horizon, min_roots):
     games = [Session(None, split_targets=True) for _ in ck["games"]]
     search = None
     try:
-        obs = [game.restore(rec) for game, rec in zip(games, ck["games"], strict=True)]
+        if collection_seed is None:
+            obs = [game.restore(rec) for game, rec in zip(games, ck["games"], strict=True)]
+            streams = [np.random.default_rng() for _ in ck["rng"]]
+            for stream, state in zip(streams, ck["rng"], strict=True):
+                stream.bit_generator.state = state
+            inherited = [int(record["base"]["backend_seed"]) for record in ck["games"]]
+            starts, balances = ck["starts"].copy(), ck["balances"].copy()
+        else:
+            worlds, choices = np.random.SeedSequence([collection_seed, ck["rank"]]).spawn(2)
+            obs = [game.reset(int(np.random.default_rng(seed).integers(2**63 - 1)))
+                   for game, seed in zip(games, worlds.spawn(len(games)), strict=True)]
+            streams = [np.random.default_rng(seed) for seed in choices.spawn(len(ck["rng"]))]
+            inherited = []
+            starts, balances = np.ones(len(games), bool), np.zeros(len(games))
         agent = (
             TokenAgent.from_checkpoint(games[0].env.observation_space, ck).cuda().eval()
         )
-        streams = [np.random.default_rng() for _ in ck["rng"]]
-        for stream, state in zip(streams, ck["rng"], strict=True):
-            stream.bit_generator.state = state
         search = TokenSearch(
             agent, cfg, streams[-2], batch_completed_roots=True, step_batch=8
         )
         seeds, positions = [], []
-        starts, balances = ck["starts"].copy(), ck["balances"].copy()
         recent = deque(ck["recent"], maxlen=100)
         output.mkdir(parents=True, exist_ok=True)
         if list(output.glob(f"panel-{ck['rank']}-*.npz")):
@@ -51,7 +60,8 @@ def collect(checkpoint, output, horizon, min_roots):
             dict(
                 rank=ck["rank"],
                 round=ck["round"],
-                seeds=[int(record["base"]["backend_seed"]) for record in ck["games"]],
+                seeds=inherited,
+                collection_seed=collection_seed,
             ),
         )
 
@@ -109,6 +119,7 @@ def collect(checkpoint, output, horizon, min_roots):
                     rows=len(labels),
                     actions=horizon * len(games),
                     optimizer_updates=0,
+                    collection_seed=collection_seed,
                     budgets=[cfg.normal_budget, cfg.boss_budget],
                     horizon=horizon,
                     counts={
@@ -177,10 +188,20 @@ def deepen(student):
     student.teacher_layers = (1, 2, 3)
 
 
-def load_index(paths, weights, teacher_hash, seed):
+def extend_training_split(seeds, ranks, base_rows, split_seed, inherited):
+    train, valid, test = split_games(seeds[:base_rows], ranks[:base_rows], split_seed, inherited)
+    if base_rows < len(seeds):
+        if np.intersect1d(seeds[:base_rows], seeds[base_rows:]).size:
+            raise ValueError("extra training games overlap the base panel")
+        train = np.concatenate((train, np.arange(base_rows, len(seeds))))
+    return train, valid, test
+
+
+def load_index(paths, weights, teacher_hash, seed, extra_paths=()):
     receipts, seeds, positions, ranks = [], [], [], []
     panel_hash = hashlib.sha256()
-    for path in sorted(paths):
+    ordered = sorted(paths) + sorted(extra_paths)
+    for path in ordered:
         meta = json.loads(path.with_suffix(".json").read_bytes())
         with path.open("rb") as stream:
             checksum = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -208,14 +229,15 @@ def load_index(paths, weights, teacher_hash, seed):
     for path in sorted(
         {
             p.parent / f"origin-{m['rank']}.json"
-            for p, m in zip(sorted(paths), receipts, strict=True)
+            for p, m in zip(sorted(paths), receipts[:len(paths)], strict=True)
         }
     ):
         origin = json.loads(path.read_bytes())
         if origin["round"] != receipts[0]["round"]:
             raise ValueError("origin game list belongs to a different checkpoint")
         inherited.extend(origin["seeds"])
-    train, valid, test = split_games(seeds, ranks, seed, inherited)
+    base_rows = sum(r["rows"] for r in receipts[:len(paths)])
+    train, valid, test = extend_training_split(seeds, ranks, base_rows, seed, inherited)
     return (
         receipts,
         panel_hash.hexdigest(),
@@ -260,8 +282,9 @@ def pack_rows(array):
 class StudentPanel:
     """Index a global shuffle on GPU without expanding all 1.5M dense observations."""
 
-    def __init__(self, paths):
+    def __init__(self, paths, *, on_cpu=False):
         tables, codes, offsets = {}, {}, {}
+        self.device = "cpu" if on_cpu else "cuda"
         searched, gaps, target_steps = [], [], []
         for path in paths:
             with np.load(path, allow_pickle=False) as raw:
@@ -278,8 +301,8 @@ class StudentPanel:
                     offsets.setdefault(key, 0)
                     ids += offsets[key]
                     offsets[key] += len(table)
-                    tables.setdefault(key, []).append(torch.from_numpy(table).cuda())
-                    codes.setdefault(key, []).append(torch.from_numpy(ids).cuda())
+                    tables.setdefault(key, []).append(torch.from_numpy(table).to(self.device))
+                    codes.setdefault(key, []).append(torch.from_numpy(ids).to(self.device))
                 seen, score = raw["search_seen"], raw["search_mean"]
                 searched.append(seen.any(1))
                 gaps.append(
@@ -303,16 +326,16 @@ class StudentPanel:
         )
 
     def scores(self, indices, student, teacher):
-        idx = torch.as_tensor(indices, device="cuda")
+        idx = torch.as_tensor(indices, device=self.device)
         obs = {
-            k: table.index_select(0, codes.index_select(0, idx))
+            k: table.index_select(0, codes.index_select(0, idx)).cuda()
             for k, (table, codes) in self.fields.items()
         }
         with torch.no_grad():
             prefix = teacher.prepare_prefix(obs, EXIT)
         return (
             student(obs, student._project(prefix)),
-            self.labels.index_select(0, self.label_ids[idx]),
+            self.labels.index_select(0, self.label_ids[idx]).cuda(),
             obs["combat_legal"].bool(),
         )
 
@@ -340,6 +363,43 @@ def backward_batch(panel, indices, student, teacher, microbatch):
         (kl.sum() / len(indices)).backward()
 
 
+class ValidationPlateau:
+    """Reduce both learning rates on sustained validation stagnation, then stop."""
+    def __init__(self, min_gain, patience=3, reductions=2):
+        if min_gain <= 0 or patience < 1 or reductions < 0:
+            raise ValueError("invalid validation plateau settings")
+        self.min_gain = min_gain
+        self.patience = patience
+        self.reductions = reductions
+        self.reference = math.inf
+        self.wait = 0
+        self.drops = 0
+
+    def observe(self, kl):
+        if not math.isfinite(kl):
+            raise ValueError("non-finite validation KL")
+        if self.reference - kl >= self.min_gain:
+            self.reference, self.wait = kl, 0
+            return "keep"
+        self.wait += 1
+        if self.wait < self.patience:
+            return "keep"
+        if self.drops == self.reductions:
+            return "stop"
+        self.wait = 0
+        self.drops += 1
+        return "halve"
+
+
+def exact_pass_batches(train, batch, passes, seed):
+    """Visit every training root once per pass, including the final partial batch."""
+    rng = np.random.default_rng(seed)
+    for _ in range(passes):
+        order = rng.permutation(train)
+        for start in range(0, len(order), batch):
+            yield order[start:start + batch]
+
+
 def fit(args):
     paths = sorted(args.panels)
     ck = torch.load(args.checkpoint, weights_only=False, map_location="cpu")
@@ -352,7 +412,7 @@ def fit(args):
     teacher, student = agent.teacher.requires_grad_(False), agent.student
     teacher_hash = digest(teacher)
     receipts, panel_hash, seeds, pos, ranks, full, val, test = load_index(
-        paths, digest(agent), teacher_hash, args.seed
+        paths, digest(agent), teacher_hash, args.seed, args.extra_training_panels
     )
     train = training_subset(full, seeds, ranks, args.fraction, args.seed + 3)
     diagnostic = np.sort(
@@ -360,7 +420,7 @@ def fit(args):
             train, min(len(train), 8192), replace=False
         )
     )
-    panel = StudentPanel(paths)
+    panel = StudentPanel(paths + sorted(args.extra_training_panels), on_cpu=args.cpu_panel)
 
     @torch.no_grad()
     def evaluate(ids):
@@ -388,11 +448,42 @@ def fit(args):
         )
         if error > 1e-6:
             raise ValueError("expansion changed initial policy")
-    opt = torch.optim.Adam(student.parameters(), lr=args.lr, eps=cfg.adam_eps)
+    initial = None
+    if args.initial_student:
+        previous = json.loads((args.initial_student.parent / "results.json").read_bytes())
+        if (previous["teacher"], previous["panel_sha"], previous["split_seed"], previous["depth"]) != (
+            teacher_hash, panel_hash, args.seed, args.depth
+        ):
+            raise ValueError("initial student belongs to a different teacher, panel, split or depth")
+        student.load_state_dict(torch.load(args.initial_student, weights_only=True, map_location="cpu"))
+        initial = dict(sha256=hashlib.sha256(args.initial_student.read_bytes()).hexdigest(),
+                       step=previous["best_step"], validation_kl=min(r["validation"]["kl"] for r in previous["curve"]))
+    adam, muon = block_optimizers(student.parameters(), student.combat.blocks,
+                                  replace(cfg, lr=args.lr), args.student_muon_lr)
+    optimizers = [opt for opt in (adam, muon) if opt is not None]
     total_steps, checkpoints = update_budget(len(full), args.epochs, args.batch)
+    if args.exact_passes:
+        if args.plateau_gain is not None:
+            raise ValueError("fixed exposures require a fixed number of passes")
+        interval = math.ceil(len(train) / args.batch)
+        total_steps = interval * args.epochs
+        checkpoints = set(range(0, total_steps + 1, interval))
+    schedule = None
+    if args.plateau_gain is not None:
+        schedule = ValidationPlateau(args.plateau_gain)
+        interval = math.ceil(len(train) / args.batch)
+        checkpoints = {0, total_steps, *range(interval, total_steps, interval)}
+    shuffle_seed = args.shuffle_seed if args.shuffle_seed is not None else args.seed + 1
     run = dict(
         depth=args.depth,
         lr=args.lr,
+        student_muon_lr=args.student_muon_lr,
+        muon_matrices=len(muon.param_groups[0]["params"]) if muon else 0,
+        initial_student=initial,
+        initial_student_weights=digest(student),
+        exact_passes=args.exact_passes,
+        shuffle_seed=shuffle_seed,
+        plateau_gain=args.plateau_gain,
         batch=args.batch,
         microbatch=args.microbatch,
         fraction=args.fraction,
@@ -407,50 +498,76 @@ def fit(args):
         available_train_rows=len(full),
         train_probe_rows=len(diagnostic),
         curve=[],
+        presentations=0,
         optimizer_steps=0,
         step_budget=total_steps,
     )
     args.output.mkdir(parents=True, exist_ok=True)
+    if (args.output / "progress.json").exists():
+        raise FileExistsError("choose a fresh student output directory")
     best = float("inf")
 
     def inspect_model():
         nonlocal best
         tr, valid = summarize(evaluate(diagnostic)), summarize(evaluate(val))
         step = run["optimizer_steps"]
+        if step == 0 and initial and abs(valid["kl"] - initial["validation_kl"]) > 1e-6:
+            raise ValueError("warm start does not reproduce the selected validation score")
+        decision = schedule.observe(valid["kl"]) if schedule else "keep"
         row = dict(
             step=step,
-            presentations=step * args.batch,
-            passes=step * args.batch / len(train),
+            presentations=run["presentations"],
+            passes=run["presentations"] / len(train),
             train=tr,
             validation=valid,
+            learning_rates=[opt.param_groups[0]["lr"] for opt in optimizers],
+            decision=decision,
         )
         run["curve"].append(row)
         if valid["kl"] < best:
             best = valid["kl"]
             run["best_step"] = step
-            torch.save(student.state_dict(), args.output / "best.pt")
+            temporary = args.output / "best.tmp"
+            torch.save(student.state_dict(), temporary)
+            temporary.replace(args.output / "best.pt")
+        if decision == "halve":
+            for opt in optimizers:
+                for group in opt.param_groups:
+                    group["lr"] *= 0.5
         write_json(args.output / "progress.json", run)
         print("validation", json.dumps(row), flush=True)
         student.train()
+        return decision
 
     start_test = evaluate(test)
     inspect_model()
-    batches = update_groups(train, args.batch, 1, total_steps, args.seed + 1)
+    batches = (exact_pass_batches(train, args.batch, args.epochs, shuffle_seed) if args.exact_passes
+               else update_groups(train, args.batch, 1, total_steps, shuffle_seed))
     for step, indices in enumerate(batches, 1):
-        opt.zero_grad(set_to_none=True)
+        for opt in optimizers:
+            opt.zero_grad(set_to_none=True)
         backward_batch(panel, indices, student, teacher, args.microbatch)
         torch.nn.utils.clip_grad_norm_(
             student.parameters(), cfg.max_grad_norm, error_if_nonfinite=True
         )
-        opt.step()
+        for opt in optimizers:
+            opt.step()
         run["optimizer_steps"] = step
+        run["presentations"] += len(indices)
         if step in checkpoints:
-            inspect_model()
+            if inspect_model() == "stop":
+                break
         elif step % 256 == 0:
             print("optimizer step", step, "of", total_steps, flush=True)
-    student.load_state_dict(torch.load(args.output / "best.pt", weights_only=True))
+    if args.exact_passes:
+        assert run["presentations"] == args.epochs * len(train)
+        torch.save(student.state_dict(), args.output / "last.pt")
+    else:
+        student.load_state_dict(torch.load(args.output / "best.pt", weights_only=True))
     final = evaluate(test)
     run.update(
+        stop_reason="validation_plateau" if run["curve"][-1]["decision"] == "stop" else "budget",
+        test_step=run["optimizer_steps"] if args.exact_passes else run["best_step"],
         test=summarize(final),
         test_start=summarize(start_test),
         test_kl_change=compare(start_test["kl"], final["kl"], seeds[test]),
@@ -609,6 +726,7 @@ def main():
     collect_args.add_argument("output", type=Path)
     collect_args.add_argument("--horizon", type=int, default=256)
     collect_args.add_argument("--min-roots", type=int, default=370000)
+    collect_args.add_argument("--collection-seed", type=int, help="start independent fresh games and action/search streams")
     fit_args = commands.add_parser("fit")
     fit_args.add_argument("checkpoint", type=Path)
     fit_args.add_argument("output", type=Path)
@@ -630,6 +748,15 @@ def main():
         help="physical rows per backward pass; Adam steps once per effective batch",
     )
     fit_args.add_argument("--seed", type=int, default=3131126)
+    fit_args.add_argument("--extra-training-panels", type=Path, nargs="+", default=[],
+                          help="append disjoint games to training while preserving the original holdout")
+    fit_args.add_argument("--exact-passes", action="store_true", help="test after visiting every training row exactly --epochs times")
+    fit_args.add_argument("--cpu-panel", action="store_true", help="keep the full dataset in host memory and send only selected rows to CUDA")
+    fit_args.add_argument("--shuffle-seed", type=int)
+    fit_args.add_argument("--initial-student", type=Path)
+    fit_args.add_argument("--student-muon-lr", type=float)
+    fit_args.add_argument("--plateau-gain", type=float,
+                          help="validate each training pass, halve LRs after three checks without this KL gain, stop after two reductions and a further three stale checks")
     rep = commands.add_parser("report")
     rep.add_argument("output", type=Path)
     rep.add_argument("folders", type=Path, nargs="+")
@@ -637,7 +764,7 @@ def main():
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     if args.mode == "collect":
-        collect(args.checkpoint, args.output, args.horizon, args.min_roots)
+        collect(args.checkpoint, args.output, args.horizon, args.min_roots, args.collection_seed)
     elif args.mode == "fit":
         fit(args)
     else:

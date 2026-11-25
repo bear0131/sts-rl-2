@@ -14,7 +14,8 @@ import numpy as np
 import torch
 
 from .learning.cluster import Cluster
-from .learning.token_ppo import EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens, token_optimizers, update_tokens
+from .learning.token_ppo import (EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens,
+                                 switch_student_matrices, token_optimizers, transformer_matrices, update_tokens)
 from .learning.token_rollout import collect_tokens
 
 
@@ -40,6 +41,9 @@ def checkpoint_signature(signature):
 
 def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     saved = checkpoint_signature(saved)
+    student_muon = requested.get("student_muon")
+    if student_muon and "student_muon" not in saved and student_muon["from_round"] == saved_round + 1:
+        saved["student_muon"] = student_muon
     # Microbatches accumulate into the same optimizer group before clipping and stepping.
     if "microbatch" in requested["config"]:
         saved["config"]["microbatch"] = requested["config"]["microbatch"]
@@ -64,6 +68,10 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
 
 
 def restore_optimizer(agent, adam, checkpoint, muon=None):
+    student_muon = checkpoint["signature"].get("student_muon")
+    if student_muon and checkpoint["round"] >= student_muon["from_round"]:
+        switch_student_matrices(adam, muon, transformer_matrices(agent.student.combat.blocks),
+                                student_muon["lr"], inherit_moments=False)
     adam.load_state_dict(checkpoint["adam"])
     if muon is not None:
         muon.load_state_dict(checkpoint["muon"])
@@ -129,11 +137,18 @@ def value_moments(buf):
 def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
         resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
-        reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4):
+        reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4,
+        student_muon_lr=None, student_muon_from_round=1):
     from .session import Session
     from .search.run_device import optimizer_stack
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
+    if student_muon_lr is not None:
+        if (muon_lr is None or entity_student_depth is None or not np.isfinite(student_muon_lr)
+                or student_muon_lr <= 0 or student_muon_from_round < 1):
+            raise ValueError("student Muon requires an entity student, teacher Muon, positive LR and start round")
+    elif student_muon_from_round != 1:
+        raise ValueError("student Muon start round requires a student Muon learning rate")
     out = output / name / f"rank{rank}"
     out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
@@ -168,6 +183,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         signature["value_token"] = True
     if muon_lr is not None:
         signature["muon_lr"] = muon_lr
+    if student_muon_lr is not None:
+        signature["student_muon"] = dict(lr=student_muon_lr, from_round=student_muon_from_round)
     if fork_from:
         if fork_from["run_id"] == name:
             raise ValueError("a fork needs a different run ID from its parent")
@@ -256,12 +273,16 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     for_rounds = 0
     while rounds is None or for_rounds < rounds:
         n = number + 1
+        if student_muon_lr is not None and n == student_muon_from_round:
+            switch_student_matrices(adam, muon, transformer_matrices(agent.student.combat.blocks),
+                                    student_muon_lr, inherit_moments=number > 0)
         learning_rate = cfg.learning_rate(n)
         for group in adam.param_groups:
             group["lr"] = learning_rate
         if muon is not None:
-            for group in muon.param_groups:
-                group["lr"] = muon_lr * (learning_rate / cfg.lr)
+            muon.param_groups[0]["lr"] = muon_lr * (learning_rate / cfg.lr)
+            if len(muon.param_groups) == 2:
+                muon.param_groups[1]["lr"] = student_muon_lr * (learning_rate / cfg.lr)
         start = time.monotonic()
         if torch.device(device).type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
@@ -383,6 +404,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         if shared_hand_slot:
             report["shared_hand_slot"] = True
+        if muon is not None and len(muon.param_groups) == 2:
+            group = muon.param_groups[1]
+            report.update(student_muon_learning_rate=group["lr"], student_muon_matrices=len(group["params"]))
         if loss_gradients:
             report["loss_gradients"] = loss_gradients
         write_json(out / f"round-{n}.json", report)
@@ -450,6 +474,8 @@ if __name__ == "__main__":
     cli.add_argument("--policy-hidden", type=int, help="hidden width of the two-layer teacher policy readout")
     cli.add_argument("--value-token", action="store_true", help="read the critic's learned token at all decision and search exits")
     cli.add_argument("--muon-lr", type=float, help="use Muon for the teacher Transformer projections at this base rate")
+    cli.add_argument("--student-muon-lr", type=float, help="use FP32 Muon for the search student's block matrices")
+    cli.add_argument("--student-muon-from-round", type=int, default=1, help="first update round for student Muon")
     cli.add_argument("--shared-hand-slot", action="store_true",
                      help="use the first hand position vector for every card, including on checkpoint resume")
     args = cli.parse_args()
@@ -479,6 +505,7 @@ if __name__ == "__main__":
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
             resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
             value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation,
+            student_muon_lr=args.student_muon_lr, student_muon_from_round=args.student_muon_from_round,
             batch_completed_roots=args.batch_completed_roots, search_step_batch=args.search_step_batch)
     finally:
         if cluster:

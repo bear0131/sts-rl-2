@@ -23,6 +23,89 @@ from tools import student_capacity
 
 
 class StudentHoldout(unittest.TestCase):
+    def test_extra_games_preserve_validation_and_every_training_root_is_seen_four_times(self):
+        seeds = np.repeat(np.arange(100, 140), 3)
+        ranks = (seeds >= 120).astype(int)
+        extra = np.repeat(np.arange(200, 208), 2)
+        before = student_capacity.split_games(seeds, ranks, 123)
+        extended = student_capacity.extend_training_split(
+            np.r_[seeds, extra], np.r_[ranks, np.zeros(len(extra), int)], len(seeds), 123, []
+        )
+        np.testing.assert_array_equal(before[1], extended[1])
+        np.testing.assert_array_equal(before[2], extended[2])
+        with self.assertRaises(ValueError):
+            student_capacity.extend_training_split(np.r_[seeds, seeds[0]], np.r_[ranks, 0], len(seeds), 123, [])
+        training_rows = extended[0]
+        batches = list(student_capacity.exact_pass_batches(training_rows, 11, 4, 21))
+        self.assertEqual(Counter(np.concatenate(batches)), {r: 4 for r in training_rows})
+        self.assertTrue(all(0 < len(b) <= 11 for b in batches))
+
+    def test_plateau_accumulates_small_gains_and_stops_after_two_rate_reductions(self):
+        schedule = student_capacity.ValidationPlateau(0.001)
+        curve = [0.19, 0.1896, 0.1892, 0.1888, *([0.189] * 9)]
+        decisions = [schedule.observe(v) for v in curve]
+        self.assertEqual(decisions[:4], ["keep"] * 4)
+        self.assertEqual(decisions[4:], ["keep", "keep", "halve"] * 2 + ["keep", "keep", "stop"])
+        with self.assertRaises(ValueError):
+            schedule.observe(float("nan"))
+
+    @unittest.skipUnless(hasattr(torch.optim, "Muon"), "requires native Muon")
+    def test_fresh_distillation_assigns_only_selected_student_matrices_to_muon(self):
+        from sts2.learning.token_ppo import block_optimizers
+
+        for depth in (2, 3):
+            student = torch.nn.ModuleList(EntityBlock(8, 2) for _ in range(depth))
+            cfg = SimpleNamespace(lr=1.5e-4, adam_eps=5e-6)
+            adam, muon = block_optimizers(student.parameters(), student, cfg, 3e-4)
+            self.assertEqual(muon.param_groups[0]["lr"], 3e-4)
+            self.assertEqual(adam.param_groups[0]["lr"], cfg.lr)
+            group = {id(p) for p in muon.param_groups[0]["params"]}
+            rest = {id(p) for p in adam.param_groups[0]["params"]}
+            self.assertEqual(group, {id(p) for p in transformer_matrices(student)})
+            self.assertEqual(len(group), depth * 4)
+            self.assertTrue(group.isdisjoint(rest))
+            self.assertEqual(group | rest, {id(p) for p in student.parameters()})
+
+    @unittest.skipUnless(hasattr(torch.optim, "Muon"), "requires native Muon")
+    def test_online_student_muon_boundary_and_restart_preserve_both_groups(self):
+        from copy import deepcopy
+        from dataclasses import asdict
+        from sts2.learning.token_ppo import TokenAgent, TokenConfig, token_optimizers
+        from sts2.token_train import can_resume, restore_optimizer
+        from tests.test_token_distillation import TokenDistillation
+
+        TokenDistillation.setUpClass()
+        agent = TokenAgent(TokenDistillation.space, entity_student_depth=2)
+        cfg = TokenConfig(lr=3.75e-5)
+        old = dict(config=asdict(cfg), muon_lr=7.5e-5)
+        new = dict(old, student_muon=dict(lr=7.5e-5, from_round=314))
+        self.assertTrue(can_resume(old, new, 313))
+        self.assertFalse(can_resume(old, new, 312))
+        self.assertFalse(can_resume(new, old, 314))
+        self.assertFalse(can_resume(new, dict(new, student_muon=dict(lr=5e-5, from_round=314)), 314))
+        adam, muon = token_optimizers(agent, cfg, old["muon_lr"])
+        matrices = transformer_matrices(agent.student.combat.blocks)
+        touched = [agent.teacher.layers[0].mix.weight, *matrices, agent.student.combat.blocks[0].ff1.bias]
+        def advance(parameters, opts):
+            for p in parameters:
+                p.grad = torch.ones_like(p)
+            for opt in opts:
+                opt.step()
+        advance(touched, (adam, muon))
+        switch_student_matrices(adam, muon, matrices, new["student_muon"]["lr"])
+        advance(touched, (adam, muon))
+        state = deepcopy(dict(round=314, signature=new, adam=adam.state_dict(), muon=muon.state_dict()))
+        other = deepcopy(agent)
+        a2, m2 = token_optimizers(other, cfg, old["muon_lr"])
+        restore_optimizer(other, a2, state, m2)
+        self.assertEqual([len(g["params"]) for g in m2.param_groups], [16, 8])
+        recovered = [other.teacher.layers[0].mix.weight, *transformer_matrices(other.student.combat.blocks),
+                     other.student.combat.blocks[0].ff1.bias]
+        advance(touched, (adam, muon))
+        advance(recovered, (a2, m2))
+        for p, q in zip(touched, recovered, strict=True):
+            torch.testing.assert_close(p, q, atol=0, rtol=0)
+
     def test_capacity_batches_share_presentations_and_update_checkpoints(self):
         plans={b:student_capacity.update_budget(1012345,4,b) for b in (512,2048,8192)}
         self.assertEqual(len({b*plan[0] for b,plan in plans.items()}),1)
