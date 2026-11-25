@@ -82,7 +82,7 @@ def initialize():
     if _context_anchor is not None:
         return
     torch.cuda.init()
-    _context_anchor = torch.zeros(1, device="cuda")
+    anchor = torch.zeros(1, device="cuda")
     lib.cuModuleLoad.argtypes = [ctypes.POINTER(ptr), ctypes.c_char_p]
     lib.cuModuleGetFunction.argtypes = [ctypes.POINTER(ptr), ptr, ctypes.c_char_p]
     lib.cuLaunchKernel.argtypes = [
@@ -102,9 +102,21 @@ def initialize():
     lib.cuCtxSynchronize.argtypes = []
     lib.cuCtxGetLimit.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.c_int]
     lib.cuCtxSetLimit.argtypes = [ctypes.c_int, ctypes.c_size_t]
-    _stack_before_search = _stack_limit()
+    # A search-free PPO phase can leave most of the device in torch's idle cache.
+    # The driver allocates the native search stack outside that allocator.
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    previous_stack = _stack_limit()
     check(lib.cuCtxSetLimit(0, 65536), "stack limit")
-    check(lib.cuCtxSetLimit(2, 512 * 1024 * 1024), "device heap limit")
+    try:
+        check(lib.cuCtxSetLimit(2, 512 * 1024 * 1024), "device heap limit")
+    except RuntimeError as error:
+        restore = lib.cuCtxSetLimit(0, previous_stack)
+        if restore:
+            error.add_note(f"restoring the previous stack also failed: {restore}")
+        raise
+    _stack_before_search = previous_stack
+    _context_anchor = anchor
 
 
 def cpu_bridge():

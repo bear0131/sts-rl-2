@@ -1,0 +1,151 @@
+{
+  "run": "token4x256-value-token-dualgae-adam-512-20261125",
+  "last_round_before_failure": 127,
+  "error_on_all_four_ranks": {
+    "stage": "first native combat search",
+    "operation": "cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 65536)",
+    "cuda_error": 2
+  },
+  "isolated_reproduction_on_rank0_bytes": {
+    "before": {
+      "free": 33138868224,
+      "reserved": 0,
+      "allocated": 0
+    },
+    "cached": {
+      "free": 12737773568,
+      "reserved": 20401094656,
+      "allocated": 0
+    },
+    "error": [
+      "stack limit",
+      2
+    ],
+    "released": {
+      "free": 33554104320,
+      "reserved": 2097152,
+      "allocated": 512
+    },
+    "stack": 65536,
+    "after": {
+      "free": 16172908544,
+      "reserved": 2097152,
+      "allocated": 512
+    }
+  },
+  "search_code_sha256": "be3bfc68c297c951997c15066125558eabb341d37f280822f5672d343710ca6a",
+  "round_128": [
+    {
+      "rank": 0,
+      "state": {
+        "live": true,
+        "saved_round": 128,
+        "round": 129,
+        "event": "sampling",
+        "steps": 69
+      },
+      "restored": "dc774438e0039c033d50de60e63d9dc6e2c31012e8f68510c12aae42b38a58b2",
+      "weights": "7ed8b15570d8a8f61909ef8ea4bdb4ff97e55475d0f1b32528f4b8dee1c85ea5",
+      "actions": 98304,
+      "transitions": 70339,
+      "leaves": 17701632,
+      "roots": 43470,
+      "search_transitions": 289917600,
+      "optimizer_steps": 24,
+      "effective_microbatch": 1024,
+      "oom_retries": 0,
+      "stack_bytes": 16846422016,
+      "sampling_sec": 191.07622566679493,
+      "update_sec": 37.10140941198915,
+      "iteration_sec": 228.48065319564193,
+      "system_percent": 25.4196,
+      "data_percent": 25.6614
+    },
+    {
+      "rank": 1,
+      "state": {
+        "live": true,
+        "saved_round": 128,
+        "round": 129,
+        "event": "sampling",
+        "steps": 80
+      },
+      "restored": "dc774438e0039c033d50de60e63d9dc6e2c31012e8f68510c12aae42b38a58b2",
+      "weights": "7ed8b15570d8a8f61909ef8ea4bdb4ff97e55475d0f1b32528f4b8dee1c85ea5",
+      "actions": 98304,
+      "transitions": 70462,
+      "leaves": 18874112,
+      "roots": 46271,
+      "search_transitions": 312442589,
+      "optimizer_steps": 24,
+      "effective_microbatch": 1024,
+      "oom_retries": 0,
+      "stack_bytes": 16846422016,
+      "sampling_sec": 186.35181870893575,
+      "update_sec": 41.75561419199221,
+      "iteration_sec": 228.35449963901192,
+      "system_percent": 25.2291,
+      "data_percent": 25.5184
+    },
+    {
+      "rank": 2,
+      "state": {
+        "live": true,
+        "saved_round": 128,
+        "round": 129,
+        "event": "sampling",
+        "steps": 68
+      },
+      "restored": "dc774438e0039c033d50de60e63d9dc6e2c31012e8f68510c12aae42b38a58b2",
+      "weights": "7ed8b15570d8a8f61909ef8ea4bdb4ff97e55475d0f1b32528f4b8dee1c85ea5",
+      "actions": 98304,
+      "transitions": 70404,
+      "leaves": 17571584,
+      "roots": 42806,
+      "search_transitions": 286719800,
+      "optimizer_steps": 24,
+      "effective_microbatch": 1024,
+      "oom_retries": 0,
+      "stack_bytes": 16846422016,
+      "sampling_sec": 205.44552887044847,
+      "update_sec": 22.850416279397905,
+      "iteration_sec": 228.6131710773334,
+      "system_percent": 25.3632,
+      "data_percent": 25.4852
+    },
+    {
+      "rank": 3,
+      "state": {
+        "live": true,
+        "saved_round": 128,
+        "round": 129,
+        "event": "sampling",
+        "steps": 78
+      },
+      "restored": "dc774438e0039c033d50de60e63d9dc6e2c31012e8f68510c12aae42b38a58b2",
+      "weights": "7ed8b15570d8a8f61909ef8ea4bdb4ff97e55475d0f1b32528f4b8dee1c85ea5",
+      "actions": 98304,
+      "transitions": 70376,
+      "leaves": 18215168,
+      "roots": 44939,
+      "search_transitions": 292512686,
+      "optimizer_steps": 24,
+      "effective_microbatch": 1024,
+      "oom_retries": 0,
+      "stack_bytes": 16846422016,
+      "sampling_sec": 184.53471843153238,
+      "update_sec": 43.5858670193702,
+      "iteration_sec": 228.38501659221947,
+      "system_percent": 25.0953,
+      "data_percent": 25.5077
+    }
+  ],
+  "totals": {
+    "actions": 393216,
+    "transitions": 281581,
+    "roots": 177486,
+    "leaves": 72362496,
+    "search_transitions": 1181592675
+  },
+  "synchronized_optimizer_steps": 24
+}
