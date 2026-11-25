@@ -298,6 +298,21 @@ class RoundRecovery(unittest.TestCase):
             self.assertEqual(state["rows"], [*parent[:2], child])
             self.assertEqual(state["history_step"], 200)
 
+    def test_archived_mainline_keeps_its_curve_scope_alongside_the_active_run(self):
+        from tools.token_monitor import initialise
+
+        archived = dict(run_id="muon", rows=[dict(rollout_round=1, training_win_scope="legacy_last_400")])
+        historical = dict(run_id="older", rows=[])
+        state = dict(comparisons=[historical, archived], rows=[])
+        cfg = dict(ports=[1], comparisons=[dict(run_id="muon", original_mainline=True), dict(run_id="older")])
+        initialise(state, cfg)
+        self.assertTrue(state["original_mainline"] and state["mainline"])
+        self.assertTrue(archived["original_mainline"] and archived["mainline"])
+        self.assertNotIn("mainline", historical)
+        self.assertNotIn("original_mainline", historical)
+        self.assertEqual(archived["rows"][0]["training_win_scope"], "legacy_last_400")
+        self.assertEqual(state["rows"], [])
+
     def test_named_fork_changes_only_combat_returns_and_retries_from_its_parent(self):
         from dataclasses import asdict, replace
         from sts2.learning.token_ppo import TokenConfig

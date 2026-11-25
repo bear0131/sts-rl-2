@@ -158,6 +158,10 @@ def dashboard_html(html):
 
 
 def initialise(state, config):
+    mainline_ids = {ref["run_id"] for ref in config.get("comparisons", ()) if ref.get("original_mainline")}
+    for history in state.get("comparisons", ()):
+        if history["run_id"] in mainline_ids:
+            history.update(mainline=True, original_mainline=True)
     parent = config.get("token_parent")
     boundary = parent["round"] if parent else 0
     if parent:
