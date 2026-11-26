@@ -12,6 +12,25 @@ from .returns import room_gae, combat_anchor_returns, dual_gae
 from .token_ppo import device_obs
 
 
+try:
+    from sts_obs_pack import copy_rows
+except ModuleNotFoundError as error:
+    if error.name != "sts_obs_pack":
+        raise
+    copy_rows = None
+
+
+def pack_step(observations, storage, t, stats):
+    batch = {key: storage[key][t] for key in observations[0]}
+    if copy_rows is not None and copy_rows(observations, batch):
+        stats["native_observation_batches"] += 1
+    else:
+        for key, target in batch.items():
+            np.stack([obs[key] for obs in observations], out=target)
+        stats["fallback_observation_batches"] += 1
+    return batch
+
+
 def stacked(observations):
     return {k: np.stack([o[k] for o in observations]) for k in observations[0]}
 
@@ -163,8 +182,7 @@ def collect_tokens(
     for t in range(cfg.horizon):
         # Pack directly into rollout storage. Search and teacher inference read
         # the same snapshot that PPO will later consume.
-        batch = {key: np.stack([obs[key] for obs in observations], out=buf.obs[key][t])
-                 for key in observations[0]}
+        batch = pack_step(observations, buf.obs, t, stats)
         if getattr(teacher, "split_targets", False):
             targets = (batch["pending_card_slot"] > 0) | (batch["pending_potion_slot"] > 0)
             target_legal = batch["combat_legal"][targets[:, 0]]
