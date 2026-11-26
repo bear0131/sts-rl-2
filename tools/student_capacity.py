@@ -188,6 +188,33 @@ def deepen(student):
     student.teacher_layers = (1, 2, 3)
 
 
+@torch.no_grad()
+def widen_ffn(blocks, width, seed):
+    """Retain the original ReLU units and give new units zero initial output."""
+    if all(block.ff1.out_features == width for block in blocks):
+        return
+    if any(block.ff1.out_features > width for block in blocks):
+        raise ValueError("the requested width would discard existing units")
+    device = blocks[0].ff1.weight.device
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        torch.random.default_generator.manual_seed(seed)
+        if device.type == "cuda":
+            torch.cuda.default_generators[device.index].manual_seed(seed)
+        for block in blocks:
+            first, last = block.ff1, block.ff2
+            old = first.out_features
+            if width == old:
+                continue
+            options = dict(device=first.weight.device, dtype=first.weight.dtype)
+            block.ff1 = torch.nn.Linear(first.in_features, width, **options)
+            block.ff2 = torch.nn.Linear(width, last.out_features, **options)
+            block.ff1.weight[:old].copy_(first.weight)
+            block.ff1.bias[:old].copy_(first.bias)
+            block.ff2.weight[:, :old].copy_(last.weight)
+            block.ff2.weight[:, old:].zero_()
+            block.ff2.bias.copy_(last.bias)
+
+
 def extend_training_split(seeds, ranks, base_rows, split_seed, inherited):
     train, valid, test = split_games(seeds[:base_rows], ranks[:base_rows], split_seed, inherited)
     if base_rows < len(seeds):
@@ -444,6 +471,7 @@ def fit(args):
         before = panel.scores(check, student, teacher)[0].softmax(1)
         if args.depth == 3:
             deepen(student)
+        widen_ffn(student.combat.blocks, args.ffn_width, args.seed)
         error = (
             (panel.scores(check, student, teacher)[0].softmax(1) - before)
             .abs()
@@ -455,6 +483,8 @@ def fit(args):
     initial = None
     if args.initial_student:
         previous = json.loads((args.initial_student.parent / "results.json").read_bytes())
+        if previous.get("ffn_width", 128) != args.ffn_width:
+            raise ValueError("initial student uses a different feed-forward width")
         if (previous["teacher"], previous["panel_sha"], previous["split_seed"], previous["depth"]) != (
             teacher_hash, panel_hash, args.seed, args.depth
         ):
@@ -480,6 +510,7 @@ def fit(args):
     shuffle_seed = args.shuffle_seed if args.shuffle_seed is not None else args.seed + 1
     run = dict(
         depth=args.depth,
+        ffn_width=args.ffn_width,
         lr=args.lr,
         student_muon_lr=args.student_muon_lr,
         muon_matrices=len(muon.param_groups[0]["params"]) if muon else 0,
@@ -637,6 +668,8 @@ def report(folders, output):
     base = runs[2, 1.0, 512]
     reference = rows[2, 1.0, 512]
     for key, run in runs.items():
+        if run.get("ffn_width", 128) != base.get("ffn_width", 128):
+            raise ValueError("batch and depth comparisons require matching feed-forward widths")
         for field in (
             "teacher",
             "panel_sha",
@@ -736,6 +769,7 @@ def main():
     fit_args.add_argument("output", type=Path)
     fit_args.add_argument("panels", type=Path, nargs="+")
     fit_args.add_argument("--depth", type=int, choices=(2, 3), required=True)
+    fit_args.add_argument("--ffn-width", type=int, default=128, help="offline student feed-forward width")
     fit_args.add_argument("--lr", type=float, required=True)
     fit_args.add_argument(
         "--epochs",

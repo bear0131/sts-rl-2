@@ -23,6 +23,22 @@ from tools import student_capacity
 
 
 class StudentHoldout(unittest.TestCase):
+    def test_offline_wider_ffn_keeps_old_policy_and_learns_in_new_units(self):
+        blocks = torch.nn.ModuleList([EntityBlock(8, 2)])
+        block = blocks[0]
+        data = torch.randn(4, 6, 8)
+        mask = torch.ones((4, 6), dtype=torch.bool)
+        expected = block(data, mask).detach()
+        width = block.ff1.out_features
+        rng = torch.get_rng_state()
+        student_capacity.widen_ffn(blocks, 4 * width, 42)
+        self.assertTrue(torch.equal(rng, torch.get_rng_state()))
+        torch.testing.assert_close(block(data, mask), expected)
+        block(data, mask).square().sum().backward()
+        self.assertGreater(block.ff2.weight.grad[:, width:].abs().sum().item(), 0.)
+        with self.assertRaises(ValueError):
+            student_capacity.widen_ffn(blocks, width, 42)
+
     def test_heldout_surrogate_gain_uses_the_original_policy_as_its_origin(self):
         from tools.paired_ppo_batch import clipped_gain
 
