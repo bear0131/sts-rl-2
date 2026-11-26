@@ -26,6 +26,12 @@ class CombatDecision:
 
 
 @dataclass
+class _PreparedCombat:
+    static: Tokens
+    decision: CombatDecision
+
+
+@dataclass
 class TeacherRoot:
     logits: torch.Tensor
     value: torch.Tensor
@@ -185,9 +191,19 @@ class WholeGameTokenPolicy(UpperTokens):
             return decision, replace(decision, board=student_board)
         return decision, decision
 
-    def _combat(self, obs, capture=False, value_only=False, *, distill_pooled=False):
+    def prepare_rollout_combat(self, obs):
+        """Build inputs that are independent of the outstanding search means and visits."""
         static, _ = self._state(obs, EXIT)
-        decision, student_decision = self._decisions(obs, distill_pooled=capture and distill_pooled)
+        decision, _ = self._decisions(obs)
+        return _PreparedCombat(static, decision)
+
+    def _combat(self, obs, capture=False, value_only=False, *, distill_pooled=False, prepared=None):
+        if prepared is None:
+            static, _ = self._state(obs, EXIT)
+            decision, student_decision = self._decisions(obs, distill_pooled=capture and distill_pooled)
+        else:
+            assert not capture and not value_only
+            static, decision = prepared.static, prepared.decision
         actions = None if value_only else self.condition_actions(decision, obs).actions
         value, encoded, memory, total = self._state_readouts(
             (static, decision.board, decision.resources), actions, capture=capture)
@@ -245,7 +261,10 @@ class WholeGameTokenPolicy(UpperTokens):
         start = 0
         for screen, count in screens:
             end = start + count
-            if ready and screen in ready:
+            if ready and isinstance(ready.get(screen), _PreparedCombat):
+                part = {k: v[start:end] for k, v in obs.items()}
+                scores, value = self._combat(part, prepared=ready[screen])
+            elif ready and screen in ready:
                 scores, value = ready[screen]
             else:
                 part = {k: v[start:end] for k, v in obs.items()}

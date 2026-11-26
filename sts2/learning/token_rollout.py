@@ -179,6 +179,7 @@ def collect_tokens(
 
     grouped_upload = device.type == "cuda" and hasattr(teacher, "rollout_forward")
     upper_stream = torch.cuda.Stream(device=device) if overlap and grouped_upload else None
+    prepare_combat = getattr(teacher, "prepare_rollout_combat", None)
     for t in range(cfg.horizon):
         # Pack directly into rollout storage. Search and teacher inference read
         # the same snapshot that PPO will later consume.
@@ -216,8 +217,11 @@ def collect_tokens(
                             start = 0
                             for screen, count in screens:
                                 end = start + count
-                                if screen != EXIT:
-                                    part = {k: v[start:end] for k, v in inputs.items()}
+                                part = {k: v[start:end] for k, v in inputs.items()}
+                                if screen == EXIT and prepare_combat is not None:
+                                    ready[screen] = prepare_combat(part)
+                                    stats["prepared_real_combat_rows"] += count
+                                elif screen != EXIT:
                                     ready[screen] = teacher._screen_output(part, screen, False)
                                 start = end
                     for slot in np.flatnonzero(batch["combat_legal"].sum(1) == 1):
@@ -226,7 +230,7 @@ def collect_tokens(
                             button, previous_observation=observations[slot], batch_combat=True)
                 means, visits, counters = search_owner.sample_during(games, batch, advance_independent)
                 stats["overlapped_forced_steps"] += len(advanced)
-                stats["overlapped_upper_screens"] += len(ready)
+                stats["overlapped_upper_screens"] += len(ready) - int(EXIT in ready)
             else:
                 means, visits, counters = search(games, batch)
             features["search_mean"][:] = means

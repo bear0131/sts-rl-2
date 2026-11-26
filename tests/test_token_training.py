@@ -60,12 +60,21 @@ class TokenPoolInputs(unittest.TestCase):
                     ready[screen] = model._screen_output(
                         {k: v[start:start + count] for k, v in sorted_obs.items()}, screen, False)
                 start += count
+            combat_rows = (masks[order] == EXIT).nonzero().flatten()
+            self.assertGreater(len(combat_rows), 0)
+            prepared = model.prepare_rollout_combat({k: v[combat_rows] for k, v in sorted_obs.items()})
             obs["search_seen"] = obs["combat_legal"].bool()
             obs["search_mean"] = torch.arange(obs["combat_legal"].numel()).reshape_as(obs["combat_legal"]).float() * .001
             sorted_obs.update({k: obs[k][order] for k in ("search_seen", "search_mean")})
             with patch.object(model, "_screen_output", wraps=model._screen_output) as forward:
                 result = model.rollout_forward(sorted_obs, zip(screens.tolist(), counts.tolist()), order.argsort(), ready)
             self.assertEqual(forward.call_count, 1)
+            for actual, expect in zip(result, model(obs), strict=True):
+                torch.testing.assert_close(actual, expect, rtol=0., atol=0.)
+
+            ready[EXIT] = prepared
+            with patch.object(model, "_decisions", side_effect=AssertionError("prepared inputs rebuilt")):
+                result = model.rollout_forward(sorted_obs, zip(screens.tolist(), counts.tolist()), order.argsort(), ready)
             for actual, expect in zip(result, model(obs), strict=True):
                 torch.testing.assert_close(actual, expect, rtol=0., atol=0.)
 
