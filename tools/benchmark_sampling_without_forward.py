@@ -1,0 +1,482 @@
+"""Replay the production entity search from a training checkpoint, without optimizer steps.
+
+The reference timer surrounds collect_tokens, including its CUDA completion. Loading
+the checkpoint and opening/closing the search pool are outside every mode's timer.
+"""
+
+import argparse
+from collections import Counter, defaultdict, deque
+from contextlib import ExitStack
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import time
+from types import MethodType
+from unittest.mock import patch
+
+import numpy as np
+import torch
+import triton
+import triton.language as tl
+
+from sts2.decision.upper_tokens import TokenMemory
+from sts2.learning.token_ppo import TokenAgent, TokenConfig
+from sts2.learning.token_rollout import collect_tokens
+from sts2.search import shared_policy
+from sts2.search.combo_model import GraphScorer
+from sts2.search.frame_modules import FrameModules
+from sts2.search.step_pipeline import StepPipeline
+from sts2.search.token_search import TokenSearch
+from sts2.session import Session
+
+
+@triton.jit
+def _scores(
+    META,
+    SCORES,
+    DISPATCH,
+    SUMMARY,
+    ALLOC,
+    CUR,
+    MAP,
+    TAPE,
+    ROW_CAP: tl.constexpr,
+    SCORE_CAP: tl.constexpr,
+    RECORD: tl.constexpr,
+    B: tl.constexpr,
+    A: tl.constexpr,
+):
+    n = tl.load(DISPATCH)
+    rows = tl.load(CUR)
+    scores = tl.load(CUR + 1)
+    frame_scores = tl.load(ALLOC)
+    if (
+        (n > 0)
+        & (tl.load(SUMMARY + 2) == 0)
+        & (rows + n <= ROW_CAP)
+        & (scores + frame_scores <= SCORE_CAP)
+    ):
+        for base in range(tl.program_id(0) * B, n, tl.num_programs(0) * B):
+            ix = base + tl.arange(0, B)
+            num = tl.load(META + ix * 4, ix < n, 0)
+            start = tl.load(META + ix * 4 + 2, ix < n, 0)
+            if RECORD:
+                tl.store(MAP + rows + ix, start, ix < n)
+                saved = start
+            else:
+                saved = tl.load(MAP + rows + ix, ix < n, 0)
+            for col in range(0, tl.max(num, 0), A):
+                a = col + tl.arange(0, A)
+                live = (num[:, None] > 1) & (a[None, :] < num[:, None])
+                old = SCORES + start[:, None] + a[None, :]
+                new = TAPE + scores + saved[:, None] + a[None, :]
+                valid = (
+                    live
+                    & (saved[:, None] >= 0)
+                    & (saved[:, None] + a[None, :] < frame_scores)
+                )
+                if RECORD:
+                    tl.store(new, tl.load(old, valid, 0.0), valid)
+                else:
+                    tl.store(old, tl.load(new, valid, 0.0), valid)
+
+
+@triton.jit
+def _advance(DISPATCH, SUMMARY, ALLOC, CUR):
+    n = tl.load(DISPATCH)
+    if (n > 0) & (tl.load(SUMMARY + 2) == 0):
+        tl.store(CUR, tl.load(CUR) + n)
+        tl.store(CUR + 1, tl.load(CUR + 1) + tl.load(ALLOC))
+
+
+@triton.jit
+def _count_choices(META, COUNT, TOTAL):
+    row = tl.program_id(0) * 256 + tl.arange(0, 256)
+    n = tl.load(COUNT)
+    v = tl.load(META + row * 4, row < n, 0)
+    tl.atomic_add(TOTAL + 4, tl.sum((v > 1).to(tl.int32), 0), sem="relaxed")
+
+
+class BranchTape:
+    """One resident chunk. Allocation order in the native observer can vary between identical runs."""
+
+    def __init__(self, chunks, mode, chunk_steps):
+        self.chunks, self.mode, self.chunk_steps = chunks, mode, chunk_steps
+        self.cursor = torch.zeros(2, dtype=torch.int32, device="cuda")
+        self.row_map = self.cursor.new_empty(chunk_steps * 2**20)
+        self.scores = torch.empty(chunk_steps * 2**22, device="cuda")
+        self.valid = None
+        self.index = 0
+        self.io_seconds = 0.0
+
+    def transfer(self, fn):
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        fn()
+        torch.cuda.synchronize()
+        self.io_seconds += time.perf_counter() - start
+
+    def begin(self):
+        def load():
+            self.cursor.zero_()
+            if self.mode != "record":
+                rows, scores = self.chunks[self.index]
+                self.valid = (len(rows), len(scores))
+                self.row_map[: len(rows)].copy_(rows)
+                self.scores[: len(scores)].copy_(scores)
+
+        self.transfer(load)
+
+    def finish(self):
+        def flush():
+            nr, ns = self.cursor.tolist()
+            if nr > len(self.row_map) or ns > len(self.scores):
+                raise ValueError(f"branch tape overflow: {(nr, ns)}")
+            if self.mode == "record":
+                self.chunks.append((self.row_map[:nr].cpu(), self.scores[:ns].cpu()))
+            elif self.valid != (nr, ns):
+                raise ValueError(
+                    f"branch tape counts changed: {self.valid} vs {(nr, ns)}"
+                )
+
+        self.transfer(flush)
+        self.index += 1
+
+    def copy(self, pool, buffers, grid):
+        _scores[(grid,)](
+            pool.meta,
+            pool.scores,
+            buffers["dispatch"],
+            buffers["summary"],
+            pool.allocator,
+            self.cursor,
+            self.row_map,
+            self.scores,
+            len(self.row_map),
+            len(self.scores),
+            self.mode == "record",
+            16,
+            16,
+        )
+        _advance[(1,)](
+            buffers["dispatch"], buffers["summary"], pool.allocator, self.cursor
+        )
+
+
+def instrument(stack, search, tape, teacher_rows, mode, horizon):
+    without_forward = mode in ("replay", "rules")
+    teacher = search.teacher
+    sample = search.sample_with_timings
+
+    def timed_sample(games, obs):
+        step = search.steps
+        if step % tape.chunk_steps == 0:
+            tape.begin()
+        value = sample(games, obs)
+        if (step + 1) % tape.chunk_steps == 0 or step + 1 == horizon:
+            tape.finish()
+        return value
+
+    # collect_tokens uses the bound method identity to enable overlapped real environments.
+    stack.enter_context(
+        patch.object(
+            search,
+            "sample_with_timings",
+            MethodType(lambda _, g, o: timed_sample(g, o), search),
+        )
+    )
+
+    finish = shared_policy.finish
+
+    def replay_scores(pool, buffers, n):
+        if mode == "record":
+            finish(pool, buffers, n)
+            tape.copy(pool, buffers, n)
+        elif mode == "rules":
+            tape.copy(pool, buffers, n)
+        else:
+            tape.copy(pool, buffers, n)
+            finish(pool, buffers, n)
+
+    stack.enter_context(patch.object(shared_policy, "finish", replay_scores))
+    if without_forward:
+        stack.enter_context(
+            patch.object(GraphScorer, "execute", lambda self, *a, **kw: None)
+        )
+    if mode == "rules":
+        # This separate ablation keeps native legal action generation, selection,
+        # simulator rules and completion. The main replay retains all input work.
+        launch = FrameModules.launch
+
+        def rule_launch(modules, name, tensors, ints, grid, **kwargs):
+            if name in {"pack_short", "pack_deck_encoded"}:
+                pool = search.pool
+                w = pool.frame_pipeline.buffers
+                _count_choices[(triton.cdiv(pool.frame_pipeline.launch_rows, 256),)](
+                    pool.meta, w["dispatch"], w["totals"]
+                )
+                return
+            if name in {"deck_mask_features", "pack_medium", "pack_long"}:
+                return
+            return launch(modules, name, tensors, ints, grid, **kwargs)
+
+        stack.enter_context(patch.object(FrameModules, "launch", rule_launch))
+        stack.enter_context(
+            patch.object(shared_policy, "prepare", lambda *args, **kw: None)
+        )
+
+    count = [0]
+    original_read, head = teacher._state_readouts, teacher.policy_head.forward
+
+    def read(states, actions=None, *, capture=False, prefix=None):
+        if capture or teacher.value_token is None:
+            raise ValueError("this replay requires the production value-token rollout")
+        label = (
+            len(states),
+            tuple(states[0].present.shape),
+            None if actions is None else tuple(actions.present.shape),
+        )
+        if not without_forward:
+            v, encoded, _, _ = original_read(
+                states, actions, capture=capture, prefix=prefix
+            )
+            logits = head(encoded) if encoded is not None else None
+            if mode == "record":
+                teacher_rows.append(
+                    (label, v.detach(), None if logits is None else logits.detach())
+                )
+        if mode != "record":
+            saved_label, v, logits = teacher_rows[count[0]]
+            if label != saved_label:
+                raise ValueError(
+                    f"teacher input layout changed at {count[0]}: {label} vs {saved_label}"
+                )
+        count[0] += 1
+        return v, logits, None, None
+
+    stack.enter_context(patch.object(teacher, "_state_readouts", read))
+    stack.enter_context(
+        patch.object(teacher.policy_head, "forward", lambda logits: logits)
+    )
+    if without_forward:
+
+        def prefix(obs, phase):
+            state, _ = teacher._state(obs, phase)
+            n, length, width = state.vectors.shape
+            heads = teacher.layers[0].heads
+            zero = state.vectors.new_zeros(()).expand(n, heads, length, width // heads)
+            return teacher._make_prefix(
+                obs,
+                phase,
+                TokenMemory([(zero, zero)] * len(teacher.layers), state.present),
+                None,
+            )
+
+        def project(cache):
+            memory = []
+            for i, projection in zip(
+                search.student.teacher_layers, search.student.keys, strict=True
+            ):
+                key = cache.layers[i][0]
+                z = key.new_zeros(()).expand(*key.shape[:-1], projection.out_features)
+                memory.append((z, z))
+            return TokenMemory(memory, cache.present)
+
+        stack.enter_context(patch.object(teacher, "prepare_prefix", prefix))
+        stack.enter_context(patch.object(search.student, "_project", project))
+    return count
+
+
+def profile_live_chains(stack, groups):
+    """Use the existing host receipt to count useful work and elapsed time per submission."""
+    tick = StepPipeline.tick
+
+    def measured(frame, *, deferred=False, steps=1):
+        pool = frame.pool
+        active = pool.active_count
+        before = pool.step_last.copy()
+        started = time.perf_counter()
+        finish = tick(frame, deferred=deferred, steps=steps)
+
+        def account():
+            after = pool.step_last
+            bound = next((n for n in (256, 2048, 8192, 32768) if active <= n), None)
+            group = groups[str(bound) if bound else "above_32768"]
+            group.update(
+                submissions=1,
+                seconds=time.perf_counter() - started,
+                rows=after[6] - before[6],
+                frames=after[14] - before[14],
+            )
+
+        if not deferred:
+            account()
+            return
+
+        def completed():
+            finish()
+            account()
+
+        return completed
+
+    stack.enter_context(patch.object(StepPipeline, "tick", measured))
+
+
+def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
+    cfg = replace(TokenConfig(**checkpoint["signature"]["config"]), horizon=horizon)
+    signature = checkpoint["signature"]
+    if not signature.get("split_targets") or not signature.get("value_token"):
+        raise ValueError("expected a split-target teacher with a dedicated value token")
+    if checkpoint["round"] + 1 < cfg.anchor_round:
+        raise ValueError("the next production rollout has not enabled search yet")
+    games = [Session(None, split_targets=True) for _ in checkpoint["games"]]
+    board = [
+        game.restore(s) for game, s in zip(games, checkpoint["games"], strict=True)
+    ]
+    model = (
+        TokenAgent.from_checkpoint(games[0].env.observation_space, checkpoint)
+        .cuda()
+        .eval()
+    )
+    rng = [np.random.default_rng() for _ in checkpoint["rng"]]
+    for gen, state in zip(rng, checkpoint["rng"], strict=True):
+        gen.bit_generator.state = state
+    search = TokenSearch(model, cfg, rng[-2], batch_completed_roots=True, step_batch=8)
+    tape = None if mode == "normal" else BranchTape(chunks, mode, chunk_steps)
+    groups = defaultdict(Counter)
+    try:
+        with ExitStack() as stack:
+            if profile_load:
+                profile_live_chains(stack, groups)
+            count = (
+                instrument(stack, search, tape, labels, mode, horizon) if tape else [0]
+            )
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            buf, stats, ends = collect_tokens(
+                model,
+                games,
+                board,
+                checkpoint["starts"].copy(),
+                checkpoint["balances"].copy(),
+                deque(checkpoint["recent"], maxlen=400 // signature["world"]),
+                cfg,
+                checkpoint["round"] + 1,
+                rng[:-2],
+                lambda _: None,
+                search=search.sample_with_timings,
+                reuse_target_observation=True,
+            )
+            torch.cuda.synchronize()
+            seconds = time.perf_counter() - start
+        if tape and (len(chunks) != tape.index or count[0] != len(labels)):
+            raise ValueError("incomplete tape consumption")
+        hashes = {
+            k: hashlib.sha256(np.ascontiguousarray(v).view(np.uint8)).hexdigest()
+            for k, v in dict(
+                buf.obs,
+                actions=buf.actions,
+                behavior=buf.behavior,
+                values=buf.values,
+                rewards=buf.rewards,
+                advantages=buf.advantages,
+                returns=buf.returns,
+                starts=buf.starts,
+            ).items()
+        }
+        work = {
+            k: int(stats[k])
+            for k in (
+                "transitions",
+                "search_roots",
+                "search_leaves",
+                "search_transitions",
+                "search_game_actions",
+                "search_decisions",
+                "search_cutoff",
+                "search_exit",
+            )
+        }
+        return dict(
+            mode=mode,
+            wall_seconds=seconds,
+            transfer_seconds=tape.io_seconds if tape else 0.0,
+            sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
+            real_actions=horizon * cfg.slots,
+            optimizer_updates=0,
+            teacher_calls=count[0],
+            work=work,
+            live_chain_groups=dict(groups),
+            hashes=hashes,
+            ends=ends,
+            stage_statistics={
+                k: float(v) for k, v in stats.items() if k.startswith("profile_")
+            },
+        )
+    finally:
+        search.close()
+        for game in games:
+            game.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--steps", type=int, default=768)
+    parser.add_argument("--chunk", type=int, default=4)
+    parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument(
+        "--profile-load",
+        action="store_true",
+        help="group actual branch rows and host submission latency by starting live-chain count",
+    )
+    parser.add_argument(
+        "--isolate-observation",
+        action="store_true",
+        help="also measure the remaining path with branch vectors and token packing bypassed",
+    )
+    args = parser.parse_args()
+    if min(args.steps, args.chunk) < 1 or args.repeat < 0:
+        parser.error("steps and chunk must be positive, repeat must be nonnegative")
+    torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    cp = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    chunks, labels = [], []
+    results = []
+    modes = ["normal", "record", "replay"] + ["control", "replay"] * args.repeat
+    if args.isolate_observation:
+        modes.append("rules")
+    for mode in modes:
+        result = run(
+            cp, args.steps, mode, chunks, labels, args.chunk, args.profile_load
+        )
+        if results:
+            base = results[0]
+            for k in ("hashes", "ends", "work", "real_actions"):
+                if result[k] != base[k]:
+                    changed = (
+                        [n for n in base[k] if result[k].get(n) != base[k][n]]
+                        if isinstance(base[k], dict)
+                        else k
+                    )
+                    raise ValueError(f"{mode} changed {k}: {changed}")
+        results.append(result)
+        output = dict(
+            rank=cp["rank"],
+            round=cp["round"],
+            steps=args.steps,
+            slots=len(cp["games"]),
+            normal_budget=cp["signature"]["config"]["normal_budget"],
+            boss_budget=cp["signature"]["config"]["boss_budget"],
+            results=results,
+        )
+        temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+        temporary.write_text(json.dumps(output), encoding="utf8")
+        temporary.replace(args.output)
+        print(mode, result["sample_seconds"], result["work"], flush=True)
+
+
+if __name__ == "__main__":
+    main()
