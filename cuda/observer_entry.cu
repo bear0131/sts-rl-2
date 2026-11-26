@@ -493,7 +493,7 @@ extern "C" __global__ void deck_cache_relics(const int*slot_ids,const unsigned l
  const int* ids=all_ids+root*deck_input::RELIC_WIDTH;
  const float* counts=all_counts+root*deck_input::RELIC_WIDTH;
  float* row=cache+root*deck_input::RELIC_CACHE;
- row[dim]=deck_input::token<true>(deck_input::PackedPiles{},weights,nullptr,nullptr,nullptr,ids,counts,0,21,dim);
+ row[dim]=deck_input::token<true>(deck_input::PackedPiles{},weights,static_cast<const float*>(nullptr),static_cast<const int*>(nullptr),nullptr,ids,counts,0,21,dim);
  if(dim==0){
   int dynamic=0;
   for(int j=0;j<deck_input::RELIC_WIDTH;++j)if(ids[j]){
@@ -511,6 +511,7 @@ inline void write_deck_features(unsigned char*arena,const int*worlds,const int*l
  const unsigned long long*weights,const float*raw,const int*cat,const int*root_relics,
  const float*root_counters,const float*chain_inputs,const int*value_mode,int base,int root_count,
  const float*root_cache,int*packed_mask=nullptr){
+ __shared__ deck_input::IntentFields intent[5];
  for(int i=blockIdx.x;i<frame_count[0];i+=gridDim.x){
   const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,live[base+i]));
   if(packed_mask && threadIdx.x<32){
@@ -534,14 +535,22 @@ inline void write_deck_features(unsigned char*arena,const int*worlds,const int*l
   const int dim=threadIdx.x%channels;
   const float* scalars=raw+i*deck_input::RAW;
   const int* categories=cat+i*deck_input::CAT;
+  auto embed=[&](auto scalar_view,auto category_view){
   for(int row=threadIdx.x/channels;row<meta[i*4+1];row+=blockDim.x/channels){
    int at=deck_input::physical(chunks,i,row),slot=ids[at];
-   if(slot==21 && cache && deck_input::same_root_relics(weights,scalars,relic_ids,counters,cache,dim%32))
+   if(slot==21 && cache && deck_input::same_root_relics(weights,scalar_view,relic_ids,counters,cache,dim%32))
     numbers[at*channels+dim]=cache[dim];
    else
-    numbers[at*channels+dim]=deck_input::token<true>(b,weights,scalars,categories,
+    numbers[at*channels+dim]=deck_input::token<true>(b,weights,scalar_view,category_view,
       chain_inputs+live[base+i]*68,relic_ids,counters,prefixes[live[base+i]],slot,dim);
   }
+  };
+  if(packed_mask && deck_input::native_turn(b,prefixes[live[base+i]],*value_mode)){
+   if(threadIdx.x<5)intent[threadIdx.x]=deck_input::normal_intent(b,threadIdx.x);
+   __syncthreads();
+   embed(deck_input::NormalScalars{b,intent},deck_input::NormalCategories{b,intent});
+   __syncthreads();
+  }else embed(scalars,categories);
  }
 }
 extern "C" __global__ void deck_mask_features(unsigned char*arena,const int*worlds,const int*live,

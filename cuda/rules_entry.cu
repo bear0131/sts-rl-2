@@ -271,17 +271,46 @@ extern "C" __global__ void packed_clear(unsigned char*arena,int*constructed,int*
  if(constructed[i]){reinterpret_cast<sts::BattleContext*>(packed_address(arena,i))->~BattleContext();constructed[i]=0;}
 }
 
-extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+// All first actions in a paired world start from the same hidden state.
+#ifdef STS_FULL480_DECK
+extern "C" __global__ void packed_seed_worlds(unsigned char*roots,unsigned char*arena,int*root_ids,
+ const int*budgets,const int*counts,const unsigned long long*words,int*constructed,int count,int cap){
+ const int k=blockIdx.x*blockDim.x+threadIdx.x;
+ if(k>=count*cap)return;
+ const int root=root_ids[k/cap],j=k%cap,na=counts[root];
+ if(j>=budgets[root]||j%na)return;
+ const int i=root*cap+j;
+ device_state::require(!constructed[i]);
+ const auto& original=*reinterpret_cast<const sts::BattleContext*>(roots+root*sizeof(sts::BattleContext));
+ auto& sample=*new(packed_address(arena,i))sts::BattleContext(original);
+ sts::search::noslRedeterminize(sample,words[(root*cap+j/na)*5]);
+ constructed[i]=1;
+}
+#endif
+template<bool SharedWorld> inline void start_paired_branches(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
  unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
  unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
  DECK_START int count,int budget_cap,int action_cap){
  int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=count*budget_cap)return;
  int r=root_ids[k/budget_cap],j=k%budget_cap,i=r*budget_cap+j;
- device_state::require(!constructed[i]&&!alive[i]);
+ device_state::require(!alive[i]);
  if(j>=budgets[r])return;
  int na=action_counts[r];device_state::require(na>0&&na<=action_cap);
  auto&root=*reinterpret_cast<sts::BattleContext*>(roots+r*sizeof(sts::BattleContext));
- auto&s=*new(packed_address(arena,i))sts::BattleContext(root);constructed[i]=1;alive[i]=1;
+ auto* dest=reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));
+ if constexpr(SharedWorld){
+  const int lead=i-j%na;
+  if(i==lead){device_state::require(constructed[i]);}
+  else{
+   device_state::require(!constructed[i] && constructed[lead]);
+   const auto* sample=reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lead));
+   new(dest)sts::BattleContext(*sample);
+  }
+ }else{
+  device_state::require(!constructed[i]);
+  new(dest)sts::BattleContext(root);
+ }
+ auto&s=*dest;if(!SharedWorld || j%na)constructed[i]=1;alive[i]=1;
  auto*st=stats+i*POLICY_STATS;for(int x=0;x<POLICY_STATS;++x)st[x]=0;
  job_generation[i]=root_generation[r];
 #ifdef STS_FULL480_DECK
@@ -289,7 +318,7 @@ extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,
  for(int k=0;k<4;++k)pcg[i*4+k]=world[1+k];prefix[i]=root_prefix[r];
  context_dirty[i]=0;if(context_roots[r])deck_chain::permanent_state(root,context_hash+i*sts::Deck::MAX_SIZE);
  world_seeds[i]=seed;policy_seeds[i]=seed^0x504F4C494359ull;initial_bits[i]=ordered_bits[r*action_cap+j%na];
- sts::search::noslRedeterminize(s,seed);
+ if constexpr(!SharedWorld)sts::search::noslRedeterminize(s,seed);
 #else
  unsigned long long seed=sts::search::noslMix(sts::search::noslMix(root_nonce[r])+static_cast<unsigned long long>(j/na));
  world_seeds[i]=seed;policy_seeds[i]=sts::search::noslMix(seed^0x504149524544ull);initial_bits[i]=ordered_bits[r*action_cap+j%na];
@@ -297,6 +326,28 @@ extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,
 #endif
 }
 
+extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+ unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
+ unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
+ DECK_START int count,int budget_cap,int action_cap){
+ start_paired_branches<false>(roots,arena,root_ids,job_generation,root_generation,root_nonce,budgets,action_counts,ordered_bits,stats,constructed,alive,world_seeds,policy_seeds,initial_bits,
+#ifdef STS_FULL480_DECK
+ paired_words,pcg,prefix,root_prefix,context_hash,context_dirty,context_roots,
+#endif
+ count,budget_cap,action_cap);
+}
+#ifdef STS_FULL480_DECK
+extern "C" __global__ void packed_start_siblings(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+ unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
+ unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
+ DECK_START int count,int budget_cap,int action_cap){
+ start_paired_branches<true>(roots,arena,root_ids,job_generation,root_generation,root_nonce,budgets,action_counts,ordered_bits,stats,constructed,alive,world_seeds,policy_seeds,initial_bits,
+#ifdef STS_FULL480_DECK
+ paired_words,pcg,prefix,root_prefix,context_hash,context_dirty,context_roots,
+#endif
+ count,budget_cap,action_cap);
+}
+#endif
 extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*budgets,unsigned*initial_bits,unsigned long long*stats,
  int*alive,int*outcomes,double*values,int*root_boss,int*root_maximum,int*root_limits,int*root_done,unsigned long long*ordered_semantic,int*action_counts,unsigned*root_executed,DECK_STEP int count,int budget_cap,int action_cap){
  int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=count*budget_cap)return;int r=root_ids[k/budget_cap],j=k%budget_cap;
@@ -429,4 +480,8 @@ extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int
 #endif
 }
 extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
+#endif
+
+#ifndef STS_SEARCH_QUEUE_DIRECT_COPY
+#error queue_overlay_missing
 #endif

@@ -7,7 +7,7 @@ P = artifact_directory()
 from .device_buffers import *
 from .finite_plan import aggregate
 from .root_ledger import RootLedger
-from .state_pages import DevicePages
+from .state_pages import DevicePages, SlotPages
 
 P = artifact_directory()
 
@@ -98,7 +98,9 @@ class StreamingPool(ScoringPool):
         self.roots = arr((self.m, self.layout), torch.uint8)
         self.arena = arr((self.n,), torch.int64).zero_()
         assert self.modules.identity["rules"]["chain_addressing_version"] == 1
-        self.state_pages = DevicePages(
+        self.fixed_slots = getattr(self.flat, "prefix_bank", None) is not None
+        pages = SlotPages if self.fixed_slots else DevicePages
+        self.state_pages = pages(
             self.m,
             self.budget_cap,
             self.layout,
@@ -176,6 +178,12 @@ class StreamingPool(ScoringPool):
                 name = "packed_" + name[len("stream_") :]
         if self.deck_consumer:
             if name == "packed_start":
+                if "packed_seed_worlds" in self.funcs:
+                    ScoringPool.launch(self, "packed_seed_worlds", [
+                        self.roots, self.arena, tensors[2], self.budgets, self.action_counts,
+                        self.paired_words, self.constructed,
+                    ], ints[:2], grid=grid)
+                    name = "packed_start_siblings"
                 tensors = tensors + [
                     self.paired_words,
                     self.pcg,
@@ -202,6 +210,10 @@ class StreamingPool(ScoringPool):
     def prepare_pages(self, handles, rows):
         assert all(h.slot not in self.page_leases for h in handles)
         specs = [((h.slot, h.generation), int(rows[h.key]["budget"])) for h in handles]
+        if self.fixed_slots:
+            leases = self.state_pages.acquire(specs, self.publish_slot_blocks)
+            self.page_leases.update((h.slot, leases[(h.slot, h.generation)]) for h in handles)
+            return
         leases, pointers = self.state_pages.acquire(specs)
         try:
             indices = np.concatenate(
@@ -221,6 +233,14 @@ class StreamingPool(ScoringPool):
         for h in handles:
             self.page_leases[h.slot] = leases[(h.slot, h.generation)]
 
+    def publish_slot_blocks(self, blocks):
+        ids = self.upload(list(blocks), np.int64)
+        base = self.upload([block.data_ptr() for block in blocks.values()], np.int64)
+        lengths = self.upload([len(block) for block in blocks.values()], np.int32)
+        columns = torch.arange(self.budget_cap, device=self.arena.device)
+        addresses = torch.where(columns < lengths[:, None], base[:, None] + columns * self.layout, 0)
+        self.arena.view(self.m, self.budget_cap).index_copy_(0, ids, addresses)
+
     def retire_roots(self, output):
         if not output:
             return
@@ -238,8 +258,8 @@ class StreamingPool(ScoringPool):
             [len(slots), self.budget_cap],
             grid=len(slots) * self.budget_cap,
         )
-        self.arena.view(self.m, self.budget_cap).index_fill_(0, ids.long(), 0)
-        # Same-stream destruction and pointer clearing precede every later reuse.
+        if not self.fixed_slots:
+            self.arena.view(self.m, self.budget_cap).index_fill_(0, ids.long(), 0)
         self.state_pages.release(leases)
         for s in slots:
             del self.page_leases[s]

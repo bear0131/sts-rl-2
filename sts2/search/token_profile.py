@@ -8,7 +8,7 @@ import torch
 
 def profile_entity_frame(frame, phase="first"):
     """Time one live, integrated frame. Capture does not take a simulator step. Replay takes exactly one."""
-    from . import shared_policy
+    from . import shared_policy, step_pipeline
 
     key = (frame.fingerprint(), frame.active_limit)
     cache = getattr(frame, "_timed_entity_frames", {})
@@ -23,6 +23,8 @@ def profile_entity_frame(frame, phase="first"):
 
             def timed(*args, **kw):
                 label = group(args[0]) if callable(group) else group
+                if label is None:
+                    return fn(*args, **kw)
                 a, b = (torch.cuda.Event(enable_timing=True, external=True) for _ in range(2))
                 a.record()
                 result = fn(*args, **kw)
@@ -49,6 +51,9 @@ def profile_entity_frame(frame, phase="first"):
             wrap(patches, shared_policy, "finish", "sharing")
             wrap(patches, frame.model, "launch", model_stage)
             wrap(patches, frame, "apply_frame", "apply_compact")
+            wrap(patches, frame.pool, "launch",
+                 lambda name: "select_and_apply_rules" if name == "packed_apply_dynamic" else None)
+            wrap(patches, step_pipeline, "compact", "compact_survivors")
             with torch.cuda.graph(graph):
                 frame.execute_step()
                 shape.copy_(frame.buffers["summary"])

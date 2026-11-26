@@ -75,6 +75,11 @@ class BattleModules:
                     name,
                 )
                 self.funcs[name] = f
+            if kind == "rules" and deck:
+                seed, siblings = ptr(), ptr()
+                if lib.cuModuleGetFunction(ctypes.byref(seed), handle, b"packed_seed_worlds") == 0:
+                    check(lib.cuModuleGetFunction(ctypes.byref(siblings), handle, b"packed_start_siblings"), "paired branches")
+                    self.funcs.update(packed_seed_worlds=seed, packed_start_siblings=siblings)
             out = torch.empty(2, dtype=torch.int64, device="cuda")
             address = ptr(out.data_ptr())
             args = (ptr * 1)(ctypes.cast(ctypes.byref(address), ptr))
@@ -516,22 +521,31 @@ class BattlePool(CollectionPool):
             ]
             (mirrored if "mirror" in r else imported).append(k)
         if imported:
-            host_words = np.zeros((len(imported), 8192), np.uint64)
-            lengths = []
+            lengths = [len(entries[k][1]["snapshot"]["words"]) for k in imported]
+            stride = max(lengths)
+            host_words = np.zeros((len(imported), stride), np.uint64)
             destination = []
             for j, k in enumerate(imported):
                 h, r = entries[k]
                 w = r["snapshot"]["words"]
                 host_words[j, : len(w)] = w
-                lengths.append(len(w))
                 destination.append(h.slot)
+            uploaded = self.upload(host_words)
+            if stride < 8192:
+                # The reader consumes lengths[k] words at a fixed device stride.
+                # Only the occupied host prefix needs to cross PCIe.
+                staging = getattr(self, "_snapshot_staging", None)
+                if staging is None or staging.shape[0] < len(imported):
+                    staging = self._snapshot_staging = uploaded.new_empty((self.m, 8192))
+                staging[:len(imported), :stride].copy_(uploaded)
+                uploaded = staging
             self.launch(
                 "stream_load",
                 [
                     self.roots,
                     self.root_constructed,
                     self.upload(destination, np.int32),
-                    self.upload(host_words),
+                    uploaded,
                     self.upload(lengths, np.int32),
                 ],
                 [len(imported)],

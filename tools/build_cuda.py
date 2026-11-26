@@ -38,6 +38,48 @@ def compile_nvrtc(lib, source, options, output):
         check(lib.nvrtcDestroyProgram(c.byref(handle)))
 
 
+def search_rule_overlay(continuation, directory):
+    """Drop the host simulator's process-wide debug checksum in GPU searches."""
+    relative = Path("src/combat/BattleContext.cpp")
+    original = (continuation / relative).read_text(encoding="utf8")
+    increment = "    sum.fetch_add(1, std::memory_order_relaxed);"
+    if original.count(increment) != 1:
+        raise ValueError("unexpected simulator debug checksum")
+    destination = directory / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(original.replace(increment, "", 1), encoding="utf8")
+    return directory
+
+
+def queued_search_overlay(continuation, directory):
+    """Eliminate temporary callable copies on the device action queue."""
+    battle = directory / "src/combat/BattleContext.cpp"
+    source = battle.read_text(encoding="utf8")
+    moved = "std::move(actionQueue.popFront())"
+    if source.count(moved) != 2:
+        raise ValueError("unexpected queue pop")
+    battle.write_text(source.replace(moved, "actionQueue.popFront()"), encoding="utf8")
+    relative = Path("include/combat/ActionQueue.h")
+    queue = (continuation / relative).read_text(encoding="utf8")
+    for operation, index in (("pushFront", "front"), ("pushBack", "back")):
+        argument = f"{operation}(Action a)"
+        assignment = f"callback({index}) = std::move(a.actFunc);"
+        if queue.count(argument) != 2 or queue.count(assignment) != 1:
+            raise ValueError(f"unexpected queue implementation for {operation}")
+        queue = queue.replace(argument, f"{operation}(const Action &a)")
+        queue = queue.replace(assignment, f"callback({index}) = a.actFunc;")
+        growth = f"::{operation}(const Action &a) {{\n        if (size == getCapacity()) grow();"
+        if queue.count(growth) != 1:
+            raise ValueError("unexpected queue growth")
+        # Growth can relocate stored callbacks. Copy the input first on that rare path.
+        queue = queue.replace(growth, f"::{operation}(const Action &a) {{\n"
+                              f"        if (size == getCapacity()) {{ Action saved(a); grow(); {operation}(saved); return; }}")
+    dest = directory / relative
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("#define STS_SEARCH_QUEUE_DIRECT_COPY 1\n" + queue, encoding="utf8")
+    return dest.parents[1]
+
+
 def build(inputs, output, nvrtc, nvcc):
     inputs = inputs.resolve()
     expected = json.loads((ROOT / "inputs.json").read_text())
@@ -61,7 +103,10 @@ def build(inputs, output, nvrtc, nvcc):
         stage = Path(tmp) / "deck"
         stage.mkdir()
         for kind, generated in [("observer", compact / "generated"), ("rules", flex / "generated")]:
-            dirs = ([continuation, continuation / "include"] if kind == "rules" else [])
+            dirs = ([search_rule_overlay(continuation, Path(tmp) / "rules-include"),
+                     continuation, continuation / "include"] if kind == "rules" else [])
+            if kind == "rules":
+                dirs.insert(0, queued_search_overlay(continuation, Path(tmp) / "rules-include"))
             dirs.extend([flex, generated, generated / "include", compact, ROOT, deck])
             options = ["-I"+str(p) for p in dirs] + ["--std=c++17","--gpu-architecture=sm_120",
                 "--device-as-default-execution-space","--fmad=false","--generate-line-info",
