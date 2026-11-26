@@ -1,0 +1,143 @@
+{
+  "parent_round": 504,
+  "parent_weights": "02369f5df800348d447e0de75035961d963c42b85600192fe8a008f71e432de6",
+  "round": 505,
+  "ranks": [
+    {
+      "rank": 0,
+      "hash": "a22f11db03d72101a50578bd3b295534e6e895e95ef7f05238a544300f3a4fc8",
+      "steps": 24,
+      "rows": 98304,
+      "ppo_rows": 98304,
+      "schedule": {
+        "batch": 2048,
+        "epochs": 2,
+        "from_round": 505
+      },
+      "choices": 49938.0,
+      "student": {
+        "student_pass1_kl_sum": 10556.423551559448,
+        "student_pass1_matches": 38588.0,
+        "student_pass1_rows": 49938,
+        "student_optimizer_steps": 198,
+        "student_oom_retries": 0,
+        "student_pass2_kl_sum": 10487.517993927002,
+        "student_pass2_matches": 38707.0,
+        "student_pass2_rows": 49938,
+        "student_matches": 38588.0,
+        "optimizer_oom_retries": 0
+      },
+      "sample": 149.80687195109203,
+      "update": 52.752760712988675,
+      "wall": 202.9229289260693,
+      "lr": 3.75e-05,
+      "muon": 7.5e-05
+    },
+    {
+      "rank": 1,
+      "hash": "a22f11db03d72101a50578bd3b295534e6e895e95ef7f05238a544300f3a4fc8",
+      "steps": 24,
+      "rows": 98304,
+      "ppo_rows": 98304,
+      "schedule": {
+        "batch": 2048,
+        "epochs": 2,
+        "from_round": 505
+      },
+      "choices": 50447.0,
+      "student": {
+        "student_pass1_kl_sum": 11113.37145614624,
+        "student_pass1_matches": 38571.0,
+        "student_pass1_rows": 50447,
+        "student_optimizer_steps": 198,
+        "student_oom_retries": 0,
+        "student_pass2_kl_sum": 11040.69075012207,
+        "student_pass2_matches": 38711.0,
+        "student_pass2_rows": 50447,
+        "student_matches": 38571.0,
+        "optimizer_oom_retries": 0
+      },
+      "sample": 148.92744511179626,
+      "update": 53.606703584082425,
+      "wall": 202.86560181784444,
+      "lr": 3.75e-05,
+      "muon": 7.5e-05
+    },
+    {
+      "rank": 2,
+      "hash": "a22f11db03d72101a50578bd3b295534e6e895e95ef7f05238a544300f3a4fc8",
+      "steps": 24,
+      "rows": 98304,
+      "ppo_rows": 98304,
+      "schedule": {
+        "batch": 2048,
+        "epochs": 2,
+        "from_round": 505
+      },
+      "choices": 50264.0,
+      "student": {
+        "student_pass1_kl_sum": 10240.412132263184,
+        "student_pass1_matches": 39006.0,
+        "student_pass1_rows": 50264,
+        "student_optimizer_steps": 198,
+        "student_oom_retries": 0,
+        "student_pass2_kl_sum": 10163.68761062622,
+        "student_pass2_matches": 39177.0,
+        "student_pass2_rows": 50264,
+        "student_matches": 39006.0,
+        "optimizer_oom_retries": 0
+      },
+      "sample": 164.8373102778569,
+      "update": 37.71274815592915,
+      "wall": 202.97564382385463,
+      "lr": 3.75e-05,
+      "muon": 7.5e-05
+    },
+    {
+      "rank": 3,
+      "hash": "a22f11db03d72101a50578bd3b295534e6e895e95ef7f05238a544300f3a4fc8",
+      "steps": 24,
+      "rows": 98304,
+      "ppo_rows": 98304,
+      "schedule": {
+        "batch": 2048,
+        "epochs": 2,
+        "from_round": 505
+      },
+      "choices": 50511.0,
+      "student": {
+        "student_pass1_kl_sum": 10695.937246322632,
+        "student_pass1_matches": 38881.0,
+        "student_pass1_rows": 50511,
+        "student_optimizer_steps": 198,
+        "student_oom_retries": 0,
+        "student_pass2_kl_sum": 10626.694602966309,
+        "student_pass2_matches": 38967.0,
+        "student_pass2_rows": 50511,
+        "student_matches": 38881.0,
+        "optimizer_oom_retries": 0
+      },
+      "sample": 150.873183503747,
+      "update": 51.68178814649582,
+      "wall": 203.01344524137676,
+      "lr": 3.75e-05,
+      "muon": 7.5e-05
+    }
+  ],
+  "monitor": {
+    "optimizer_steps": 24,
+    "token/student_optimizer_steps": 198,
+    "token/student_epochs": 2,
+    "token/student_batch": 2048,
+    "token/student_pass1_rows": 201160,
+    "token/student_pass2_rows": 201160,
+    "token/student_pass1_kl": 0.21180226877257657,
+    "token/student_pass2_kl": 0.21037279259117916,
+    "rollout_sec": 164.8373102778569,
+    "update_sec": 53.606703584082425,
+    "iteration_wall_sec": 203.01344524137676,
+    "token/game_actions": 393216,
+    "token/real_transitions": 283840,
+    "token/search_leaves": 81752576
+  }
+}

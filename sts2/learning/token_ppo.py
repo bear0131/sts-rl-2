@@ -222,9 +222,9 @@ def switch_student_matrices(adam, muon, matrices, lr, *, inherit_moments=True):
             muon.state[p]["momentum_buffer"] = old["exp_avg"].detach().clone()
 
 
-def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None):
+def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None, student_update=None):
     with full_precision(next(agent.parameters()).device):
-        return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon)
+        return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update)
 
 
 def _backward_with_retry(agent, accumulate, group, microbatch, observe):
@@ -251,7 +251,84 @@ def _backward_with_retry(agent, accumulate, group, microbatch, observe):
         retries += 1
 
 
-def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
+def student_batch_slices(counts, rank, batch):
+    """Interleave ranks by fractional progress, partitioning every root exactly once."""
+    progress = [(np.arange(n) + .5) / max(n, 1) for n in counts]
+    owners = np.repeat(np.arange(len(counts)), counts)
+    owners = owners[np.argsort(np.concatenate(progress), kind="stable")]
+    local_positions = np.flatnonzero(owners == rank)
+    for left in range(0, len(owners), batch):
+        right = min(left + batch, len(owners))
+        start, end = np.searchsorted(local_positions, [left, right])
+        yield slice(start, end), right - left
+
+
+def _student_passes(agent, adam, muon, obs, labels, eligible, cfg, exchange, rng, schedule):
+    import time
+
+    student, teacher = agent.student, agent.teacher
+    rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
+    if exchange:
+        sizes = exchange.gather(str(len(eligible)).encode())
+        counts = [int(sizes[i]) for i in range(world)]
+    else:
+        counts = [len(eligible)]
+    batches = list(student_batch_slices(counts, rank, schedule["batch"]))
+    # Preserve the old loss weight per rollout action when batching only eligible roots.
+    density = sum(counts) / (len(labels) * world)
+    shuffle = np.random.Generator(rng.bit_generator.jumped())
+    metrics = Counter()
+    sync = 0.
+    microbatch = cfg.microbatch
+    teacher_was_training = teacher.training
+    teacher.eval()
+    agent.zero_grad(set_to_none=True)
+    try:
+        for epoch in range(1, schedule["epochs"] + 1):
+            order = shuffle.permutation(eligible)
+            for cut, actual_batch in batches:
+                def accumulate(group, size, audit):
+                    totals = labels.new_zeros(2)
+                    for start in range(0, len(group), size):
+                        ids = torch.as_tensor(group[start:start+size], device=labels.device)
+                        part = {k: v.index_select(0, ids) for k, v in obs.items()}
+                        target = labels.index_select(0, ids)
+                        if isinstance(student, EntityPlayoutStudent):
+                            prefix = teacher.prepare_prefix(part, EXIT)
+                            logits = student(part, student._project(prefix))
+                            kl, matched = student.policy_divergence(logits, part["combat_legal"].bool(), target)
+                        else:
+                            with torch.no_grad():
+                                root = teacher._combat(part, capture=True, distill_pooled=student.pool_piles)
+                            kl, matched = student.distillation_rows(root, target)
+                        loss = kl.sum()
+                        (loss * (world * density / actual_batch)).backward()
+                        totals += torch.stack((loss.detach(), matched.sum()))
+                    return totals.tolist()
+
+                totals, _, microbatch, retries = _backward_with_retry(student, accumulate, order[cut], microbatch, False)
+                if exchange:
+                    t = time.monotonic()
+                    exchange.gradients(student)
+                    sync += time.monotonic() - t
+                nn.utils.clip_grad_norm_(student.parameters(), cfg.max_grad_norm, error_if_nonfinite=True)
+                adam.step()
+                if muon is not None:
+                    muon.step()
+                metrics[f"student_pass{epoch}_kl_sum"] += totals[0]
+                metrics[f"student_pass{epoch}_matches"] += totals[1]
+                metrics[f"student_pass{epoch}_rows"] += len(order[cut])
+                metrics["student_optimizer_steps"] += 1
+                metrics["student_oom_retries"] += retries
+    finally:
+        teacher.train(teacher_was_training)
+        agent.zero_grad(set_to_none=True)
+    metrics["distill_sum"] = metrics["student_pass1_kl_sum"]
+    metrics["student_matches"] = metrics["student_pass1_matches"]
+    return metrics, sync
+
+
+def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
@@ -274,6 +351,10 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
     steps = 0
     sync_seconds = 0.0
     import time
+    if student_update:
+        eligible = np.flatnonzero((phase == EXIT) & (buf.obs["combat_legal"].reshape(rows, -1).sum(1) > 1))
+        count, sync_seconds = _student_passes(agent, adam, muon, obs, old_logits, eligible, cfg,
+                                              exchange, rng, student_update)
 
     def accumulate(group, microbatch, audit):
         totals = count.copy()
@@ -285,7 +366,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
                 )
                 part = {k: x.index_select(0, ids) for k, x in obs.items()}
                 logits, value, root = evaluate_screen(
-                    agent.teacher, part, screen, capture=screen == EXIT, distill_pooled=agent.student.pool_piles
+                    agent.teacher, part, screen, capture=screen == EXIT and not student_update,
+                    distill_pooled=agent.student.pool_piles
                 )
                 distill = torch.zeros((), device=device)
                 if root is not None:
@@ -359,7 +441,7 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon):
             count["optimizer_oom_retries"] += retries
             if exchange:
                 before = time.monotonic()
-                exchange.gradients(agent)
+                exchange.gradients(agent.teacher if student_update else agent)
                 sync_seconds += time.monotonic() - before
             # Student gradients cannot alter the PPO gradient scale through joint clipping.
             for net in (agent.teacher, agent.student):

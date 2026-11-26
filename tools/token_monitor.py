@@ -45,8 +45,8 @@ def dashboard_html(html):
         ],
         [
             "搜索链学生蒸馏",
-            ["token/student_kl"],
-            ["实战大策略到学生的 KL · 多选战斗根"],
+            ["token/student_kl", "token/student_pass2_kl"],
+            ["实战大策略到学生的 KL · 原训练或第一遍", "第二遍"],
             False,
         ],
         [
@@ -150,6 +150,9 @@ def dashboard_html(html):
     html = html.replace("  catalogRows=state.rows;\n", "  catalogRows=state.rows;catalogSelection=signature;\n")
     html = html.replace("plot('raw',sets.filter(run=>run.mainline),", "plot('raw',sets,")
     html = html.replace("renderRawMetric(sets);", "renderRawMetric(sets,runs);")
+    # Upgrade the already-installed single-pass plot when serving an existing run.
+    old_student = ["搜索链学生蒸馏", ["token/student_kl"], ["实战大策略到学生的 KL · 多选战斗根"], False]
+    html = html.replace(json.dumps(old_student, ensure_ascii=False), json.dumps(specs[2], ensure_ascii=False))
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
@@ -326,12 +329,30 @@ def combine(reports):
             "token/search_game_actions": stats["search_game_actions"],
             "token/search_decisions": stats["search_decisions"],
             "token/search_cutoffs": stats["search_cutoff"],
-            "token/student_kl": ratio(losses["distill_sum"], losses["choices_lower"]),
+            "token/student_kl": ratio(losses["distill_sum"], losses.get("student_pass1_rows", losses["choices_lower"])),
             "token/student_top1": ratio(
-                losses["student_matches"], losses["choices_lower"]
+                losses["student_matches"], losses.get("student_pass1_rows", losses["choices_lower"])
             ),
         }
     )
+    schedule = first.get("student_update")
+    if any(r.get("student_update") != schedule for r in reports):
+        raise ValueError("inconsistent student schedule")
+    if schedule:
+        rows_per_pass = losses["student_pass1_rows"]
+        batches = (rows_per_pass + schedule["batch"] - 1) // schedule["batch"]
+        expected_steps = batches * schedule["epochs"]
+        if any(r["train"].get("student_optimizer_steps", 0) != expected_steps for r in reports):
+            raise ValueError("inconsistent student update count")
+        row["token/student_optimizer_steps"] = expected_steps
+        row["token/student_batch"] = schedule["batch"]
+        row["token/student_epochs"] = schedule["epochs"]
+        for p in range(1, schedule["epochs"] + 1):
+            if any(r["train"].get(f"student_pass{p}_rows", 0) * trained !=
+                   r["train"].get("choices_lower", 0) * rows for r in reports):
+                raise ValueError("student pass did not cover local multi-action combat roots")
+            row[f"token/student_pass{p}_rows"] = rows_per_pass
+            row[f"token/student_pass{p}_kl"] = ratio(losses[f"student_pass{p}_kl_sum"], rows_per_pass)
     return_modes = {r.get("combat_return") for r in reports}
     if len(return_modes) != 1:
         raise ValueError("inconsistent combat returns within round")

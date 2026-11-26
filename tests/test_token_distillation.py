@@ -155,6 +155,52 @@ class TokenDistillation(unittest.TestCase):
             with self.subTest(device=device):
                 self.check_fp32_update(device)
 
+    def test_separate_student_passes_cover_every_root_without_extra_teacher_steps(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from sts2.learning.token_ppo import TokenAgent, TokenConfig, token_optimizers, update_tokens, student_batch_slices
+        from sts2.token_train import can_resume
+        from dataclasses import asdict
+
+        counts = [0, 1, 8, 2]
+        slices = [list(student_batch_slices(counts, rank, 4)) for rank in range(4)]
+        for rank, batches in enumerate(slices):
+            self.assertEqual([i for cut, _ in batches for i in range(cut.start, cut.stop)], list(range(counts[rank])))
+        for pieces, expected in zip(zip(*slices), [4, 4, 3], strict=True):
+            self.assertEqual(sum(cut.stop - cut.start for cut, _ in pieces), expected)
+            self.assertTrue(all(n == expected for _, n in pieces))
+        model = TokenAgent(self.space, entity_student_depth=2, value_token=True)
+        reference = deepcopy(model)
+        obs = self.obs()
+        obs["combat_legal"][2].zero_()
+        obs["combat_legal"][2, 0] = 1
+        with torch.no_grad():
+            lp = model.teacher(obs)[0].log_softmax(1)
+        actions = lp.argmax(1)
+        buf = SimpleNamespace(obs={k: v.numpy()[None] for k, v in obs.items()}, behavior=lp.numpy()[None],
+                              logp=lp.gather(1, actions[:, None]).numpy().T, actions=actions.numpy()[None],
+                              returns=np.zeros((1, 3), np.float32), advantages=np.array([[1., 0., -1.]], np.float32))
+        cfg = TokenConfig(batch=3, epochs=1)
+        schedule = dict(batch=1, epochs=2, from_round=505)
+        old = dict(config=asdict(cfg))
+        new = dict(old, student_update=schedule)
+        self.assertTrue(can_resume(old, new, 504))
+        self.assertFalse(can_resume(old, new, 503))
+        self.assertTrue(can_resume(new, new, 505))
+        self.assertFalse(can_resume(new, old, 505))
+        for net, setting in ((reference, None), (model, schedule)):
+            adam, muon = token_optimizers(net, cfg)
+            stats, steps, _ = update_tokens(net, adam, buf, cfg, None, np.random.default_rng(11),
+                                            muon=muon, student_update=setting)
+            self.assertEqual(steps, 1)
+        self.assertEqual(stats["student_optimizer_steps"], 4)
+        for p in (1, 2):
+            self.assertEqual(stats[f"student_pass{p}_rows"], 2)
+        self.assertEqual(adam.state[model.student.keys[0].weight]["step"].item(), 4)
+        self.assertEqual(adam.state[model.teacher.layers[0].qkv.weight]["step"].item(), 1)
+        for a, b in zip(reference.teacher.parameters(), model.teacher.parameters(), strict=True):
+            torch.testing.assert_close(a, b, atol=1e-7, rtol=1e-5)
+
     def check_fp32_update(self, device):
         from types import SimpleNamespace
         from torch.utils._python_dispatch import TorchDispatchMode

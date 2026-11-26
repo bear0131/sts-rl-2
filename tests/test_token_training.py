@@ -915,6 +915,10 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertIn("清零首个非零跨战斗遗物计数", result)
             self.assertIn("keys[0].startsWith('anchor/')", result)
             self.assertEqual(dashboard_html(result), result)
+            old_series = '["搜索链学生蒸馏", ["token/student_kl"], ["实战大策略到学生的 KL · 多选战斗根"], false]'
+            line = next(s.rstrip(",") for s in result.splitlines() if s.startswith('["搜索链学生蒸馏"'))
+            self.assertIn("token/student_pass2_kl", line)
+            self.assertEqual(dashboard_html(result.replace(line, old_series)), result)
 
     def test_history_picker_scopes_defaults_and_plots_raw_metrics_for_selected_runs(self):
         page = """const specs=[];
@@ -973,6 +977,20 @@ function renderCurves(runs){renderRawMetric(sets);}
             )
 
         row = combine([rank(0), rank(1)])
+        separate = [rank(0), rank(1)]
+        for i, report in enumerate(separate):
+            report["student_update"] = dict(batch=3, epochs=2, from_round=1)
+            report["train"].update(choices_lower=2*(i+1), student_optimizer_steps=2,
+                                   student_pass1_rows=i+1, student_pass2_rows=i+1,
+                                   distill_sum=.5*(i+1), student_pass1_kl_sum=.5*(i+1),
+                                   student_pass2_kl_sum=.25*(i+1))
+        measured = combine(separate)
+        self.assertEqual(measured["token/student_kl"], .5)
+        self.assertEqual(measured["token/student_pass2_kl"], .25)
+        self.assertEqual(measured["token/student_optimizer_steps"], 2)
+        separate[0]["train"]["student_pass2_rows"] = 0
+        with self.assertRaisesRegex(ValueError, "cover local"):
+            combine(separate)
         self.assertEqual(row["training_win_rate"], 0.5)
         self.assertAlmostEqual(row["game/round_win_rate"], 1 / 3)
         self.assertAlmostEqual(row["game/episode_return_mean"], 0.1)

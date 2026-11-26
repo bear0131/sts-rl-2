@@ -44,6 +44,9 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     student_muon = requested.get("student_muon")
     if student_muon and "student_muon" not in saved and student_muon["from_round"] == saved_round + 1:
         saved["student_muon"] = student_muon
+    student_update = requested.get("student_update")
+    if student_update and "student_update" not in saved and student_update["from_round"] == saved_round + 1:
+        saved["student_update"] = student_update
     # Microbatches accumulate into the same optimizer group before clipping and stepping.
     if "microbatch" in requested["config"]:
         saved["config"]["microbatch"] = requested["config"]["microbatch"]
@@ -138,11 +141,17 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
         resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
         reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4,
-        student_muon_lr=None, student_muon_from_round=1):
+        student_muon_lr=None, student_muon_from_round=1, student_batch=None, student_epochs=1,
+        student_update_from_round=1):
     from .session import Session
     from .search.run_device import optimizer_stack
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
+    if student_batch is None:
+        if student_epochs != 1 or student_update_from_round != 1:
+            raise ValueError("independent student updates require --student-batch")
+    elif min(student_batch, student_epochs, student_update_from_round) < 1:
+        raise ValueError("student batch size, epochs and start round must be positive")
     if student_muon_lr is not None:
         if (muon_lr is None or entity_student_depth is None or not np.isfinite(student_muon_lr)
                 or student_muon_lr <= 0 or student_muon_from_round < 1):
@@ -168,6 +177,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     search_rng = np.random.default_rng(streams[-2])
     update_rng = np.random.default_rng(streams[-1])
     signature = dict(schema=1, run_id=name, world=world, config=asdict(cfg))
+    if student_batch is not None:
+        signature["student_update"] = dict(batch=student_batch, epochs=student_epochs, from_round=student_update_from_round)
     search_runtime = "training_battle_pool"
     if pool_student_piles:
         signature["student_pile_layout"] = POOLED_PILE_LAYOUT
@@ -316,8 +327,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         agent.train()
         loss_gradients = {} if n == observe_loss_round else None
         with optimizer_stack(device) as released_stack_bytes:
+            schedule = signature.get("student_update") if n >= student_update_from_round else None
             losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
-                                                loss_gradients=loss_gradients, muon=muon)
+                                                loss_gradients=loss_gradients, muon=muon, student_update=schedule)
         if torch.device(device).type == "cuda":
             update_peak = torch.cuda.max_memory_allocated(device)
         del buf, search
@@ -404,6 +416,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         if shared_hand_slot:
             report["shared_hand_slot"] = True
+        if schedule:
+            report["student_update"] = schedule
         if muon is not None and len(muon.param_groups) == 2:
             group = muon.param_groups[1]
             report.update(student_muon_learning_rate=group["lr"], student_muon_matrices=len(group["params"]))
@@ -445,6 +459,9 @@ if __name__ == "__main__":
     cli.add_argument("--horizon", type=int, default=768)
     cli.add_argument("--batch", type=int, default=49152)
     cli.add_argument("--epochs", type=int, default=TokenConfig.epochs, help="update passes over each rollout")
+    cli.add_argument("--student-batch", type=int, help="global multi-action combat decisions per separate student update")
+    cli.add_argument("--student-epochs", type=int, default=1, help="complete student passes over the rollout")
+    cli.add_argument("--student-update-from-round", type=int, default=1, help="first round with separate student updates")
     cli.add_argument("--microbatch", type=int, default=TokenConfig.microbatch,
                      help="maximum rows per forward/backward within one optimizer group on each rank")
     cli.add_argument("--reuse-target-observation", action="store_true",
@@ -506,6 +523,7 @@ if __name__ == "__main__":
             resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
             value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation,
             student_muon_lr=args.student_muon_lr, student_muon_from_round=args.student_muon_from_round,
+            student_batch=args.student_batch, student_epochs=args.student_epochs, student_update_from_round=args.student_update_from_round,
             batch_completed_roots=args.batch_completed_roots, search_step_batch=args.search_step_batch)
     finally:
         if cluster:
