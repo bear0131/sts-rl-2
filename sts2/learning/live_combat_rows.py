@@ -9,8 +9,19 @@ from sts2.game.outer_return import permanent_misc
 from sts2.search.token_leaf import TokenLeafDecoder
 
 
+def _legacy_pile_rows(battles):
+    for battle in battles:
+        state = battle.to_dict()
+        yield [(zone, card, upgrades)
+               for zone, name in enumerate(("draw", "discard", "exhaust"))
+               for card, upgrades in state[name] if upgrades]
+
+
 class LiveCombatRows:
     def __init__(self):
+        import slaythespire
+
+        self.upgraded_pile_rows = getattr(slaythespire, "upgraded_pile_rows", _legacy_pile_rows)
         self.decoder = TokenLeafDecoder("cpu")
         self.card_ids = {name: encode._card_id_idx(_sim_card_id(name))
                          for name in self.decoder.layout["card_names"] if name != "INVALID"}
@@ -26,14 +37,11 @@ class LiveCombatRows:
                              "pending_potion_slot", "arg_step", "player_buffs", "monster_buffs")}
         size = len(slots)
         piles = np.zeros((size, 6, encode.N_CARDS), np.float32)
-        for row, bc in enumerate(native):
-            cards = bc.to_dict()
-            for z, name in enumerate(("draw", "discard", "exhaust")):
-                for card, up in cards[name]:
-                    if up:
-                        idx = self.card_ids[card]
-                        piles[row, z, idx] += 1
-                        piles[row, z + 3, idx] += up / encode.UPGRADE_SCALE
+        for row, entries in enumerate(self.upgraded_pile_rows(native)):
+            for zone, card, upgrades in entries:
+                idx = self.card_ids[card]
+                piles[row, zone, idx] += 1
+                piles[row, zone + 3, idx] += upgrades / encode.UPGRADE_SCALE
         legal = np.stack([games[i].env.action_masks()[games[i].env._policy_offset:] for i in slots])
         zeros = torch.zeros(size, dtype=torch.long)
         decoded = self.decoder.decode(

@@ -2666,6 +2666,27 @@ std::vector<search::Action> completeRuleCombatActions(const BattleContext &bc) {
 void bind_anchor_cache(pybind11::module_ &module);
 PYBIND11_MODULE(slaythespire, m) {
     bind_anchor_cache(m);
+    m.def("upgraded_pile_rows", [](const pybind11::list &battles) {
+        pybind11::list rows;
+        for (auto item : battles) {
+            const auto &cards = item.cast<const BattleContext &>().cards;
+            pybind11::list entries;
+            auto append = [&](int zone, const auto &pile) {
+                for (const auto &card : pile) {
+                    const int upgrades = card.getUpgradeCount();
+                    if (upgrades) {
+                        const auto name = sts::cardEnumStrings[static_cast<int>(card.getId())];
+                        entries.append(pybind11::make_tuple(zone, name, upgrades));
+                    }
+                }
+            };
+            append(0, cards.drawPile);
+            append(1, cards.discardPile);
+            append(2, cards.exhaustPile);
+            rows.append(entries);
+        }
+        return rows;
+    }, "Upgraded (pile, card, count) entries per battle in draw, discard, exhaust order");
     m.def("card_instance_traits", [](const std::string &name, int upgrades) {
         const auto id = cardIdFromEnum(name);
         if (id == CardId::INVALID || upgrades < 0 || upgrades > 32767 ||

@@ -142,6 +142,41 @@ class TokenPoolInputs(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("slaythespire"), "requires the native simulator")
 class NativeSearchObservation(unittest.TestCase):
+    def test_upgraded_pile_rows_preserve_slots_order_and_upgrade_counts(self):
+        from sts2.learning.live_combat_rows import LiveCombatRows
+        from sts2.session import Session
+
+        game = Session(None)
+        self.addCleanup(game.close)
+        obs = game.reset(8217)
+        rng = np.random.default_rng(19)
+        for _ in range(100):
+            if obs["phase"][0] == EXIT and game.env.thick.bc is not None:
+                break
+            obs, _, term, trunc, _ = game.step(rng.choice(np.flatnonzero(obs["combat_legal"])))
+            self.assertFalse(term or trunc)
+        self.assertIsNotNone(game.env.thick.bc)
+        battle = game.env.thick.bc.clone()
+        state = battle.card_state()
+        template = next(card for pile in ("hand", "draw", "discard") for card in state[pile])
+        state.update(hand=[], draw=[], discard=[], exhaust=[], stasis=[None, None], next_uid=5)
+        for uid, (pile, name, upgrades) in enumerate([
+            ("draw", "STRIKE_RED", 1), ("draw", "STRIKE_RED", 0),
+            ("draw", "STRIKE_RED", 1), ("discard", "SEARING_BLOW", 7),
+            ("exhaust", "DEFEND_RED", 1),
+        ]):
+            state[pile].append(dict(template, id=name, uid=uid, upgrades=upgrades,
+                                    special_data=upgrades if name == "SEARING_BLOW" else 0,
+                                    cached_base_damage=None))
+        battle.set_card_state(state)
+        empty = battle.clone()
+        empty.set_card_state(dict(state, draw=[], discard=[], exhaust=[]))
+        read = LiveCombatRows().upgraded_pile_rows
+        expected = [(0, "STRIKE_RED", 1), (0, "STRIKE_RED", 1),
+                    (1, "SEARING_BLOW", 7), (2, "DEFEND_RED", 1)]
+        self.assertEqual(list(read([empty, battle, empty])), [[], expected, []])
+        self.assertEqual(list(read([])), [])
+
     def test_batched_successors_match_full_game_rows_and_time_limit(self):
         from sts2.learning.live_combat_rows import LiveCombatRows
         from sts2.session import Session
