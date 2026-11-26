@@ -76,6 +76,13 @@ class BattleModules:
                 )
                 self.funcs[name] = f
             if kind == "rules" and deck:
+                select, apply = ptr(), ptr()
+                status = lib.cuModuleGetFunction(ctypes.byref(select), handle, b"packed_select_dynamic")
+                if status == 0:
+                    check(lib.cuModuleGetFunction(ctypes.byref(apply), handle, b"packed_apply_selected"), "grouped rule application")
+                    self.funcs.update(packed_select_dynamic=select, packed_apply_selected=apply)
+                elif status != 500:  # CUDA_ERROR_NOT_FOUND on older builds
+                    check(status, "grouped rule selection")
                 seed, siblings = ptr(), ptr()
                 if lib.cuModuleGetFunction(ctypes.byref(seed), handle, b"packed_seed_worlds") == 0:
                     check(lib.cuModuleGetFunction(ctypes.byref(siblings), handle, b"packed_start_siblings"), "paired branches")

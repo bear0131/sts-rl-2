@@ -422,30 +422,71 @@ extern "C" __global__ void packed_apply(unsigned char*arena,int*live,int*job_roo
 
 
 
-extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int*job_roots,float*score,unsigned*bits,int*meta,
- unsigned long long*policy_seeds,double*temperatures,unsigned long long*stats,int*alive,int*outcomes,double*values,
- unsigned*chosen,double*draws,int*root_boss,int*root_maximum,int*root_limits,unsigned long long*job_generation,unsigned long long*root_generation,int*root_done,int*dispatch,int*summary,long long*control DECK_DYNAMIC){
+
+#ifdef STS_FULL480_DECK
+__device__ inline int rule_action_group(const sts::BattleContext& state, unsigned bits) {
+    const auto action = sts::search::Action(bits);
+    const auto type = action.getActionType();
+    int family = 0;
+    int index = action.getSourceIdx();
+    if ((bits >> 29) == 7) {
+        index = bits & 0xffffu;
+        if (index < 10 && index < state.cards.cardsInHand)
+            family = int(state.cards.hand[index].id);
+        else if (index >= 10 && index < 10 + state.potionCapacity)
+            family = int(state.potions[index - 10]);
+    } else if (type == sts::search::ActionType::CARD && index >= 0 && index < state.cards.cardsInHand) {
+        family = int(state.cards.hand[index].id);
+    } else if (type == sts::search::ActionType::POTION && index >= 0 && index < state.potionCapacity) {
+        family = int(state.potions[index]);
+    } else if (type == sts::search::ActionType::END_TURN && state.monsters.monsterCount > 0) {
+        family = int(state.monsters.arr[0].id);
+    }
+    return int(bits >> 29) * 4096 + (family & 4095);
+}
+#define FRAME_DECK_ARGS ,pcg,prefix,context_hash,context_dirty,context_roots,root_stop_turn
+#else
+#define FRAME_DECK_ARGS
+#endif
+#define FRAME_PARAMS unsigned char*arena,int*live,int*job_roots,float*score,unsigned*bits,int*meta, \
+ unsigned long long*policy_seeds,double*temperatures,unsigned long long*stats,int*alive,int*outcomes,double*values, \
+ unsigned*chosen,double*draws,int*root_boss,int*root_maximum,int*root_limits,unsigned long long*job_generation,unsigned long long*root_generation,int*root_done,int*dispatch,int*summary,long long*control DECK_DYNAMIC
+#define FRAME_ARGS arena, live, job_roots, score, bits, meta, \
+    policy_seeds, temperatures, stats, alive, outcomes, values, \
+    chosen, draws, root_boss, root_maximum, root_limits, job_generation, \
+    root_generation, root_done, dispatch, summary, control FRAME_DECK_ARGS
+enum class RulePhase { fused, select, apply };
+template<RulePhase phase>
+__device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* groups) {
  if(!control[2]||control[3]||summary[2])return;const int count=dispatch[0],base=0;
  int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=count)return;int i=live[base+row],root=job_roots[i];
  device_state::require(job_generation[i]==root_generation[root]);
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
  int na=meta[row*4],start=meta[row*4+2];device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&s.outcome==sts::Outcome::UNDECIDED);
- int pick=0;draws[i]=-1.;
- if(na>1){
+ if constexpr (phase != RulePhase::apply) {
+  int pick=0;draws[i]=-1.;
+  if(na>1){
 #ifdef STS_FULL480_DECK
-  double u=paired_pcg::uniform(pcg+i*4);draws[i]=u;
+   double u=paired_pcg::uniform(pcg+i*4);draws[i]=u;
 #else
-  auto random=sts::search::noslMix(policy_seeds[i]+0x9e3779b97f4a7c15ull*st[1]);
-  double u=double(random>>11)*0x1.0p-53;draws[i]=u;
+   auto random=sts::search::noslMix(policy_seeds[i]+0x9e3779b97f4a7c15ull*st[1]);
+   double u=double(random>>11)*0x1.0p-53;draws[i]=u;
 #endif
-  auto*x=score+start;float high=x[0];for(int a=1;a<na;++a)high=high>x[a]?high:x[a];
-  double temperature=temperatures[root];device_state::require(temperature>0&&isfinite(temperature));
-  double sum=0;for(int a=0;a<na;++a)sum+=exp((double(x[a])-double(high))/temperature);
-  device_state::require(sum>0&&isfinite(sum));double threshold=u*sum,acc=0;pick=na-1;
-  for(int a=0;a<na;++a){acc+=exp((double(x[a])-double(high))/temperature);if(threshold<acc){pick=a;break;}}
-  st[10]+=na;
+   auto*x=score+start;float high=x[0];for(int a=1;a<na;++a)high=high>x[a]?high:x[a];
+   double temperature=temperatures[root];device_state::require(temperature>0&&isfinite(temperature));
+   double sum=0;for(int a=0;a<na;++a)sum+=exp((double(x[a])-double(high))/temperature);
+   device_state::require(sum>0&&isfinite(sum));double threshold=u*sum,acc=0;pick=na-1;
+   for(int a=0;a<na;++a){acc+=exp((double(x[a])-double(high))/temperature);if(threshold<acc){pick=a;break;}}
+   st[10]+=na;
+  }
+  chosen[i]=bits[start+pick];
  }
- chosen[i]=bits[start+pick];
+ if constexpr (phase == RulePhase::select) {
+#ifdef STS_FULL480_DECK
+    groups[row] = rule_action_group(s, chosen[i]);
+#endif
+    return;
+ }
 #ifdef STS_FULL480_DECK
  if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
  else ++st[11];
@@ -479,6 +520,18 @@ extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int
  }
 #endif
 }
+extern "C" __global__ void packed_apply_dynamic(FRAME_PARAMS) {
+    run_rule_frame<RulePhase::fused>(FRAME_ARGS, nullptr);
+}
+extern "C" __global__ void packed_select_dynamic(FRAME_PARAMS, int* groups) {
+    run_rule_frame<RulePhase::select>(FRAME_ARGS, groups);
+}
+extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
+    run_rule_frame<RulePhase::apply>(FRAME_ARGS, nullptr);
+}
+#undef FRAME_PARAMS
+#undef FRAME_ARGS
+#undef FRAME_DECK_ARGS
 extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
 #endif
 

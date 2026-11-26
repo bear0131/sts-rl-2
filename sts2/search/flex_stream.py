@@ -136,6 +136,12 @@ class StreamingPool(ScoringPool):
         F = self.frame_cap
         self.state = arr((F, 32), torch.float32)
         self.meta = arr((F, 4))
+        self.rule_groups = self.grouped_live = self.grouped_meta = None
+        if (self.deck_consumer and "packed_apply_selected" in self.funcs
+                and torch.cuda.get_device_name() == "NVIDIA GeForce RTX 5090"):
+            self.rule_groups = arr((F,))
+            self.grouped_live = arr((F,))
+            self.grouped_meta = arr((F, 4))
         self.chunks = arr((F, 16))
         self.allocator = arr((5,))
         self.symbols = arr((F, T))
@@ -193,7 +199,7 @@ class StreamingPool(ScoringPool):
                     self.context_dirty,
                     self.context_roots,
                 ]
-            elif name in ("packed_begin", "packed_apply", "packed_apply_dynamic"):
+            elif name in ("packed_begin", "packed_apply", "packed_apply_dynamic", "packed_select_dynamic", "packed_apply_selected"):
                 tensors = tensors + [
                     self.pcg,
                     self.selection_prefix,
@@ -202,7 +208,9 @@ class StreamingPool(ScoringPool):
                     self.context_roots,
                     self.root_stop_turn,
                 ]
-        threads = self.rule_apply_threads if name == "packed_apply_dynamic" else 32
+        if name == "packed_select_dynamic":
+            tensors = tensors + [self.rule_groups]
+        threads = self.rule_apply_threads if name in ("packed_apply_dynamic", "packed_apply_selected") else 32
         return ScoringPool.launch(
             self, name, tensors, ints, wide, grid, threads=threads
         )

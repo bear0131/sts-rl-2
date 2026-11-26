@@ -8,6 +8,7 @@ from .step_kernels import (
     compact_finish,
     frame_prepare,
     frame_commit,
+    group_rule_rows,
 )
 
 
@@ -160,35 +161,41 @@ class StepPipeline(FramePipeline):
 
     def apply_frame(self):
         p, w = self.pool, self.buffers
-        p.launch(
-            "packed_apply_dynamic",
-            [
-                p.arena,
-                w["live"],
-                p.job_roots,
-                p.scores,
-                p.bits,
-                p.meta,
-                p.policy_seeds,
-                p.temperatures,
-                p.stats,
-                p.alive,
-                p.outcomes,
-                p.values,
-                p.chosen,
-                p.draws,
-                p.root_boss,
-                p.root_maximum,
-                p.root_limits,
-                p.job_generation,
-                p.root_generation,
-                p.root_done,
-                w["dispatch"],
-                w["summary"],
-                p.step_status,
-            ],
-            grid=self.launch_rows,
-        )
+        args = [
+            p.arena,
+            w["live"],
+            p.job_roots,
+            p.scores,
+            p.bits,
+            p.meta,
+            p.policy_seeds,
+            p.temperatures,
+            p.stats,
+            p.alive,
+            p.outcomes,
+            p.values,
+            p.chosen,
+            p.draws,
+            p.root_boss,
+            p.root_maximum,
+            p.root_limits,
+            p.job_generation,
+            p.root_generation,
+            p.root_done,
+            w["dispatch"],
+            w["summary"],
+            p.step_status,
+        ]
+        kernel = "packed_apply_dynamic"
+        if p.rule_groups is not None:
+            p.launch("packed_select_dynamic", args, grid=self.launch_rows)
+            group_rule_rows[(triton.cdiv(self.launch_rows, 256),)](
+                p.rule_groups, w["live"], p.meta, p.grouped_live, p.grouped_meta,
+                w["dispatch"], w["summary"], p.step_status, 256,
+            )
+            args[1], args[5] = p.grouped_live, p.grouped_meta
+            kernel = "packed_apply_selected"
+        p.launch(kernel, args, grid=self.launch_rows)
         frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status)
         compact(p, self.active_limit)
 
