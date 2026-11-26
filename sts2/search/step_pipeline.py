@@ -68,10 +68,14 @@ def refresh(pool):
 
 class StepPipeline(FramePipeline):
     active_limit = None
+    loop_library = False
+    graph_limits = (32, 256, 2048, 16384)
 
     def __init__(self, *a, **kw):
         self.step_graph = None
         self.step_graphs = {}
+        self.device_loops = {}
+        self.loop_library = None
         self._draining = False
         self._drain_key = None
         self.step_closed = False
@@ -85,6 +89,9 @@ class StepPipeline(FramePipeline):
         self._timed_entity_frames = {}
         if self.step_graphs:
             torch.cuda.synchronize()
+            for loop in self.device_loops.values():
+                loop.close()
+            self.device_loops.clear()
             for graph in self.step_graphs.values():
                 graph.reset()
             self.step_graphs.clear()
@@ -215,7 +222,7 @@ class StepPipeline(FramePipeline):
         # Between submissions the live set can only shrink. These graphs use
         # identical buffers and rules, with fewer blocks for late, sparse waves.
         n = self.pool.active_count
-        self.active_limit = next((cap for cap in (32, 256, 2048, 16384)
+        self.active_limit = next((cap for cap in self.graph_limits
                                   if n <= cap < self.pool.n), None)
         self.step_graph = self.step_graphs.get(self.active_limit)
         if self.step_graph is None:
@@ -223,7 +230,7 @@ class StepPipeline(FramePipeline):
             p.step_status[2].zero_()
             self.execute_step()
             torch.cuda.synchronize()
-            g = torch.cuda.CUDAGraph()
+            g = torch.cuda.CUDAGraph(keep_graph=True) if self.loop_library else torch.cuda.CUDAGraph()
             try:
                 with torch.cuda.graph(g):
                     self.execute_step()
@@ -280,12 +287,34 @@ class StepPipeline(FramePipeline):
         # Reuse the original transactional graph before returning to the host.
         # Device guards stop at the requested tick, an overflow, or an actual
         # permanent context change; only then is host intervention needed.
-        target_ticks = before[5] + steps
+        if p.deck_consumer and self.loop_library is None:
+            from .device_loop import load_library
+            from .run_device import artifact_directory
+            self.loop_library = load_library(artifact_directory()) or False
+        use_loop = self.loop_library and self._draining and "replay_step" not in self.__dict__
+        target_ticks = before[5] + (128 if use_loop else steps)
+        floor = 0
         p.step_status[27].zero_()
         p.step_status[28].fill_(target_ticks)
 
         def launch():
+            nonlocal floor
             self.ensure_step_graph()
+            if use_loop:
+                from .device_loop import DeviceLoop
+                cap = self.active_limit or p.n
+                smaller = [size for size in self.graph_limits if size < cap]
+                for size, lower in zip([cap, *reversed(smaller)], [*reversed(smaller), 0], strict=True):
+                    key = size if size < p.n else None
+                    graph = self.step_graphs.get(key)
+                    if graph is None:
+                        break
+                    if key not in self.device_loops:
+                        self.device_loops[key] = DeviceLoop(self.loop_library, graph, p.step_status, lower)
+                    self.device_loops[key].run()
+                    floor = lower
+                    self.counts["device_loop_launches"] += 1
+                return
             frames = triton.cdiv(s[0] - s[1], self.F)
             assert frames > 0
             # A retry can start partway through this tick; later ticks still need
@@ -325,7 +354,7 @@ class StepPipeline(FramePipeline):
                 raise RuntimeError("Step graph overflow retry budget exhausted")
             ticks = s[5] - before[5]
             assert 1 <= ticks <= target_ticks - before[5] and s[1] == 0 and s[4] == 0
-            assert s[5] == target_ticks or s[0] == 0 or s[27]
+            assert s[5] == target_ticks or s[0] == 0 or s[27] or (use_loop and s[0] <= floor)
             assert before[0] <= s[6] - before[6] <= before[0] * ticks
             delta = [x - y for x, y in zip(s, before)]
             fused = delta[29] + delta[31]

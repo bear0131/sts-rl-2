@@ -115,11 +115,14 @@ def build(inputs, output, nvrtc, nvcc):
         subprocess.run([str(nvcc), "-std=c++17", "-arch=sm_120", "--fmad=false", "-DSTS_FULL480_DECK=1",
                         "--cubin", "-I"+str(deck), str(ROOT/"token_builder.cu"), "-o",
                         str(stage/"token_builder.cubin")], check=True)
-        files = {f.name: sha(f) for f in sorted(stage.glob("*.cubin"))}
+        loop = stage / "libsts_device_loop.so"
+        subprocess.run([str(nvcc), "-std=c++17", "-arch=sm_120", "-O3", "--shared", "-Xcompiler=-fPIC",
+                        str(ROOT / "device_loop.cu"), "-o", str(loop)], check=True)
+        files = {f.name: sha(f) for f in sorted(stage.iterdir())}
         (stage/"build.json").write_text(json.dumps(dict(format="sts2.cuda/1", files=files,
             inputs=sha(ROOT/"inputs.json"), nvrtc=sha(nvrtc),
             sources={name: sha(ROOT/name) for name in ("rules_entry.cu","observer_entry.cu","token_builder.cu",
-                "native/include/state_codec.h","public_action.h","deck_inputs.cuh","split_targets.cuh")},
+                "device_loop.cu","native/include/state_codec.h","public_action.h","deck_inputs.cuh","split_targets.cuh")},
             nvcc_version=subprocess.check_output([str(nvcc), "--version"], text=True).strip()), indent=2)+"\n")
         stage.rename(output)
     print(json.dumps(files))
