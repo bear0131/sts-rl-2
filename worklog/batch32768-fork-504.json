@@ -1,0 +1,195 @@
+{
+  "parent": {
+    "run_id": "token4x256-value-token-dualgae-512-20261124",
+    "round": 504
+  },
+  "boundary": 504,
+  "run": "token4x256-dualgae-b32768-512-20261126",
+  "reference_final": 524,
+  "child_round": 505,
+  "restored": {
+    "from_round": 504,
+    "weights": "02369f5df800348d447e0de75035961d963c42b85600192fe8a008f71e432de6",
+    "student_update": null,
+    "student_muon": {
+      "lr": 7.5e-05,
+      "from_round": 314
+    },
+    "muon_lr": 7.5e-05,
+    "fork_from": {
+      "run_id": "token4x256-value-token-dualgae-512-20261124",
+      "round": 504
+    },
+    "config": {
+      "seed": 221122,
+      "slots": 128,
+      "horizon": 768,
+      "batch": 32768,
+      "microbatch": 1024,
+      "epochs": 1,
+      "lr": 3.75e-05,
+      "clip": 0.2,
+      "entropy": 0.016,
+      "value_weight": 0.5,
+      "max_grad_norm": 1.0,
+      "anchor_round": 128,
+      "normal_budget": 256,
+      "boss_budget": 1024,
+      "room_lambda": 0.95,
+      "adam_eps": 5e-06,
+      "initial_lr": null,
+      "initial_lr_end_round": 64,
+      "combat_return": "dual-gae"
+    }
+  },
+  "recovery_checksums": [
+    "c20e3b7dc8aa89ae1d9d4d593c1ed5e709c4da807555448e5272f8069dd92cd0",
+    "fe2f290d41082088a4abc36f87e0a196afc28c293cbdb773de7d5edbfbd1ff1b",
+    "4866daa929ee2ab10fce16c42d7967c5ea523a1cf7df2be59d13e9f08850da9d",
+    "fd2d77dc48e27485c07ecb0077e03d4cd153614ec5ad8faf12507cacb3637892"
+  ],
+  "baseline_checkpoint_checksums": [
+    "7cf4de8997aacb377769a59bb581f1b6344098a87fd5015b1e03c557df841fc4",
+    "60ed38b5ba46eafa12f1b9d586f333e6f03fd708d961bf2b3531cf182026b47b",
+    "72b3460d4523e8c1ab14ce493dee45e5334e2e7bd9f9ec155bd29bd17a6769f9",
+    "386afde1952ca5fc0eb16ec92ad70b56ff3636e93fcb7daed4b040ae22582de1"
+  ],
+  "ranks": [
+    {
+      "rank": 0,
+      "report": {
+        "round": 505,
+        "rows": 98304,
+        "adam_steps": 12,
+        "microbatch": 1024,
+        "learning_rate": 3.75e-05,
+        "student_muon_learning_rate": 7.5e-05,
+        "student_update": null,
+        "weight_sha256": "8968e8e042507bd813e3f5097add9aa011a6340c7f51b5e9fbb5b64f4c60253f",
+        "iteration_wall_sec": 182.5743564972654,
+        "rollout_sec": 152.18426140630618,
+        "update_sec": 30.04875086201355
+      },
+      "choices": 49938.0,
+      "rollout_equal": {
+        "endings": true,
+        "moments": true,
+        "recent": true,
+        "latest_slots": true
+      }
+    },
+    {
+      "rank": 1,
+      "report": {
+        "round": 505,
+        "rows": 98304,
+        "adam_steps": 12,
+        "microbatch": 1024,
+        "learning_rate": 3.75e-05,
+        "student_muon_learning_rate": 7.5e-05,
+        "student_update": null,
+        "weight_sha256": "8968e8e042507bd813e3f5097add9aa011a6340c7f51b5e9fbb5b64f4c60253f",
+        "iteration_wall_sec": 182.5612900950946,
+        "rollout_sec": 149.82093338202685,
+        "update_sec": 32.396546700038016
+      },
+      "choices": 50447.0,
+      "rollout_equal": {
+        "endings": true,
+        "moments": true,
+        "recent": true,
+        "latest_slots": true
+      }
+    },
+    {
+      "rank": 2,
+      "report": {
+        "round": 505,
+        "rows": 98304,
+        "adam_steps": 12,
+        "microbatch": 1024,
+        "learning_rate": 3.75e-05,
+        "student_muon_learning_rate": 7.5e-05,
+        "student_update": null,
+        "weight_sha256": "8968e8e042507bd813e3f5097add9aa011a6340c7f51b5e9fbb5b64f4c60253f",
+        "iteration_wall_sec": 182.71297088451684,
+        "rollout_sec": 161.61654075887054,
+        "update_sec": 20.63744801748544
+      },
+      "choices": 50264.0,
+      "rollout_equal": {
+        "endings": true,
+        "moments": true,
+        "recent": true,
+        "latest_slots": true
+      }
+    },
+    {
+      "rank": 3,
+      "report": {
+        "round": 505,
+        "rows": 98304,
+        "adam_steps": 12,
+        "microbatch": 1024,
+        "learning_rate": 3.75e-05,
+        "student_muon_learning_rate": 7.5e-05,
+        "student_update": null,
+        "weight_sha256": "8968e8e042507bd813e3f5097add9aa011a6340c7f51b5e9fbb5b64f4c60253f",
+        "iteration_wall_sec": 182.56512841768563,
+        "rollout_sec": 156.17608526721597,
+        "update_sec": 26.043254639953375
+      },
+      "choices": 50511.0,
+      "rollout_equal": {
+        "endings": true,
+        "moments": true,
+        "recent": true,
+        "latest_slots": true
+      }
+    }
+  ],
+  "new": {
+    "training_wins": 162,
+    "training_games": 400,
+    "game/round_completed_wins": 217,
+    "game/round_completed_games": 535,
+    "game/round_floor_mean": 40.67102803738318,
+    "game/episode_return_mean": 0.7045196261682245,
+    "token/game_actions": 393216,
+    "token/real_transitions": 283840,
+    "token/search_leaves": 81752576,
+    "optimizer_steps": 12,
+    "token/student_kl": 0.21226772613472292,
+    "token/student_pass2_kl": null,
+    "pure_rl/learning_rate": 3.75e-05,
+    "token/muon_learning_rate": 7.5e-05,
+    "rollout_sec": 161.61654075887054,
+    "update_sec": 32.396546700038016,
+    "iteration_wall_sec": 182.71297088451684
+  },
+  "previous_two_pass": {
+    "training_wins": 162,
+    "training_games": 400,
+    "game/round_completed_wins": 217,
+    "game/round_completed_games": 535,
+    "game/round_floor_mean": 40.67102803738318,
+    "game/episode_return_mean": 0.7045196261682245,
+    "token/game_actions": 393216,
+    "token/real_transitions": 283840,
+    "token/search_leaves": 81752576,
+    "optimizer_steps": 24,
+    "token/student_kl": 0.21180226877257657,
+    "token/student_pass2_kl": 0.21037279259117916,
+    "pure_rl/learning_rate": 3.75e-05,
+    "token/muon_learning_rate": 7.5e-05,
+    "rollout_sec": 164.8373102778569,
+    "update_sec": 53.606703584082425,
+    "iteration_wall_sec": 203.01344524137676
+  },
+  "watchdog": {
+    "pid": 22848,
+    "round": 505,
+    "issues": [],
+    "age": 14.936507225036621
+  }
+}

@@ -56,7 +56,7 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["shared_hand_slot"] = True
     parent = requested.get("fork_from")
     if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
-        for field in ("combat_return", "normal_budget", "boss_budget"):
+        for field in ("combat_return", "normal_budget", "boss_budget", "batch"):
             saved["config"][field] = requested["config"][field]
         return dict(saved, run_id=requested["run_id"], fork_from=parent) == requested
     previous = saved["config"]["anchor_round"]

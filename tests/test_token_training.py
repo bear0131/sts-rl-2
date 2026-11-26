@@ -447,6 +447,10 @@ class RoundRecovery(unittest.TestCase):
         self.assertTrue(can_resume(parent, quarter, 127))
         self.assertTrue(can_resume(quarter, quarter, 128))
         self.assertFalse(can_resume(fork, quarter, 128))
+        larger_batch = dict(fork, config=asdict(replace(whole, batch=32768)))
+        self.assertTrue(can_resume(parent, larger_batch, 127))
+        self.assertTrue(can_resume(larger_batch, larger_batch, 128))
+        self.assertFalse(can_resume(fork, larger_batch, 128))
         self.assertFalse(can_resume(parent, dict(quarter, config=dict(quarter["config"], slots=64)), 127))
 
         for normal, boss in ((0, 256), (257, 256), (64, 100001)):
