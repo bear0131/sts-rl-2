@@ -19,8 +19,8 @@ class PairedSearchReturns(unittest.TestCase):
         np.testing.assert_array_equal(shuffled[~mask], means[~mask])
 
     def test_root_draws_are_independent_of_batch_order(self):
-        def draw_in_order(seeds):
-            rs = RootStreams([SimpleNamespace(seed=s, actions=[0] * 15) for s in seeds])
+        def draw_in_order(seeds, purpose=1):
+            rs = RootStreams([SimpleNamespace(seed=s, actions=[0] * 15) for s in seeds], purpose)
             results = {
                 s: (int(rs.integers(2**63 - 1)), rs.permutation(4).tolist())
                 for s in seeds
@@ -29,6 +29,7 @@ class PairedSearchReturns(unittest.TestCase):
             return results
 
         self.assertEqual(draw_in_order([41, 32]), draw_in_order([32, 41]))
+        self.assertNotEqual(draw_in_order([41]), draw_in_order([41], 2))
         expected = stream(41, 15, 1)
         self.assertEqual(
             draw_in_order([41])[41],

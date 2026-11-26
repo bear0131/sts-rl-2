@@ -103,7 +103,7 @@ def collect(args):
         arc = torch.load(path, map_location="cpu", weights_only=False)
         assert (
             arc["signature"] == source["signature"]
-            and arc["round"] == source["round"] + 1
+            and arc["round"] == (source["round"] + 1 if args.trajectory_round is None else args.trajectory_round)
         )
         # A journal shorter than the rollout horizon must have begun inside this rollout.
         active = [
@@ -133,6 +133,8 @@ def collect(args):
         budgets=[cfg.normal_budget, cfg.boss_budget],
     )
     meta = out / "input.json"
+    if args.trajectory_round is not None or args.search_stream != 1:
+        identity.update(trajectory_round=args.trajectory_round, search_stream=args.search_stream)
     if meta.exists() and json.loads(meta.read_bytes()) != identity:
         raise ValueError("different experiment already exists at output")
     write_json(meta, identity)
@@ -175,7 +177,7 @@ def collect(args):
                         for _, s, t, eligible in samples
                         if eligible
                     ]
-                    engine.random = RootStreams(searched)
+                    engine.random = RootStreams(searched, args.search_stream)
                     q, visits, counts = engine([games[i] for i, _ in live], obs)
                     engine.random.check()
                     for (i, (o, s, t, eligible)), score, v in zip(
@@ -548,6 +550,8 @@ def main():
     c.add_argument("--slots", default=2, type=int)
     c.add_argument("--rate", default=0.15, type=float)
     c.add_argument("--seed", type=int, default=2511125)
+    c.add_argument("--trajectory-round", type=int, help="evaluate a common journal with different snapshots")
+    c.add_argument("--search-stream", type=int, default=1, help="independent search draws on identical roots")
     f = sub.add_parser("fit")
     f.add_argument("checkpoint", type=Path)
     f.add_argument("panel", type=Path)

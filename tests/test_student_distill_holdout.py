@@ -23,6 +23,26 @@ from tools import student_capacity
 
 
 class StudentHoldout(unittest.TestCase):
+    def test_heldout_surrogate_gain_uses_the_original_policy_as_its_origin(self):
+        from tools.paired_ppo_batch import clipped_gain
+
+        adv = torch.tensor([1., -1., -1., 1.])
+        torch.testing.assert_close(clipped_gain(adv, torch.ones_like(adv), .2), torch.zeros_like(adv))
+        ratio = torch.tensor([1.4, 1.4, .6, .6])
+        torch.testing.assert_close(clipped_gain(adv, ratio, .2), torch.tensor([.2, -.4, .2, -.4]))
+
+    def test_tracking_changes_sum_to_the_actual_kl_change(self):
+        from tools.student_tracking import decompose, teacher_index
+
+        points = np.array([[0.20, 0.18, 0.23, 0.22], [0.10, 0.14, 0.11, 0.13]])
+        effects = decompose(*points.T)
+        np.testing.assert_allclose(effects["student_gain"], [0.02, -0.04])
+        np.testing.assert_allclose(
+            effects["net"], effects["target_cost"] + effects["prefix_cost"] - effects["student_gain"]
+        )
+        self.assertEqual([teacher_index(True, i, 24) for i in (1, 24, 25, 48, 49)], [0, 0, 1, 1, 2])
+        self.assertEqual(teacher_index(False, 49, 24), 0)
+
     def test_extra_games_preserve_validation_and_every_training_root_is_seen_four_times(self):
         seeds = np.repeat(np.arange(100, 140), 3)
         ranks = (seeds >= 120).astype(int)

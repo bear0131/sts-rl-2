@@ -33,8 +33,8 @@ def shuffle_scores(means, visits, rng):
 class RootStreams:
     """Supply the production dispatcher's two draws from each root's own stream."""
 
-    def __init__(self, roots):
-        self.generators = iter(stream(g.seed, len(g.actions), 1) for g in roots)
+    def __init__(self, roots, purpose=1):
+        self.generators = iter(stream(g.seed, len(g.actions), purpose) for g in roots)
         self.active = None
 
     def integers(self, high):

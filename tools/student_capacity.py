@@ -282,7 +282,7 @@ def pack_rows(array):
 class StudentPanel:
     """Index a global shuffle on GPU without expanding all 1.5M dense observations."""
 
-    def __init__(self, paths, *, on_cpu=False):
+    def __init__(self, paths, *, on_cpu=False, include_search=False):
         tables, codes, offsets = {}, {}, {}
         self.device = "cpu" if on_cpu else "cuda"
         searched, gaps, target_steps = [], [], []
@@ -292,7 +292,7 @@ class StudentPanel:
                 if not np.array_equal(np.isfinite(labels), legal):
                     raise ValueError("invalid teacher label support")
                 for key in raw.files:
-                    if key in ("search_mean", "search_seen") or (
+                    if (not include_search and key in ("search_mean", "search_seen")) or (
                         key.startswith("_") and key != "_behavior"
                     ):
                         continue
@@ -325,12 +325,16 @@ class StudentPanel:
             np.concatenate, (searched, gaps, target_steps)
         )
 
-    def scores(self, indices, student, teacher):
+    def observation(self, indices):
         idx = torch.as_tensor(indices, device=self.device)
-        obs = {
+        return {
             k: table.index_select(0, codes.index_select(0, idx)).cuda()
             for k, (table, codes) in self.fields.items()
         }
+
+    def scores(self, indices, student, teacher):
+        idx = torch.as_tensor(indices, device=self.device)
+        obs = self.observation(indices)
         with torch.no_grad():
             prefix = teacher.prepare_prefix(obs, EXIT)
         return (
