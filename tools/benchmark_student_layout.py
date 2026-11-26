@@ -5,6 +5,7 @@ from collections import defaultdict
 import gzip
 import json
 from pathlib import Path
+import time
 
 import numpy as np
 import torch
@@ -24,8 +25,7 @@ def capture(source, checkpoint, path, count):
         raise ValueError("the panel must contain at least one branch decision")
     ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
     games, obs = restore_games(Generation(source).rank(ck["rank"]))
-    agent = TokenAgent(games[0].env.observation_space).cuda().eval()
-    agent.load_state_dict(ck["agent"])
+    agent = TokenAgent.from_checkpoint(games[0].env.observation_space, ck).cuda().eval()
     random = np.random.default_rng()
     random.bit_generator.state = ck["rng"][-2]
     engine = TokenSearch(agent, TokenConfig(), random)
@@ -33,11 +33,10 @@ def capture(source, checkpoint, path, count):
     rows, owners, memories = defaultdict(list), [], {}
     captured = frames = 0
 
-    class PanelComplete(Exception):
-        pass
-
     def observe(cache, inputs, root):
         nonlocal captured, frames
+        if captured == count:
+            return original(cache, inputs, root)
         frames += 1
         # Sample across root owners and across successive actual search depths.
         n = min(384, len(root), count - captured)
@@ -55,14 +54,11 @@ def capture(source, checkpoint, path, count):
                 layers=[(k.cpu(), v.cpu()) for k, v in cache.memory.layers],
                 present=cache.memory.present.cpu(),
             )
-            raise PanelComplete
         return original(cache, inputs, root)
 
     engine.score_student = observe
     try:
         engine(games, stacked(obs))
-    except PanelComplete:
-        pass
     finally:
         engine.close()
         for game in games:
@@ -284,8 +280,86 @@ def validate_layout(obs, owners, memory, teacher, student, lower, width, compact
 
 
 @torch.no_grad()
+def measure_student_piles(checkpoint, path, repeats, *, profile_packed=False, static_pair=False):
+    from sts2.decision.token_distillation import PlayoutPrefix
+    from sts2.decision.upper_tokens import EXIT, TokenMemory
+    from sts2.search.combat_tokens import FrozenCombatTokenizer
+    from sts2.session import Session
+
+    with gzip.open(path, "rb") as file:
+        data = torch.load(file, map_location="cpu", weights_only=False)
+    ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if repeats < 1 or data["rank"] != ck["rank"] or data["weights"] != state_digest(ck["agent"]):
+        raise ValueError("invalid repeat count or mismatched frozen student panel")
+    session = Session(None)
+    try:
+        agent = TokenAgent.from_checkpoint(session.env.observation_space, ck).cuda().eval()
+    finally:
+        session.close()
+    obs = {k: v.cuda() for k, v in data["obs"].items()}
+    ids, first, inverse = np.unique(data["owners"].numpy(), return_index=True, return_inverse=True)
+    owners = torch.as_tensor(inverse, dtype=torch.long, device="cuda")
+    memory = TokenMemory([(k[ids].cuda(), v[ids].cuda()) for k, v in data["memory"]["layers"]],
+                         data["memory"]["present"][ids].cuda())
+    teacher, student = agent.teacher, agent.student
+    frames, shapes, samples, stages = {}, {}, defaultdict(list), {}
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        fields = teacher._prefix_fields(obs, EXIT)
+        source = teacher._source_key({k: v[first] for k, v in obs.items()}, fields)
+        if not torch.equal(source[owners], teacher._source_key(obs, fields)):
+            raise ValueError("captured rows differ from their static root")
+        cache = PlayoutPrefix(memory, fields, source, teacher._signature(), student._signature())
+        try:
+            from tools.profile_token_search import without_static_attention
+            layouts = (("static_kv", True, cache), ("no_static_tokens", True, without_static_attention(cache))) if static_pair else (
+                ("per_card_identity", False, cache), ("per_zone", True, cache))
+            for label, pooled, bound in layouts:
+                tok = FrozenCombatTokenizer(teacher, pool_piles=pooled)
+                frames[label] = tok.bind_student(student, bound, obs, owners, head_tile=32, reserve_variable_shapes=True)
+                scores = frames[label](obs, owners)
+                if not torch.equal(scores.isfinite(), obs["combat_legal"].bool()):
+                    raise ValueError("paired student timing lost legal actions")
+                shapes[label] = dict(dynamic_tokens=int(frames[label].summary[6]), legal_tokens=int(frames[label].summary[7]),
+                                     static_tokens=int(bound.memory.present[owners].sum()))
+                if profile_packed:
+                    from tools.profile_student_stages import compare_fused_packed_ffn, profile_packed_forward
+                    parts = []
+                    for size in sorted({min(len(owners), n) for n in (128, 1024, len(owners))}):
+                        if size == len(owners):
+                            parts.append(profile_packed_forward(frames[label], repeats))
+                            if not static_pair:
+                                parts[-1]["fused_ffn"] = compare_fused_packed_ffn(frames[label], repeats)
+                            continue
+                        ix = torch.linspace(0, len(owners) - 1, size, device=owners.device).long()
+                        view = {k: v[ix] for k, v in obs.items()}
+                        who = owners[ix]
+                        f = tok.bind_student(student, bound, view, who, head_tile=32, reserve_variable_shapes=True)
+                        try:
+                            f(view, who)
+                            parts.append(profile_packed_forward(f, repeats))
+                        finally:
+                            f.close()
+                    stages[label] = parts
+            for i in range(repeats + 5):
+                for label in (list(frames) if (i + data["rank"] // 2) % 2 else list(reversed(frames))):
+                    torch.cuda.synchronize()
+                    start = time.perf_counter()
+                    frames[label](obs, owners)
+                    torch.cuda.synchronize()
+                    if i >= 5:
+                        samples[label].append(1000 * (time.perf_counter() - start))
+        finally:
+            for frame in frames.values():
+                frame.close()
+    return dict(rows=len(owners), shapes=shapes, rank=ck["rank"], round=ck["round"], weights=data["weights"],
+                root_count=len(ids), valid_prefix_tokens=int(memory.present[owners].sum()),
+                source_frames=data["frames"], samples_ms=samples, median_ms={k: float(np.median(v)) for k,v in samples.items()},
+                **({"packed_forward": stages} if stages else {}))
+
+
+@torch.no_grad()
 def measure(source, checkpoint, path, repeats, size):
-    from sts2.decision.token_distillation import TokenPlayoutStudent
+    from tools.profile_token_search import student_at_ffn_width
     from sts2.decision.upper_tokens import TokenMemory
     from sts2.policy import restore_policy
     from sts2.session import Session
@@ -296,9 +370,8 @@ def measure(source, checkpoint, path, repeats, size):
     if ck["rank"] != data["rank"] or state_digest(ck["agent"]) != data["weights"]:
         raise ValueError("weights do not match the frozen branch panel")
     s = Session(None)
-    agent = TokenAgent(s.env.observation_space).cuda().eval()
+    agent = TokenAgent.from_checkpoint(s.env.observation_space, ck).cuda().eval()
     s.close()
-    agent.load_state_dict(ck["agent"])
     core, _ = restore_policy(source, data["rank"], "cuda", optimizer=False)
     core.eval()
     n = len(data["owners"]) if size is None else size
@@ -338,12 +411,8 @@ def measure(source, checkpoint, path, repeats, size):
     )
     selected = torch.linspace(0, n - 1, min(n, 64), device="cuda").long()
     subset = {k: v[selected] for k, v in obs.items()}
-    trained = agent.student.state_dict()
     for ff in ((128, 512) if ck["rank"] == 0 else (512, 128)):
-        student = TokenPlayoutStudent(ffn_multiplier=ff // 64).cuda().eval()
-        for k, t in student.state_dict().items():
-            full = trained[k]
-            t.copy_(full[tuple(slice(0, i) for i in t.shape)])
+        student = student_at_ffn_width(agent.student, ff)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             arms = {
                 name: Layout(obs, owners, agent.teacher, student, core.combat, name == "compact")
@@ -394,6 +463,32 @@ def measure(source, checkpoint, path, repeats, size):
     return result
 
 
+@torch.no_grad()
+def entity_counts(path):
+    from sts2.decision.token_distillation import EntityPlayoutStudent
+    from sts2.session import Session
+    from tools.benchmark_combat_branches import native_layout
+
+    with gzip.open(path, "rb") as src:
+        panel = torch.load(src, map_location="cpu", weights_only=False)
+    session = Session(None)
+    try:
+        student = EntityPlayoutStudent(session.env.observation_space).eval()
+    finally:
+        session.close()
+    rows = len(panel["owners"])
+    shapes = dict(tokens=0, queries=0, legal_actions=0)
+    for i in range(0, rows, 256):
+        obs = {key: value[i:i+256] for key, value in panel["obs"].items()}
+        obs["_combat_context"] = obs["player_scalars"].new_zeros(len(obs["phase"]), 64)
+        _, present, _, _ = student.combat.token_inputs(obs)
+        keep, query = native_layout(present, obs)
+        shapes["tokens"] += int(keep.sum())
+        shapes["queries"] += int(query.sum())
+        shapes["legal_actions"] += int(obs["combat_legal"].sum())
+    return dict(rows=rows, rank=panel["rank"], shapes=shapes)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -403,6 +498,11 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--repeats", type=int, default=31)
     parser.add_argument("--rows", type=int)
+    parser.add_argument("--entity-input-counts", action="store_true")
+    parser.add_argument("--student-pile-pair", action="store_true",
+                        help="compare both pile representations in the current token student's full scoring entry")
+    parser.add_argument("--profile-packed", action="store_true", help="time the actual student graph stage by stage")
+    parser.add_argument("--student-static-pair", action="store_true", help="pair the compressed student with and without root K/V on identical branches")
     args = parser.parse_args()
     torch.set_num_threads(1)
     if args.capture is not None:
@@ -410,6 +510,9 @@ if __name__ == "__main__":
     else:
         if args.output is None:
             parser.error("supply --output to save timing measurements")
-        result = measure(args.source, args.teacher, args.panel, args.repeats, args.rows)
+        result = (entity_counts(args.panel) if args.entity_input_counts else
+                  measure_student_piles(args.teacher, args.panel, args.repeats, profile_packed=args.profile_packed, static_pair=args.student_static_pair)
+                  if args.student_pile_pair or args.profile_packed or args.student_static_pair
+                  else measure(args.source, args.teacher, args.panel, args.repeats, args.rows))
         args.output.write_text(json.dumps(result, allow_nan=False))
         print(json.dumps(dict(rows=result["rows"], shapes=result["shapes"])), flush=True)

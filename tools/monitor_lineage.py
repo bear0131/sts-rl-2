@@ -713,7 +713,10 @@ def chart_snapshot(state, page, history_cache):
         history_cache['fields'] = fields
     prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
     def project(rows):
-        return [{k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
+        # Token PPO archives already contain the chart-ready per-round metrics.
+        # Keep the same raw values and denominators available after a run ends.
+        return [r if 'token/game_actions' in r else
+                {k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
     result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'live_comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'original_pending_directions', 'search_budget_records')}
     result['rows'] = state['rows']
     if state.get('original_mainline') and state.get('rollout_mode') == 'complete_games':

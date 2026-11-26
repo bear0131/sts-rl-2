@@ -49,13 +49,18 @@ class TokenMemory:
                             for k, v in self.layers], self.present.index_select(0, owners))
 
 
-def encode_groups(layers, groups, *, prefix=None, capture_first=False, last_group_only=False):
+def encode_groups(layers, groups, *, prefix=None, capture_first=False, last_group_only=False,
+                  independent_readouts=False):
     """Block attention. Optionally retain the first block's K/V in the same forward."""
     x = torch.cat([g.vectors for g in groups], 1)
     valid = torch.cat([g.present for g in groups], 1)
     sizes = [g.present.shape[1] for g in groups]
     tags = torch.cat([valid.new_full((size,), i, dtype=torch.long) for i, size in enumerate(sizes)])
     allowed = (tags[:, None] >= tags[None, :]) & valid[:, None, None, :]
+    if independent_readouts:
+        # The final value query and the preceding legal actions both read the state.
+        # Neither may read the other, including when search scores are present.
+        allowed[..., -sizes[-1]:, sum(sizes[:-2]):sum(sizes[:-1])] = False
     if prefix is not None:
         previous = prefix.present[:, None, None, :].expand(-1, 1, x.shape[1], -1)
         allowed = torch.cat((previous, allowed), -1)
@@ -88,13 +93,13 @@ class UpperPrefix(TokenMemory):
     fields: tuple[str, ...]
     source: torch.Tensor
     signature: tuple
-    total: torch.Tensor
+    total: torch.Tensor | None
 
 
 class UpperTokens(OverworldScreenInputs, nn.Module):
     """S sees S, resources see S+R, legal actions see S+R+A. Blocks are internally bidirectional."""
 
-    def __init__(self, space):
+    def __init__(self, space, *, value_token=False):
         super().__init__()
         self.observation_space = space
         cards = LearnedCardTable(int(space["deck_ids"].high.max()) + 1)
@@ -132,6 +137,8 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         self.layers = nn.ModuleList([EntityBlock(WIDTH, 4) for _ in range(4)])
         self.value_head = nn.Sequential(nn.Linear(WIDTH, 128), nn.GELU(), nn.Linear(128, 1))
         self.policy_head = nn.Linear(WIDTH, 1)
+        # Match other role vectors' scale without changing the actor's initialization stream.
+        self.value_token = nn.Parameter(self.roles["run"].detach().reshape(1, 1, WIDTH).clone()) if value_token else None
 
     def _prefix_fields(self, obs, phase):
         keys = set(RunContextEncoder.keys)
@@ -230,14 +237,30 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         return (x * present.unsqueeze(-1)).sum(1, dtype=torch.float32)
 
     def _read(self, total):
-        return self.value_head(total.to(self.value_head[0].weight.dtype))
+        # One HP can change a combat exit's value by less than one BF16 step.
+        # Keep both readout layers in the precision of the state representation.
+        with torch.autocast(total.device.type, enabled=False):
+            return self.value_head(total.to(self.value_head[0].weight.dtype))
 
-    def _joint(self, state, resources, actions=None):
-        groups = [state, resources] if actions is None else [state, resources, actions]
-        encoded, _ = encode_groups(self.layers, groups)
-        states, resources_out, *actions_out = encoded
-        value = self._read(self._sum(states, state.present) + self._sum(resources_out, resources.present))
-        return value, actions_out
+    def _state_readouts(self, states, actions=None, *, capture=False, prefix=None):
+        groups = list(states)
+        if actions is not None:
+            groups.append(actions)
+        if self.value_token is not None:
+            query = self.value_token.expand(states[0].present.shape[0], -1, -1)
+            groups.append(Tokens(query, torch.ones_like(query[..., 0], dtype=torch.bool)))
+        encoded, memory = encode_groups(self.layers, groups, prefix=prefix, capture_first=capture,
+                                       independent_readouts=self.value_token is not None and actions is not None)
+        static_total = None
+        if self.value_token is not None:
+            features = encoded[-1][:, 0]
+        else:
+            static_total = self._sum(encoded[0], states[0].present)
+            features = static_total
+            for vectors, group in zip(encoded[1:len(states)], states[1:], strict=True):
+                features = features + self._sum(vectors, group.present)
+        action_vectors = encoded[len(states)] if actions is not None else None
+        return self._read(features), action_vectors, memory, static_total
 
     def forward(self, obs, phase, legal=None):
         """Upper logits in the environment action layout, and [batch, 1] values."""
@@ -248,13 +271,13 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         if legal is None:
             legal = obs["combat_legal"]
         actions, ids = self._actions(legal, objects)
-        value, (encoded,) = self._joint(state, resources, actions)
+        value, encoded, _, _ = self._state_readouts((state, resources), actions)
         return action_logits(self.policy_head, encoded, actions, ids, legal), value
 
     def value(self, obs, phase):
         state, _ = self._state(obs, phase)
         resources, _ = self._resources(obs, phase)
-        return self._joint(state, resources)[0]
+        return self._state_readouts((state, resources))[0]
 
     def _signature(self):
         weight = self.hp.weight
@@ -279,8 +302,10 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
         for layer in self.layers:
             q, k, v = layer.project(x)
             layers.append((k.contiguous(), v.contiguous()))
-            x = layer.attend(x, q, k, v, state.present[:, None, None, :])
-        return self._make_prefix(obs, phase, TokenMemory(layers, state.present), self._sum(x, state.present))
+            if self.value_token is None or len(layers) < len(self.layers):
+                x = layer.attend(x, q, k, v, state.present[:, None, None, :])
+        total = self._sum(x, state.present) if self.value_token is None else None
+        return self._make_prefix(obs, phase, TokenMemory(layers, state.present), total)
 
     @torch.no_grad()
     def value_from_prefix(self, cache, obs, owners=None):
@@ -305,6 +330,8 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
 
     def _cached_resources(self, cache, obs, owners):
         resources, _ = self._resources(obs, cache.phase)
+        if self.value_token is not None:
+            return self._state_readouts((resources,), prefix=cache.rows(owners))[0]
         x = resources.vectors
         allowed = torch.cat((cache.present.index_select(0, owners), resources.present), 1)[:, None, None, :]
         for layer, (prefix_k, prefix_v) in zip(self.layers, cache.layers, strict=True):

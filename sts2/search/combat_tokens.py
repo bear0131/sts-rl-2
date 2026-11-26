@@ -6,15 +6,18 @@ import triton.language as tl
 from sts2.decision.token_distillation import CombatDecision
 from sts2.decision.upper_tokens import EXIT, WIDTH, Tokens
 from sts2.game import native_actions as C
+from .inference import capture_policy_graph
 
 
 @triton.jit
 def _layout(HAND, ENEMY, DRAW, DISCARD, EXHAUST, PICK, HANDLE, RELIC, COUNTER, POTION,
             LEGAL, PHASE, ANCHOR, INDEX, COUNTS, V: tl.constexpr, R: tl.constexpr,
-            S: tl.constexpr, A: tl.constexpr, COMBAT: tl.constexpr, G: tl.constexpr, BLOCK: tl.constexpr):
+            S: tl.constexpr, A: tl.constexpr, COMBAT: tl.constexpr, G: tl.constexpr, BLOCK: tl.constexpr,
+            POOL_PILES: tl.constexpr = False):
     row = tl.program_id(0)
     i = tl.arange(0, BLOCK)
-    board = 16 + 3 * V + S
+    pile_width = 3 if POOL_PILES else 3 * V
+    board = 16 + pile_width + S
     resource = 3 + R + 5
     stride = board + resource + A
     if G == 0:
@@ -24,9 +27,14 @@ def _layout(HAND, ENEMY, DRAW, DISCARD, EXHAUST, PICK, HANDLE, RELIC, COUNTER, P
         keep |= tl.load(ENEMY + row * 5 + i - 11, (i >= 11) & (i < 16), 0) != 0
         for zone in tl.static_range(3):
             pile = DRAW if zone == 0 else (DISCARD if zone == 1 else EXHAUST)
-            j = i - 16 - zone * V
-            keep |= tl.load(pile + row * V + j, (j >= 0) & (j < V), 0) > 0
-        j = i - 16 - 3 * V
+            if POOL_PILES:
+                j = tl.arange(0, triton.next_power_of_2(V))
+                active = tl.max(tl.load(pile + row * V + j, j < V, 0), 0) > 0
+                keep |= (i == 16 + zone) & active
+            else:
+                j = i - 16 - zone * V
+                keep |= tl.load(pile + row * V + j, (j >= 0) & (j < V), 0) > 0
+        j = i - 16 - pile_width
         slot = (j >= 0) & (j < S)
         pick = (tl.load(PICK + row * S + j, slot, 0) != 0) | (tl.load(HANDLE + row * S + j, slot, 0) > 0)
         keep |= pick
@@ -106,11 +114,12 @@ def _emit(INDEX, COUNTS, SRC, PLAYER, ENEMY, BASE, DRAW, DISCARD, EXHAUST, PILE_
           PILE_TABLE, PILE_W, RELIC, COUNTER, RELIC_TABLE, RELIC_W, RELIC_ROLE, RELIC_POS,
           REFS, VERB, OUT, MASK, IDS, V: tl.constexpr, R: tl.constexpr, S: tl.constexpr,
           A: tl.constexpr, SW, N, W: tl.constexpr, G: tl.constexpr, TILE: tl.constexpr,
-          STARTS=None, PACKED: tl.constexpr = False):
+          STARTS=None, PACKED: tl.constexpr = False, POOL_PILES: tl.constexpr = False):
     row = tl.program_id(0)
     i = tl.program_id(1) * TILE + tl.arange(0, TILE)
     d = tl.arange(0, W)
-    board = 16 + 3 * V + S
+    pile_width = 3 if POOL_PILES else 3 * V
+    board = 16 + pile_width + S
     resource = 3 + R + 5
     offset = 0 if G == 0 else (board if G == 1 else board + resource)
     live = (i < N) & (i < tl.load(COUNTS + row * 5 + G))
@@ -118,24 +127,28 @@ def _emit(INDEX, COUNTS, SRC, PLAYER, ENEMY, BASE, DRAW, DISCARD, EXHAUST, PILE_
     if G == 0:
         hand = (slot >= 1) & (slot < 11)
         enemy = (slot >= 11) & (slot < 16)
-        pile = (slot >= 16) & (slot < 16 + 3 * V)
-        pick = slot >= 16 + 3 * V
-        src = tl.minimum(tl.where(pick, slot - 3 * V, slot), SW - 1)
+        pile = (slot >= 16) & (slot < 16 + pile_width)
+        pick = slot >= 16 + pile_width
+        src = tl.minimum(tl.where(pick, slot - pile_width, slot), SW - 1)
         value = tl.load(SRC + (row * SW + src)[:, None] * W + d[None, :], (live & (hand | pick))[:, None], 0)
         value += tl.load(PLAYER + row * W + d[None, :], (live & (slot == 0))[:, None], 0)
         value += tl.load(ENEMY + (row * 5 + slot - 11)[:, None] * W + d[None, :], (live & enemy)[:, None], 0)
         j = slot - 16
         active = live & pile
-        counts = tl.load(DRAW + row * V + j, active & (j < V), 0).to(tl.float32)
-        counts += tl.load(DISCARD + row * V + j - V, active & (j >= V) & (j < 2 * V), 0).to(tl.float32)
-        counts += tl.load(EXHAUST + row * V + j - 2 * V, active & (j >= 2 * V), 0).to(tl.float32)
-        upgrades = tl.load(PILE_UP + row * 3 * V + j, active, 0)
-        sums = tl.load(PILE_SUM + row * 3 * V + j, active, 0)
-        delta = (tl.load(PILE_W + d)[None, :] + _bf(counts)[:, None] * tl.load(PILE_W + W + d)[None, :]
-                 + _bf(upgrades)[:, None] * tl.load(PILE_W + 2 * W + d)[None, :]
-                 + _bf(sums)[:, None] * tl.load(PILE_W + 3 * W + d)[None, :])
-        table = tl.load(PILE_TABLE + j[:, None] * W + d[None, :], active[:, None], 0)
-        value = tl.where(active[:, None], table + _bf(delta), value)
+        if POOL_PILES:
+            table = tl.load(PILE_TABLE + (row * 3 + j)[:, None] * W + d[None, :], active[:, None], 0)
+            value = tl.where(active[:, None], table, value)
+        else:
+            counts = tl.load(DRAW + row * V + j, active & (j < V), 0).to(tl.float32)
+            counts += tl.load(DISCARD + row * V + j - V, active & (j >= V) & (j < 2 * V), 0).to(tl.float32)
+            counts += tl.load(EXHAUST + row * V + j - 2 * V, active & (j >= 2 * V), 0).to(tl.float32)
+            upgrades = tl.load(PILE_UP + row * 3 * V + j, active, 0)
+            sums = tl.load(PILE_SUM + row * 3 * V + j, active, 0)
+            delta = (tl.load(PILE_W + d)[None, :] + _bf(counts)[:, None] * tl.load(PILE_W + W + d)[None, :]
+                     + _bf(upgrades)[:, None] * tl.load(PILE_W + 2 * W + d)[None, :]
+                     + _bf(sums)[:, None] * tl.load(PILE_W + 3 * W + d)[None, :])
+            table = tl.load(PILE_TABLE + j[:, None] * W + d[None, :], active[:, None], 0)
+            value = tl.where(active[:, None], table + _bf(delta), value)
     elif G == 1:
         value = tl.load(BASE + (row * 3 + slot)[:, None] * W + d[None, :], (live & (slot < 3))[:, None], 0).to(tl.float32)
         rel = live & (slot >= 3) & (slot < 3 + R)
@@ -175,8 +188,9 @@ def _emit(INDEX, COUNTS, SRC, PLAYER, ENEMY, BASE, DRAW, DISCARD, EXHAUST, PILE_
 class FrozenCombatTokenizer:
     """Rebuild every dynamic token per call; projected identity tables live for one weight version."""
     @torch.no_grad()
-    def __init__(self, teacher):
+    def __init__(self, teacher, *, pool_piles=False):
         self.teacher = teacher
+        self.pool_piles = pool_piles
         self.signature = teacher._signature()
         self.fields = (*teacher.player_keys, *teacher.monster_keys, "phase", "combat_exit_anchor", "combat_legal",
                        "player_scalars", "monster_scalars", "monster_buffs", "arg_step", "select_context", "select_zone",
@@ -192,7 +206,9 @@ class FrozenCombatTokenizer:
         versions = torch.arange(2, device=device).expand(len(ids), 2)
         cards = entities.card_rule_vectors(ids[:, None].expand_as(versions), versions)
         base_cards = entities.cards(ids, torch.zeros_like(ids))
+        self.pile_cards = base_cards.contiguous()
         self.piles = (base_cards[None] + teacher.pile_zone.weight[:, None]).contiguous()
+        self.hand_positions = teacher.hand_positions.contiguous()
         # Factor the identity dot product from the live last scalar before BF16 output rounding.
         def bf(tensor):
             return tensor.to(torch.bfloat16).float()
@@ -224,14 +240,14 @@ class FrozenCombatTokenizer:
         if actions != C.AUTOREGRESSIVE_SIZE or not batch:
             raise ValueError("expected a nonempty batch with native combat actions")
         v, r, s = (o[k].shape[1] for k in ("draw_counts", "relics", "select_card_ids"))
-        sizes = (16 + 3 * v + s, 3 + r + 5, actions)
+        sizes = (16 + (3 if self.pool_piles else 3 * v) + s, 3 + r + 5, actions)
         indices = legal.new_empty((batch, sum(sizes)), dtype=torch.int32)
         counts = indices.new_empty((batch, 5))
         for group, size in enumerate(sizes):
             _layout[(batch,)](o["hand_ids"], o["monster_id"], o["draw_counts"], o["discard_counts"],
                               o["exhaust_counts"], o["select_card_ids"], o["select_native_indices"], o["relics"],
                               o["relic_counters"], o["potions"], legal, o["phase"], o["combat_exit_anchor"],
-                              indices, counts, v, r, s, actions, EXIT, group, triton.next_power_of_2(size))
+                              indices, counts, v, r, s, actions, EXIT, group, triton.next_power_of_2(size), self.pool_piles)
         return o, legal, indices, counts, counts.amax(0)
 
     def encode(self, o, legal, indices, counts, widths, *, packed=None):
@@ -245,7 +261,7 @@ class FrozenCombatTokenizer:
             o["hand_ids"], o["hand_upgrades"], o["hand_costs"], o["hand_damage"], o["hand_block"],
             o["select_hand_mask"], o["pending_card_slot"], o["select_card_ids"],
             o["select_card_upgrades"], o["select_card_costs"], self.cards, self.upgrade, self.hand,
-            t.hand_slot.weight, t.entities.potions(o["potions"]), t.position["potion"], t.roles["potion"],
+            self.hand_positions, t.entities.potions(o["potions"]), t.position["potion"], t.roles["potion"],
             self.pick, t.roles["select"], sources, s, source_width,
             WIDTH, t.entities.card_vector_cache is not None, 8, enable_fp_fusion=False)
         player, enemy = t.combat_characters(o)
@@ -253,6 +269,7 @@ class FrozenCombatTokenizer:
         hp = torch.stack((cur, maximum, torch.where(maximum > 0, cur / maximum.clamp_min(1e-8), 0.)), 1)
         base = torch.stack((t.hp(hp), t.gold(o["gold"].float()),
                             t.keys_and_exit(torch.cat((o["run_keys"].float(), o["combat_exit_anchor"].float()), 1))), 1)
+        pile_vectors = t.pooled_piles(o, self.pile_cards)[0].contiguous() if self.pool_piles else self.piles
         if packed is None:
             ids = indices.new_empty((batch, action), dtype=torch.long)
             starts = None
@@ -269,10 +286,10 @@ class FrozenCombatTokenizer:
                 present = legal.new_empty((batch, width))
             _emit[(batch, triton.cdiv(width, 8))](
                 indices, counts, sources, player, enemy, base, o["draw_counts"], o["discard_counts"],
-                o["exhaust_counts"], o["pile_upgraded_counts"], o["pile_upgrade_sums"], self.piles,
+                o["exhaust_counts"], o["pile_upgraded_counts"], o["pile_upgrade_sums"], pile_vectors,
                 self.pile_features, o["relics"], o["relic_counters"], self.relics, self.counter,
                 t.counter_role, t.position["relic"], t.references, t.combat_verb.weight, out, present, ids,
-                v, r, s, actions, source_width, width, WIDTH, group, 8, starts, packed is not None,
+                v, r, s, actions, source_width, width, WIDTH, group, 8, starts, packed is not None, self.pool_piles,
                 enable_fp_fusion=False)
             if packed is None:
                 groups.append(Tokens(out, present))
@@ -331,7 +348,7 @@ class CapturedCombatTokenizer:
             run()
             torch.cuda.synchronize()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph):
+            with capture_policy_graph(graph):
                 self.outputs, self.maxima = run()
         self.graph = graph
         # Keep input storage alive even when callers provide a new batch.

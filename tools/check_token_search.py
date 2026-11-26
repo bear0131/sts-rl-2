@@ -26,12 +26,11 @@ def measure_own_rollout(checkpoint, steps):
     if steps < 1 or cfg.slots != len(state["games"]):
         raise ValueError("positive steps and the original number of environments are required")
     torch.set_num_threads(1)
-    games = [Session(None) for _ in state["games"]]
+    games = [Session(None, split_targets=state["signature"].get("split_targets", False)) for _ in state["games"]]
     engine = None
     try:
         obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
-        agent = TokenAgent(games[0].env.observation_space).cuda().eval()
-        agent.load_state_dict(state["agent"])
+        agent = TokenAgent.from_checkpoint(games[0].env.observation_space, state).cuda().eval()
         rngs = [np.random.default_rng() for _ in state["rng"]]
         for rng, saved in zip(rngs, state["rng"], strict=True):
             rng.bit_generator.state = saved
@@ -97,7 +96,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if from_checkpoint and roots > len(state["games"]):
         raise ValueError("requested more roots than saved environments")
-    games = [Session(None) for _ in range(roots)]
+    games = [Session(None, split_targets=state["signature"].get("split_targets", False)) for _ in range(roots)]
     obs = []
     for i, game in enumerate(games):
         o = game.restore(state["games"][i]) if from_checkpoint else game.reset(seed + i)
@@ -116,9 +115,8 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
         else:
             raise RuntimeError("no independent multi-choice combat root found")
         obs.append(o)
-    agent = TokenAgent(games[0].env.observation_space).cuda().eval()
-    agent.load_state_dict(state["agent"])
-    cfg = TokenConfig()
+    agent = TokenAgent.from_checkpoint(games[0].env.observation_space, state).cuda().eval()
+    cfg = replace(TokenConfig(**state["signature"]["config"]), slots=roots)
     search = TokenSearch(agent, cfg, rng)
     batch = stacked(obs)
     before = [g.env.export_training_state()["observation_sha256"] for g in games]
@@ -138,7 +136,7 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
     def tensor(o):
         return device_obs(o, "cuda")
 
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.no_grad(), torch.autocast("cuda", enabled=False):
         prior, pre = agent.teacher(tensor(batch))
         o = tensor(dict(batch, search_mean=q, search_seen=visits > 0))
         logits, post = agent.teacher(o)
@@ -159,6 +157,8 @@ def check(checkpoint, seed, *, roots=4, from_checkpoint=False, repeats=1):
         counts=dict(counts),
         visits=visits.sum(1).tolist(),
         q_range=[float(q[visits > 0].min()), float(q[visits > 0].max())],
+        checked_exits=search.checked_exits,
+        max_exit_error=search.max_exit_error,
         max_logit_change=float(d.abs().max()),
         max_replay_error=float((lp - repeated).abs().max()),
         max_value_change=float((pre - post).abs().max()),

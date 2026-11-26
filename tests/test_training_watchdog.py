@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.training_watchdog import assess, debounce, training_windows, trend, volumes, wake_if_unattended, write_json
+from tools.training_watchdog import assess, debounce, training_windows, trend, volumes, wake_executable, wake_if_unattended, write_json
 
 
 def rows(wins):
@@ -17,6 +17,44 @@ def rows(wins):
 
 
 class TrainingWatchdogTest(unittest.TestCase):
+    def test_updated_desktop_package_resolves_after_the_configured_version_disappears(self):
+        import os
+
+        installed = os.path.abspath("new-desktop-version")
+        exe = os.path.join(installed, "app", "resources", "codex.exe")
+        found = subprocess.CompletedProcess([], 0, stdout=installed + "\n")
+        with patch("tools.training_watchdog.os.name", "nt"), \
+             patch("tools.training_watchdog.shutil.which", side_effect=lambda p: p if p == exe else None), \
+             patch("tools.training_watchdog.subprocess.run", return_value=found) as probe:
+            self.assertEqual(wake_executable(["superseded.exe"]), exe)
+            probe.assert_called_once()
+
+    def test_ack_accepts_the_delivered_timestamp_or_exact_time_but_rejects_a_neighbor(self):
+        event = {"at": 1795485840.4595768, "round": 240}
+        displayed = f"{event['at']:.6f}"
+        self.assertNotEqual(float(displayed), event["at"])
+        for accepted in (displayed, str(event["at"])):
+            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pending = root / "pending.json"
+                write_json(pending, event)
+                command = [sys.executable, "-m", "tools.training_watchdog", "ack", tmp, "--event-at"]
+                rejected = subprocess.run([*command, "1795485840.459578"], capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(json.loads(pending.read_bytes()), event)
+                subprocess.run([*command, accepted], check=True, capture_output=True)
+                self.assertFalse(pending.exists())
+                self.assertEqual(json.loads((root / f"handled-{displayed}.json").read_bytes()), event)
+
+    def test_persistent_trend_alerts_once_for_each_completed_window(self):
+        state = {}
+        issue = {'trend': [{'end': 120}]}
+        self.assertEqual(debounce(issue, state, 1, 120), issue)
+        state['notified'].append('trend')
+        self.assertFalse(debounce(issue, state, 200, 120))
+        next_issue = {'trend': [{'end': 144}]}
+        self.assertEqual(debounce(next_issue, state, 201, 120), next_issue)
+
     def test_full_search_budget_and_slow_unfinished_sampling(self):
         c = dict(run_id="run", first_round=1, target_round=None, ranks=1, stall_seconds=1200,
                  numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
@@ -27,8 +65,15 @@ class TrainingWatchdogTest(unittest.TestCase):
         page = dict(run_id="run", rows=data, ranks=[rank], updated_at=1)
         state = {}
         self.assertFalse(assess(c, page, state, 1))
+        c["combat_return"] = "room-gae"
+        self.assertIn("combat_return", assess(c, page, state, 1))
+        data[0]["token/combat_return"] = "room-gae"
+        self.assertFalse(assess(c, page, state, 1))
+        c["search_profile_keys"] = ["token/profile_student"]
+        self.assertEqual(assess(c, page, state, 1)["curves"]["missing"], c["search_profile_keys"])
+        data[0].update({"token/profile_student": .41, "token/profile_sampled_batches": 12})
         page["updated_at"] = 340
-        self.assertIn("sampling", assess(c, page, state, 340))
+        self.assertEqual(assess(c, page, state, 340)["sampling"]["profile"], {"token/profile_student": .41})
         rank["progress"]["event"] = "update"
         data[0]["token/search_leaves"] -= 1
         issues = assess(c, page, state, 341)
@@ -46,25 +91,88 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertEqual([(w["end"], w["wins"], w["games"]) for w in windows],
                          [(2, 140, 400), (4, 140, 400), (6, 140, 400)])
         self.assertEqual(windows[0]["mean_reward"], .65)
+        self.assertEqual((windows[0]["floor"], windows[0]["floor_scope"]), (43., "recent_games"))
         self.assertEqual(trend(data, 2, all_endings=True), windows)
         data[0]["game/episode_return_games"] = 299
         with self.assertRaisesRegex(ValueError, "round 1"):
             training_windows(data, 2, all_endings=True)
 
+    def test_all_endings_trend_weights_floors_and_rechecks_the_persisted_window(self):
+        data = rows([0] * 6)
+        for i, row in enumerate(data):
+            count = (300, 100)[i % 2]
+            floor = (14., 17.)[i % 2] + (0.52 if i >= 4 else 0.)
+            row.update({"game/round_completed_games": count, "game/round_completed_wins": int(i == 5),
+                        "game/episode_return_games": count, "game/round_floor_mean": floor,
+                        "game/episode_return_sum": count * (.052 if i >= 4 else .047)})
+        windows = training_windows(data, 2, all_endings=True)
+        self.assertAlmostEqual(windows[0]["floor"], 14.75)
+        self.assertAlmostEqual(windows[-1]["floor"], 15.27)
+        self.assertEqual(windows[-1]["floor_scope"], "all_endings")
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=1, stall_seconds=1200,
+                 numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                 trend_window=2, trend_all_endings=True, consider_reward_and_floor=True)
+        page = dict(run_id="run", rows=data, ranks=[dict(rank=0, alive=True, saved_round=6)], updated_at=10)
+        state = dict(trend_round=6, trend=windows)
+        self.assertEqual(assess(c, page, state, 10), {})
+        self.assertIsNone(state["trend"])
+        for row in data[-2:]:
+            row["game/round_floor_mean"] -= .52
+        self.assertIn("trend", assess(c, page, {}, 10))
+        data[0].pop("game/round_floor_mean")
+        with self.assertRaisesRegex(ValueError, "floors in round 1"):
+            training_windows(data, 2, all_endings=True)
+        data[0].update({"game/round_completed_games": 0, "game/episode_return_games": 0,
+                        "game/episode_return_sum": 0.})
+        self.assertEqual(training_windows(data, 2, all_endings=True)[0]["floor"], 17.)
+
     def test_unattended_event_resumes_only_the_same_thread_once(self):
-        with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.Popen") as start:
+        with tempfile.TemporaryDirectory() as temp, patch("tools.training_watchdog.subprocess.run") as start:
             root = Path(temp)
             config = dict(wake_thread="53820c5e-67c4-467a-95a0-193b9b35bfae", codex_cli="codex", workspace=temp)
             event = dict(at=100., issues={"trainer": "stopped"})
+            start.return_value = subprocess.CompletedProcess([], 0, b'Queued message.\n', b'')
             wake_if_unattended(root, event, config, 101.)
             start.assert_not_called()
             wake_if_unattended(root, event, config, 200.)
             wake_if_unattended(root, event, config, 300.)
             self.assertEqual(start.call_count, 1)
-            self.assertEqual(start.call_args.args[0][:-1], ["codex", "--no-daemon", "exec", "resume", config["wake_thread"]])
+            self.assertEqual(start.call_args.args[0][:5], ["codex", "queue", "--thread", config["wake_thread"], "--message"])
+            self.assertEqual(start.call_args.args[0][-1], "--resume")
+            self.assertIn("queued and resumed", (root / 'delivery-100.000000').read_text())
             config['codex_cli'] = ['missing-codex-executable', sys.executable]
             wake_if_unattended(root, dict(event, at=105.), config, 210.)
             self.assertEqual(start.call_args.args[0][0],sys.executable)
+
+    def test_queue_without_resume_remains_claimable_by_the_sleeping_chat(self):
+        from tools.training_watchdog import wait
+        with tempfile.TemporaryDirectory() as temp, patch('tools.training_watchdog.subprocess.run') as send:
+            root = Path(temp)
+            config = dict(wake_thread='53820c5e-67c4-467a-95a0-193b9b35bfae', codex_cli='codex', workspace=temp)
+            event = dict(at=100., issues={'trainer':'stopped'})
+            write_json(root/'pending.json', event)
+            send.return_value = subprocess.CompletedProcess([], 1, b'', b'failed to queue')
+            with self.assertRaises(OSError):
+                wake_if_unattended(root, event, config, 200.)
+            self.assertFalse((root/'delivery-100.000000').exists())
+            send.return_value = subprocess.CompletedProcess([], 0, b'Queued message', b'Warning: message was queued, but could not resume thread')
+            wake_if_unattended(root, event, config, 245.)
+            wake_if_unattended(root, event, config, 290.)
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse((root/'delivery-100.000000').exists())
+            with patch('builtins.print') as reply:
+                wait(root)
+            self.assertEqual(json.loads(reply.call_args.args[0]), event)
+
+    def test_windows_desktop_fallback_opens_the_named_chat_only_once_per_event(self):
+        from tools.training_watchdog import open_queued_chat
+        with tempfile.TemporaryDirectory() as temp, patch('tools.training_watchdog.os.startfile', create=True) as open_link:
+            queued = Path(temp)/'queued-100.000000'
+            thread = '53820c5e-67c4-467a-95a0-193b9b35bfae'
+            open_queued_chat(queued, thread)
+            open_queued_chat(queued, thread)
+            open_link.assert_called_once_with(f'codex://threads/{thread}', 'open', show_cmd=0)
+            self.assertFalse((queued.parent/'delivery-100.000000').exists())
 
     def test_stall_disconnect_metrics_and_terminal_checkpoint(self):
         config = dict(run_id="run", first_round=1, target_round=3, ranks=2, stall_seconds=1000,
@@ -83,14 +191,37 @@ class TrainingWatchdogTest(unittest.TestCase):
         self.assertIn("collector_code", debounce(assess(config,page,state,20),{},20,120))
         machines[0].pop("connection_error")
         self.assertIn("trainer", assess(config, page, state, 20))
-        self.assertIn("stalled", assess(config, page, state, 1021))
-        page.update(rows=rows([160, 162, 165]), updated_at=1022)
+        self.assertNotIn("stalled", assess(config, page, state, 1021))
+        page["updated_at"] = 1022
+        self.assertNotIn("stalled", assess(config, page, state, 1022))
+        page["updated_at"] = 2023
+        self.assertIn("stalled", assess(config, page, state, 2023))
+        page.update(rows=rows([160, 162, 165]), updated_at=2024)
         for m in machines:
             m.update(alive=False, saved_round=3)
-        self.assertEqual(set(assess(config, page, state, 1022)), {"finished"})
-        self.assertEqual(set(assess(dict(config,target_round=None), page, state, 1022)), {"trainer"})
+        self.assertEqual(set(assess(config, page, state, 2024)), {"finished"})
+        self.assertEqual(set(assess(dict(config,target_round=None), page, state, 2024)), {"trainer"})
         del page["rows"][-1]["game/floor_mean"]
-        self.assertIn("curves", assess(config, page, state, 1023))
+        self.assertIn("curves", assess(config, page, state, 2025))
+
+    def test_desktop_poll_gap_and_remote_progress_do_not_report_frozen_chart_as_stalled(self):
+        c = dict(run_id="run", first_round=1, target_round=None, ranks=2, stall_seconds=1000,
+                 numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                 trend_window=12, poll_seconds=45)
+        ranks = [dict(rank=i, alive=True, saved_round=1) for i in range(2)]
+        page = dict(run_id="run", rows=rows([0]), ranks=ranks, updated_at=10)
+        state = {"checked_at": 10}
+        self.assertFalse(assess(c, page, state, 10))
+        page["updated_at"] = 1321
+        self.assertNotIn("stalled", assess(c, page, state, 1321))
+        state["checked_at"] = 2290
+        page["updated_at"] = 2332
+        for r in ranks:
+            r["saved_round"] = 5
+        self.assertNotIn("stalled", assess(c, page, state, 2332))
+        state["checked_at"] = 3300
+        page["updated_at"] = 3333
+        self.assertEqual(assess(c, page, state, 3333)["stalled"]["last_saved"], 5)
 
     def test_trend_uses_complete_windows_and_rearms_after_recovery(self):
         flat = rows([160] * 36)

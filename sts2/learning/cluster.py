@@ -12,6 +12,22 @@ import torch
 from .ring import SshRingAllReduce, ParallelRingAllReduce
 
 
+def wait_for_listener(command, timeout=120):
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            probe = subprocess.run(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                timeout=min(12, remaining),
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if probe.returncode == 0:
+            return
+        time.sleep(min(0.5, remaining))
+    raise TimeoutError("next rank did not open its listener")
+
+
 class Cluster:
     def __init__(self, path, token):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", token):
@@ -35,32 +51,12 @@ class Cluster:
                     marker.touch(exist_ok=False)
                     self.markers.append(marker)
                     target = prefix + str((self.rank + 1) % 4)
-                    deadline = time.monotonic() + 120
-                    while time.monotonic() < deadline:
-                        proc = subprocess.run(
-                            [
-                                "ssh",
-                                "-i",
-                                str(key),
-                                "-o",
-                                "BatchMode=yes",
-                                "-o",
-                                "StrictHostKeyChecking=accept-new",
-                                "-o",
-                                "ConnectTimeout=6",
-                                "-p",
-                                str(peer["port"]),
-                                f"{peer['user']}@{peer['host']}",
-                                f"test -f {target}",
-                            ],
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            timeout=12,
-                        )
-                        if proc.returncode == 0:
-                            return
-                        time.sleep(0.5)
-                    raise TimeoutError("next rank did not open its listener")
+                    wait_for_listener([
+                        "ssh", "-i", str(key), "-o", "BatchMode=yes",
+                        "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=6",
+                        "-p", str(peer["port"]), f"{peer['user']}@{peer['host']}",
+                        f"test -f {target}",
+                    ])
 
                 links.append(
                     SshRingAllReduce(

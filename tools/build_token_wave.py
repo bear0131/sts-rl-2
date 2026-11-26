@@ -46,6 +46,7 @@ def build(material, nvrtc, output):
             "--gpu-architecture=sm_120",
             "--device-as-default-execution-space",
             "--fmad=false",
+            "--generate-line-info",
             "--display-error-number",
             "--diag-suppress=177",
             "-DSTS_FULL480_DECK=1",

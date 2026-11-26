@@ -102,6 +102,11 @@ class FramePipeline:
                 p.value_mode,
                 *p.flat.tensors(),
             )
+            bank = getattr(p.flat, "prefix_bank", None)
+            if bank is not None:
+                result += bank.tensors()
+            if hasattr(p, "relic_cache"):
+                result += (p.relic_cache,)
         return result
 
     def fingerprint(self):
@@ -191,6 +196,7 @@ class FramePipeline:
                 shared_total=arr((1,), torch.int64).zero_(),
             )
             self.model.bind_deck(w["legal"], w["selected"], w["remaining"])
+            self.model.live = w["live"]
         self.model.allocate(
             key,
             (
@@ -221,12 +227,13 @@ class FramePipeline:
         self.capacity = (ct, cq, F)
         self.counts["allocations"] += 1
 
-    def execute(self, roots=False, share=False):
+    def execute(self, roots=False, share=False, row_limit=None):
         assert not share or (self.pool.deck_consumer and not roots)
         p = self.pool
         w = self.buffers
         m = self.model.buffers
         F = self.F
+        rows = F if row_limit is None else min(F, row_limit)
         p.allocator.zero_()
         w["totals"].zero_()
         w["queue_counts"].zero_()
@@ -266,26 +273,33 @@ class FramePipeline:
                 p.value_mode,
             ]
         shape = [0, p.m, p.action_cap, p.entity_cap]
-        self.modules.launch(
-            "frame_observe_special", observer_args, shape, triton.cdiv(F, 32)
-        )
-        self.modules.launch(
-            "normal_prepare",
-            observer_args + [w["normal_rows"]],
-            shape,
-            triton.cdiv(F, 32),
-        )
-        self.modules.launch(
-            "normal_features",
-            observer_args + [w["normal_rows"]],
-            shape,
-            min(F, self.model.sms * 16),
-            threads=128 if p.deck_consumer else 64,
-        )
+        if hasattr(p, "relic_cache") and not roots:
+            self.modules.launch("deck_prepare_mask", [
+                p.arena, w["live"], p.selection_prefix, p.flat.input_tables.bindings,
+                p.bits, p.keys, p.source_rows, p.targets, p.ids, p.zones, p.monsters,
+                p.meta, p.chunks, p.allocator, w["raw"], w["cat"], w["legal"],
+                w["selected"], w["remaining"], w["dispatch"], p.value_mode],
+                [p.action_cap, p.entity_cap], triton.cdiv(rows, 32))
+            self.modules.launch("deck_mask_features", [
+                p.arena, w["worlds"], w["live"], p.meta, p.chunks, p.ids, p.numbers,
+                w["dispatch"], p.selection_prefix, p.flat.input_tables.bindings, w["raw"], w["cat"],
+                p.root_relics, p.root_counters, p.chain_inputs, p.value_mode, p.relic_cache,
+                p.allocator, w["legal"]], [p.m], min(rows, self.model.sms * 16), threads=128)
+        else:
+            self.modules.launch(
+                "frame_observe_special", observer_args, shape, triton.cdiv(rows, 32)
+            )
+            self.modules.launch(
+                "normal_prepare", observer_args + [w["normal_rows"]], shape, triton.cdiv(rows, 32)
+            )
+            self.modules.launch(
+                "normal_features", observer_args + [w["normal_rows"]], shape,
+                min(rows, self.model.sms * 16), threads=128 if p.deck_consumer else 64,
+            )
         if share:
             from . import shared_policy
 
-            shared_policy.prepare(p, w, min(F, self.model.sms * 12))
+            shared_policy.prepare(p, w, min(rows, self.model.sms * 12), rows)
         tensors = (
             [w["worlds"], p.ids, p.zones, p.monsters, p.numbers, p.meta, p.chunks]
             + p.inv
@@ -328,7 +342,7 @@ class FramePipeline:
                     len(w["blocks1"]),
                     len(w["blocks2"]),
                 ],
-                min(F, self.model.sms * 8),
+                min(rows, self.model.sms * 8),
                 threads=256,
                 shared=cap * 128 * 4,
             )
@@ -338,9 +352,9 @@ class FramePipeline:
             [],
             1,
         )
-        self.model.execute()
+        self.model.execute(row_limit=row_limit, action_scores_only=share)
         if share:
-            shared_policy.finish(p, w, min(F, self.model.sms * 12))
+            shared_policy.finish(p, w, min(rows, self.model.sms * 12))
 
     @torch.inference_mode()
     def run(
@@ -669,6 +683,11 @@ class FramePipeline:
             [count, width],
             triton.cdiv(count, 32),
         )
+        if getattr(p.flat, "prefix_bank", None) is not None:
+            p.flat.prefix_bank.refresh_branches(selected, owners, misc)
+            p.context_dirty[selected.long()] = 0
+            self.counts["context_refresh_rows"] += count
+            return
         data = {
             key: np.stack([p.bank[r]["observation"][key] for r in roots])
             for key in p.flat.core.context.keys

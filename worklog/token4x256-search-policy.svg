@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 514" role="img" aria-labelledby="title desc">
+  <title id="title">搜索分数如何进入实战教师</title>
+  <desc id="desc">搜索分支产生每个动作的均值和访问标志，经无偏置的二到二百五十六维投影，加到动作 token。状态和动作 token 一同进入四个 Transformer 块，然后分别输出价值和策略。</desc>
+  <defs>
+    <marker id="blue" markerWidth="8" markerHeight="8" refX="7.2" refY="4" orient="auto" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" fill="#217a85"/></marker>
+    <marker id="ink" markerWidth="8" markerHeight="8" refX="7.2" refY="4" orient="auto" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" fill="#516575"/></marker>
+    <style>
+      text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#182f40}.title{font-size:31px;font-weight:700}.h{font-size:20px;font-weight:700}.b{font-size:16px}.muted{fill:#496273}.teal{fill:#12616b}.white{fill:#fff}.line,.score{fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.line{stroke:#516575;marker-end:url(#ink)}.score{stroke:#217a85;marker-end:url(#blue)}
+    </style>
+  </defs>
+  <rect width="1100" height="514" rx="12" fill="#f5f8fa"/>
+  <text x="32" y="49" class="title">搜索分数如何进入实战教师</text>
+  <text x="33" y="81" class="b muted">一次战斗决策　·　每个合法动作有自己的搜索结果</text>
+  <rect x="32" y="111" width="306" height="76" rx="8" fill="#daefef" stroke="#87b5b5"/>
+  <text x="48" y="142" class="h teal">学生推进分支，教师估值</text><text x="48" y="170" class="b">按根动作汇总为 Q(a) 和访问标志</text>
+  <rect x="32" y="215" width="306" height="70" rx="8" fill="#fff0d8" stroke="#cfae70"/>
+  <text x="48" y="245" class="h">动作 a 的基础 token</text><text x="48" y="270" class="b">动作类型、对应实体</text>
+  <rect x="32" y="317" width="306" height="76" rx="8" fill="#e5edf4" stroke="#9bb1c5"/>
+  <text x="48" y="348" class="h">状态 token　S、B、R</text><text x="48" y="375" class="b">整局状态、战斗局面、常用资源</text>
+  <rect x="412" y="111" width="245" height="76" rx="8" fill="#daefef" stroke="#87b5b5"/>
+  <text x="428" y="142" class="h teal">逐动作投影　2 → 256</text><text x="428" y="169" class="b">未访问时输入 [0, 0]</text>
+  <rect x="412" y="215" width="245" height="70" rx="8" fill="#fff0d8" stroke="#cfae70"/>
+  <text x="428" y="245" class="h">相加得到动作 token A</text><text x="428" y="270" class="b">在第一层注意力之前</text>
+  <path class="score" d="M338 149H406"/><path class="score" d="M534 187V209"/><path class="line" d="M338 250H406"/>
+  <rect x="739" y="181" width="322" height="118" rx="8" fill="#233f54"/>
+  <text x="758" y="215" class="h white">共享 Transformer　4 × 256</text><text x="758" y="249" class="b white">第 1 层 → 第 2 层 → 第 3 层 → 第 4 层</text><text x="758" y="278" class="b white">A 可读取 S、B、R 和其他合法 A</text>
+  <path class="score" d="M657 241H733"/><path class="line" d="M338 355H697V273H733"/>
+  <rect x="410" y="415" width="298" height="70" rx="8" fill="#e5edf4" stroke="#9bb1c5"/>
+  <text x="427" y="445" class="h">状态向量求和 → 价值 V(s)</text><text x="427" y="470" class="b">状态段只读取本段及之前的状态段</text>
+  <rect x="739" y="415" width="322" height="70" rx="8" fill="#fff0d8" stroke="#cfae70"/>
+  <text x="758" y="445" class="h">每个 A → 策略头 → 1 个 logit</text><text x="758" y="470" class="b">在合法动作间 softmax，实战按概率采样</text>
+  <path class="line" d="M824 299V373H559V409"/><path class="score" d="M960 299V409"/>
+</svg>

@@ -28,6 +28,7 @@
 #include "small_redeterminize.cuh"
 constexpr int POLICY_STATS=12;
 #ifdef STS_FULL480_DECK
+#include "split_targets.cuh"
 namespace paired_pcg {
 inline unsigned long long next(unsigned long long*s){
  const unsigned long long lo=s[0],hi=s[1],ml=0x4385df649fccf645ull,mh=0x2360ed051fc65da4ull;
@@ -40,11 +41,16 @@ inline double uniform(unsigned long long*s){return double(next(s)>>11)*0x1.0p-53
 }
 namespace deck_chain {
 __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
+ if((bits>>29)==7){
+  const unsigned group=bits&0xffff;
+  device_state::require(prefix==split_target::mode && group<15);
+  prefix|=int(group+1)<<10; return false;
+ }
  const sts::search::Action action(bits);
  if(action.getActionType()==sts::search::kSelectNext){prefix|=1<<action.getSourceIdx();return false;}
- if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix).execute(s);
+ if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
  else action.execute(s);
- prefix=0;return true;
+ prefix&=split_target::mode;return true;
 }
 inline void permanent_card(const sts::CardInstance&c,unsigned long long*out){
  if(c.id==sts::CardId::RITUAL_DAGGER&&c.uniqueId>=0&&c.uniqueId<sts::Deck::MAX_SIZE)out[c.uniqueId]=static_cast<unsigned>(c.specialData);
@@ -60,6 +66,27 @@ inline void context_changed(const sts::BattleContext&s,int i,int root,unsigned l
  if(!enabled[root])return;
  unsigned long long current[sts::Deck::MAX_SIZE];permanent_state(s,current);
  for(int j=0;j<sts::Deck::MAX_SIZE;++j){auto&old=previous[i*sts::Deck::MAX_SIZE+j];if(old!=current[j]){old=current[j];dirty[i]=1;}}
+}
+inline int only_target(const sts::BattleContext& s){
+ int target=-1;
+ for(int i=0;i<s.monsters.monsterCount;++i)if(s.monsters.arr[i].isTargetable()){
+  if(target>=0)return -1;
+  target=i;
+ }
+ return target;
+}
+// A normal, zero-energy state can still play free cards or drink a potion.
+// Leave ambiguous cases to the complete action enumerator in the observer.
+inline bool forced_end_turn(const sts::BattleContext& s){
+ if(s.inputState!=sts::InputState::PLAYER_NORMAL || s.player.energy!=0)return false;
+ if(s.player.cardsPlayedThisTurn>=device_state::TURN_CARD_LIMIT)return true;
+ if(s.isCardPlayAllowed())
+  for(int j=0;j<s.cards.cardsInHand;++j)if(s.cards.hand[j].canUseOnAnyTarget(s))return false;
+ for(int j=0;j<s.potionCapacity;++j){
+  const auto p=s.potions[j];
+  if(p!=sts::Potion::INVALID && p!=sts::Potion::EMPTY_POTION_SLOT && s.canDrinkPotion(j))return false;
+ }
+ return true;
 }
 }
 extern "C" __global__ void paired_pcg_probe(unsigned long long*state,unsigned long long*out,int count,int draws){
@@ -244,17 +271,46 @@ extern "C" __global__ void packed_clear(unsigned char*arena,int*constructed,int*
  if(constructed[i]){reinterpret_cast<sts::BattleContext*>(packed_address(arena,i))->~BattleContext();constructed[i]=0;}
 }
 
-extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+// All first actions in a paired world start from the same hidden state.
+#ifdef STS_FULL480_DECK
+extern "C" __global__ void packed_seed_worlds(unsigned char*roots,unsigned char*arena,int*root_ids,
+ const int*budgets,const int*counts,const unsigned long long*words,int*constructed,int count,int cap){
+ const int k=blockIdx.x*blockDim.x+threadIdx.x;
+ if(k>=count*cap)return;
+ const int root=root_ids[k/cap],j=k%cap,na=counts[root];
+ if(j>=budgets[root]||j%na)return;
+ const int i=root*cap+j;
+ device_state::require(!constructed[i]);
+ const auto& original=*reinterpret_cast<const sts::BattleContext*>(roots+root*sizeof(sts::BattleContext));
+ auto& sample=*new(packed_address(arena,i))sts::BattleContext(original);
+ sts::search::noslRedeterminize(sample,words[(root*cap+j/na)*5]);
+ constructed[i]=1;
+}
+#endif
+template<bool SharedWorld> inline void start_paired_branches(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
  unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
  unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
  DECK_START int count,int budget_cap,int action_cap){
  int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=count*budget_cap)return;
  int r=root_ids[k/budget_cap],j=k%budget_cap,i=r*budget_cap+j;
- device_state::require(!constructed[i]&&!alive[i]);
+ device_state::require(!alive[i]);
  if(j>=budgets[r])return;
  int na=action_counts[r];device_state::require(na>0&&na<=action_cap);
  auto&root=*reinterpret_cast<sts::BattleContext*>(roots+r*sizeof(sts::BattleContext));
- auto&s=*new(packed_address(arena,i))sts::BattleContext(root);constructed[i]=1;alive[i]=1;
+ auto* dest=reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));
+ if constexpr(SharedWorld){
+  const int lead=i-j%na;
+  if(i==lead){device_state::require(constructed[i]);}
+  else{
+   device_state::require(!constructed[i] && constructed[lead]);
+   const auto* sample=reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lead));
+   new(dest)sts::BattleContext(*sample);
+  }
+ }else{
+  device_state::require(!constructed[i]);
+  new(dest)sts::BattleContext(root);
+ }
+ auto&s=*dest;if(!SharedWorld || j%na)constructed[i]=1;alive[i]=1;
  auto*st=stats+i*POLICY_STATS;for(int x=0;x<POLICY_STATS;++x)st[x]=0;
  job_generation[i]=root_generation[r];
 #ifdef STS_FULL480_DECK
@@ -262,7 +318,7 @@ extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,
  for(int k=0;k<4;++k)pcg[i*4+k]=world[1+k];prefix[i]=root_prefix[r];
  context_dirty[i]=0;if(context_roots[r])deck_chain::permanent_state(root,context_hash+i*sts::Deck::MAX_SIZE);
  world_seeds[i]=seed;policy_seeds[i]=seed^0x504F4C494359ull;initial_bits[i]=ordered_bits[r*action_cap+j%na];
- sts::search::noslRedeterminize(s,seed);
+ if constexpr(!SharedWorld)sts::search::noslRedeterminize(s,seed);
 #else
  unsigned long long seed=sts::search::noslMix(sts::search::noslMix(root_nonce[r])+static_cast<unsigned long long>(j/na));
  world_seeds[i]=seed;policy_seeds[i]=sts::search::noslMix(seed^0x504149524544ull);initial_bits[i]=ordered_bits[r*action_cap+j%na];
@@ -270,6 +326,28 @@ extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,
 #endif
 }
 
+extern "C" __global__ void packed_start(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+ unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
+ unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
+ DECK_START int count,int budget_cap,int action_cap){
+ start_paired_branches<false>(roots,arena,root_ids,job_generation,root_generation,root_nonce,budgets,action_counts,ordered_bits,stats,constructed,alive,world_seeds,policy_seeds,initial_bits,
+#ifdef STS_FULL480_DECK
+ paired_words,pcg,prefix,root_prefix,context_hash,context_dirty,context_roots,
+#endif
+ count,budget_cap,action_cap);
+}
+#ifdef STS_FULL480_DECK
+extern "C" __global__ void packed_start_siblings(unsigned char*roots,unsigned char*arena,int*root_ids,unsigned long long*job_generation,
+ unsigned long long*root_generation,unsigned long long*root_nonce,int*budgets,int*action_counts,unsigned*ordered_bits,
+ unsigned long long*stats,int*constructed,int*alive,unsigned long long*world_seeds,unsigned long long*policy_seeds,unsigned*initial_bits,
+ DECK_START int count,int budget_cap,int action_cap){
+ start_paired_branches<true>(roots,arena,root_ids,job_generation,root_generation,root_nonce,budgets,action_counts,ordered_bits,stats,constructed,alive,world_seeds,policy_seeds,initial_bits,
+#ifdef STS_FULL480_DECK
+ paired_words,pcg,prefix,root_prefix,context_hash,context_dirty,context_roots,
+#endif
+ count,budget_cap,action_cap);
+}
+#endif
 extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*budgets,unsigned*initial_bits,unsigned long long*stats,
  int*alive,int*outcomes,double*values,int*root_boss,int*root_maximum,int*root_limits,int*root_done,unsigned long long*ordered_semantic,int*action_counts,unsigned*root_executed,DECK_STEP int count,int budget_cap,int action_cap){
  int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=count*budget_cap)return;int r=root_ids[k/budget_cap],j=k%budget_cap;
@@ -277,15 +355,16 @@ extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*bud
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
  unsigned bits=initial_bits[i];
 #ifdef STS_FULL480_DECK
- if((bits>>29)>=5)device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits),s,prefix[i]));
+ if((bits>>29)==7)device_state::require(prefix[i]==split_target::mode && (bits&0xffff)<15);
+ else if((bits>>29)>=5)device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits),s,prefix[i]&split_target::hand_mask));
  else bits=battle_actions::resolve(s,bits,ordered_semantic[r*action_cap+j%action_counts[r]]);
 #else
  bits=battle_actions::resolve(s,bits,ordered_semantic[r*action_cap+j%action_counts[r]]);
 #endif
  root_executed[i]=bits;
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(bits,s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,r,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(bits,s,prefix[i]))deck_chain::context_changed(s,i,r,context_hash,context_dirty,context_roots);
+ else ++st[11];
  st[7]=1;
 #else
  sts::search::Action(bits).execute(s);
@@ -331,8 +410,8 @@ extern "C" __global__ void packed_apply(unsigned char*arena,int*live,int*job_roo
  }
  chosen[i]=bits[start+pick];
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(chosen[i],s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ else ++st[11];
 #else
  sts::search::Action(chosen[i]).execute(s);
 #endif
@@ -368,13 +447,41 @@ extern "C" __global__ void packed_apply_dynamic(unsigned char*arena,int*live,int
  }
  chosen[i]=bits[start+pick];
 #ifdef STS_FULL480_DECK
- if(!deck_chain::execute(chosen[i],s,prefix[i]))++st[11];
- deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+ else ++st[11];
 #else
  sts::search::Action(chosen[i]).execute(s);
 #endif
  ++st[0];++st[na>1?1:2];++st[7];st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+#ifdef STS_FULL480_DECK
+ // finish() above owns the decision-depth and turn boundary, even between
+ // choosing a source and executing its single target. Forced actions draw no RNG.
+ if(control[30]){
+  for(int extra=0;extra<3 && alive[i] && !context_dirty[i];++extra){
+   const int group=split_target::pending(prefix[i]);
+   using sts::search::ActionType;
+   if(group>=0){
+    const int target=deck_chain::only_target(s);
+    if(target<0)break;
+    chosen[i]=sts::search::Action(group<10?ActionType::CARD:ActionType::POTION,group<10?group:group-10,target).bits;
+   }else{
+    if(!deck_chain::forced_end_turn(s))break;
+    chosen[i]=sts::search::Action(ActionType::END_TURN).bits;
+   }
+   draws[i]=-1.;
+   device_state::require(deck_chain::execute(chosen[i],s,prefix[i]));
+   deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+   ++st[0];++st[2];++st[7];
+   atomicAdd(reinterpret_cast<unsigned long long*>(control+(group>=0?29:31)),1ull);
+   stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+  }
+ }
+#endif
 }
 extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
+#endif
+
+#ifndef STS_SEARCH_QUEUE_DIRECT_COPY
+#error queue_overlay_missing
 #endif

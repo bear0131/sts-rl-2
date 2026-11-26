@@ -13,7 +13,7 @@ from .combo_model import GraphScorer as ComboScorer
 
 
 class BattlePool(BasePool):
-    def __init__(self, *a, frame_tokens=None, frame_queries=None, step_batch=1, **kw):
+    def __init__(self, *a, frame_tokens=None, frame_queries=None, step_batch=1, policy_frame=None, **kw):
         assert 1 <= step_batch <= 8
         self.step_batch = step_batch
         self.frame_pipeline = None
@@ -22,11 +22,11 @@ class BattlePool(BasePool):
         self._scored = False
         super().__init__(*a, **kw)
         assert all(p.dtype == torch.float32 for p in self.net.parameters())
-        self.graph_scorer = ComboScorer(self.flat)
         try:
-            self.frame_pipeline = FramePipeline(
-                self, self.graph_scorer, frame_tokens, frame_queries
-            )
+            if policy_frame is None:
+                self.frame_pipeline = FramePipeline(self, ComboScorer(self.flat), frame_tokens, frame_queries)
+            else:
+                self.frame_pipeline = policy_frame(self)
         except BaseException:
             super().close()
             raise

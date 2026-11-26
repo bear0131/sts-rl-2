@@ -11,8 +11,8 @@ from .step_kernels import (
 )
 
 
-def compact(pool):
-    n = pool.n
+def compact(pool, active_limit=None):
+    n = pool.n if active_limit is None else active_limit
     b = 1024
     nb = triton.cdiv(n, b)
     cb = triton.next_power_of_2(nb)
@@ -25,6 +25,7 @@ def compact(pool):
         n,
         b,
         pool.deck_consumer,
+        *((pool.live, pool.step_candidates, True) if active_limit is not None else ()),
     )
     compact_scatter[(nb,)](
         pool.alive,
@@ -37,6 +38,7 @@ def compact(pool):
         pool.budget_cap,
         b,
         cb,
+        *((pool.step_candidates, True) if active_limit is not None else ()),
     )
     compact_finish[(1,)](pool.step_totals, pool.step_status, nb, cb)
 
@@ -45,6 +47,7 @@ def refresh(pool):
     if not hasattr(pool, "step_status"):
         pool.step_status = torch.zeros(32, device="cuda", dtype=torch.int64)
         pool.step_prefix = torch.empty(pool.n, device="cuda", dtype=torch.int32)
+        pool.step_candidates = torch.empty_like(pool.step_prefix)
         pool.step_totals = torch.empty(
             2 * triton.cdiv(pool.n, 1024), device="cuda", dtype=torch.int32
         )
@@ -64,16 +67,27 @@ def refresh(pool):
 
 
 class StepPipeline(FramePipeline):
+    active_limit = None
+
     def __init__(self, *a, **kw):
         self.step_graph = None
+        self.step_graphs = {}
+        self._draining = False
+        self._drain_key = None
         self.step_closed = False
         self.inference_stream = torch.cuda.Stream()
         super().__init__(*a, **kw)
 
     def release(self):
-        if self.step_graph is not None:
+        self._drain_key = None
+        for timed in getattr(self, "_timed_entity_frames", {}).values():
+            timed[1].reset()
+        self._timed_entity_frames = {}
+        if self.step_graphs:
             torch.cuda.synchronize()
-            self.step_graph.reset()
+            for graph in self.step_graphs.values():
+                graph.reset()
+            self.step_graphs.clear()
             self.step_graph = None
             self.counts["step_evictions"] += 1
         super().release()
@@ -86,6 +100,7 @@ class StepPipeline(FramePipeline):
             p.alive,
             p.step_status,
             p.step_prefix,
+            p.step_candidates,
             p.step_totals,
             p.job_roots,
             p.policy_seeds,
@@ -114,9 +129,18 @@ class StepPipeline(FramePipeline):
         return super().fingerprint() + (tuple(x.data_ptr() for x in extra),)
 
     def execute_step(self):
+        self.prepare_frame()
+        FramePipeline.execute(self, share=self.pool.deck_consumer, row_limit=self.launch_rows)
+        self.apply_frame()
+
+    @property
+    def launch_rows(self):
+        return min(self.F, self.active_limit or self.pool.n)
+
+    def prepare_frame(self):
         p = self.pool
         w = self.buffers
-        frame_prepare[(triton.cdiv(self.F, 256),)](
+        frame_prepare[(triton.cdiv(self.launch_rows, 256),)](
             p.live,
             p.logical_ids,
             w["live"],
@@ -126,7 +150,9 @@ class StepPipeline(FramePipeline):
             self.F,
             256,
         )
-        FramePipeline.execute(self, share=p.deck_consumer)
+
+    def apply_frame(self):
+        p, w = self.pool, self.buffers
         p.launch(
             "packed_apply_dynamic",
             [
@@ -154,19 +180,44 @@ class StepPipeline(FramePipeline):
                 w["summary"],
                 p.step_status,
             ],
-            grid=self.F,
+            grid=self.launch_rows,
         )
         frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status)
-        compact(p)
+        compact(p, self.active_limit)
+
+    def replay_step(self):
+        self.step_graph.replay()
+
+    def drain(self):
+        """Advance one fixed root batch synchronously, with no intervening weight update."""
+        self._draining = True
+        try:
+            while self.pool.active_count:
+                self.pool.tick()
+        finally:
+            self._draining = False
+            self._drain_key = None
 
     @torch.inference_mode()
     def ensure_step_graph(self):
-        if self.pool.deck_consumer:
-            self.pool.flat.validate()
-            self.pool.flat.input_tables.validate()
-        key = self.fingerprint()
-        if key != self.key:
-            self.allocate(key)
+        # A permanent card change can replace the teacher prefix. A capacity
+        # retry releases the graph and invalidates its lease in release().
+        cacheable = self._draining and not self.pool.dynamic_context_roots
+        if not cacheable or self._drain_key is None:
+            if self.pool.deck_consumer:
+                self.pool.flat.validate()
+                self.pool.flat.input_tables.validate()
+            key = self.fingerprint()
+            if key != self.key:
+                self.allocate(key)
+            if cacheable:
+                self._drain_key = key
+        # Between submissions the live set can only shrink. These graphs use
+        # identical buffers and rules, with fewer blocks for late, sparse waves.
+        n = self.pool.active_count
+        self.active_limit = next((cap for cap in (32, 256, 2048, 16384)
+                                  if n <= cap < self.pool.n), None)
+        self.step_graph = self.step_graphs.get(self.active_limit)
         if self.step_graph is None:
             p = self.pool
             p.step_status[2].zero_()
@@ -180,6 +231,7 @@ class StepPipeline(FramePipeline):
                 g.reset()
                 raise
             self.step_graph = g
+            self.step_graphs[self.active_limit] = g
             self.counts["step_captures"] += 1
             p.step_status[2].fill_(1)
 
@@ -240,7 +292,7 @@ class StepPipeline(FramePipeline):
             # enough frames for every live chain, not just the unfinished suffix.
             frames += triton.cdiv(s[0], self.F) * (target_ticks - s[5] - 1)
             for _ in range(frames):
-                self.step_graph.replay()
+                self.replay_step()
                 self.counts["step_replays"] += 1
 
         # The side stream may read frozen policy inputs after every earlier producer.
@@ -249,6 +301,9 @@ class StepPipeline(FramePipeline):
             self.inference_stream.wait_stream(torch.cuda.current_stream())
         launch()
         launched = time.perf_counter()
+        if getattr(self, "host_work", None) is not None:
+            run, self.host_work = self.host_work, None
+            run()
         finished = False
 
         @torch.inference_mode()
@@ -273,9 +328,10 @@ class StepPipeline(FramePipeline):
             assert s[5] == target_ticks or s[0] == 0 or s[27]
             assert before[0] <= s[6] - before[6] <= before[0] * ticks
             delta = [x - y for x, y in zip(s, before)]
+            fused = delta[29] + delta[31]
             p.real_neural_rows += delta[7]
             p.neural_rows += delta[7]
-            p.skipped_forced_rows += delta[8]
+            p.skipped_forced_rows += delta[8] + fused
             p.model_calls += delta[9]
             if not hasattr(p, "ragged_counts"):
                 p.ragged_counts = collections.Counter()
@@ -288,9 +344,11 @@ class StepPipeline(FramePipeline):
                 attention_blocks=delta[13],
             )
             p.step_counts.update(
-                applied=delta[6],
+                applied=delta[6] + fused,
                 nonforced=delta[7],
-                forced=delta[8],
+                forced=delta[8] + fused,
+                fused_targets=delta[29],
+                fused_end_turns=delta[31],
                 frames=delta[14],
                 overflow_frames=delta[15],
                 ticks=ticks,

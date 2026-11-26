@@ -14,25 +14,15 @@ P = artifact_directory()
 
 
 class CollectionPool(StreamingPool):
-    def reap(self):
-        out = super().reap()
-        if out:
-            slots = self.upload([r["root_slot"] for r in out.values()], np.int64)
-            depths = (
-                self.stats.view(self.m, self.budget_cap, STAT)[slots, :, 7]
-                .cpu()
-                .numpy()
-            )
-            for k, r in enumerate(out.values()):
-                d = depths[k, : r["simulations"]]
-                assert (d >= 0).all() and (d <= 200).all()
-                r["playout_lengths"] = np.bincount(d, minlength=201)
-                assert (
-                    r["playout_lengths"].sum() == r["simulations"]
-                    and np.dot(r["playout_lengths"], np.arange(201))
-                    == r["statistics"][7]
-                )
-        return out
+    def root_result(self, root, plan, values, outcomes, stats):
+        result = super().root_result(root, plan, values, outcomes, stats)
+        depths = stats[:, 7].view(np.int64)
+        assert (depths >= 0).all() and (depths <= 200).all()
+        histogram = np.bincount(depths, minlength=201)
+        assert histogram.sum() == result["simulations"]
+        assert np.dot(histogram, np.arange(201)) == result["statistics"][7]
+        result["playout_lengths"] = histogram
+        return result
 
 
 def native_result(features, result, turn_limit, seconds):

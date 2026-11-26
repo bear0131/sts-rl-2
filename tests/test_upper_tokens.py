@@ -53,6 +53,23 @@ class UpperTokenContract(unittest.TestCase):
             self.assertGreater(abs((changed - value)[0].item()), 1e-5)
             torch.testing.assert_close(self.net.value_from_prefix(cache, obs), changed)
 
+    def test_mixed_precision_preserves_both_value_head_layers(self):
+        total = torch.linspace(-3., 3., 256).repeat(2, 1)
+        total[1, :16] += 0.0002
+        obs = self.obs(EXIT)
+        with torch.no_grad():
+            expected = self.net.value_head(total)
+            self.assertNotEqual(expected[0].item(), expected[1].item())
+            with torch.autocast("cpu", dtype=torch.bfloat16):
+                actual = self.net._read(total)
+                cache = self.net.prepare_prefix(obs, EXIT)
+                cached = self.net.value_from_prefix(cache, obs)
+                dense = self.net.value(obs, EXIT)
+        self.assertEqual(cache.layers[0][0].dtype, torch.bfloat16)
+        self.assertEqual(cached.dtype, torch.float32)
+        self.assertEqual(dense.dtype, torch.float32)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
     def test_exit_owners_expiry_real_hp_and_partial_invalidation(self):
         obs = self.obs(EXIT)
         obs["relics"][:, :2] = torch.tensor([vocab.RELIC_VOCAB_INDEX[k] for k in ("Shuriken", "Pen Nib")])

@@ -34,6 +34,32 @@ AUTOREGRESSIVE_SIZE = AUTOREGRESSIVE_STOP + 1
 AUTOREGRESSIVE_WIDTH = AUTOREGRESSIVE_SIZE
 NEURAL_CONTRACTS = (JOINT_CONTRACT, AUTOREGRESSIVE_CONTRACT)
 
+# Within the existing 198-column transport: multiples of six identify a source,
+# columns 1..5 identify an enemy only while a source is pending. The wider
+# transport also carries overworld and multi-select choices.
+SPLIT_MODE = 1 << 15
+SELECT_SOURCE_BITS = 7 << 29
+
+
+def source_group(pending):
+    return pending[1] + (A.HAND_SLOTS if pending[0] == 'potion' else 0)
+
+
+def split_policy_actions(actions, pending):
+    """Project native legal pairs without inferring targeting from enemy count."""
+    group_pending = None if pending is None else source_group(pending)
+    out = {}
+    for aid, bits in actions:
+        if AUTOREGRESSIVE_PLAY <= aid < AUTOREGRESSIVE_PICK:
+            group, target = divmod(aid - 1, 6)
+            if group_pending is None:
+                out[6 * (group + 1)] = bits if target == A.MAX_MONSTERS else SELECT_SOURCE_BITS | group
+            elif group == group_pending and target < A.MAX_MONSTERS:
+                out[target + 1] = bits
+        elif group_pending is None:
+            out[aid] = bits
+    return list(out.items())
+
 
 def policy_contract(space):
     """Recover the versioned action contract from the checkpoint's space."""

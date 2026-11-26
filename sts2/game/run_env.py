@@ -64,6 +64,7 @@ from . import combat_env
 from . import encode
 from . import game_actions as ga
 from . import intents
+from .vocab import ARG_STEP_VOCAB_INDEX
 from .boss_value import context_value_mode
 from .game_env import SimGameEnv
 
@@ -318,7 +319,7 @@ class SlayTheSpireEnv(gym.Env):
                  interactive_reasoning=False, combat_action_contract='legacy',
                  nosl_is_az_boss_transition_target=False, outer_return_context=False,
                  combat_value_objective=None, combat_exit_anchor=False, reward_flow='full',
-                 deck_latent_context=False, combat_rules='standard-v1'):
+                 deck_latent_context=False, combat_rules='standard-v1', split_targets=False):
         super().__init__()
         if combat_rules not in ('standard-v1', 'heavenly-punishment-v1'):
             raise ValueError('unsupported combat rules')
@@ -326,6 +327,8 @@ class SlayTheSpireEnv(gym.Env):
         # Owned only by NativeSearchVecEnv during one synchronous step_wait.
         # Ordinary Gym/evaluation calls always construct their observation here.
         self._defer_combat_observation = False
+        self._defer_normal_for_batch = False
+        self._token_rollout_info = False
         self._combat_observation_pending = False
         self._step_observation_buffer = None
         self._step_observation_buffer_used = False
@@ -352,6 +355,9 @@ class SlayTheSpireEnv(gym.Env):
         if combat_action_contract not in ('legacy', 'native-v1', *C.NEURAL_CONTRACTS):
             raise ValueError('combat_action_contract must be legacy, native-v1 or joint-v2')
         self.combat_action_contract = combat_action_contract
+        self.split_targets = bool(split_targets)
+        if self.split_targets and combat_action_contract != C.AUTOREGRESSIVE_CONTRACT:
+            raise ValueError('split targeting requires the autoregressive combat transport')
         self._joint_actions = combat_action_contract in C.NEURAL_CONTRACTS
         self._autoregressive_actions = combat_action_contract == C.AUTOREGRESSIVE_CONTRACT
         self.combat_exit_anchor = bool(combat_exit_anchor)
@@ -415,6 +421,7 @@ class SlayTheSpireEnv(gym.Env):
         self._cached_combat_mask = _UNCACHED
         self._cached_combat_potions = _UNCACHED
         self._cached_action_mask = None
+        self._cached_joint_actions = None
         self._nosl_is_az_session = None
         # Native C++ NOSL returns a complete simulator action. Keep it beside
         # the thin root id until the collector submits that id through step().
@@ -573,6 +580,7 @@ class SlayTheSpireEnv(gym.Env):
             "schema_version": 2 if self.thick.is_over else 1,
             "terminal": bool(self.thick.is_over),
             "combat_action_contract": self.combat_action_contract,
+            **({'split_targets': True} if self.split_targets else {}),
             "combat_rules": self.combat_rules,
             "combat_rules_start_action": self._combat_rules_start_action,
             "combat_exit_anchor": self.combat_exit_anchor,
@@ -611,6 +619,8 @@ class SlayTheSpireEnv(gym.Env):
             raise ValueError('terminal environment schema requires an explicit terminal state')
         if state.get("combat_action_contract") != self.combat_action_contract:
             raise ValueError("environment combat action contract mismatch")
+        if state.get('split_targets', False) != self.split_targets:
+            raise ValueError('environment targeting contract mismatch')
         if state.get('combat_rules', 'standard-v1') != self.combat_rules:
             raise ValueError('environment combat rules mismatch')
         rules_start = state.get('combat_rules_start_action', 0)
@@ -835,6 +845,7 @@ class SlayTheSpireEnv(gym.Env):
 
     def _invalidate_thin_cache(self):
         self._cached_action_mask = None
+        self._cached_joint_actions = None
 
     def _invalidate_backend_cache(self):
         self._nosl_current_context = None
@@ -1114,11 +1125,18 @@ class SlayTheSpireEnv(gym.Env):
         return not self.action_masks().any()
 
     def _joint_policy_actions(self):
+        if self._cached_joint_actions is not None:
+            return self._cached_joint_actions
         if self._autoregressive_actions:
             self._multi_desc()
             prefix = sum(1 << i for i in (self._multi or ()))
-            return self.thick.bc.autoregressive_policy_actions(prefix)
-        return self.thick.bc.joint_policy_actions()
+            actions = self.thick.bc.autoregressive_policy_actions(prefix)
+            if self.split_targets:
+                actions = C.split_policy_actions(actions, self._pending)
+        else:
+            actions = self.thick.bc.joint_policy_actions()
+        self._cached_joint_actions = tuple(actions)
+        return self._cached_joint_actions
 
     def native_combat_actions(self):
         """Complete legal bits for the current live root; no legacy slot mapping."""
@@ -1232,11 +1250,15 @@ class SlayTheSpireEnv(gym.Env):
             # Allowed wrappers only pass/project observations during step.
             return {}, reward, terminated, False, info
         destination = None if terminated else self._step_observation_buffer
+        if (self._defer_normal_for_batch and not terminated and self._phase() == 'combat'
+                and self.thick.bc is not None and not self._at_combat_exit_anchor()
+                and int(self.thick.bc.input_state) == 1):
+            return None, reward, False, False, info
         observation = self._obs() if destination is None else self._obs(_out=destination)
         self._step_observation_buffer_used = destination is not None
         return observation, reward, terminated, False, info
 
-    def _step_impl(self, action_id):
+    def _step_impl(self, action_id, *, previous_observation=None):
         if self._sequential_rewards is not None and self._phase() == 'combat_reward':
             return self._sequential_rewards.step(self, int(action_id))
         if self._at_combat_exit_anchor():
@@ -1254,15 +1276,38 @@ class SlayTheSpireEnv(gym.Env):
                 raise ValueError(f'illegal joint combat action: {aid}')
             if self._autoregressive_actions:
                 bits = int(mapping[aid])
-                if bits >> 29 == 5:
-                    self._multi.add(bits & 0xffff)
+                if bits >> 29 in (5, 7):
+                    if bits >> 29 == 7:
+                        group = bits & 0xffff
+                        self._pending = ('play', group) if group < A.HAND_SLOTS else ('potion', group - A.HAND_SLOTS)
+                    else:
+                        self._multi.add(bits & 0xffff)
                     self._nosl_cpp_pending = None
                     self._invalidate_thin_cache()
                     info = self._info()
+                    if bits >> 29 == 7:
+                        info['target_prefix'] = True
                     info['simulator_transition'] = False
+                    if (info.get('target_prefix') and previous_observation is not None and
+                            all(k in previous_observation for k in ('arg_step', 'pending_card_slot', 'pending_potion_slot', 'combat_legal'))):
+                        # The backend has not advanced. Only the sub-step, source and legal targets change.
+                        key = 'pending_card_slot' if self._pending[0] == 'play' else 'pending_potion_slot'
+                        if self._defer_normal_for_batch:
+                            # The collector treats published rows as immutable.
+                            observation = dict(previous_observation)
+                            observation['arg_step'] = observation['arg_step'].copy()
+                            observation[key] = observation[key].copy()
+                        else:
+                            observation = {k: v.copy() for k, v in previous_observation.items()}
+                        observation['arg_step'][0] = ARG_STEP_VOCAB_INDEX[A.PICK_TARGET]
+                        observation[key][0] = self._pending[1] + 1
+                        observation['combat_legal'] = self.action_masks()[self._policy_offset:]
+                        info['reused_target_observation'] = True
+                        return observation, 0.0, False, False, info
                     return self._obs(), 0.0, False, False, info
                 if bits >> 29 == 6:
                     bits = (3 << 29) | sum(1 << i for i in self._multi)
+                self._pending = None
                 self._multi = None
                 self._nosl_cpp_pending = None
                 _canon, reward, terminated, tinfo = self._backend_step_native_combat(bits)
@@ -1346,9 +1391,12 @@ class SlayTheSpireEnv(gym.Env):
         _canon, reward, terminated, tinfo = self._backend_step(semantic)
         return self._post_step(reward, terminated, tinfo, action_id=aid)
 
-    def step(self, action_id):
+    def step(self, action_id, *, previous_observation=None):
         pending_native = self._nosl_cpp_pending
-        result = self._step_impl(action_id)
+        if previous_observation is None:
+            result = self._step_impl(action_id)
+        else:
+            result = self._step_impl(action_id, previous_observation=previous_observation)
         self._episode_action_journal.append({
             "kind": "thin",
             "action": int(action_id),
@@ -1525,7 +1573,7 @@ class SlayTheSpireEnv(gym.Env):
     # ---------------------------------------------------------------- obs/mask
     def _arg_step(self):
         if self._joint_actions and self._phase() == 'combat':
-            return A.ROOT
+            return A.PICK_TARGET if self._pending is not None else A.ROOT
         # On a combat MULTI screen the sub-step is pick_hand regardless of the
         # autoregressive play machine (they never overlap — different screens).
         if self._multi is not None:
@@ -1685,6 +1733,8 @@ class SlayTheSpireEnv(gym.Env):
         return mask.copy()
 
     def _info(self):
+        if self._token_rollout_info:
+            return {}
         info = {
             "combat_action_contract": self.combat_action_contract,
             "action_mask": self.action_masks(),

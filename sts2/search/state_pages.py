@@ -97,8 +97,81 @@ class PageLedger:
         )
 
 
+class SlotPages:
+    """Retain one growable, contiguous allocation per exclusive physical root."""
+
+    def __init__(self, root_capacity, budget_cap, state_bytes, allocate):
+        if min(root_capacity, budget_cap, state_bytes) < 1:
+            raise ValueError("positive arena limits required")
+        self.root_capacity, self.budget_cap = root_capacity, budget_cap
+        self.state_bytes, self.allocate = state_bytes, allocate
+        self.blocks = {}
+        self.owners = {}
+        self.capacity = self.used = self.peak = 0
+        self.serial = 0
+
+    def acquire(self, specs, publish):
+        if self.allocate is None:
+            raise RuntimeError("arena closed")
+        specs = list(specs)
+        slots = [key[0] for key, _ in specs]
+        if len(set(slots)) != len(slots) or any(s in self.owners for s in slots):
+            raise ValueError("slot already owned")
+        if any(not 0 <= key[0] < self.root_capacity or not 0 < count <= self.budget_cap
+               for key, count in specs):
+            raise ValueError("invalid physical slot or budget")
+        changed = {
+            slot: self.allocate(count) for (slot, _), count in specs
+            if slot not in self.blocks or count > len(self.blocks[slot])
+        }
+        if changed:
+            publish(changed)
+            self.capacity += sum(
+                len(block) - len(self.blocks.get(slot, ())) for slot, block in changed.items()
+            )
+            self.blocks.update(changed)
+        claimed = {}
+        for key, count in specs:
+            self.serial += 1
+            lease = Lease(key, self.serial, count, ())
+            claimed[key] = self.owners[key[0]] = lease
+            self.used += count
+        self.peak = max(self.peak, self.used)
+        return claimed
+
+    def release(self, leases):
+        if self.allocate is None:
+            raise RuntimeError("arena closed")
+        leases = list(leases)
+        if len({v.key[0] for v in leases}) != len(leases) or any(
+            self.owners.get(v.key[0]) != v for v in leases
+        ):
+            raise ValueError("stale, duplicate, or unknown slot lease")
+        for lease in leases:
+            del self.owners[lease.key[0]]
+            self.used -= lease.count
+
+    def statistics(self):
+        closed = self.allocate is None
+        return dict(
+            page_size=1, capacity_pages=self.capacity, max_pages=self.root_capacity * self.budget_cap,
+            free_pages=0 if closed else self.capacity - self.used, owners=len(self.owners),
+            leased_jobs=self.used, leased_pages=self.used,
+            peak_leased_jobs=self.peak, peak_leased_pages=self.peak,
+            blocks=len(self.blocks), state_bytes=self.state_bytes,
+            allocated_state_bytes=0 if closed else self.capacity * self.state_bytes,
+            peak_allocated_state_bytes=self.capacity * self.state_bytes, closed=closed,
+        )
+
+    def close(self):
+        if self.owners:
+            raise RuntimeError("cannot release live battle-state blocks")
+        self.blocks.clear()
+        self.allocate = None
+
+
 class DevicePages:
-    """Own nonmoving blocks; allocator accepts the number of physical states."""
+    """Own nonmoving blocks and release the allocator and its owner on close."""
 
     def __init__(
         self,
@@ -195,4 +268,5 @@ class DevicePages:
             raise RuntimeError("cannot release live battle-state blocks")
         self.blocks.clear()
         self.page_addresses = np.empty(0, np.uint64)
+        self.allocator = None
         self.closed = True

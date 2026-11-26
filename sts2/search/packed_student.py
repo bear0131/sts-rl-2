@@ -3,6 +3,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .inference import capture_policy_graph
+
 
 @triton.jit
 def _check_roots(FIELDS, SOURCE, OWNER, FLAGS, WIDTHS: tl.constexpr, TOTAL: tl.constexpr, ROOTS: tl.constexpr):
@@ -137,6 +139,11 @@ class PackedCombatStudent:
         self.present = cache.memory.present.contiguous()
         self.layout_graph = self.score_graph = None
         self.capacity = None
+        self.last_capacity = None
+        self.last_sizes = None
+        self.ffn_weights = {layer: (layer.ff1.weight.detach().bfloat16().T, layer.ff1.bias.detach().bfloat16(),
+                                    layer.ff2.weight.detach().bfloat16(), layer.ff2.bias.detach().bfloat16())
+                            for layer in student.layers}
         with torch.cuda.device(self.device), torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             self.build_layout()
             torch.cuda.synchronize(self.device)
@@ -183,8 +190,14 @@ class PackedCombatStudent:
         if sizes[9]:
             raise ValueError("prefix owner out of range")
 
-    def forward(self):
-        board, resource, action, pick, max_tokens, tokens, actions = self.capacity
+    def feed_forward(self, layer, norm):
+        weight, bias, out_weight, out_bias = self.ffn_weights[layer]
+        with torch.autocast("cuda", enabled=False):
+            hidden = torch._addmm_activation(bias, norm, weight, use_gelu=False)
+            return torch.nn.functional.linear(hidden, out_weight, out_bias)
+
+    def forward(self, capacity=None):
+        board, resource, action, pick, max_tokens, tokens, actions = capacity or self.capacity
         x, ids = self.tokenizer.encode(self.o, self.legal, self.indices, self.counts,
                                        (board, resource, action, pick), packed=(self.starts, tokens, actions))
         x = self.student.input(x)
@@ -201,7 +214,7 @@ class PackedCombatStudent:
                 prefix, max(16, triton.next_power_of_2(prefix + max_tokens)), last, 16,
                 layer.heads, head_dim, self.head_tile)
             x, norm = normalized(layer.norm2, x, layer.mix(h), ids if last else None)
-            delta = layer.ff2(torch.relu(layer.ff1(norm)))
+            delta = self.feed_forward(layer, norm)
             if last:
                 x = x + delta
             else:
@@ -229,37 +242,55 @@ class PackedCombatStudent:
         self.capacity = (*self.capacity[:-2], *(triton.cdiv(n, 128) * 128 for n in self.capacity[-2:]))
         if self.score_graph is not None:
             self.score_graph.reset()
+        self.score_graph, self.output = self.capture_capacity(self.capacity)
+
+    def capture_capacity(self, capacity):
         with torch.cuda.device(self.device), torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            self.forward()
+            self.forward(capacity)
             torch.cuda.synchronize(self.device)
-            self.score_graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.score_graph):
-                self.output = self.forward()
+            graph = torch.cuda.CUDAGraph()
+            with capture_policy_graph(graph):
+                output = self.forward(capacity)
+            return graph, output
+
 
     @torch.no_grad()
     def __call__(self, obs, owners):
+        self.last_sizes = None
         self.validate()
         if (self.layout_graph is None or self.stream != torch.cuda.current_stream(self.device)
                 or self.bound != self.buffers(obs, owners)):
             return self.ordinary(obs, owners)
         self.layout_graph.replay()
         sizes = self.summary.tolist()
+        self.last_sizes = sizes
         self.check(sizes)
         if sizes[8] or not self.tile_fits(sizes):
             return self.ordinary(obs, owners)
         if self.capacity is None or any(n > cap for n, cap in zip(self.capacities(sizes), self.capacity, strict=True)):
             self.capture_score(sizes)
+        self.last_capacity = self.capacity
         self.score_graph.replay()
         return self.output
 
     def ordinary(self, obs, owners):
-        return self.student.branch_logits(self.teacher, self.cache, obs, owners, tokenizer=self.tokenizer,
-                                          action_queries_only=True)
+        # This path materialises the root's K/V per branch, including for a
+        # single changed permanent card in an otherwise full scoring frame.
+        result = []
+        for start in range(0, len(owners), 128):
+            subset = slice(start, start + 128)
+            part = {k: v[subset] for k, v in obs.items()}
+            result.append(self.student.branch_logits(
+                self.teacher, self.cache, part, owners[subset], tokenizer=self.tokenizer,
+                action_queries_only=True,
+            ))
+        return result[0] if len(result) == 1 else torch.cat(result)
 
     def close(self):
         for graph in (self.score_graph, self.layout_graph):
             if graph is not None:
                 graph.reset()
         self.score_graph = self.layout_graph = None
+        self.last_capacity = self.ffn_weights = None
         self.output = self.o = self.legal = self.indices = self.counts = None
         self.starts = self.root_ids = self.summary = self.owners = self.obs = self.memory = self.present = None

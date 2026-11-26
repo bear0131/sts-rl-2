@@ -12,7 +12,13 @@ chart_snapshot = runpy.run_path(str(Path(__file__).with_name("monitor_lineage.py
 ]
 
 
+def simulator_page(monitor):
+    module = runpy.run_path(str(Path(__file__).with_name("simulator_monitor.py")))
+    return module["Simulator"](monitor)
+
+
 def dashboard_html(html):
+    resources = ["加 1 点血", "加 10 金币", "移除首瓶已有药水", "清零首个非零跨战斗遗物计数"]
     specs = [
         [
             "锚点价值对同一出口资源变化的响应",
@@ -22,7 +28,7 @@ def dashboard_html(html):
                 "anchor/remove_potion_mean_delta",
                 "anchor/clear_counter_mean_delta",
             ],
-            ["加 1 HP", "加 10 金币", "移除首个实有药水", "清零首个非零跨战斗计数"],
+            resources,
             False,
         ],
         [
@@ -33,15 +39,25 @@ def dashboard_html(html):
                 "anchor/remove_potion_positive_rate",
                 "anchor/clear_counter_positive_rate",
             ],
-            ["加 1 HP", "加 10 金币", "移除药水", "清零跨战斗计数"],
+            resources,
             True,
             [0, 1],
         ],
         [
             "搜索链学生蒸馏",
-            ["token/student_kl"],
-            ["实战大策略到学生的 KL · 多选战斗根"],
+            ["token/student_kl", "token/student_pass2_kl"],
+            ["实战大策略到学生的 KL · 原训练或第一遍", "第二遍"],
             False,
+        ],
+        [
+            "标准化前的优势标准差",
+            ["token/advantage_std_combat", "token/advantage_std_upper"],
+            ["战斗内真实决策", "战斗外真实决策"], False,
+        ],
+        [
+            "教师优化器学习率",
+            ["token/muon_learning_rate", "pure_rl/learning_rate"],
+            ["Muon · Transformer 隐藏矩阵", "Adam"], False,
         ],
         [
             "学生与大策略首选动作一致率",
@@ -50,27 +66,123 @@ def dashboard_html(html):
             True,
             [0, 1],
         ],
+        [
+            "搜索采样耗时占比（每 64 步抽样）",
+            ["token/profile_" + k for k in ("student", "observe", "simulate", "native_step", "teacher", "dispatch")],
+            ["学生打分", "生成、收集及解码观测", "执行动作及压紧", "实体学生整步 CUDA 图", "教师根与出口", "队列及其余调度"],
+            True, [0, 1],
+        ],
+        [
+            "实体学生整步 CUDA 图耗时占比（抽样帧）",
+            ["token/native_frame_" + k for k in ("observe", "pack", "sharing", "attention", "projection_ffn", "action_head", "apply_compact")],
+            ["模拟器观测", "整理实体", "去重与分发", "动态与静态注意力", "投影与前馈", "动作头", "动作执行与压紧"],
+            True, [0, 1],
+        ],
+        [
+            "搜索分支生成学生输入耗时（每个抽样帧，毫秒）",
+            ["token/native_" + phase + "_input_ms" for phase in ("first", "middle", "tail")],
+            ["首帧", "存活分支 ≤ 50%", "存活分支 ≤ 10%"], False,
+        ],
+        [
+            "学生打分内部耗时占比",
+            ["token/profile_student_forward", "token/profile_student_layout", "token/profile_student_other"],
+            ["前向 CUDA 图", "布局 CUDA 图", "其余打分耗时（含回退与调度）"], True, [0, 1],
+        ],
+        [
+            "学生分支打分耗时占比（按实际批大小）",
+            ["token/profile_batch_" + k for k in ("small", "medium", "large")],
+            ["1–255 行", "256–4,096 行", "4,097 行以上"],
+            True, [0, 1],
+        ],
+        [
+            "学生打分图的有效输入占比",
+            ["token/profile_token_utilization", "token/profile_action_utilization"],
+            ["动态 token", "动作 token"], True, [0, 1],
+        ],
     ]
-    marker = "const specs=["
-    if html.count(marker) != 1:
+    # The host reserves chart indices 0 and 1 for game win and floor scopes.
+    marker = "let state=null;"
+    declaration = "const specs=["
+    if html.count(declaration) != 1 or html.count(marker) != 1:
         raise ValueError("unknown dashboard layout")
-    if "anchor/hp_mean_delta" in html:
+    # Older installations prepended our JSON chart rows to the host array.
+    # Move those rows too, so fixing an already installed page is idempotent.
+    start = html.index(declaration) + len(declaration)
+    owned = {spec[1][0] for spec in specs}
+    end = start
+    for line in html[start:].splitlines(keepends=True):
+        entry = line.strip().removesuffix(",")
+        if not entry:
+            end += len(line)
+            continue
+        if not entry.startswith('["'):
+            break
+        try:
+            key = json.loads(entry)[1][0]
+        except (ValueError, IndexError, KeyError, TypeError):
+            break
+        if key not in owned:
+            break
+        end += len(line)
+    if html[start:end].strip():
+        html = html[:start] + "\n" + html[end:]
+    html = html.replace(
+        "visible.length===1&&keys[0].endsWith('/explained_variance')",
+        "visible.length===1&&(keys[0].endsWith('/explained_variance')||keys[0].startsWith('anchor/'))",
+    )
+    # Explicit defaults belong to the active experiment. An old checkbox choice
+    # for the same checkpoint must not hide a newly requested reference.
+    html = html.replace("curveKey:JSON.stringify([root,origin.run_id])",
+                        "curveKey:JSON.stringify(run===state||run.default_visible?"
+                        "[root,origin.run_id,state.run_id]:[root,origin.run_id])")
+    html = html.replace("if(state){selection.clear();saveSelection();renderCurves()}",
+                        "if(state){for(const run of displayRuns())selection.set(run.curveKey,run.active);"
+                        "saveSelection();renderCurves()}")
+    # The raw metric picker uses the original rows for all visible runs, so a
+    # metric first recorded after the current round can still be inspected.
+    html = html.replace("let catalogRows=null;", "let catalogRows=null,catalogSelection='';")
+    html = html.replace("function renderRawMetric(sets){", "function renderRawMetric(sets,runs){")
+    html = html.replace("if(catalogRows!==state.rows){",
+                        "const selected=runs.filter(isSelected),signature=JSON.stringify(selected.map(run=>run.curveKey));\n"
+                        " if(catalogRows!==state.rows||catalogSelection!==signature){")
+    html = html.replace("for(const row of state.rows)for(const [key,value] of Object.entries(row)){",
+                        "for(const run of selected)for(const row of run.rows)for(const [key,value] of Object.entries(row)){")
+    html = html.replace("  catalogRows=state.rows;\n", "  catalogRows=state.rows;catalogSelection=signature;\n")
+    html = html.replace("plot('raw',sets.filter(run=>run.mainline),", "plot('raw',sets,")
+    html = html.replace("renderRawMetric(sets);", "renderRawMetric(sets,runs);")
+    # Upgrade the already-installed single-pass plot when serving an existing run.
+    old_student = ["搜索链学生蒸馏", ["token/student_kl"], ["实战大策略到学生的 KL · 多选战斗根"], False]
+    html = html.replace(json.dumps(old_student, ensure_ascii=False), json.dumps(specs[2], ensure_ascii=False))
+    specs = [spec for spec in specs if spec[1][0] not in html]
+    if not specs:
         return html
     return html.replace(
         marker,
-        marker
-        + "\n"
+        "specs.splice(2,0,\n"
         + ",\n".join(json.dumps(s, ensure_ascii=False) for s in specs)
-        + ",",
+        + ");\n"
+        + marker,
     )
 
 
 def initialise(state, config):
+    mainline_ids = {ref["run_id"] for ref in config.get("comparisons", ()) if ref.get("original_mainline")}
+    for history in state.get("comparisons", ()):
+        if history["run_id"] in mainline_ids:
+            history.update(mainline=True, original_mainline=True)
+    parent = config.get("token_parent")
+    boundary = parent["round"] if parent else 0
+    if parent:
+        history = next(c for c in state["comparisons"] if c["run_id"] == parent["run_id"])
+        prefix = [r for r in history["rows"] if r["rollout_round"] <= boundary]
+        if [r["rollout_round"] for r in prefix] != list(range(1, boundary + 1)):
+            raise ValueError("incomplete token parent history")
+        state["rows"] = prefix + [r for r in state["rows"] if r["rollout_round"] > boundary]
     state.update(
         mainline=True,
         original_mainline=True,
-        history_through=0,
-        history_step=0,
+        history_through=boundary,
+        history_step=boundary * config["iteration_steps"] if boundary else 0,
         training_curve_scopes={
             "legacy_last_400": "各机按完成顺序取最近 100 个自然终局"
         },
@@ -134,7 +246,7 @@ def rank_command(config, rank, cursor):
         config["root"],
         config["run_id"],
         rank,
-        cursor.get("round", 0),
+        max(cursor.get("round", 0), config.get("token_parent", {}).get("round", 0)),
         config["iteration_steps"],
     )
     return (
@@ -217,12 +329,100 @@ def combine(reports):
             "token/search_game_actions": stats["search_game_actions"],
             "token/search_decisions": stats["search_decisions"],
             "token/search_cutoffs": stats["search_cutoff"],
-            "token/student_kl": ratio(losses["distill_sum"], losses["choices_lower"]),
+            "token/student_kl": ratio(losses["distill_sum"], losses.get("student_pass1_rows", losses["choices_lower"])),
             "token/student_top1": ratio(
-                losses["student_matches"], losses["choices_lower"]
+                losses["student_matches"], losses.get("student_pass1_rows", losses["choices_lower"])
             ),
         }
     )
+    schedule = first.get("student_update")
+    if any(r.get("student_update") != schedule for r in reports):
+        raise ValueError("inconsistent student schedule")
+    if schedule:
+        rows_per_pass = losses["student_pass1_rows"]
+        batches = (rows_per_pass + schedule["batch"] - 1) // schedule["batch"]
+        expected_steps = batches * schedule["epochs"]
+        if any(r["train"].get("student_optimizer_steps", 0) != expected_steps for r in reports):
+            raise ValueError("inconsistent student update count")
+        row["token/student_optimizer_steps"] = expected_steps
+        row["token/student_batch"] = schedule["batch"]
+        row["token/student_epochs"] = schedule["epochs"]
+        for p in range(1, schedule["epochs"] + 1):
+            if any(r["train"].get(f"student_pass{p}_rows", 0) * trained !=
+                   r["train"].get("choices_lower", 0) * rows for r in reports):
+                raise ValueError("student pass did not cover local multi-action combat roots")
+            row[f"token/student_pass{p}_rows"] = rows_per_pass
+            row[f"token/student_pass{p}_kl"] = ratio(losses[f"student_pass{p}_kl_sum"], rows_per_pass)
+    return_modes = {r.get("combat_return") for r in reports}
+    if len(return_modes) != 1:
+        raise ValueError("inconsistent combat returns within round")
+    if first.get("combat_return") is not None:
+        row["token/combat_return"] = first["combat_return"]
+    muon_rates = {r.get("muon_learning_rate") for r in reports}
+    if len(muon_rates) != 1:
+        raise ValueError("inconsistent Muon learning rates within round")
+    if first.get("muon_learning_rate") is not None:
+        row["token/muon_learning_rate"] = first["muon_learning_rate"]
+    budgets = {(r.get("normal_budget"), r.get("boss_budget")) for r in reports}
+    if len(budgets) != 1 or any((normal is None) != (boss is None) for normal, boss in budgets):
+        raise ValueError("inconsistent search budgets within round")
+    if first.get("normal_budget") is not None:
+        row["token/normal_budget"], row["token/boss_budget"] = budgets.pop()
+    if all("target_decisions" in r["stats"] for r in reports):
+        row["token/target_decisions"] = stats["target_decisions"]
+        row["token/target_nonforced"] = stats["target_nonforced"]
+    if all("search_computed_student_rows" in r["stats"] for r in reports):
+        computed = stats["search_computed_student_rows"]
+        shared = stats["search_shared_student_rows"]
+        if computed + shared != stats["search_decisions"]:
+            raise ValueError("each nonforced branch decision requires a computed or shared student score")
+        row["token/search_computed_student_rows"] = computed
+        row["token/search_shared_student_rows"] = shared
+        row["token/search_student_reuse_rate"] = ratio(shared, computed + shared)
+    if all(r["stats"].get("profile_batches", 0) for r in reports):
+        stages = {
+            "student": ("student_score",),
+            "observe": ("prepare_and_observe_live_simulator", "gather_inputs", "decode_observation"),
+            "simulate": ("apply_action_and_compact",),
+            "teacher": ("teacher_prefix_and_roots", "collect_leaves", "teacher_exit_values"),
+            "dispatch": ("find_identical_inputs", "queue_gathers_and_other_dispatch"),
+        }
+        row["token/profile_sampled_batches"] = stats["profile_batches"]
+        row["token/profile_sampled_seconds"] = stats["profile_ms"] / 1000
+        native = "profile_ms_native_observe_student_apply_compact" in stats
+        if native:
+            stages = {name: stages[name] for name in ("teacher", "dispatch")}
+            stages["native_step"] = ("native_observe_student_apply_compact",)
+        for name, fields in stages.items():
+            row["token/profile_" + name] = ratio(sum(stats["profile_ms_" + f] for f in fields), stats["profile_ms"])
+        if all("profile_student_forward_graph" in r["stats"] for r in reports):
+            score_ms = stats["profile_ms_student_score"]
+            forward_ms, layout_ms = stats["profile_student_forward_graph"], stats["profile_student_layout_graph"]
+            row["token/profile_student_forward"] = ratio(forward_ms, score_ms)
+            row["token/profile_student_layout"] = ratio(layout_ms, score_ms)
+            row["token/profile_student_other"] = ratio(score_ms - forward_ms - layout_ms, score_ms)
+        if native:
+            fields = {k.removeprefix("profile_native_"): v for k, v in stats.items() if k.startswith("profile_native_")}
+            elapsed = sum(fields.values())
+            for name, value in fields.items():
+                row["token/native_frame_" + name] = ratio(value, elapsed)
+            for phase in ("first", "middle", "tail"):
+                prefix = f"profile_frame_{phase}_"
+                samples = stats[prefix + "samples"]
+                if samples:
+                    for key, value in stats.items():
+                        if key.startswith(prefix) and key.endswith("_ms"):
+                            row[f"token/native_{phase}_" + key[len(prefix):]] = value / samples
+                    row[f"token/native_{phase}_input_ms"] = (
+                        stats[prefix + "observation_ms"] + stats[prefix + "embedding_ms"]
+                    ) / samples
+        sizes = () if native else ("small", "medium", "large")
+        for size in sizes:
+            row["token/profile_batch_" + size] = ratio(stats[f"profile_{size}_ms"], stats["profile_ms_student_score"])
+        for name in (("tokens", "actions") if sizes else ()):
+            row["token/profile_" + name[:-1] + "_utilization"] = ratio(
+                sum(stats[f"profile_{s}_live_{name}"] for s in sizes),
+                sum(stats[f"profile_{s}_allocated_{name}"] for s in sizes))
     for act in (1, 2, 3):
         row[f"game/act_{act}_won_mean"] = ratio(
             sum(x[3] > act or x[0] for x in recent), games
@@ -248,6 +448,8 @@ def combine(reports):
         denom = y2 - y * y / count if count else 0.0
         prefix = "pure_rl/value_pre/" + part + "/"
         row[prefix + "mse"] = ratio(e2, count)
+        if part in ("combat", "upper") and count:
+            row["token/advantage_std_" + part] = max(0., e2 / count - (e / count) ** 2) ** .5
         row[prefix + "explained_variance"] = (
             1 - (e2 - e * e / count) / denom if denom > 1e-12 else None
         )

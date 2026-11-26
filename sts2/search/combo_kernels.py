@@ -153,11 +153,16 @@ def mix_feed(
 
 @triton.jit
 def final_head(
-    X, NW, NB, W, Y, COUNTS, EPS: tl.constexpr, WIDTH: tl.constexpr = 34, BIAS=None
+    X, NW, NB, W, Y, COUNTS, EPS: tl.constexpr, WIDTH: tl.constexpr = 34, BIAS=None,
+    SPLIT_POLICY_ONLY: tl.constexpr = False,
 ):
     n = tl.load(COUNTS + 1)
     d = tl.arange(0, 64)
-    o = tl.program_id(1) * 64 + tl.arange(0, 64)
+    tile = tl.program_id(1)
+    if SPLIT_POLICY_ONLY:
+        # Normalized state, pointer keys and subset keys. Joint target heads are unused.
+        tile = tl.where(tile == 2, 4, tile)
+    o = tile * 64 + tl.arange(0, 64)
     w = tl.load(W + o[None, :] * 64 + d[:, None], o[None, :] < WIDTH, 0.0)
     for block in range(tl.program_id(0), tl.cdiv(n, 32), tl.num_programs(0)):
         r = block * 32 + tl.arange(0, 32)
@@ -302,6 +307,8 @@ def attend_bucket(
     COUNTS,
     SECOND: tl.constexpr,
     BUCKET: tl.constexpr,
+    PK=None, PV=None, LENGTHS=None, OWNER=None, LIVE=None,
+    CAPACITY: tl.constexpr = 0,
 ):
     nb = tl.load(COUNTS + (3 if SECOND else 2))
     for taskhead in range(tl.program_id(0), nb * 4, tl.num_programs(0)):
@@ -325,15 +332,18 @@ def attend_bucket(
             if BUCKET == 0:
                 if nt <= 16:
                     y = attention_tile(
-                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16
+                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                     )
                 else:
                     y = attention_tile(
-                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32
+                        QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                     )
             elif BUCKET == 1:
                 y = attention_tile(
-                    QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64
+                    QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64,
+                    PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY
                 )
             else:
                 if nt <= 128:
@@ -351,6 +361,7 @@ def attend_bucket(
                         16,
                         SECOND,
                         128,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
                     )
                 else:
                     y = attention_tile(
@@ -367,6 +378,7 @@ def attend_bucket(
                         16,
                         SECOND,
                         256,
+                        PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
                     )
             qi = local + tl.arange(0, 16)
             di = tl.arange(0, 16)
@@ -378,10 +390,13 @@ def attend_bucket(
 
 
 @triton.jit
-def deck_global(TOKEN, STARTS, MAP, META, W, BIAS, Z, COUNTS):
+def deck_global(TOKEN, STARTS, MAP, META, W, BIAS, Z, COUNTS, SPLIT_POLICY_ONLY: tl.constexpr = False):
     n = tl.load(COUNTS + 4)
     d = tl.arange(0, 64)
-    cols = tl.program_id(1) * 64 + d
+    tile = tl.program_id(1)
+    if SPLIT_POLICY_ONLY:
+        tile *= 2  # Pointer query, then subset query and end-turn logit.
+    cols = tile * 64 + d
     weight = tl.load(W + cols[None, :] * 64 + d[:, None], cols[None, :] < 225, 0.0)
     for block in range(tl.program_id(0), tl.cdiv(n, 16), tl.num_programs(0)):
         rows = block * 16 + tl.arange(0, 16)
@@ -424,13 +439,17 @@ def deck_subset(
     VB,
     OUT,
     COUNTS,
+    SPLIT_POLICY_ONLY: tl.constexpr = False,
 ):
     n = tl.load(COUNTS + 4)
     d = tl.arange(0, 32)
     h = tl.arange(0, 16)
     vd = tl.arange(0, 64)
     for sid in range(tl.program_id(0), n, tl.num_programs(0)):
-        if (tl.load(META + sid * 4) > 1) | (tl.load(META + sid * 4 + 3) == 2):
+        needed = (tl.load(META + sid * 4) > 1) | (tl.load(META + sid * 4 + 3) == 2)
+        if SPLIT_POLICY_ONLY:
+            needed &= tl.sum(tl.load(LEGAL + sid * 198 + 187 + h, h < 11, 0), 0) > 0
+        if needed:
             base = tl.load(STARTS + sid * 4 + 1)
             indices = tl.load(MAP + sid * 161 + 1 + h, h < 10, -1)
             hand = tl.load(
@@ -468,15 +487,16 @@ def deck_subset(
                 + maximum
             )
             tl.store(OUT + sid * 24 + h, score - denominator, h < 11)
-            tl.store(OUT + sid * 24 + 11, tl.load(Z + sid * 225 + 160))
-            hidden = tl.load(Z + sid * 225 + 161 + vd)
-            gelu = 0.5 * hidden * (1.0 + libdevice.erf(hidden * 0.7071067811865476))
-            value = tl.sum(gelu * tl.load(VW + vd), 0) + tl.load(VB)
-            tl.store(OUT + sid * 24 + 12, value)
+            if not SPLIT_POLICY_ONLY:
+                tl.store(OUT + sid * 24 + 11, tl.load(Z + sid * 225 + 160))
+                hidden = tl.load(Z + sid * 225 + 161 + vd)
+                gelu = 0.5 * hidden * (1.0 + libdevice.erf(hidden * 0.7071067811865476))
+                value = tl.sum(gelu * tl.load(VW + vd), 0) + tl.load(VB)
+                tl.store(OUT + sid * 24 + 12, value)
 
 
 @triton.jit
-def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS):
+def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False, POLICY_ONLY: tl.constexpr = False):
     n = tl.load(COUNTS + 5)
     d = tl.arange(0, 64)
     for block in range(tl.program_id(0), tl.cdiv(n, 16), tl.num_programs(0)):
@@ -496,6 +516,8 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
             tl.where(group < 10, 1 + group, 16 + group - 10),
         )
         pointer = live & (action >= 1) & (action < 187)
+        if SPLIT_TARGETS:
+            slot = tl.where((action >= 1) & (action <= 5), 10 + action, slot)
         index = tl.load(MAP + sid * 161 + slot, pointer, -1)
         q = tl.load(Z + sid[:, None] * 225 + d[None, :], pointer[:, None], 0.0)
         key = tl.load(
@@ -504,38 +526,43 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
             0.0,
         )
         source = tl.sum(q * key, 1) * 0.125
-        target_live = live & targeted
-        source_q = tl.load(
-            TOKEN + (base[:, None] + index[:, None]) * 288 + 128 + d[None, :],
-            target_live[:, None],
-            0.0,
-        )
-        global_q = tl.load(
-            Z + sid[:, None] * 225 + 64 + d[None, :], target_live[:, None], 0.0
-        )
-        query = source_q + global_q
-        maximum = tl.full((16,), -float("inf"), tl.float32)
-        summed = tl.full((16,), 0.0, tl.float32)
-        chosen = tl.full((16,), 0.0, tl.float32)
-        for t in tl.static_range(6):
-            if t < 5:
-                ti = tl.load(MAP + sid * 161 + 11 + t, target_live, -1)
-                tk = tl.load(
-                    TOKEN + (base[:, None] + ti[:, None]) * 288 + 192 + d[None, :],
-                    target_live[:, None] & (ti[:, None] >= 0),
-                    0.0,
-                )
-                score = tl.sum(query * tk, 1) * 0.125
-            else:
-                score = tl.full((16,), 0.0, tl.float32)
-            allowed = tl.load(LEGAL + sid * 198 + 1 + group * 6 + t, target_live, 0)
-            score = tl.where(allowed != 0, score, -1.0e9)
-            next_max = tl.maximum(maximum, score)
-            summed = summed * tl.exp(maximum - next_max) + tl.exp(score - next_max)
-            maximum = next_max
-            chosen = tl.where(target == t, score, chosen)
-        value = source + tl.where(targeted, chosen - (maximum + tl.log(summed)), 0.0)
-        end = tl.load(AUX + sid * 24 + 11, live & (action == 0), 0.0)
+        value = source
+        if not SPLIT_TARGETS:
+            target_live = live & targeted
+            source_q = tl.load(
+                TOKEN + (base[:, None] + index[:, None]) * 288 + 128 + d[None, :],
+                target_live[:, None],
+                0.0,
+            )
+            global_q = tl.load(
+                Z + sid[:, None] * 225 + 64 + d[None, :], target_live[:, None], 0.0
+            )
+            query = source_q + global_q
+            maximum = tl.full((16,), -float("inf"), tl.float32)
+            summed = tl.full((16,), 0.0, tl.float32)
+            chosen = tl.full((16,), 0.0, tl.float32)
+            for t in tl.static_range(6):
+                if t < 5:
+                    ti = tl.load(MAP + sid * 161 + 11 + t, target_live, -1)
+                    tk = tl.load(
+                        TOKEN + (base[:, None] + ti[:, None]) * 288 + 192 + d[None, :],
+                        target_live[:, None] & (ti[:, None] >= 0),
+                        0.0,
+                    )
+                    score = tl.sum(query * tk, 1) * 0.125
+                else:
+                    score = tl.full((16,), 0.0, tl.float32)
+                allowed = tl.load(LEGAL + sid * 198 + 1 + group * 6 + t, target_live, 0)
+                score = tl.where(allowed != 0, score, -1.0e9)
+                next_max = tl.maximum(maximum, score)
+                summed = summed * tl.exp(maximum - next_max) + tl.exp(score - next_max)
+                maximum = next_max
+                chosen = tl.where(target == t, score, chosen)
+            value = source + tl.where(targeted, chosen - (maximum + tl.log(summed)), 0.0)
+        if POLICY_ONLY:
+            end = tl.load(Z + sid * 225 + 160, live & (action == 0), 0.0)
+        else:
+            end = tl.load(AUX + sid * 24 + 11, live & (action == 0), 0.0)
         subset = tl.load(
             AUX + sid * 24 + action - 187, live & (action >= 187) & (action < 198), 0.0
         )

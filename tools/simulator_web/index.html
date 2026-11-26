@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实战模拟器 · 训练监控</title><link rel="stylesheet" href="/simulator/watch.css">
+<header><nav><a href="/">训练曲线</a><span>/</span><strong>实战模拟器</strong><a href="/trajectories">训练轨迹 ↗</a></nav>
+<div class="heading"><h1>实战模拟器</h1><div id="version" class="muted">正在读取共同存档…</div></div></header>
+<main>
+<section class="controls" aria-label="对局控制">
+  <form id="newForm"><label for="seed">种子</label><input id="seed" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="10" placeholder="随机" autocomplete="off"><button id="new" class="primary">用最新权重开局</button></form>
+  <div class="play-controls"><button id="prev" disabled>上一步</button><button id="step" disabled>模型走一步</button><button id="auto" disabled>自动出牌</button><button id="live" disabled>回到主线末端</button></div>
+</section>
+<div id="status" role="status" aria-live="polite">开局后可让模型出牌，也可在动作表中手动选择。</div>
+<div class="workspace">
+  <section class="tree panel" aria-label="世界线树">
+    <div class="section-head"><h2>世界线树</h2><div class="legend"><span><i class="main-dot"></i>实战主线</span><span><i class="search-dot"></i>搜索链</span></div></div>
+    <div class="tree-tools"><button id="older" disabled>更早节点</button><button id="newer" disabled>更近节点</button><label id="worldPicker" hidden>搜索世界 <select id="world"></select></label></div>
+    <div id="treeScroll"><div id="graph"><p class="empty">开局后在这里查看实战与搜索路径。</p></div></div>
+    <p class="hint">向下看实战，向右看搜索。点击节点查看局面，悬停或用键盘聚焦查看资源。</p>
+  </section>
+  <div class="inspector">
+    <section class="panel" id="position"><div class="section-head"><div><small id="location">当前局面</small><h2 id="phase">等待开局</h2></div><span id="floor" class="muted"></span></div>
+      <div id="stats" class="stats"></div><div id="arena"></div>
+    </section>
+    <section class="panel" id="decision"><div class="section-head"><h2 id="actionTitle">动作与搜索</h2><span id="value" class="num muted"></span></div><div id="scores"><p class="empty">选择局面后显示合法动作。</p></div></section>
+    <details id="inventory" class="panel"><summary>卡组、遗物与药水</summary><div id="bag"></div></details>
+    <details id="mapPanel" class="panel"><summary>本幕地图</summary><div id="runMap"></div></details>
+  </div>
+</div>
+</main><div id="tooltip" role="tooltip" hidden></div>
+<script src="/simulator/watch.js" defer></script></html>

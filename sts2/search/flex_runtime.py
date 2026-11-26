@@ -57,6 +57,8 @@ class BattleModules:
 
             if kind == "observer":
                 names = ["pool_inventory_slots"]
+                if deck:
+                    names += ["deck_anchor_inputs", "deck_context_misc"]
             else:
                 names = names + ["paired_pcg_probe"]
             path, digest = binary(kind)
@@ -73,6 +75,11 @@ class BattleModules:
                     name,
                 )
                 self.funcs[name] = f
+            if kind == "rules" and deck:
+                seed, siblings = ptr(), ptr()
+                if lib.cuModuleGetFunction(ctypes.byref(seed), handle, b"packed_seed_worlds") == 0:
+                    check(lib.cuModuleGetFunction(ctypes.byref(siblings), handle, b"packed_start_siblings"), "paired branches")
+                    self.funcs.update(packed_seed_worlds=seed, packed_start_siblings=siblings)
             out = torch.empty(2, dtype=torch.int64, device="cuda")
             address = ptr(out.data_ptr())
             args = (ptr * 1)(ctypes.cast(ctypes.byref(address), ptr))
@@ -328,6 +335,9 @@ class BattlePool(CollectionPool):
         assert not self.closed
         if not rows:
             return {}
+        # Entity students receive the run inventory through the teacher K/V
+        # and the resource tables. Their native packer consumes no inventory rows.
+        needs_inventory = getattr(self.flat, "prefix_bank", None) is None
         # Validate every root before claiming or modifying any owned slot.
         for r in rows.values():
             stop_turn = r.get("stop_turn", 0)
@@ -385,14 +395,10 @@ class BattlePool(CollectionPool):
                 range(na)
             )
             assert len(r["snapshot"]["words"]) <= 8192
-            inv = r["inventory"]
-            assert set(inv) == {"ids", "zones", "monsters", "numbers"}
-            assert (
-                len(inv["ids"])
-                == len(inv["zones"])
-                == len(inv["monsters"])
-                == len(inv["numbers"])
-            )
+            if needs_inventory:
+                inv = r["inventory"]
+                assert set(inv) == {"ids", "zones", "monsters", "numbers"}
+                assert len(inv["ids"]) == len(inv["zones"]) == len(inv["monsters"]) == len(inv["numbers"])
         handles = self.ledger.claim(rows.keys())
         try:
             self.prepare_pages(handles, rows)
@@ -413,7 +419,14 @@ class BattlePool(CollectionPool):
                 self.upload([r.get("stop_turn", 0) for r in values], np.int32),
             )
             anchors = None
-            if "context_inputs" in values[0]:
+            token_policy = self.flat.consumer == "token-playout"
+            if token_policy:
+                context = None
+            elif getattr(self.flat, "prefix_bank", None) is not None:
+                context = self.root_inputs.new_zeros((count, 68))
+                context[:, 64:] = self.upload([np.concatenate((r["observation"]["run_keys"],
+                    r["observation"]["ascension"])) for r in values], np.float32)
+            elif "context_inputs" in values[0]:
                 context = self.upload([r["context_inputs"] for r in values], np.float32)
             else:
                 data = {
@@ -442,10 +455,11 @@ class BattlePool(CollectionPool):
                     if anchors is not None and self.flat.inference.deck.worker_snapshot
                     else None
                 )
-            self.root_inputs.index_copy_(0, indices, context)
-            self.chain_inputs.view(self.m, self.budget_cap, 68).index_copy_(
-                0, indices, context[:, None, :].expand(-1, self.budget_cap, -1)
-            )
+            if context is not None:
+                self.root_inputs.index_copy_(0, indices, context)
+                self.chain_inputs.view(self.m, self.budget_cap, 68).index_copy_(
+                    0, indices, context[:, None, :].expand(-1, self.budget_cap, -1)
+                )
             width = max(len(r["worlds"]) for r in values)
             worlds = np.zeros((count, width, 5), np.uint64)
             for j, r in enumerate(values):
@@ -460,7 +474,10 @@ class BattlePool(CollectionPool):
                 )
                 for r in values
             ]
-            self.context_roots.index_copy_(0, indices, self.upload(dynamic, np.int32))
+            # The token student checks its own cached K/V against public fields.
+            # Both value heads need the native permanent-card reader at the exit.
+            if not token_policy:
+                self.context_roots.index_copy_(0, indices, self.upload(dynamic, np.int32))
             self.dynamic_context_roots.update(
                 h.slot for h, changed in zip(handles, dynamic) if changed
             )
@@ -485,10 +502,13 @@ class BattlePool(CollectionPool):
             [count, self.budget_cap],
             grid=count * self.budget_cap,
         )
-        self.grow_inventory(max(len(r["inventory"]["ids"]) for r in rows.values()))
+        if needs_inventory:
+            self.grow_inventory(max(len(r["inventory"]["ids"]) for r in rows.values()))
         entries = list(zip(handles, rows.values()))
-        ordered = np.zeros((count, self.action_width), np.uint32)
-        semantics = np.zeros((count, self.action_width), np.uint64)
+        # The native kernels index each row through its own action count.
+        width = max(len(r["action_bits"]) for _, r in entries)
+        ordered = np.zeros((count, width), np.uint32)
+        semantics = np.zeros((count, width), np.uint64)
         imported = []
         mirrored = []
         for k, (h, r) in enumerate(entries):
@@ -501,22 +521,31 @@ class BattlePool(CollectionPool):
             ]
             (mirrored if "mirror" in r else imported).append(k)
         if imported:
-            host_words = np.zeros((len(imported), 8192), np.uint64)
-            lengths = []
+            lengths = [len(entries[k][1]["snapshot"]["words"]) for k in imported]
+            stride = max(lengths)
+            host_words = np.zeros((len(imported), stride), np.uint64)
             destination = []
             for j, k in enumerate(imported):
                 h, r = entries[k]
                 w = r["snapshot"]["words"]
                 host_words[j, : len(w)] = w
-                lengths.append(len(w))
                 destination.append(h.slot)
+            uploaded = self.upload(host_words)
+            if stride < 8192:
+                # The reader consumes lengths[k] words at a fixed device stride.
+                # Only the occupied host prefix needs to cross PCIe.
+                staging = getattr(self, "_snapshot_staging", None)
+                if staging is None or staging.shape[0] < len(imported):
+                    staging = self._snapshot_staging = uploaded.new_empty((self.m, 8192))
+                staging[:len(imported), :stride].copy_(uploaded)
+                uploaded = staging
             self.launch(
                 "stream_load",
                 [
                     self.roots,
                     self.root_constructed,
                     self.upload(destination, np.int32),
-                    self.upload(host_words),
+                    uploaded,
                     self.upload(lengths, np.int32),
                 ],
                 [len(imported)],
@@ -542,7 +571,7 @@ class BattlePool(CollectionPool):
                 [len(mirrored)],
                 grid=len(mirrored),
             )
-        self.ordered_semantic.index_copy_(0, indices, self.upload(semantics))
+        self.ordered_semantic[:, :width].index_copy_(0, indices, self.upload(semantics))
         for name, key, dtype in [
             ("root_nonce", "nonce", np.uint64),
             ("budgets", "budget", np.int32),
@@ -550,7 +579,6 @@ class BattlePool(CollectionPool):
             ("root_maximum", "max_hp", np.int32),
             ("root_limits", "depth_limit", np.int32),
             ("temperatures", "temperature", np.float64),
-            ("deck", "master_deck_size", np.int32),
         ]:
             getattr(self, name).index_copy_(
                 0, indices, self.upload([r[key] for r in rows.values()], dtype)
@@ -564,30 +592,21 @@ class BattlePool(CollectionPool):
             0, indices, self.upload([h.generation for h in handles], np.uint64)
         )
         self.root_done[indices] = 0
-        self.ordered_bits.index_copy_(0, indices, self.upload(ordered))
-        for k, (name, tail, dtype) in enumerate(
-            [
-                ("ids", (), np.int32),
-                ("zones", (), np.int32),
-                ("monsters", (), np.int32),
-                ("numbers", (16,), np.float32),
-            ]
-        ):
-            v = np.zeros((count, self.I) + tail, dtype)
-            for j, r in enumerate(rows.values()):
-                v[j, : len(r["inventory"][name])] = r["inventory"][name]
-            self.inv[k].index_copy_(0, indices, self.upload(v))
-        self.inv[4].index_copy_(
-            0,
-            indices,
-            self.upload([len(r["inventory"]["ids"]) for r in rows.values()], np.int32),
-        )
-        self.launch(
-            "pool_inventory_slots",
-            self.inv + [self.inv_slots],
-            [self.m, self.I],
-            grid=self.m,
-        )
+        self.ordered_bits[:, :width].index_copy_(0, indices, self.upload(ordered))
+        if needs_inventory:
+            self.deck.index_copy_(0, indices, self.upload([r["master_deck_size"] for r in rows.values()], np.int32))
+            for k, (name, tail, dtype) in enumerate([
+                ("ids", (), np.int32), ("zones", (), np.int32),
+                ("monsters", (), np.int32), ("numbers", (16,), np.float32),
+            ]):
+                v = np.zeros((count, self.I) + tail, dtype)
+                for j, r in enumerate(rows.values()):
+                    v[j, : len(r["inventory"][name])] = r["inventory"][name]
+                self.inv[k].index_copy_(0, indices, self.upload(v))
+            self.inv[4].index_copy_(
+                0, indices, self.upload([len(r["inventory"]["ids"]) for r in rows.values()], np.int32)
+            )
+            self.launch("pool_inventory_slots", self.inv + [self.inv_slots], [self.m, self.I], grid=self.m)
         self.launch(
             "stream_start",
             [

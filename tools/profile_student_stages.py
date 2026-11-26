@@ -13,6 +13,106 @@ from sts2.decision.token_distillation import CombatDecision
 from sts2.decision.upper_tokens import Tokens
 
 
+def profile_packed_forward(scorer, repeats):
+    """Place external CUDA events inside the real packed graph and check its logits against the original."""
+    from sts2.search.inference import capture_policy_graph
+    events = []
+    graph = torch.cuda.CUDAGraph()
+    device = scorer.owners.device
+    def boundary(name):
+        event = torch.cuda.Event(enable_timing=True, external=True)
+        event.record()
+        events.append((name, event))
+
+    sizes = scorer.summary.tolist()
+    if scorer.score_graph is None or sizes[8]:
+        raise ValueError("the chosen rows must use the packed root-K/V scorer")
+    try:
+        with ExitStack() as hooks, torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            def mark(module, name, *, after=False):
+                callback = lambda *unused: boundary(name)
+                register = module.register_forward_hook if after else module.register_forward_pre_hook
+                hooks.callback(register(callback).remove)
+            mark(scorer.student.input, "input_projection")
+            mark(scorer.student.input, "input_norm", after=True)
+            for i, layer in enumerate(scorer.student.layers, 1):
+                mark(layer.qkv, f"layer{i}_qkv")
+                mark(layer.qkv, f"layer{i}_attention", after=True)
+                mark(layer.mix, f"layer{i}_mix_and_norm")
+            feed_forward = scorer.feed_forward
+            layers = {layer: i for i, layer in enumerate(scorer.student.layers, 1)}
+            def marked_ffn(layer, norm):
+                boundary(f"layer{layers[layer]}_ffn")
+                delta = feed_forward(layer, norm)
+                boundary(f"layer{layers[layer]}_residual")
+                return delta
+            hooks.enter_context(patch.object(scorer, "feed_forward", marked_ffn))
+            mark(scorer.student.head, "action_head_and_scatter")
+            with capture_policy_graph(graph):
+                boundary("dynamic_tokens")
+                logits = scorer.forward()
+                boundary("end")
+        normal, stages = [], []
+        start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+        for i in range(repeats + 4):
+            for marked in ((True, False) if i % 2 else (False, True)):
+                start.record()
+                (graph if marked else scorer.score_graph).replay()
+                end.record()
+                end.synchronize()
+                if i < 4:
+                    continue
+                if marked:
+                    stages.append([a.elapsed_time(b) for (_, a), (_, b) in zip(events, events[1:])])
+                else:
+                    normal.append(start.elapsed_time(end))
+        torch.testing.assert_close(logits, scorer.output, rtol=0, atol=0)
+        stages.sort(key=sum)
+        cut = len(stages) // 10
+        kept = stages[cut:len(stages)-cut]
+        averages = [statistics.mean(part) for part in zip(*kept, strict=True)]
+        return dict(rows=len(scorer.owners), live_tokens=sizes[6], allocated_tokens=scorer.capacity[-2],
+                    live_actions=sizes[7], allocated_actions=scorer.capacity[-1],
+                    prefix_width=scorer.present.shape[1], normal_graph_ms=statistics.median(normal),
+                    marked_graph_ms=sum(averages), stages_ms=dict(zip([n for n,_ in events[:-1]], averages, strict=True)))
+    finally:
+        graph.reset()
+
+
+def compare_fused_packed_ffn(scorer, repeats):
+    """Pair the existing graph with a BF16 bias/ReLU GEMM on exactly the same live token buffers."""
+    from tools.benchmark_upper_tokens import compare_policy_scores
+    from sts2.search.inference import capture_policy_graph
+
+    def unfused(layer, norm):
+        return layer.ff2(torch.relu(layer.ff1(norm)))
+
+    graph = torch.cuda.CUDAGraph()
+    with patch.object(scorer, "feed_forward", unfused), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        scorer.forward()
+        torch.cuda.synchronize()
+        with capture_policy_graph(graph):
+            candidate = scorer.forward()
+    try:
+        graph.replay()
+        scorer.score_graph.replay()
+        parity = compare_policy_scores(scorer.output, candidate, scorer.legal)
+        samples = {"baseline": [], "fused_ffn": []}
+        start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+        for i in range(repeats + 5):
+            for key in (list(samples) if i % 2 else list(reversed(samples))):
+                target = graph if key == "baseline" else scorer.score_graph
+                start.record()
+                target.replay()
+                end.record()
+                end.synchronize()
+                if i >= 5:
+                    samples[key].append(start.elapsed_time(end))
+        return dict(graph_ms={k: statistics.median(v) for k, v in samples.items()}, parity=parity)
+    finally:
+        graph.reset()
+
+
 @contextmanager
 def mark_student_calls(student, tokenizer, memory, mark):
     """Add event boundaries to calls already made by branch_logits, leaving their arguments intact."""

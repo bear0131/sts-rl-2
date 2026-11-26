@@ -13,6 +13,62 @@ Temporary action counts are restored even when packing exceeds its capacity.
 
 import triton
 import triton.language as tl
+import torch
+
+
+@triton.jit
+def _token_candidates(ROWS, OWNER, SELECT, CAT, SCALARS, TABLE, HASH,
+                      CAT_WIDTH: tl.constexpr, SCALAR_WIDTH: tl.constexpr, CAP: tl.constexpr):
+    row = tl.program_id(0)
+    j = tl.arange(0, 32)
+    src = tl.load(ROWS + row)
+    cat = tl.load(CAT + src * CAT_WIDTH + j)
+    x = tl.load(SCALARS + src * SCALAR_WIDTH + (j * 47) % SCALAR_WIDTH).to(tl.uint32, bitcast=True)
+    mixed = (x ^ cat.to(tl.uint32) * 0x9E3779B9) * (2 * j + 1).to(tl.uint32)
+    h = tl.sum(mixed ^ (mixed >> 16), 0).to(tl.uint32)
+    h ^= tl.load(OWNER + row).to(tl.uint32) * 0x85EBCA6B
+    h ^= tl.load(SELECT + row).to(tl.uint32) * 0x27D4EB2D
+    key = (h ^ (h >> 13)) & (CAP - 1)
+    tl.store(HASH + row, key)
+    tl.atomic_min(TABLE + key, row, sem="relaxed")
+
+
+@triton.jit
+def _token_equal(ROWS, OWNER, SELECT, FIELDS, TABLE, HASH, REPS,
+                 WIDTHS: tl.constexpr, LEGAL_FIELD: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    other = tl.load(TABLE + tl.load(HASH + row))
+    equal = (other < row) & (tl.load(OWNER + row) == tl.load(OWNER + other))
+    equal &= tl.load(SELECT + row) == tl.load(SELECT + other)
+    if equal:
+        src, dst = tl.load(ROWS + row), tl.load(ROWS + other)
+        for i in tl.static_range(len(WIDTHS)):
+            start = 0
+            while equal & (start < WIDTHS[i]):
+                j = start + tl.arange(0, BLOCK)
+                x = tl.load(FIELDS[i] + src * WIDTHS[i] + j, j < WIDTHS[i], 0)
+                y = tl.load(FIELDS[i] + dst * WIDTHS[i] + j, j < WIDTHS[i], 0)
+                if i == LEGAL_FIELD:
+                    difference = (x == -1) != (y == -1)
+                else:
+                    difference = x != y
+                equal = tl.sum(difference.to(tl.int32), 0) == 0
+                start += BLOCK
+    tl.store(REPS + row, tl.where(equal, other, row))
+
+
+def token_representatives(rows, owners, selections, raw):
+    """Reuse the frame's first exact public input. Each row keeps its own RNG and action bits."""
+    capacity = triton.next_power_of_2(4 * len(rows))
+    table = rows.new_full((capacity,), 2147483647, dtype=torch.int32)
+    proposed = table.new_empty(len(rows))
+    representatives = rows.new_empty(len(rows))
+    widths = tuple(t[0].numel() for t in raw)
+    _token_candidates[(len(rows),)](rows, owners, selections, raw[1], raw[0], table, proposed,
+                                    widths[1], widths[0], capacity, num_warps=1)
+    _token_equal[(len(rows),)](rows, owners, selections, raw, table, proposed, representatives,
+                               widths, 4, 256, num_warps=4)
+    return representatives
 
 
 @triton.jit
@@ -65,6 +121,7 @@ def compare(
     REPS,
     SAVED,
     OWNERS,
+    LIVE=None, PREFIX=None, HAS_PREFIX: tl.constexpr = False,
 ):
     if tl.load(FLAGS + 2) == 0:
         count = tl.load(DISPATCH)
@@ -83,8 +140,12 @@ def compare(
             ):
                 other = tl.load(TABLE + tl.load(HASH + sid))
                 mb = META + other * 4
+                same_prefix = True
+                if HAS_PREFIX:
+                    same_prefix = tl.load(PREFIX + tl.load(LIVE + sid)) == tl.load(PREFIX + tl.load(LIVE + other))
                 if (
                     (other != sid)
+                    & same_prefix
                     & (na == tl.load(mb))
                     & (ne == tl.load(mb + 1))
                     & (tl.load(META + sid * 4 + 3) == tl.load(mb + 3))
@@ -160,10 +221,11 @@ def scatter(META, SCORE, DISPATCH, SUMMARY, REPS, SAVED, TOTAL):
         tl.atomic_add(TOTAL, sumrows, sem="relaxed")
 
 
-def prepare(p, w, n):
-    cap = w["shared_table"].numel()
-    w["shared_table"].fill_(2147483647)
-    w["shared_rep"].fill_(-1)
+def prepare(p, w, n, rows=None):
+    rows = len(w["shared_rep"]) if rows is None else rows
+    cap = 4 * triton.next_power_of_2(rows)
+    w["shared_table"][:cap].fill_(2147483647)
+    w["shared_rep"][:rows].fill_(-1)
     propose[(n,)](
         p.meta,
         p.chunks,
@@ -176,6 +238,8 @@ def prepare(p, w, n):
         cap,
         num_warps=1,
     )
+    bank = getattr(p.flat, "prefix_bank", None)
+    prefix_args = (w["live"], bank.owners, True) if bank is not None else ()
     compare[(n,)](
         p.meta,
         p.chunks,
@@ -195,6 +259,7 @@ def prepare(p, w, n):
         w["shared_rep"],
         w["shared_saved"],
         w["owners"],
+        *prefix_args,
         num_warps=4,
     )
 

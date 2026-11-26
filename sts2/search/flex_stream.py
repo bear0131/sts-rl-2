@@ -7,7 +7,7 @@ P = artifact_directory()
 from .device_buffers import *
 from .finite_plan import aggregate
 from .root_ledger import RootLedger
-from .state_pages import DevicePages
+from .state_pages import DevicePages, SlotPages
 
 P = artifact_directory()
 
@@ -56,8 +56,8 @@ class StreamingPool(ScoringPool):
         self.flat = flat
         if modules is None or net is None or flat is None:
             raise ValueError("a compiled backend and frozen policy are required")
-        self.deck_consumer = (
-            getattr(self.flat, "consumer", None) == "deck-latent-combat-v1"
+        self.deck_consumer = getattr(self.flat, "consumer", None) in (
+            "deck-latent-combat-v1", "token-playout",
         )
         self.rule_apply_threads = (
             8
@@ -98,7 +98,9 @@ class StreamingPool(ScoringPool):
         self.roots = arr((self.m, self.layout), torch.uint8)
         self.arena = arr((self.n,), torch.int64).zero_()
         assert self.modules.identity["rules"]["chain_addressing_version"] == 1
-        self.state_pages = DevicePages(
+        self.fixed_slots = getattr(self.flat, "prefix_bank", None) is not None
+        pages = SlotPages if self.fixed_slots else DevicePages
+        self.state_pages = pages(
             self.m,
             self.budget_cap,
             self.layout,
@@ -158,7 +160,7 @@ class StreamingPool(ScoringPool):
         self.iterations = 0
         self.completed_counts = collections.Counter()
         self.allocate_actions(F * 8)
-        self.allocate_entities(F * 128)
+        self.allocate_entities(F if getattr(self.flat, "consumer", None) == "token-playout" else F * 128)
         self.refresh()
 
     def launch(self, name, tensors, ints=(), wide=(), grid=None):
@@ -176,6 +178,12 @@ class StreamingPool(ScoringPool):
                 name = "packed_" + name[len("stream_") :]
         if self.deck_consumer:
             if name == "packed_start":
+                if "packed_seed_worlds" in self.funcs:
+                    ScoringPool.launch(self, "packed_seed_worlds", [
+                        self.roots, self.arena, tensors[2], self.budgets, self.action_counts,
+                        self.paired_words, self.constructed,
+                    ], ints[:2], grid=grid)
+                    name = "packed_start_siblings"
                 tensors = tensors + [
                     self.paired_words,
                     self.pcg,
@@ -202,6 +210,10 @@ class StreamingPool(ScoringPool):
     def prepare_pages(self, handles, rows):
         assert all(h.slot not in self.page_leases for h in handles)
         specs = [((h.slot, h.generation), int(rows[h.key]["budget"])) for h in handles]
+        if self.fixed_slots:
+            leases = self.state_pages.acquire(specs, self.publish_slot_blocks)
+            self.page_leases.update((h.slot, leases[(h.slot, h.generation)]) for h in handles)
+            return
         leases, pointers = self.state_pages.acquire(specs)
         try:
             indices = np.concatenate(
@@ -221,6 +233,14 @@ class StreamingPool(ScoringPool):
         for h in handles:
             self.page_leases[h.slot] = leases[(h.slot, h.generation)]
 
+    def publish_slot_blocks(self, blocks):
+        ids = self.upload(list(blocks), np.int64)
+        base = self.upload([block.data_ptr() for block in blocks.values()], np.int64)
+        lengths = self.upload([len(block) for block in blocks.values()], np.int32)
+        columns = torch.arange(self.budget_cap, device=self.arena.device)
+        addresses = torch.where(columns < lengths[:, None], base[:, None] + columns * self.layout, 0)
+        self.arena.view(self.m, self.budget_cap).index_copy_(0, ids, addresses)
+
     def retire_roots(self, output):
         if not output:
             return
@@ -238,8 +258,8 @@ class StreamingPool(ScoringPool):
             [len(slots), self.budget_cap],
             grid=len(slots) * self.budget_cap,
         )
-        self.arena.view(self.m, self.budget_cap).index_fill_(0, ids.long(), 0)
-        # Same-stream destruction and pointer clearing precede every later reuse.
+        if not self.fixed_slots:
+            self.arena.view(self.m, self.budget_cap).index_fill_(0, ids.long(), 0)
         self.state_pages.release(leases)
         for s in slots:
             del self.page_leases[s]
@@ -250,7 +270,10 @@ class StreamingPool(ScoringPool):
             a = a.view(np.int64)
         if a.dtype == np.uint32:
             a = a.view(np.int32)
-        return torch.from_numpy(a).cuda()
+        source = torch.from_numpy(a)
+        # Pageable inputs are staged by CUDA. A caller can reuse pinned inputs
+        # as soon as this method returns, so complete their copy here.
+        return source.cuda(non_blocking=not source.is_pinned())
 
     def grow_inventory(self, required):
         if required <= self.I:
@@ -317,6 +340,9 @@ class StreamingPool(ScoringPool):
     def pending(self):
         return bool(len(self.ledger))
 
+    def root_result(self, root, plan, values, outcomes, stats):
+        return aggregate([root], plan, values, outcomes, stats)[0]
+
     def reap(self):
         if not self.pending:
             return {}
@@ -377,16 +403,29 @@ class StreamingPool(ScoringPool):
             if not handles:
                 return {}
         indices = self.upload([h.slot for h in handles], np.int64)
+        width = max(self.bank[h.slot]["budget"] for h in handles)
+        if all(self.bank[h.slot].get("token_training_stats") for h in handles):
+            from .root_totals import training_stats
+
+            output = {}
+            for h, totals in zip(handles, training_stats(self, indices, width), strict=True):
+                nonforced, forced, decisions, selections, cuts = totals
+                output[h.key] = dict(simulations=self.bank[h.slot]["budget"],
+                                     nonforced_decisions=nonforced, forced_actions=forced,
+                                     atomic_decisions=decisions, actual_transitions=decisions-selections,
+                                     depth_cuts=cuts)
+            return self.release_results(handles, output)
         stats = (
-            self.stats.view(self.m, self.budget_cap, STAT)[indices]
+            self.stats.view(self.m, self.budget_cap, STAT)[indices, :width]
             .cpu()
             .numpy()
             .view(np.uint64)
         )
-        values = self.values.view(self.m, self.budget_cap)[indices].cpu().numpy()
-        outcomes = self.outcomes.view(self.m, self.budget_cap)[indices].cpu().numpy()
+        values = self.values.view(self.m, self.budget_cap)[indices, :width].cpu().numpy()
+        outcomes = self.outcomes.view(self.m, self.budget_cap)[indices, :width].cpu().numpy()
         contexts = (
-            self.root_inputs[indices, :64].cpu().numpy() if self.deck_consumer else None
+            self.root_inputs[indices, :64].cpu().numpy()
+            if getattr(self.flat, "consumer", None) == "deck-latent-combat-v1" else None
         )
         output = {}
         for k, h in enumerate(handles):
@@ -397,9 +436,7 @@ class StreamingPool(ScoringPool):
                 root=np.zeros(b, np.int32),
                 action_index=np.asarray(r["order"], np.int32)[np.arange(b) % na],
             )
-            result = aggregate([r], plan, values[k, :b], outcomes[k, :b], stats[k, :b])[
-                0
-            ]
+            result = self.root_result(r, plan, values[k, :b], outcomes[k, :b], stats[k, :b])
             if r.get("combat_exit_evaluator") == "hp-boss-win":
                 result["value_statistic"] = "hp-boss-win"
                 self.completed_counts["manual_exit_leaves"] += int(result["terminal_visits"].sum())
@@ -414,6 +451,13 @@ class StreamingPool(ScoringPool):
                 result.update(root_logits=r["root_logits"], root_value=r["root_value"])
             if contexts is not None:
                 result["combat_context"] = contexts[k]
+            output[h.key] = result
+        return self.release_results(handles, output)
+
+    def release_results(self, handles, output):
+        for h in handles:
+            result = output[h.key]
+            b = self.bank[h.slot]["budget"]
             result["root_generation"] = h.generation
             result["root_slot"] = h.slot
             assert (
@@ -428,7 +472,6 @@ class StreamingPool(ScoringPool):
                 forced=result["forced_actions"],
                 cuts=result["depth_cuts"],
             )
-            output[h.key] = result
             self.ledger.release(h)
             self.bank[h.slot] = None
             if self.deck_consumer:

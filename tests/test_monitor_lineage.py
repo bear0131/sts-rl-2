@@ -140,6 +140,24 @@ class MonitorLineage(unittest.TestCase):
                 self.assertEqual(curve['rows'][-1]['upper/reward_gold_pickup_rate'], .75)
                 self.assertTrue(curve['default_visible'])
 
+    def test_archived_token_curves_retain_all_raw_metrics_and_real_denominators(self):
+        row = {'rollout_round': 1, 'token/game_actions': 393216, 'token/update_l2': .12,
+               'game/episode_return_sum': 3.4, 'anchor/hp_count': 90,
+               'upper/reward_gold_taken': 11, 'upper/reward_gold_resolved': 14}
+        legacy = {'rollout_round': 1, 'unplotted_payload': [10, 20]}
+        state = dict(rows=[], ranks=[], comparisons=[
+            dict(run_id='previous', rows=[row], default_visible=True),
+            dict(run_id='legacy', rows=[legacy])])
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'training.html'
+            page.write_text("const metrics=['rollout_round'];")
+            cache = {}
+            for _ in range(2):
+                previous, other = chart_snapshot(state, page, cache)['comparisons']
+                self.assertEqual(previous['rows'], [row])
+                self.assertTrue(previous['default_visible'])
+                self.assertEqual(other['rows'], [{'rollout_round': 1}])
+
     def test_scaled_update_batches_use_the_original_501_fork(self):
         worklog = Path(__file__).resolve().parents[1] / 'worklog'
         baseline = json.loads((worklog / 'continuous-half-rate-501.json').read_bytes())

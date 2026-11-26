@@ -20,9 +20,9 @@ def write_json(path, value):
     os.replace(temp, path)
 
 
-def fetch(url):
+def fetch(url, *, timeout=20):
     request = Request(url, headers={"Accept-Encoding": "gzip"})
-    with opener.open(request, timeout=20) as reply:
+    with opener.open(request, timeout=timeout) as reply:
         raw = reply.read()
         if reply.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
@@ -39,17 +39,28 @@ def training_windows(rows, size, *, all_endings=False):
         group = rows[i * size:(i + 1) * size]
         games = sum(r[games_key] for r in group)
         wins = sum(r[wins_key] for r in group)
+        natural_floors = all_endings and any("game/round_floor_mean" in r for r in group)
         window = dict(start=group[0]["rollout_round"], end=group[-1]["rollout_round"],
                       win=wins / games if games else None,
-                      floor=sum(r["game/floor_mean"] for r in group) / size,
                       explained=sum(r["pure_rl/value_pre/all/explained_variance"] for r in group) / size)
+        if not natural_floors:
+            window["floor"] = sum(r["game/floor_mean"] for r in group) / size
         if all_endings:
+            floor_sum = 0.
             for row in group:
                 count, won, reward = row[games_key], row[wins_key], row["game/episode_return_sum"]
                 if (count != row["game/episode_return_games"] or not 0 <= won <= count
                         or not math.isfinite(reward) or (count == 0 and reward != 0)):
                     raise ValueError(f'inconsistent natural endings in round {row["rollout_round"]}')
+                if natural_floors and count:
+                    floor = row.get("game/round_floor_mean")
+                    if floor is None or not math.isfinite(floor):
+                        raise ValueError(f'incomplete natural ending floors in round {row["rollout_round"]}')
+                    floor_sum += count * floor
+            if natural_floors:
+                window["floor"] = floor_sum / games if games else None
             window.update(games=games, wins=wins,
+                          floor_scope="all_endings" if natural_floors else "recent_games",
                           mean_reward=sum(r["game/episode_return_sum"] for r in group) / games if games else None)
         windows.append(window)
     return windows
@@ -63,7 +74,8 @@ def trend(rows, size, *, all_endings=False):
         return None
     previous, latest = windows[-2:]
     drop = latest["win"] - previous["win"]
-    if drop <= -.02 and latest["floor"] <= previous["floor"]:
+    same_floors = latest.get("floor_scope") == previous.get("floor_scope")
+    if drop <= -.02 and (not same_floors or latest["floor"] <= previous["floor"]):
         return windows[-3:]
     if len(windows) >= 3 and drop <= .005 and previous["win"] - windows[-3]["win"] <= .005:
         return windows[-3:]
@@ -78,8 +90,7 @@ def assess(config, page, state, now):
     n = rows[-1]["rollout_round"] if rows else first - 1
     if config.get("target_step") and rows and n >= config["target_min_round"] and rows[-1]["global_timesteps"] >= config["target_step"]:
         target = n
-    if state.get("round") != n:
-        state.update(round=n, moved_at=now)
+    state["round"] = n
     issues = {}
     if [r["rollout_round"] for r in rows] != list(range(first, n + 1)) or any(
             r.get("training_source") != config["run_id"] for r in rows):
@@ -97,11 +108,27 @@ def assess(config, page, state, now):
                (r.get("errors") or not r.get("alive") and (target is None or r.get("saved_round", 0) < target))]
     if stopped:
         issues["trainer"] = {"stopped_or_error_ranks": stopped}
-    if (target is None or n < target) and now - state.setdefault("moved_at", now) > config["stall_seconds"]:
-        issues["stalled"] = {"last_saved": n, "seconds": int(now - state["moved_at"])}
+    fresh = "monitor" not in issues and not read_errors
+    poll_gap = now - state.get("checked_at", now) > max(180, 3 * config.get("poll_seconds", 45))
+    if fresh and ranks:
+        common = min(r.get("saved_round", n) for r in ranks)
+        if state.get("observed_common_round") != common or poll_gap:
+            state.update(observed_common_round=common, moved_at=now)
+        if (target is None or common < target) and now - state["moved_at"] > config["stall_seconds"]:
+            issues["stalled"] = {"last_saved": common, "seconds": int(now - state["moved_at"])}
+    else:
+        state.pop("observed_common_round", None)
+    if poll_gap or not fresh:
+        state["sampling_since"] = {}
     if rows:
         r = rows[-1]
-        missing = [k for k in config["numeric_keys"] if not isinstance(r.get(k), (float, int))
+        expected_return = config.get("combat_return")
+        if expected_return and r.get("token/combat_return") != expected_return:
+            issues["combat_return"] = {"round": n, "expected": expected_return, "observed": r.get("token/combat_return")}
+        required = config["numeric_keys"]
+        if config.get("anchor_round") and n >= config["anchor_round"] and r.get("token/search_roots"):
+            required = [*required, *config.get("search_profile_keys", ())]
+        missing = [k for k in required if not isinstance(r.get(k), (float, int))
                    or not math.isfinite(r[k])]
         if missing:
             issues["curves"] = {"round": n, "missing": missing}
@@ -129,7 +156,7 @@ def assess(config, page, state, now):
         limit = config["sampling_limit"]
         if config.get("anchor_round"):
             active_sampling = {}
-            for rank in ranks:
+            for rank in ranks if fresh else ():
                 progress = rank.get("progress", {})
                 number = progress.get("round", 0)
                 if (not rank.get("alive") or rank.get("connection_error")
@@ -145,21 +172,25 @@ def assess(config, page, state, now):
         if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",
                                          "monitor/slowest/rollout_sec")) > limit:
             issues["sampling"] = {"seconds_limit": limit}
+        if "sampling" in issues and config.get("search_profile_keys") and r.get("token/profile_sampled_batches"):
+            issues["sampling"]["profile_round"] = n
+            issues["sampling"]["profile"] = {key: r.get(key) for key in config["search_profile_keys"]}
         if not missing and "lineage" not in issues and "counts" not in issues:
             since = (len(rows) // config["trend_window"]) * config["trend_window"]
-            if since and state.get("trend_round") != since:
+            if since and (state.get("trend_round") != since or state.get("trend_version") != 2):
                 try:
                     state["trend"] = trend(rows[:since], config["trend_window"],
                                           all_endings=config.get("trend_all_endings", False))
                     if state["trend"] and config.get("consider_reward_and_floor"):
                         before, after = state["trend"][-2:]
-                        if (after["mean_reward"] > before["mean_reward"] + .002 and
+                        if (after.get("floor_scope") == before.get("floor_scope") and
+                                after["mean_reward"] > before["mean_reward"] + .002 and
                                 after["floor"] > before["floor"] + .5 and after["win"] >= before["win"]):
                             state["trend"] = None
                 except (KeyError, ValueError, TypeError) as exc:
                     issues["curves"] = {"through": rows[since - 1]["rollout_round"], "error": str(exc)}
                 else:
-                    state["trend_round"] = since
+                    state.update(trend_round=since, trend_version=2)
             if state.get("trend") and "curves" not in issues:
                 issues["trend"] = state["trend"]
     if target is not None and n >= target and len(ranks) == config["ranks"] and all(
@@ -188,6 +219,11 @@ def volumes(path, now, ranks):
 def debounce(issues, state, now, grace):
     since = state.setdefault("since", {})
     notified = state.setdefault("notified", [])
+    if windows := issues.get("trend"):
+        end = windows[-1]["end"]
+        if state.get("trend_event_end", end) != end and "trend" in notified:
+            notified.remove("trend")
+        state["trend_event_end"] = end
     for key in list(since):
         if key not in issues and ("monitor" not in issues or key in {"monitor", "disk", "disk_monitor"}):
             del since[key]
@@ -200,33 +236,74 @@ def debounce(issues, state, now, grace):
     return ready
 
 
+def open_queued_chat(queued, thread):
+    opened = queued.with_name(queued.name.replace("queued-", "opened-", 1))
+    if not opened.exists():
+        os.startfile(f"codex://threads/{thread}", "open", show_cmd=0)
+        opened.write_text(f"requested desktop chat {thread}", encoding="utf8")
+
+
+def wake_executable(configured):
+    if isinstance(configured, str):
+        return configured
+    for candidate in configured:
+        if shutil.which(candidate):
+            return candidate
+    if os.name == "nt":
+        # Desktop updates change the versioned WindowsApps directory.
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                 "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+                                capture_output=True, text=True, timeout=15,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode == 0:
+            for location in result.stdout.splitlines():
+                candidate = os.path.join(location.strip(), "app", "resources", "codex.exe")
+                if os.path.isabs(location.strip()) and shutil.which(candidate):
+                    return candidate
+    raise FileNotFoundError("configured Codex executable is unavailable")
+
+
 def wake_if_unattended(directory, event, config, now):
     if not config.get("wake_thread") or now - event["at"] < 90:
         return
-    executable = config["codex_cli"]
-    if isinstance(executable, list):
-        executable = next((p for p in executable if shutil.which(p)), None)
-        if executable is None:
-            raise FileNotFoundError("configured Codex executable is unavailable")
+    thread = str(UUID(config["wake_thread"]))
     marker = directory / f"delivery-{event['at']:.6f}"
+    if marker.exists():
+        return
+    queued = directory / f"queued-{event['at']:.6f}"
+    open_desktop = os.name == "nt" and config.get("open_queued_chat", False)
+    if queued.exists():
+        if open_desktop:
+            open_queued_chat(queued, thread)
+        return
+    executable = wake_executable(config["codex_cli"])
     try:
         marker.touch(exist_ok=False)
     except FileExistsError:
         return
-    thread = str(UUID(config["wake_thread"]))
-    prompt = (f"训练监守触发一次接手，事件文件 {directory.resolve() / 'pending.json'}。"
+    prompt = (f"训练监守事件 {event['at']:.6f}，事件文件 {directory.resolve() / 'pending.json'}。"
+              "请先核对该时间戳，已处理的同一事件无需再次接手。"
               "先读取事件并核实当前状态，按本聊天最新要求修复训练或监控。"
               "事件处理完毕按时间戳确认，正常时交回本机监守并休眠。")
     try:
+        result = subprocess.run([executable, "queue", "--thread", thread, "--message", prompt, "--resume"],
+                                cwd=config["workspace"], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         with (directory / "wake.log").open("ab") as log:
-            child = subprocess.Popen([executable, "--no-daemon", "exec", "resume", thread, prompt],
-                                     cwd=config["workspace"], stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=log,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError:
-        marker.unlink()
+            log.write(result.stdout + result.stderr)
+        if result.returncode:
+            raise OSError(f"Codex queue exited {result.returncode}: {result.stderr.decode(errors='replace')[-400:]}")
+        if b"could not resume" in result.stderr.lower():
+            # The CLI persisted the input but could not wake an idle server. An attached waiter can still claim it.
+            queued.write_bytes(result.stdout + result.stderr)
+            marker.unlink()
+            if open_desktop:
+                open_queued_chat(queued, thread)
+            return
+        marker.write_text(f"queued and resumed {thread}", encoding="utf8")
+    except (OSError, subprocess.TimeoutExpired):
+        marker.unlink(missing_ok=True)
         raise
-    marker.write_text(f"resumed {thread} pid {child.pid}", encoding="utf8")
 
 
 def run(config, directory):
@@ -241,7 +318,7 @@ def run(config, directory):
         now = time.time()
         page = {}
         try:
-            page = fetch(config["url"])
+            page = fetch(config["url"], timeout=config.get("request_timeout_seconds", 20))
             issues = assess(config, page, state, now)
         except Exception as exc:
             issues = {"monitor": f"{type(exc).__name__}: {str(exc)[:180]}"}
@@ -249,6 +326,8 @@ def run(config, directory):
                          {"checked_at": page.get("updated_at") or 0, "ranks": page.get("ranks", [])})
         issues.update(volumes(volume_source, now, config["ranks"]))
         ready = debounce(issues, state, now, config["grace_seconds"])
+        if not pending.exists():
+            state.pop("wake_error", None)
         state.update(checked_at=now, checks=state.get("checks", 0) + 1, issues=list(issues))
         if ready and not pending.exists():
             event = dict(run_id=config["run_id"], round=state.get("round"), at=now, issues=ready)
@@ -264,7 +343,7 @@ def run(config, directory):
         if event is not None:
             try:
                 wake_if_unattended(directory, event, config, now)
-            except OSError as exc:
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 state["wake_error"] = str(exc)
                 write_json(statefile, state)
             if "finished" in event["issues"] and (directory / f"delivery-{event['at']:.6f}").exists():
@@ -330,8 +409,9 @@ if __name__ == "__main__":
     elif args.mode == "ack":
         pending = args.state_dir / "pending.json"
         current = json.loads(pending.read_bytes())
-        if current["at"] != args.event_at:
+        displayed_at = f"{current['at']:.6f}"
+        if args.event_at not in (current["at"], float(displayed_at)):
             parser.error("ack needs the timestamp of the handled event")
-        os.replace(pending, args.state_dir / f"handled-{current['at']:.6f}.json")
+        os.replace(pending, args.state_dir / f"handled-{displayed_at}.json")
     else:
         wait(args.state_dir)

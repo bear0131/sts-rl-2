@@ -184,13 +184,14 @@ class TransformerCombatNetwork(FastCombatNetwork):
     multiples of eight, with no cap that could discard a legal candidate.
     Pile/relic summaries and root context remain cheap branch inputs.
     """
-    def __init__(self, space, cards, context_width):
+    def __init__(self, space, cards, context_width, *, split_targets=False):
         super().__init__(space, cards, context_width)
         del self.state_mlp, self.state_output, self.entity_film
         self.config = EntityCombatConfig(width=64, layers=2, heads=4, pile_queries=1)
         self.context_projection = nn.Linear(context_width, 64)
         self.pile_projection = nn.Linear(65, 64)
-        self.roles = nn.Embedding(9, 64)
+        self.split_targets = split_targets
+        self.roles = nn.Embedding(10 if split_targets else 9, 64)
         self.blocks = nn.ModuleList([EntityBlock(64, 4) for _ in range(2)])
 
     def token_inputs(self, obs, *, card_table=None):
@@ -216,6 +217,10 @@ class TransformerCombatNetwork(FastCombatNetwork):
             *[(f'pile{i}', piles[:, i:i+1], torch.ones_like(valid[:, :1])) for i in range(3)],
             ('select', entities['select'][:, :choice_width], valid[:, :choice_width]),
         ]
+        if self.split_targets:
+            from .complete_combat import pending_source_token
+            marker, active = pending_source_token(obs, entities['hand'], entities['potion'])
+            blocks.append(('target_request', marker, active))
         tokens, present, spans, offset = [], [], {}, 0
         for role, (name, value, keep) in enumerate(blocks):
             tokens.append(value + self.roles.weight[role])
@@ -231,8 +236,16 @@ class TransformerCombatNetwork(FastCombatNetwork):
 
     def encode(self, obs, active_relic_width=None, *, card_table=None):
         x, mask, spans, required = self.token_inputs(obs, card_table=card_table)
-        for block in self.blocks:
-            x = block(x, mask)
+        prefix = obs.get('_playout_memory')
+        if prefix is None:
+            for block in self.blocks:
+                x = block(x, mask)
+        else:
+            allowed = torch.cat((prefix.present, mask), 1)[:, None, None, :]
+            for block, (pk, pv) in zip(self.blocks, prefix.layers, strict=True):
+                q, k, v = block.project(x)
+                x = block.attend(x, q, torch.cat((pk.to(k.dtype), k), 2),
+                                 torch.cat((pv.to(v.dtype), v), 2), allowed)
         x = self.norm(x)
         result = {name: x[:, lo:hi] for name, (lo, hi) in spans.items()}
         # Heads still see the complete native candidate index space.
