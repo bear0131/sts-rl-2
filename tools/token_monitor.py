@@ -17,6 +17,47 @@ def simulator_page(monitor):
     return module["Simulator"](monitor)
 
 
+def worklog_feed(base):
+    """Add a read-only training branch alongside the normal message branch."""
+    class BranchFeed(base):
+        def __init__(self, config, cache):
+            super().__init__(config, cache)
+            branch = (config or {}).get("training_branch")
+            self.training = None
+            if branch and branch != config["branch"]:
+                training_config = dict(repository=config["repository"], branch=branch, allow_messages=False)
+                self.training = base(training_config, cache.with_name(cache.stem + ".training.json"))
+
+        def poll(self):
+            super().poll()
+            if self.training:
+                self.training.poll()
+
+        def snapshot(self):
+            primary = super().snapshot()
+            if not self.training:
+                return primary
+            data = json.loads(primary)
+            with self.training.lock:
+                training = dict(self.training.state)
+            branch = self.training.config["branch"]
+            by_path = {entry["path"]: entry for entry in data["entries"]}
+            dated = [(entry["path"], entry) for entry in data["entries"]]
+            for entry in training["entries"]:
+                path = entry["path"]
+                if entry != by_path.get(path):
+                    dated.append((path, dict(entry, path=f"{branch} · {path}")))
+            data["entries"] = [entry for _, entry in sorted(dated, key=lambda item: item[0], reverse=True)]
+            data["training_branch"] = branch
+            data["training_commit"] = training.get("commit")
+            data["training_updated_at"] = training.get("updated_at")
+            if training.get("error"):
+                data["error"] = " · ".join(filter(None, (data.get("error"), f"{branch} {training['error']}")))
+            return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+    return BranchFeed
+
+
 def dashboard_html(html):
     resources = ["加 1 点血", "加 10 金币", "移除首瓶已有药水", "清零首个非零跨战斗遗物计数"]
     specs = [
