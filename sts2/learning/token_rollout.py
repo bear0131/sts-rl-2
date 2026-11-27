@@ -35,6 +35,13 @@ def stacked(observations):
     return {k: np.stack([o[k] for o in observations]) for k in observations[0]}
 
 
+def sample_buttons(log_probabilities, draws):
+    probabilities = np.exp(log_probabilities.astype(np.float64))
+    cumulative = probabilities.cumsum(1)
+    actions = (cumulative <= (draws * cumulative[:, -1])[:, None]).sum(1)
+    return actions, probabilities
+
+
 class TokenRollout:
     def __init__(self, sample, cfg, *, on_policy=True):
         self.on_policy = on_policy
@@ -179,6 +186,9 @@ def collect_tokens(
 
     grouped_upload = device.type == "cuda" and hasattr(teacher, "rollout_forward")
     upper_stream = torch.cuda.Stream(device=device) if overlap and grouped_upload else None
+    if upper_stream is not None:
+        early_host = torch.empty(buf.behavior.shape[1:], dtype=torch.float32, pin_memory=True)
+        early_ready = torch.cuda.Event()
     prepare_combat = getattr(teacher, "prepare_rollout_combat", None)
     for t in range(cfg.horizon):
         # Pack directly into rollout storage. Search and teacher inference read
@@ -209,12 +219,16 @@ def collect_tokens(
                 if upper_stream is not None:
                     upper_stream.wait_stream(torch.cuda.current_stream(device))
         advanced = {}
+        draws = np.fromiter((r.random() for r in rng), np.float64) if upper_stream is not None else None
+        early_actions = {}
         if search is not None:
             if overlap:
                 def advance_independent():
+                    upper_slots = None
                     if upper_stream is not None:
                         with torch.cuda.stream(upper_stream), torch.autocast(device.type, enabled=False):
                             start = 0
+                            upper_scores = []
                             for screen, count in screens:
                                 end = start + count
                                 part = {k: v[start:end] for k, v in inputs.items()}
@@ -223,13 +237,28 @@ def collect_tokens(
                                     stats["prepared_real_combat_rows"] += count
                                 elif screen != EXIT:
                                     ready[screen] = teacher._screen_output(part, screen, False)
+                                    upper_scores.append(ready[screen][0])
                                 start = end
+                            if upper_scores:
+                                upper_slots = order[groups[order] != EXIT]
+                                scores = torch.cat(upper_scores).float().log_softmax(1)
+                                early_host[:len(upper_slots)].copy_(scores, non_blocking=True)
+                                early_ready.record()
                     for slot in np.flatnonzero(batch["combat_legal"].sum(1) == 1):
                         button = int(batch["combat_legal"][slot].argmax())
                         advanced[slot] = games[slot].step(
                             button, previous_observation=observations[slot], batch_combat=True)
+                    stats["overlapped_forced_steps"] += len(advanced)
+                    if upper_slots is not None:
+                        early_ready.synchronize()
+                        choices, _ = sample_buttons(early_host[:len(upper_slots)].numpy(), draws[upper_slots])
+                        for slot, button in zip(upper_slots, choices, strict=True):
+                            if slot not in advanced:
+                                early_actions[slot] = button
+                                advanced[slot] = games[slot].step(
+                                    button, previous_observation=observations[slot], batch_combat=True)
+                        stats["overlapped_upper_choices"] += len(early_actions)
                 means, visits, counters = search_owner.sample_during(games, batch, advance_independent)
-                stats["overlapped_forced_steps"] += len(advanced)
                 stats["overlapped_upper_screens"] += len(ready) - int(EXIT in ready)
             else:
                 means, visits, counters = search(games, batch)
@@ -251,10 +280,11 @@ def collect_tokens(
         lp = logits.float().log_softmax(1)
         # Use independent persistent per-game random streams, including across checkpoints.
         host = lp.cpu().numpy()
-        probs = np.exp(host.astype(np.float64))
-        cdf = probs.cumsum(1)
-        draws = np.fromiter((r.random() for r in rng), np.float64)
-        actions = (cdf <= (draws * cdf[:, -1])[:, None]).sum(1)
+        if draws is None:
+            draws = np.fromiter((r.random() for r in rng), np.float64)
+        actions, probs = sample_buttons(host, draws)
+        if any(actions[slot] != button for slot, button in early_actions.items()):
+            raise RuntimeError("early upper decision differs from the recorded behavior distribution")
         if replay_actions is not None:
             stats["proposal_agreement"] += int(np.count_nonzero(actions == replay_actions[t]))
             actions = replay_actions[t]

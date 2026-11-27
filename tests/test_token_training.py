@@ -15,6 +15,20 @@ from sts2.token_train import recovery_round
 
 
 class TokenPoolInputs(unittest.TestCase):
+    def test_early_choices_use_the_slot_draw_and_original_masked_distribution(self):
+        from sts2.learning.token_rollout import sample_buttons
+
+        scores = torch.tensor([[0., -torch.inf, -1., 3.], [-torch.inf, 0., -torch.inf, -torch.inf],
+                               [2., 2., -torch.inf, -2.], [0., -20., -20., 0.]])
+        draws = np.array([0., 0.9999999, 0.7, 0.5])
+        logp = scores.log_softmax(1).numpy()
+        p = np.exp(logp.astype(np.float64))
+        expected = (p.cumsum(1) <= (draws * p.cumsum(1)[:, -1])[:, None]).sum(1)
+        subset = np.array([3, 0, 1])
+        actions, probabilities = sample_buttons(scores[subset].log_softmax(1).numpy(), draws[subset])
+        np.testing.assert_array_equal(actions, expected[subset])
+        np.testing.assert_array_equal(probabilities, p[subset])
+
     def test_entity_prefix_growth_preserves_attention_operands(self):
         from types import SimpleNamespace
         from sts2.decision.upper_tokens import TokenMemory
