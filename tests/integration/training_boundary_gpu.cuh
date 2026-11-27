@@ -8,6 +8,7 @@ static inline unsigned char *packed_address(unsigned char *arena, int i) {
 #include "training/decision.cuh"
 #include "training/boundary.cuh"
 #include "training/role_inputs.cuh"
+#include "training/successor_block.cuh"
 
 #if defined(STS_TRAINING_BATTLE) && !defined(STS_FLAT_RULES)
 extern bool advanceProgram(Battle &);
@@ -57,6 +58,12 @@ extern "C" __global__ void boundary_fused(BOUNDARY_PARAMETERS) {
 }
 extern "C" __global__ void boundary_write(BOUNDARY_PARAMETERS) {
     boundary_tile<false>(b, h, prefix, chosen, status, io, mode, n, {ac, tc, qc, b1, b2});
+}
+extern "C" __global__ void boundary_successor_block(BOUNDARY_PARAMETERS) {
+    const int i=blockIdx.x;
+    if (i>=n || mode<0) return;
+    __shared__ training_battle::SuccessorScratch s;
+    training_battle::successor_block(b[i],i,i,i,prefix[i],mode!=0,*io,{ac,tc,qc,b1,b2},s);
 }
 extern "C" __global__ void boundary_plan(BOUNDARY_PARAMETERS) {
     const int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;

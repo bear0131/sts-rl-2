@@ -38,7 +38,7 @@ inline void prepare_row(const sts::BattleContext &battle, int row, int prefix, b
   }
 }
 
-template<bool separate_normal_features = false, class Group>
+template<bool separate_normal_features = false, bool layout_only = false, class Group>
 inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext &battle,
     int row, int prefix, bool value_mode, const unsigned long long *weights,
     const int *meta, int *allocator, const float *raw, const int *cat, int *legal,
@@ -141,6 +141,7 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
   }
   group.sync();
 
+  if constexpr (layout_only) return;
   if constexpr (separate_normal_features) {
     if (native) return;
   }

@@ -6,7 +6,8 @@ the checkpoint and opening/closing the search pool are outside every mode's time
 
 import argparse
 from collections import Counter, defaultdict, deque
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import ctypes
 from dataclasses import replace
 import hashlib
 import json
@@ -30,6 +31,37 @@ from sts2.search.frame_pipeline import FramePipeline
 from sts2.search.step_pipeline import StepPipeline
 from sts2.search.token_search import TokenSearch
 from sts2.session import Session
+
+
+@contextmanager
+def use_facts_observer(path):
+    if path is None:
+        yield
+        return
+    from sts2.search.run_device import check, lib, ptr
+
+    with path.open("rb") as source:
+        checksum = hashlib.file_digest(source, "sha256").hexdigest()
+    old_load = FrameModules.load
+    def load(modules, layout, deck, schema):
+        old_load(modules, layout, deck, schema)
+        if "training_policy_inputs" not in modules.functions:
+            raise ValueError("the paired control must use the same policy input ABI")
+        handle = ptr()
+        check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load public facts observer")
+        modules.handles.append(handle)
+        for name in ("successor_layout", "training_policy_inputs"):
+            fn = ptr()
+            check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)
+            modules.functions[name] = fn
+        sizes = torch.empty(2, dtype=torch.int64, device="cuda")
+        modules.launch("successor_layout", [sizes], [], 1, threads=1)
+        if sizes.tolist() != list(layout):
+            raise ValueError("public facts observer has incompatible battle and action sizes")
+        modules.identity["public_facts_inputs"] = {"sha256": checksum}
+
+    with patch.object(FrameModules, "load", load):
+        yield
 
 
 @triton.jit
@@ -446,6 +478,7 @@ def main():
         action="store_true",
         help="also measure the remaining path with branch vectors and token packing bypassed",
     )
+    parser.add_argument("--facts-observer", type=Path, help="exercise the separately built public-state projector on every real search frame")
     args = parser.parse_args()
     if min(args.steps, args.chunk) < 1 or args.repeat < 0:
         parser.error("steps and chunk must be positive, repeat must be nonnegative")
@@ -458,7 +491,7 @@ def main():
     if args.isolate_observation:
         modes.append("rules")
     for mode in modes:
-        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules):
+        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules), use_facts_observer(args.facts_observer):
             result = run(cp, args.steps, mode, chunks, labels, args.chunk, args.profile_load)
         if results:
             base = results[0]
@@ -480,6 +513,8 @@ def main():
             boss_budget=cp["signature"]["config"]["boss_budget"],
             results=results,
         )
+        if args.facts_observer:
+            output["facts_observer_sha256"] = hashlib.sha256(args.facts_observer.read_bytes()).hexdigest()
         temporary = args.output.with_suffix(args.output.suffix + ".tmp")
         temporary.write_text(json.dumps(output), encoding="utf8")
         temporary.replace(args.output)

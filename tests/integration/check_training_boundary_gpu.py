@@ -126,7 +126,8 @@ class Outputs:
 FEATURE_KERNELS = ["boundary_" + name for name in ("player", "monsters", "cards_and_potions", "relics", "piles")]
 
 
-def check_case(module, layout, records, tables, role, repeats, role_inputs=False, *, prepare_only=False):
+def check_case(module, layout, records, tables, role, repeats, role_inputs=False, *, prepare_only=False,
+               block_inputs=False):
     n = len(records)
     headers = torch.from_numpy(np.array([r[2] for r in records], dtype="<u4").view("<i4")).cuda()
     pre, ix = pack([r[3] for r in records])
@@ -164,17 +165,25 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             word = int(torch.nonzero(result != gold)[0].item())
             raise AssertionError(f"native state differs at output word {word}")
 
-    def write_reference():
+    def enumerate_actions(action_cap=None):
         if mode < 0:
             return
         run("training_decision", [arena, rows, prefix] +
             fields("weights bits keys sources targets meta allocator raw cat legal selected remaining") +
-            [count, value] + fields("masks"), [output.cap[0]], threads=32)
+            [count, value] + fields("masks"), [output.cap[0] if action_cap is None else action_cap], threads=32)
+
+    def encode_inputs():
+        if mode < 0:
+            return
         run("training_policy_inputs", [arena, rows, rows, prefix] +
             fields("weights meta allocator raw cat legal relics counters inputs") +
             [count, value] + fields("masks features symbols slots present queries blocks1 blocks2 owners "
                                     "starts lengths query_map scores totals"),
             [n, *output.cap[1:]], threads=128, items=n * 128)
+
+    def write_reference():
+        enumerate_actions()
+        encode_inputs()
 
     def write_roles(capacity):
         run("boundary_plan", [states, headers, prefix, chosen, status, output.pointers],
@@ -186,12 +195,30 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
     def settle():
         run("boundary_settle", [states, headers, prefix, chosen, status], [n])
 
+    writer = {"direct": "successor_direct", "facts": "successor_facts"}.get(block_inputs, "successor_block")
+
+    def write_block(capacity):
+        if block_inputs == "facts":
+            enumerate_actions(capacity[0])
+            run("successor_facts", [states, prefix, output.pointers], [mode, n, *capacity],
+                threads=128, items=n * 128)
+            return
+        if block_inputs == "direct":
+            args = [states, prefix, output.pointers]
+            run("successor_common", args, [mode, n, *capacity], threads=256, items=n * 256)
+            run("successor_exception", args, [mode, n, *capacity], threads=128, items=n * 32)
+            return
+        run("boundary_successor_block", [states, headers, prefix, chosen, status, output.pointers],
+            [mode, n, *capacity], threads=256, items=n*256)
+
     def execute(path, capacity=None):
         args = [states, headers, prefix, chosen, status]
         if path != "fused":
             settle()
         if path == "separate":
             write_reference()
+        elif path == writer and mode >= 0:
+            write_block(capacity or output.cap)
         elif path == "role_inputs" and mode >= 0:
             write_roles(capacity or output.cap)
         elif mode >= 0 or path == "fused":
@@ -201,10 +228,15 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
 
     if prepare_only:
         return SimpleNamespace(restore=restore, settle=settle, observe=write_reference,
-                               verify=verify, digest=output.digest)
+                               verify=verify, digest=output.digest, enumerate_actions=enumerate_actions,
+                               encode=encode_inputs, reset=output.reset,
+                               lengths=output.v["lengths"], features=output.v["features"], meta=output.v["meta"],
+                               starts=output.v["starts"], masks=output.v["masks"])
     report, kernel_times = {}, {}
     gold_inputs = None
-    for path in (("separate", "role_inputs") if role_inputs else ("separate", "split_warp", "fused")):
+    paths = ("separate", writer) if block_inputs else (
+        ("separate", "role_inputs") if role_inputs else ("separate", "split_warp", "fused"))
+    for path in paths:
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
             execute(path)
@@ -212,7 +244,7 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
         times = []
         for i in range(repeats + 1):
             restore()
-            if role_inputs:
+            if role_inputs or block_inputs:
                 output.v["features"].fill_(float("nan"))
             start.record()
             graph.replay()
@@ -252,11 +284,14 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             limits = list(output.cap)
             limits[column] = need - 1
             restore()
-            execute("role_inputs" if role_inputs else "fused", limits)
+            execute(writer if block_inputs else "role_inputs" if role_inputs else "fused", limits)
             if not int(output.v["allocator"][2].item()) & bit:
                 raise AssertionError(f"{name}: capacity failure was not reported")
             output.reset()
-            if role_inputs:
+            if block_inputs:
+                output.v["features"].fill_(float("nan"))
+                write_block(output.cap)
+            elif role_inputs:
                 output.v["features"].fill_(float("nan"))
                 write_roles(output.cap)
             else:
@@ -321,13 +356,190 @@ def check_overlap(module, layout, subset, tables, repeats):
     return reports
 
 
-def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1):
+def check_lengths(module, layout, subset, tables, repeats, target_rows, single_token=False):
+    def setup(records):
+        part = check_case(module, layout, records, tables, "policy", repeats, prepare_only=True)
+        part.restore()
+        part.settle()
+        part.observe()
+        return part
+
+    all_rows = setup(subset)
+    lengths = all_rows.lengths[:, 0].cpu().numpy()
+    actions = all_rows.meta[:, 0].cpu().numpy()
+    visible = all_rows.masks[:, 0].cpu().numpy()
+    all_rows.verify()  # Serializing the final state destroys its native storage.
+    del all_rows
+    valid = lengths > 0
+    if not valid.any():
+        return {"natural_histogram": {"0": len(subset)}, "groups": {}}
+    if single_token:
+        # Hold the states, actions, and decode path fixed. Only the diagnostic
+        # projection mask changes; these partial observations never enter a model.
+        slots = {"player": 0, "first_card": 1, "relics": 21, "draw_pile": 22}
+        required = sum(1 << s for s in slots.values())
+        ix = np.flatnonzero(valid & ((visible & required) == required))
+        if not len(ix):
+            raise ValueError("no multi-choice states contain every probe slot")
+        n = target_rows or len(ix)
+        rng = np.random.default_rng(569)
+        copies, remainder = divmod(n, len(ix))
+        take = np.concatenate((np.tile(ix, copies), rng.choice(ix, remainder, replace=False)))
+        rng.shuffle(take)
+        part = setup([subset[i] for i in take])
+        used = (part.masks[:, 0] | part.masks[:, 4]).long()
+        original_length = part.lengths[:, 0].clone()
+        def packed_rows():
+            length = part.lengths[:, 0]
+            owner = torch.repeat_interleave(torch.arange(n, device="cuda"), length)
+            offset = torch.arange(len(owner), device="cuda") - (length.cumsum(0) - length)[owner]
+            return owner, offset, part.starts[owner, 0] + offset
+        owner, offset, packed = packed_rows()
+        original_vectors = part.features[packed].clone()
+        expected = {}
+        for name, slot in slots.items():
+            index = sum(((used >> bit) & 1 for bit in range(slot)), torch.zeros_like(used))
+            expected[name] = part.features[part.starts[:, 0] + index].clone()
+            if name == "relics":
+                expected["omit_relics"] = original_vectors[offset != index[owner]]
+        expected_all = part.digest()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            part.encode()
+        start, stop = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
+        elapsed = {name: [] for name in ("all", *slots, "omit_relics")}
+        for rep in range(repeats + 1):
+            # Alternate order so clocks and allocator warmup do not favor a role.
+            for name in (list(elapsed) if rep % 2 == 0 else reversed(elapsed)):
+                part.reset()
+                part.enumerate_actions()
+                if name in slots:
+                    part.masks.zero_()
+                    part.masks[:, 0].fill_(1 << slots[name])
+                    part.masks[:, 4].fill_(1 << slots[name])
+                    part.meta[:, 1].fill_(1)
+                elif name == "omit_relics":
+                    bit = ~(1 << slots["relics"])
+                    part.masks[:, 0].bitwise_and_(bit)
+                    part.masks[:, 4].bitwise_and_(bit)
+                    part.meta[:, 1].copy_(original_length - 1)
+                start.record()
+                graph.replay()
+                stop.record()
+                stop.synchronize()
+                if rep:
+                    elapsed[name].append(start.elapsed_time(stop))
+                if rep in (0, repeats):
+                    if name in slots:
+                        actual = part.features[part.starts[:, 0]]
+                        if not torch.equal(actual.view(torch.int32), expected[name].view(torch.int32)):
+                            raise ValueError(f"one-token projection changed {name}")
+                    elif name == "omit_relics":
+                        actual = part.features[packed_rows()[2]]
+                        if not torch.equal(actual.view(torch.int32), expected[name].view(torch.int32)):
+                            raise ValueError("removing the relic token changed other features")
+                    elif part.digest() != expected_all:
+                        raise ValueError("complete input differs after one-token probe")
+        part.verify()
+        graph.reset()
+        return dict(rows=n, distinct_rows=len(np.unique(take)), eligible=len(ix),
+                    mean_full_length=float(lengths[take].mean()), mean_actions=float(actions[take].mean()),
+                    elapsed_ms=elapsed, digest=expected_all)
+    cuts = np.unique(np.quantile(lengths[valid], [0.25, 0.75], method="nearest")).tolist()
+    groups = {"forced": np.flatnonzero(~valid)}
+    start = 1
+    for end in [*cuts, int(lengths.max())]:
+        if end >= start:
+            groups[f"{start}-{end}"] = np.flatnonzero((lengths >= start) & (lengths <= end))
+        start = end + 1
+    groups = {name: ix for name, ix in groups.items() if len(ix)}
+    common_size = target_rows or min(1024, *(len(ix) for ix in groups.values()))
+    rng = np.random.default_rng(569)
+    result = {}
+    for name, ix in groups.items():
+        copies, remainder = divmod(common_size, len(ix))
+        take = np.concatenate((np.tile(ix, copies), rng.choice(ix, remainder, replace=False)))
+        if target_rows:
+            rng.shuffle(take)
+        else:
+            take.sort()
+        part = setup([subset[i] for i in take])
+        gold = part.digest()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            part.observe()
+        events = [torch.cuda.Event(enable_timing=True, external=True) for _ in range(3)]
+        detail = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(detail):
+            events[0].record()
+            part.enumerate_actions()
+            events[1].record()
+            part.encode()
+            events[2].record()
+        count = int(lengths[take].sum())
+        source = part.features[:count]
+        destination = torch.empty_like(source)
+        copy_graph = torch.cuda.CUDAGraph() if count else None
+        if copy_graph is not None:
+            with torch.cuda.graph(copy_graph):
+                destination.copy_(source)
+        start_event, stop = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
+        elapsed, phases, copy_ms = [], [], []
+        for trial in range(repeats + 1):
+            part.reset()
+            start_event.record()
+            graph.replay()
+            stop.record()
+            stop.synchronize()
+            part.reset()
+            detail.replay()
+            events[-1].synchronize()
+            if trial:
+                elapsed.append(start_event.elapsed_time(stop))
+                phases.append([a.elapsed_time(b) for a, b in zip(events, events[1:])])
+            if copy_graph is not None:
+                start_event.record()
+                copy_graph.replay()
+                stop.record()
+                stop.synchronize()
+                if trial:
+                    copy_ms.append(start_event.elapsed_time(stop))
+        if part.digest() != gold:
+            raise ValueError(f"repeated observation changed group {name}")
+        part.verify()
+        result[name] = dict(rows=common_size, available=len(ix), tokens=lengths[take].tolist(),
+                            actions=actions[take].tolist(), elapsed_ms=elapsed, phase_ms=phases,
+                            feature_copy_ms=copy_ms, feature_bytes=count * 128 * 4, digest=gold)
+        graph.reset()
+        detail.reset()
+        if copy_graph is not None:
+            copy_graph.reset()
+        del part
+    unique, counts = np.unique(lengths, return_counts=True)
+    return dict(natural_histogram=dict(zip(map(str, unique), map(int, counts))), groups=result)
+
+
+def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1, block_inputs=False,
+          direct_module=None, length_profile=False, length_rows=0, facts_module=None, single_token=False):
     records = load(directory)
     names = ["boundary_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
              "boundary_write", "training_decision", "training_policy_inputs"]
     if role_inputs:
         names.extend(["boundary_plan", *FEATURE_KERNELS])
+    if block_inputs:
+        names.append("boundary_successor_block")
     m = Module(binary, names)
+    direct = None
+    if direct_module:
+        direct = Module(direct_module, ["successor_common", "successor_exception"])
+        m.funcs.update(direct.funcs)
+        m.resources.update(direct.resources)
+        block_inputs = "direct"
+    elif facts_module:
+        direct = Module(facts_module, ["successor_facts"])
+        m.funcs.update(direct.funcs)
+        m.resources.update(direct.resources)
+        block_inputs = "facts"
     layout = torch.empty(5, dtype=torch.int32, device="cuda")
     m.launch("boundary_layout", [layout], grid=1, threads=1)
     layout = layout.cpu().tolist()
@@ -341,15 +553,21 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
         for role in ("policy", "value", "terminal", "refresh"):
             subset = [r for r in records if r[-1] == role and r[0]["upgrade_capacity"] == capacity]
             if subset:
+                if length_profile or single_token:
+                    if role == "policy":
+                        cases[f"{capacity}/{role}"] = check_lengths(m, layout, subset, tables, repeats, length_rows, single_token)
+                    continue
                 if overlap:
                     if role == 'policy' and len(subset) >= 4:
                         cases[f"{capacity}/{role}"] = check_overlap(m, layout, subset * copies, tables, repeats)
                     continue
-                cases[f"{capacity}/{role}"] = check_case(m, layout, subset, tables, role, repeats, role_inputs)
+                cases[f"{capacity}/{role}"] = check_case(m, layout, subset, tables, role, repeats,
+                                                         role_inputs, block_inputs=block_inputs)
                 if role == "policy":
                     # The sample may contain no natural search cutoff. Stop a
                     # subset at its captured decision and request only a value.
-                    cutoff_probes[str(capacity)] = check_case(m, layout, subset[::32], tables, "value", 1, role_inputs)
+                    cutoff_probes[str(capacity)] = check_case(m, layout, subset[::32], tables, "value", 1,
+                                                              role_inputs, block_inputs=block_inputs)
     report = dict(layout=layout, resources=m.resources, cases=cases, cutoff_probes=cutoff_probes,
                   independent_state_copies=copies,
                   device=torch.cuda.get_device_name(),
@@ -358,6 +576,8 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
                   peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
                   cpu_process_seconds=time.process_time(), rss_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     m.close()
+    if direct is not None:
+        direct.close()
     return report
 
 
@@ -370,6 +590,18 @@ if __name__ == "__main__":
                         help="compare independent feature-family writers against the original complete inputs")
     parser.add_argument("--overlap", action="store_true",
                         help="time rule execution alongside encoding of independent successor states")
+    parser.add_argument("--block-inputs", action="store_true",
+                        help="construct legal actions and public token features together for each successor")
+    parser.add_argument("--direct-module", type=Path,
+                        help="pair the reference with standalone common and exceptional writers")
+    parser.add_argument("--facts-module", type=Path,
+                        help="decode ordinary public state once and project its ordered facts to the full model rows")
+    parser.add_argument("--length-profile", action="store_true",
+                        help="time the original decision and encoding kernels at equal row counts by true token length")
+    parser.add_argument("--length-rows", type=int, default=0,
+                        help="balanced independently stored rows per length group, reusing observations when needed")
+    parser.add_argument("--single-token", action="store_true",
+                        help="on identical states time only one genuine feature vector or the full projection")
     parser.add_argument("--copies", type=int, default=1, choices=(1, 2, 4),
                         help="physically independent copies of the corpus in the overlap capacity experiment")
     parser.add_argument("--stack-kib", type=int, choices=(64, 96), default=96,
@@ -379,6 +611,11 @@ if __name__ == "__main__":
         parser.error("expected 1..100 repeats")
     if args.copies != 1 and not args.overlap:
         parser.error("--copies applies only to --overlap")
+    if args.length_rows < 0 or (args.length_rows and not (args.length_profile or args.single_token)):
+        parser.error("--length-rows requires length profiling and a nonnegative row count")
+    if sum(map(bool, (args.block_inputs, args.direct_module, args.role_inputs, args.overlap, args.length_profile, args.facts_module, args.single_token))) > 1:
+        parser.error("choose one comparison mode")
     initialize()
     driver_check(lib.cuCtxSetLimit(0, args.stack_kib * 1024), "boundary diagnostic stack")
-    print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs, args.overlap, args.copies)), flush=True)
+    print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs, args.overlap,
+                           args.copies, args.block_inputs, args.direct_module, args.length_profile, args.length_rows, args.facts_module, args.single_token)), flush=True)

@@ -56,13 +56,15 @@ def corpus_entry(game, cuda, boundaries):
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False, successors_only=False):
     if plain and not flat:
         raise ValueError("--plain requires --flat")
     if flat and reference:
         raise ValueError("flat and reference select different rule implementations")
     if sampler and (sampler not in ("rules", "observer") or boundaries or reference):
         raise ValueError("sampler modules require independent rules without corpus probes")
+    if successors_only and (not flat or sampler or boundaries):
+        raise ValueError("standalone successor writers require a flat corpus build")
     cuda = ROOT / "cuda"
     for name, expected in json.loads((cuda / "inputs.json").read_text()).items():
         if sha(inputs / name) != expected:
@@ -121,6 +123,9 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         codec = "training_state_codec.h" if sampler == "rules" else "state_codec.h"
         full = replace_once((cuda / (sampler + "_entry.cu")).read_text(), '#include "' + codec + '"',
                             '#include "native/include/state_codec.h"')
+    elif successors_only:
+        full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
+        full += '\n#include "training_successor_gpu.cuh"\n'
     else:
         full = corpus_entry(game, cuda, boundaries)
     complete = out / "complete.cu"
@@ -164,9 +169,11 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
+    parser.add_argument("--successors-only", action="store_true",
+                        help="compile the independent common and exceptional successor writers for paired replay")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
     parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
     parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only)
