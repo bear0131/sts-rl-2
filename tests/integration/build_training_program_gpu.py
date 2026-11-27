@@ -40,7 +40,7 @@ def link(library, objects, output, lto):
         fn("Destroy")(c.byref(handle))
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False):
     cuda = ROOT / "cuda"
     for name, expected in json.loads((cuda / "inputs.json").read_text()).items():
         if sha(inputs / name) != expected:
@@ -79,6 +79,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto):
     full += ('\n#include "native/include/state_codec.h"\n#include "sim/search/CombatChoices.h"\n#include "split_targets.cuh"\nusing sts::search::ActionType;\n'
              'static bool beginNative(const sts::search::Action &a, sts::BattleContext &bc) {' + begin +
              '\n}\n#include "training_program_gpu.cuh"\n')
+    if boundaries:
+        full += '#include "training_boundary_gpu.cuh"\n'
     complete = out / "complete.cu"
     write(complete, full)
     lib = c.CDLL(str(nvrtc))
@@ -96,6 +98,10 @@ def build(inputs, out, nvrtc, jitlink, reference, lto):
           '    if (i >= n || !status[i]) return;\n'
           '    training_battle::Program program;\n'
           '    if (training_battle::advance(b[i], program)) status[i] = 0;\n}\n')
+    if boundaries:
+        with fast.open("a") as f:
+            f.write("bool advanceProgram(sts::BattleContext& b) { training_battle::Program rules; "
+                    "return training_battle::advance(b, rules); }\n")
     suffix = ".ltoir" if lto else ".o"
     for src in (fast, complete):
         print(f"compiling {src.name}", flush=True)
@@ -109,5 +115,6 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--lto", action="store_true")
+    parser.add_argument("--boundaries", action="store_true")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries)

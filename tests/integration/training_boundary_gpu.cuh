@@ -1,0 +1,60 @@
+#include "bridge_common.h"
+#include "deck_inputs.cuh"
+#include "training/normal_actions.cuh"
+
+static inline unsigned char *packed_address(unsigned char *arena, int i) {
+    return reinterpret_cast<unsigned char *>(reinterpret_cast<const Word *>(arena)[i]);
+}
+#include "training/decision.cuh"
+#include "training/boundary.cuh"
+
+#ifdef STS_TRAINING_BATTLE
+extern bool advanceProgram(Battle &);
+#endif
+static inline void settle(Battle *states, const unsigned *header, int *prefix, unsigned *chosen,
+                          int *status, int row) {
+    for (unsigned depth = 0; depth < header[row * 10 + 3]; ++depth) {
+        start_step(states, header, prefix, chosen, status, depth, row);
+        if (status[row]) {
+#ifdef STS_TRAINING_BATTLE
+            if (!advanceProgram(states[row]))
+#endif
+                states[row].executeActions();
+        }
+    }
+}
+extern "C" __global__ void boundary_layout(int *out) {
+    out[0] = sizeof(Battle); out[1] = deck_input::RAW; out[2] = deck_input::CAT;
+    out[3] = deck_input::RELIC_WIDTH; out[4] = sizeof(training_battle::BoundaryBuffers);
+}
+extern "C" __global__ void boundary_settle(Battle *b, const unsigned *h, int *prefix, unsigned *chosen,
+                                           int *status, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) settle(b, h, prefix, chosen, status, i);
+}
+template<bool advance>
+__device__ void boundary_tile(Battle *b, const unsigned *h, int *prefix, unsigned *chosen, int *status,
+                              const training_battle::BoundaryBuffers *io, int mode, int n,
+                              training_battle::Capacity cap) {
+    // Several independent branches share a block. Each warp owns both its
+    // writable state and its output row all the way to the policy boundary.
+    const int warp = threadIdx.x >> 5;
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    if (i >= n) return;
+    if constexpr (advance) {
+        if ((threadIdx.x & 31) == 0) settle(b, h, prefix, chosen, status, i);
+        __syncwarp();
+    }
+    if (mode < 0) return;
+    __shared__ training_battle::RowScratch scratch[4];
+    training_battle::emit_boundary(b[i], i, i, i, prefix[i], mode != 0, *io, cap, scratch[warp]);
+}
+#define BOUNDARY_PARAMETERS Battle *b, const unsigned *h, int *prefix, unsigned *chosen, int *status, \
+    const training_battle::BoundaryBuffers *io, int mode, int n, int ac, int tc, int qc, int b1, int b2
+extern "C" __global__ void boundary_fused(BOUNDARY_PARAMETERS) {
+    boundary_tile<true>(b, h, prefix, chosen, status, io, mode, n, {ac, tc, qc, b1, b2});
+}
+extern "C" __global__ void boundary_write(BOUNDARY_PARAMETERS) {
+    boundary_tile<false>(b, h, prefix, chosen, status, io, mode, n, {ac, tc, qc, b1, b2});
+}
+#undef BOUNDARY_PARAMETERS

@@ -148,7 +148,8 @@ def build(inputs, output, nvrtc, nvcc, *, training_battle=False):
         (stage/"build.json").write_text(json.dumps(dict(format="sts2.cuda/1", files=files,
             training_battle=training_battle, training_sources=training_sources, inputs=sha(ROOT/"inputs.json"), nvrtc=sha(nvrtc),
             sources={name: sha(ROOT/name) for name in ("rules_entry.cu","observer_entry.cu","token_builder.cu",
-                "device_loop.cu","native/include/state_codec.h","public_action.h","deck_inputs.cuh","split_targets.cuh")},
+                "device_loop.cu","native/include/state_codec.h","public_action.h","deck_inputs.cuh","split_targets.cuh",
+                "training/normal_actions.cuh")},
             nvcc_version=subprocess.check_output([str(nvcc), "--version"], text=True).strip()), indent=2)+"\n")
         stage.rename(output)
     print(json.dumps(files))

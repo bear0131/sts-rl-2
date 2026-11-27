@@ -18,10 +18,8 @@ extern "C" __global__ void corpus_restore(Battle *b, const unsigned *header, Wor
     prefix[i] = int(h[4]);
     status[i] = 0;
 }
-extern "C" __global__ void corpus_begin(Battle *b, const unsigned *header, int *prefix,
-                                        unsigned *chosen, int *status, int substep, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
+static inline void start_step(Battle *b, const unsigned *header, int *prefix,
+                              unsigned *chosen, int *status, int substep, int i) {
     const auto *h = header + i * 10;
     if (substep >= int(h[3])) { status[i] = 0; return; }
     unsigned bits = h[6];
@@ -46,6 +44,11 @@ extern "C" __global__ void corpus_begin(Battle *b, const unsigned *header, int *
         a = NativeAction(NativeType::MULTI_CARD_SELECT, prefix[i] & split_target::hand_mask);
     status[i] = beginNative(a, b[i]) ? 1 : 0;
     prefix[i] &= split_target::mode;
+}
+extern "C" __global__ void corpus_begin(Battle *b, const unsigned *header, int *prefix,
+                                        unsigned *chosen, int *status, int substep, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) start_step(b, header, prefix, chosen, status, substep, i);
 }
 extern "C" __global__ void corpus_complete(Battle *b, int *status, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
