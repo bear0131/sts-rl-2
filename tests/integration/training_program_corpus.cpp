@@ -5,6 +5,7 @@
 #include "sim/search/CombatChoices.h"
 #include "state_codec.h"
 #include "split_targets.cuh"
+#include "training/card_hooks.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -62,11 +63,53 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     return committed;
 }
 
+static void checkListenerChanges() {
+    using namespace sts;
+    using training_battle::hasCardListener;
+    BattleContext b{};
+    auto attack = [&] { return hasCardListener<CardType::ATTACK>(b); };
+    auto skill = [&] { return hasCardListener<CardType::SKILL>(b); };
+    if (attack() || skill()) throw std::runtime_error("unexpected listener on an empty battle");
+    b.player.buff<PS::DOUBLE_TAP>(1);
+    if (!attack() || skill()) throw std::runtime_error("new attack listener");
+    b.player.decrementStatus<PS::DOUBLE_TAP>();
+    if (attack()) throw std::runtime_error("consumed Double Tap still registered");
+    b.monsters.monsterCount = 1;
+    auto &monster = b.monsters.arr[0];
+    monster.id = MonsterId::GREMLIN_NOB;
+    monster.setHasStatus<MS::ENRAGE>(true);
+    if (!skill() || attack()) throw std::runtime_error("new enemy skill listener");
+    monster.setHasStatus<MS::ENRAGE>(false);
+    if (skill()) throw std::runtime_error("removed enemy listener");
+
+    b.onUseRelicOrder.push_back(R::SHURIKEN);
+    b.onUseRelicOrder.push_back(R::KUNAI);
+    BattleContext sibling = b;
+    b.onUseRelicOrder = std::vector<RelicId>{R::MEDICAL_KIT};
+    b.curCardQueueItem.card = CardInstance(CardId::DAZED);
+    if (!hasCardListener<CardType::STATUS>(b) || attack() || !hasCardListener<CardType::ATTACK>(sibling))
+        throw std::runtime_error("relic replacement or independent branch copy");
+    b.curCardQueueItem.card = CardInstance(CardId::REGRET);
+    if (hasCardListener<CardType::STATUS>(b)) throw std::runtime_error("curse used the status-card relic");
+
+    std::array<Word, 32> words{};
+    device_state::Archive<false> save{words.data(), int(words.size())};
+    save.field(sibling.onUseRelicOrder);
+    device_state::Archive<true> load{words.data(), save.at};
+    load.field(b.onUseRelicOrder);
+    if (load.at != save.at || !attack() || skill() || b.onUseRelicOrder.size() != 2 ||
+        b.onUseRelicOrder[0] != R::SHURIKEN || b.onUseRelicOrder[1] != R::KUNAI)
+        throw std::runtime_error("restored order or derived registration");
+    b.onUseRelicOrder.clear();
+    if (attack()) throw std::runtime_error("cleared relic order");
+}
+
 int main() {
     unsigned h[10];
     int frames = 0;
     long long boundaries = 0;
     try {
+        checkListenerChanges();
         while (auto got = std::fread(h, 1, sizeof(h), stdin)) {
             if (got != sizeof(h) || h[3] < 1 || h[3] > 4 || !h[8] || h[8] > 8192 ||
                 !h[9] || h[9] > 8192) throw std::runtime_error("invalid frame header");

@@ -34,10 +34,13 @@ bool advance(sts::BattleContext &b, Rules &rules) {
     while (true) {
         const Phase next = phase(b);
         if (next == Phase::limit || !rules.accepts(next, b)) return false;
-        ++b.loopCount;
+        // A queued rule commits its counter only after recognizing the queue head.
+        if (next != Phase::effect) ++b.loopCount;
         switch (next) {
         case Phase::finished: return true;
-        case Phase::effect: rules.effect(b); break;
+        case Phase::effect:
+            if (!rules.effect(b)) return false;
+            break;
         case Phase::card: rules.card(b); break;
         case Phase::victory:
             b.outcome = Outcome::PLAYER_VICTORY;

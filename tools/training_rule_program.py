@@ -35,6 +35,10 @@ def emit(game, output):
     ):
         headers = game / "include/combat"
         header = (headers / (owner + ".h")).read_text()
+        if owner == "BattleContext":
+            header = replace_once(header, '#include "combat/CardSelectInfo.h"',
+                                  '#include "combat/CardSelectInfo.h"\n#include "training/card_listeners.h"')
+            header = replace_once(header, "std::vector<RelicId> onUseRelicOrder;", "CardUseRelics onUseRelicOrder;")
         source_name = "MonsterSpecific" if owner == "Monster" else owner
         source = (game / f"src/combat/{source_name}.cpp").read_text()
         if owner == "Monster":
@@ -46,6 +50,19 @@ def emit(game, output):
                 raise ValueError(f"Missing declaration {owner}::{op}")
             header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
             body = definition(source, owner + "::" + op)
+            if op == "useCard":
+                for kind, method, counter in (("ATTACK", "onUseAttackCard", "attacksPlayedThisTurn"),
+                                               ("SKILL", "onUseSkillCard", "skillsPlayedThisTurn"),
+                                               ("POWER", "onUsePowerCard", None),
+                                               ("STATUS", "onUseStatusOrCurseCard", None)):
+                    call = f"{method}();"
+                    guarded = f"if (training_battle::hasCardListener<CardType::{kind}>(*this)) {call}"
+                    if counter:
+                        guarded += f"\n            else ++player.{counter};"
+                    body = replace_once(body, call, guarded)
+                body = replace_once(body, "    triggerOnOtherCardPlayed(c);",
+                                    "    if (cards.handPainCount || player.hasStatus<PS::THOUSAND_CUTS>())\n"
+                                    "        triggerOnOtherCardPlayed(c);")
             if op in ("useAttackCard", "useSkillCard", "usePowerCard"):
                 body = restrict_cases(body, "CardId", families["card"])
             if op == "takeTurn":
@@ -63,7 +80,7 @@ def emit(game, output):
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
     effects = emit_effects(game, output, families)
-    program = ('#include "combat/BattleContext.h"\n#include "game/Game.h"\n'
+    program = ('#include "combat/BattleContext.h"\n#include "training/card_hooks.h"\n#include "game/Game.h"\n'
                '#ifndef __CUDACC_RTC__\n#include "game/GameContext.h"\n#endif\nusing namespace sts;\n' +
                "\n\n".join(bodies + guards + [effects]) + '\n#include "training/rule_program.h"\n')
     write(output / "training_program.cpp", program)
@@ -158,13 +175,35 @@ def emit_effects(game, output, families):
     hot_body.append("namespace training_battle {\nvoid applyHot(const RuleOperands &op, BattleContext &b) {\n"
                     "    switch(op.id) {\n" + "\n".join(f"    case {i}: {call[i]}(op.args,b); return;" for i in sorted(hot)) +
                     "\n    default: assert(false); return;\n    }\n}")
-    hot_body.append("static bool decode(const ProgramEffect &effect, RuleOperands &op) {\n"
-                    "    if (const auto* numbered = effect.operands()) {\n        switch (numbered->id) {\n" +
-                    "\n".join(f"        case {i}:" for i in sorted(hot)) +
-                    "\n            op = *numbered; return true;\n        default: return false;\n        }\n    }\n"
-                    "    const auto *entry = effect.target<OpeningAction>();\n    if (!entry) return false;\n"
-                    "    const int a=entry->a, b=entry->b, c=entry->c;\n    switch(entry->kind) {\n" +
-                    "\n".join(f"    case OpeningAction::{kind}: op = RuleOperands::make<{i}>({args}); return true;"
-                              for kind, (i, args) in portable_rules.items()) +
-                    "\n    default: return false;\n    }\n}\n} // namespace training_battle")
+    # Acquire operands before removing the queue head. The handler can append
+    # at either end, consume RNG, or stop at another decision.
+    hot_body.append("""
+template<void (*apply)(const int *, BattleContext &)>
+static bool consumeEffect(BattleContext &battle, RuleOperands op) {
+    ++battle.loopCount;
+    battle.actionQueue.popFront();
+    apply(op.args, battle);
+    return true;
+}
+static bool runQueuedEffect(BattleContext &battle) {
+    const auto &effect = battle.actionQueue.firstEffect();
+    if (const auto *numbered = effect.operands()) {
+        switch (numbered->id) {
+""" + "\n".join(f"        case {i}: return consumeEffect<{call[i]}>(battle, *numbered);"
+                for i in sorted(hot)) + """
+        default: return false;
+        }
+    }
+    const auto *entry = effect.target<OpeningAction>();
+    if (!entry) return false;
+    const int a = entry->a, b = entry->b, c = entry->c;
+    switch (entry->kind) {
+""" + "\n".join(f"    case OpeningAction::{kind}: return consumeEffect<{call[i]}>("
+                f"battle, RuleOperands::make<{i}>({args}));"
+                for kind, (i, args) in portable_rules.items()) + """
+    default: return false;
+    }
+}
+} // namespace training_battle
+""")
     return "\n".join(hot_body)

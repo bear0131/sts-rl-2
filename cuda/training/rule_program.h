@@ -3,9 +3,7 @@
 #include "training/advance.h"
 namespace training_battle {
 struct Program {
-    RuleOperands current{};
     bool accepts(Phase next, BattleContext &b) {
-        if (next == Phase::effect) return decode(b.actionQueue.firstEffect(), current);
         if (next == Phase::card) {
             const auto &item = b.cardQueue.front();
             return item.isEndTurn || admits_card(item.card.id);
@@ -19,10 +17,7 @@ struct Program {
     }
     void card(BattleContext &b) const { b.trainingPlayCardQueueItem(b.cardQueue.popFront()); }
     void enemy(BattleContext &b) const { b.monsters.trainingDoMonsterTurn(b); }
-    void effect(BattleContext &b) const {
-        b.actionQueue.popFront();
-        applyHot(current, b);
-    }
+    bool effect(BattleContext &b) const { return runQueuedEffect(b); }
     void enemyBoundary(BattleContext &b) const { b.enterPostEnemyTurnBoundary(); }
     void nextTurn(BattleContext &b) const { b.afterMonsterTurns(); }
     void endTurn(BattleContext &b) const { b.onTurnEnding(); }

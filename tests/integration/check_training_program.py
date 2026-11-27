@@ -22,9 +22,17 @@ struct MeasuredRules : training_battle::Program {
     bool accepts(training_battle::Phase phase, BattleContext &b) {
         if (committed == cut) return false;
         if (!Program::accepts(phase, b)) return false;
+        if (phase != training_battle::Phase::effect) record(phase);
+        return true;
+    }
+    bool effect(BattleContext &b) {
+        if (!Program::effect(b)) return false;
+        record(training_battle::Phase::effect);
+        return true;
+    }
+    void record(training_battle::Phase phase) {
         if (cut == std::numeric_limits<int>::max()) ++phases.at(int(phase));
         ++committed;
-        return true;
     }
 };
 bool runTrainingRules(sts::BattleContext &b) {
