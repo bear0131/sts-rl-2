@@ -33,6 +33,23 @@ struct StageRules {
     void drawOne(Battle &b) const { b.drawCards(1); }
 };
 
+// Run a whole player decision, including triggered cards and successive effects,
+// in the owning branch. The second kernel enters the original interpreter once,
+// at the first turn boundary or opaque effect this program cannot execute.
+struct PlayerSequence : StageRules<WorkGroup::cards> {
+    bool accepts(Phase p, Battle &b) const {
+        if (p == Phase::card) return !b.cardQueue.front().isEndTurn;
+        return p == Phase::effect || p == Phase::decision || p == Phase::finished || p == Phase::victory;
+    }
+    bool effect(Battle &b) const {
+        ++b.loopCount;
+        if (runQueuedEffect(b)) return true;
+        // The full interpreter consumes this instruction and its loop iteration.
+        --b.loopCount;
+        return false;
+    }
+};
+
 inline void enqueuePhase(Battle &b, int row, int *slots, int *counts, int n) {
     const int group = int(groupFor(phase(b)));
     slots[group*n + atomicAdd(counts+group, 1)] = row;
@@ -57,6 +74,14 @@ inline void runPhase(Battle *states, int *live, const int *slots, const int *cou
     else enqueuePhase(states[row], row, next, nextCounts, n);
 }
 } // namespace training_battle
+
+extern "C" __global__ void corpus_player_sequence(Battle *states, int *live, int n) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < n && live[row]) {
+        training_battle::PlayerSequence rules;
+        if (training_battle::advance(states[row], rules)) live[row] = 0;
+    }
+}
 
 extern "C" __global__ void corpus_classify(Battle *b, const int *live, int *slots, int *counts, int n) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;

@@ -65,7 +65,8 @@ class Module:
         check(lib.cuModuleUnload(self.handle), "unload corpus module")
 
 
-def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, phase_rounds=0, phase_tiles=False):
+def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, phase_rounds=0, phase_tiles=False,
+          player_sequence=False):
     h, (before, ix), (gold, ox) = data
     n = h.shape[0]
     names = ["corpus_layout", "corpus_restore", "corpus_begin", "corpus_complete", "corpus_save"]
@@ -76,6 +77,8 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
     phase_names = ["corpus_stage_" + group for group in ("effects", "cards", "enemies", "turns")]
     if phase_tiles:
         names.append("corpus_phase_tile")
+    if player_sequence:
+        names.append("corpus_player_sequence")
     if phase_rounds:
         names.extend(["corpus_classify", *phase_names])
         lists = torch.empty((2, 4, n), device=h.device, dtype=torch.int32)
@@ -140,6 +143,8 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
                 measure("queued_phases", lambda: scheduled(counts))
             if program:
                 launch("corpus_advance", [states, status], [n])
+            if player_sequence:
+                launch("corpus_player_sequence", [states, status], [n])
             if plain_threads:
                 launch("corpus_plain", [states, status], [n], plain_threads)
             if phase_tiles:
@@ -178,6 +183,8 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
             phases = ["corpus_begin"] + (["queued_phases"] if phase_rounds else [])
             if phase_tiles:
                 phases.append("corpus_phase_tile")
+            elif player_sequence:
+                phases.extend(["corpus_player_sequence", "corpus_complete"])
             elif plain_threads:
                 phases.extend(["corpus_plain", "corpus_remaining"])
             else:
@@ -213,6 +220,8 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
                   cpu_process_seconds=time.process_time(), rss_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if phase_tiles:
         result["phase_tile_width"] = 64
+    if player_sequence:
+        result["player_sequence"] = True
     if phase_rounds:
         result.update(phase_rounds=phase_rounds, phase_counts=phase_counts)
     m.close()
@@ -266,6 +275,8 @@ if __name__ == "__main__":
                         help="launch ordinary decisions separately from the complete rule kernel")
     parser.add_argument("--repeats", type=int, default=7)
     phase_options = parser.add_mutually_exclusive_group()
+    phase_options.add_argument("--player-sequence", action="store_true",
+                               help="settle player actions to the next decision or a single hand-off")
     phase_options.add_argument("--phase-tiles", action="store_true",
                                help="run each tile of 64 branches to completion in one GPU block")
     phase_options.add_argument("--phase-rounds", type=int, choices=range(1, 17),
@@ -279,7 +290,7 @@ if __name__ == "__main__":
         parser.error("paired groups require --card-groups, --versus and complete rule binaries")
     if a.plain_threads and (a.program or a.card_groups):
         parser.error("a separate ordinary-decision launch requires the complete unfiltered corpus")
-    if (a.phase_rounds or a.phase_tiles) and (a.program or a.card_groups or a.plain_threads or a.pair_sensitivity):
+    if (a.phase_rounds or a.phase_tiles or a.player_sequence) and (a.program or a.card_groups or a.plain_threads or a.pair_sensitivity):
         parser.error("phase scheduling needs a complete unfiltered flat corpus binary")
     initialize()
     if a.pair_sensitivity:
@@ -300,4 +311,6 @@ if __name__ == "__main__":
                 reports[name] = bench(path, data, False, a.repeats)
             print(json.dumps({"group": label, **reports}), flush=True)
     else:
-        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0, phase_rounds=a.phase_rounds or 0, phase_tiles=a.phase_tiles)), flush=True)
+        result = bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0,
+                       phase_rounds=a.phase_rounds or 0, phase_tiles=a.phase_tiles, player_sequence=a.player_sequence)
+        print(json.dumps(result), flush=True)
