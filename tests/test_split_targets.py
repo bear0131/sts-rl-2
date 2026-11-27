@@ -41,6 +41,25 @@ class Codec(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
 class StudentGPU(unittest.TestCase):
+    def test_branch_and_frame_vectors_gather_in_packed_token_order(self):
+        import torch
+        from sts2.search.combo_kernels import input_tokens
+
+        # Interleave persistent members with packed choice rows, including a partial last tile.
+        tokens = 121
+        member = torch.arange(26 * 64, dtype=torch.float32, device="cuda").view(26, 64)
+        frame = -1 - torch.arange(tokens * 128, dtype=torch.float32, device="cuda").view(tokens, 128)
+        rows = torch.arange(tokens, device="cuda")
+        common = rows % 5 < 2
+        slots = (rows * 11) % 26
+        offsets = torch.where(common, slots * 64, -1)
+        out = torch.full((tokens + 2, 64), -9., device="cuda")
+        counts = rows.new_tensor([tokens])
+        input_tokens[(4,)](member, offsets, offsets, frame, frame, frame, frame, out, counts, True, True, True)
+        expected = torch.where(common[:, None], member[slots], frame[:, :64])
+        self.assertTrue(torch.equal(out[:tokens], expected))
+        self.assertTrue(torch.all(out[tokens:] == -9.).item())
+
     def test_branch_inputs_survive_frame_growth(self):
         from collections import Counter
         from types import SimpleNamespace

@@ -23,9 +23,11 @@ class FirstSearch(unittest.TestCase):
         def cpu_empty(*args, **kwargs):
             return empty(*args, **dict(kwargs, device="cpu"))
 
+        branch_size, cache_slots = 32768, 26
         def launch(module, name, tensors, *args, **kwargs):
             values = {"observer_layout": layout, "packed_layout": [1, layout[0], 8],
-                      "successor_layout": layout, "branch_live_size": [32768], "branch_live_legal_layout": [4]}
+                      "successor_layout": layout, "branch_live_size": [branch_size], "branch_live_legal_layout": [4],
+                      "branch_frame_selection_layout": [cache_slots]}
             tensors[0].copy_(torch.tensor(values[name]))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,7 +41,8 @@ class FirstSearch(unittest.TestCase):
                 for packed in (True, False):
                     for buttons in (True, False):
                         def lookup(ptr, handle, key):
-                            present = {b"branch_live_legal_layout": packed, b"branch_button_decision": buttons}
+                            present = {b"branch_live_legal_layout": packed, b"branch_button_decision": buttons,
+                                       b"branch_frame_selection_layout": False}
                             return 0 if present.get(key, True) else 500
 
                         driver.cuModuleGetFunction.side_effect = lookup
@@ -49,10 +52,25 @@ class FirstSearch(unittest.TestCase):
                         self.assertIn("branch_live_input_view" if packed else "branch_live_vectors", modules.functions)
                         self.assertEqual(modules.identity["branch_inputs"]["sha256"], "approved")
                         if buttons:
-                            driver.cuModuleGetFunction.side_effect = lambda p, h, key: 500 if key == b"branch_button_decision" else 0
+                            driver.cuModuleGetFunction.side_effect = lambda p, h, key: 500 if key in (
+                                b"branch_button_decision", b"branch_frame_selection_layout") else 0
                             modules.bind_branch_functions(None, "replacement", layout, allow_dense_mask=True)
                             self.assertNotIn("branch_button_decision", modules.functions)
                         modules.close()
+                driver.cuModuleGetFunction.side_effect = None
+                driver.cuModuleGetFunction.return_value = 0
+                branch_size = 8216
+                modules = frame_modules.FrameModules(layout, deck=True, schema="schema")
+                self.assertTrue(modules.branch_frame_selections)
+                self.assertEqual(modules.branch_bytes, branch_size)
+                cache_slots = 25
+                with self.assertRaisesRegex(ValueError, "selection vector layout"):
+                    modules.bind_branch_functions(None, "incompatible", layout)
+                driver.cuModuleGetFunction.side_effect = lambda p, h, key: 500 if key == b"branch_frame_selection_layout" else 0
+                with self.assertRaisesRegex(ValueError, "per-branch student input layout"):
+                    modules.bind_branch_functions(None, "truncated", layout)
+                self.assertFalse(modules.branch_frame_selections)
+                modules.close()
                 driver.cuModuleGetFunction.side_effect = lambda ptr, h, key: 500 if key in (b'branch_live_legal_layout', b'branch_live_vectors') else 0
                 with self.assertRaisesRegex(RuntimeError, "branch_live_vectors"):
                     frame_modules.FrameModules(layout, deck=True, schema="schema")

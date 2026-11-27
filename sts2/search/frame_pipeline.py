@@ -277,6 +277,8 @@ class FramePipeline:
             self.training_inputs(roots, rows)
             self.finalize_inputs()
             branch = {} if roots else {k: w[k] for k in ("branch_inputs", "branch_legal", "branch_buttons") if k in w}
+            if branch and self.modules.branch_frame_selections:
+                branch["frame_selections"] = True
             self.model.execute(row_limit=row_limit, action_scores_only=share, **branch)
             if share:
                 self.finish_branch_scores(rows)

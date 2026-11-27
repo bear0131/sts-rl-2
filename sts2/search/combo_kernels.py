@@ -21,7 +21,7 @@ def norm64(x, W, B, EPS: tl.constexpr):
 @triton.jit
 def input_tokens(
     FEAT, SYMBOL, SLOT, W, B, SE, LE, X, COUNTS, ENCODED: tl.constexpr = False,
-    BRANCH_OFFSETS: tl.constexpr = False,
+    BRANCH_OFFSETS: tl.constexpr = False, FRAME_SELECTIONS: tl.constexpr = False,
 ):
     n = tl.load(COUNTS)
     d = tl.arange(0, 128)
@@ -36,7 +36,11 @@ def input_tokens(
                 base = tl.load(SYMBOL + r, live, 0)
             else:
                 base = r * 128
-            value = tl.load(FEAT + base[:, None] + o[None, :], live[:, None], 0.0)
+            location = FEAT + base
+            if FRAME_SELECTIONS:
+                # W aliases the encoded frame features in this specialization.
+                location = tl.where(base < 0, W + r * 128, location)
+            value = tl.load(location[:, None] + o[None, :], live[:, None], 0.0)
         else:
             a = tl.load(FEAT + r[:, None] * 128 + d[None, :], live[:, None], 0.0)
             value = (

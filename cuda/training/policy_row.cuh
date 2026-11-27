@@ -124,9 +124,9 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
           q += __popc(requested[j]);
         }
         scratch.token_slot[t] = sl;
-        if constexpr (Carried::indexed)
-          symbols[scratch.token_base + t] = carried.offset(sl);
-        else
+        if constexpr (Carried::indexed) {
+          symbols[scratch.token_base + t] = sl < Carried::cached_slots ? carried.offset(sl) : -1;
+        } else
           symbols[scratch.token_base + t] = 0;
         slots[scratch.token_base + t] = sl < 33 ? sl : 33;
         present[scratch.token_base + t] = (visible[w] & bit) != 0;
@@ -156,6 +156,15 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
     for (int k = tid; k < nt * 64; k += group.width()) {
       const int t = k / 64, dim = k % 64;
       if constexpr (Carried::indexed) {
+        if constexpr (Carried::cached_slots < deck_input::TOKENS) {
+          const int slot = scratch.token_slot[t];
+          if (slot >= Carried::cached_slots) {
+            features[(static_cast<long long>(scratch.token_base) + t) * 128 + dim] =
+                deck_input::token<true>(battle, weights, scalars, categories, input,
+                                        root_relics, root_counters, prefix, slot, dim);
+            continue;
+          }
+        }
         carried.update(battle, weights, scalars, categories, input, root_relics,
                        root_counters, prefix, scratch.token_slot[t], dim);
         continue;

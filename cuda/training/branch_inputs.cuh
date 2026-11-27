@@ -1,10 +1,16 @@
-// One owner per physical search branch. The model's packed row is a view of
-// the currently visible entities. It never owns the authoritative vectors.
+// Each physical search branch owns the entity vectors it can reuse at its next decision.
 #pragma once
 namespace training_battle {
 struct BranchInputs {
+#ifdef STS_FRAME_SELECTIONS
+    // Player, hand, monsters, potions, relics, piles and the pending source.
+    // Later slots describe a choice list at the current decision.
+    static constexpr int cached_slots = 26;
+#else
+    static constexpr int cached_slots = deck_input::TOKENS;
+#endif
     unsigned valid[4], legal[7], bits[198];
-    float vectors[deck_input::TOKENS][64];
+    float vectors[cached_slots][64];
 #ifdef STS_TRACK_PILES
     unsigned long long pile_revision[3];
 
@@ -60,6 +66,7 @@ struct BranchActions {
 
 struct BranchVectors {
     static constexpr bool active = true, indexed = true;
+    static constexpr int cached_slots = BranchInputs::cached_slots;
     BranchInputs* state;
     int physical_lane;
     // The student reads FP32 words relative to the start of the allocation.

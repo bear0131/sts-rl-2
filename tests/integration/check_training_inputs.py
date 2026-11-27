@@ -67,9 +67,13 @@ def rows(frame, size):
     if direct and "branch_inputs" in w:
         # The encoded model loads 64 FP32 channels from these word offsets.
         memory = w["branch_inputs"].view(torch.float32).reshape(-1)
-        indices = w["symbols"][:nt, None] + torch.arange(64, device=memory.device)
+        offsets = w["symbols"][:nt]
+        indices = offsets.clamp_min(0)[:, None] + torch.arange(64, device=memory.device)
         features = np.zeros((nt, 128), dtype=np.float32)
-        features[:, :64] = cpu(memory[indices])
+        encoded = memory[indices]
+        if frame.modules.branch_frame_selections:
+            encoded = torch.where(offsets[:, None] < 0, w["features"][:nt, :64], encoded)
+        features[:, :64] = cpu(encoded)
         symbols = np.zeros_like(symbols)
     else:
         features = cpu(w["features"][:nt])

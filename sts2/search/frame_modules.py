@@ -10,6 +10,7 @@ class FrameModules:
     def __init__(self, layout, *, deck=False, schema=None):
         self.handles = []
         self.functions = {}
+        self.branch_frame_selections = False
         self.closed = False
         self.identity = {}
         try:
@@ -163,7 +164,21 @@ class FrameModules:
         value = sizes.new_empty(1, dtype=torch.int32)
         self.launch("branch_live_size", [value], [], 1, threads=1)
         self.branch_bytes = value.item()
-        if self.branch_bytes % 4 or self.branch_bytes < 121 * 64 * 4:
+        selection_layout = ptr()
+        status = lib.cuModuleGetFunction(ctypes.byref(selection_layout), handle, b"branch_frame_selection_layout")
+        if status not in (0, 500):
+            check(status, "branch_frame_selection_layout")
+        self.branch_frame_selections = status == 0
+        cached_slots = 121
+        if self.branch_frame_selections:
+            self.functions["branch_frame_selection_layout"] = selection_layout
+            self.launch("branch_frame_selection_layout", [value], [], 1, threads=1)
+            cached_slots = value.item()
+            if cached_slots != 26:
+                raise ValueError("unknown frame selection vector layout")
+        else:
+            self.functions.pop("branch_frame_selection_layout", None)
+        if self.branch_bytes % 4 or self.branch_bytes < cached_slots * 64 * 4:
             raise ValueError("invalid per-branch student input layout")
         self.branch_mask_word = None
         if masked:

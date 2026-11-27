@@ -86,6 +86,11 @@ struct LiveActions : BranchActions { static constexpr bool write_frame_mask = fa
 } // namespace training_battle
 
 extern "C" __global__ void branch_live_size(int* size) { *size = sizeof(training_battle::LiveInputs); }
+#ifdef STS_FRAME_SELECTIONS
+extern "C" __global__ void branch_frame_selection_layout(int* cached_slots) {
+    *cached_slots = training_battle::BranchInputs::cached_slots;
+}
+#endif
 extern "C" __global__ void branch_live_legal_layout(int* word) {
     training_battle::LiveInputs layout;
     const auto* begin = reinterpret_cast<const unsigned char*>(&layout);
@@ -149,8 +154,14 @@ extern "C" __global__ void branch_live_input_view(unsigned char* arena, const in
             query_map,scores,totals,tokens,query_capacity,first_blocks,second_blocks,
             training_battle::LiveVectors{{&state,0},base,states+lane});
         __syncthreads();
-        if ((meta[row*4] != 1 || *mode) && !scratch.overflow && tid < 4)
-            state.valid[tid] |= masks[row*8+tid] | masks[row*8+4+tid];
+        if ((meta[row*4] != 1 || *mode) && !scratch.overflow && tid < 4) {
+            const unsigned used = masks[row*8+tid] | masks[row*8+4+tid];
+#ifdef STS_FRAME_SELECTIONS
+            if (tid == 0) state.valid[0] |= used & ((1u << training_battle::BranchInputs::cached_slots) - 1);
+#else
+            state.valid[tid] |= used;
+#endif
+        }
         __syncthreads();
     }
 }
