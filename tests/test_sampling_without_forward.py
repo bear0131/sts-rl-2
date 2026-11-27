@@ -79,6 +79,25 @@ class FixedOutputSampling(unittest.TestCase):
         self.assertAlmostEqual(self.data["reference_seconds"], reference)
         self.assertAlmostEqual(self.data["target_seconds"], reference / 2)
 
+    def test_branch_input_release_matches_the_original_actions_and_endings(self):
+        report = Path(__file__).resolve().parents[1] / "worklog/branch-maskfull-568-20261128.json.gz"
+        with gzip.open(report, "rt", encoding="utf8") as stream:
+            ranks = json.load(stream)["ranks"]
+        reference = self.data["runs"]["production"]
+        self.assertEqual(len(ranks), len(reference))
+        for entry, original in zip(ranks, reference, strict=True):
+            run = entry["result"]["candidate"]
+            self.assertEqual((run["rank"], run["round"], run["steps"], run["slots"]), (original["rank"], 568, 768, 128))
+            self.assertEqual((run["normal_budget"], run["boss_budget"]), (256, 1024))
+            self.assertEqual(entry["module_sha256"], ranks[0]["module_sha256"])
+            self.assertEqual(entry["source_sha256"], ranks[0]["source_sha256"])
+            self.assertEqual([r["mode"] for r in run["results"]], ["normal", "record", "replay", "control", "replay"])
+            for r in run["results"]:
+                self.assertEqual(r["branch_input_sha256"], entry["module_sha256"])
+                self.assertGreater(r["branch_input_bytes"], 0)
+                for key in ("work", "ends", "hashes", "optimizer_updates", "real_actions"):
+                    self.assertEqual(r[key], original["results"][0][key], (run["rank"], r["mode"], key))
+
     def test_live_chain_profile_covers_the_same_work_in_all_three_modes(self):
         self.assertEqual([run["rank"] for run in self.data["load_profile"]], [0, 2, 3])
         for run in self.data["load_profile"]:
