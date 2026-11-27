@@ -4,19 +4,38 @@ using Word = unsigned long long;
 using NativeAction = sts::search::Action;
 using NativeType = sts::search::ActionType;
 using Battle = sts::BattleContext;
-extern "C" __global__ void corpus_layout(int *out) { *out = sizeof(Battle); }
+extern "C" __global__ void corpus_layout(int *out) {
+#ifdef STS_CORPUS_COLUMNS
+    *out = Battle::columnBytes();
+#else
+    *out = sizeof(Battle);
+#endif
+}
 
 extern "C" __global__ void corpus_restore(Battle *b, const unsigned *header, Word *words,
                                           const int *offset, int *prefix, int *status, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const auto *h = header + i * 10;
+#ifdef STS_CORPUS_COLUMNS
+    Battle::constructAt(b, i, n);
+#else
     new (b + i) Battle{};
+#endif
     device_state::Archive<true> reader{words + offset[i], int(h[8])};
     reader.field(b[i]);
     device_state::require(reader.at == int(h[8]));
     prefix[i] = int(h[4]);
     status[i] = 0;
+}
+extern "C" __global__ void corpus_clone(Battle *branches, const Battle *parents, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+#ifdef STS_CORPUS_COLUMNS
+    Battle::cloneAt(branches, i, n, parents[i]);
+#else
+    new (branches + i) Battle(parents[i]);
+#endif
 }
 static inline void start_step(Battle *b, const unsigned *header, int *prefix,
                               unsigned *chosen, int *status, int substep, int i) {

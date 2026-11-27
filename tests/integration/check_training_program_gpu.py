@@ -66,10 +66,12 @@ class Module:
 
 
 def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, phase_rounds=0, phase_tiles=False,
-          player_sequence=False):
+          player_sequence=False, independent_forks=False):
     h, (before, ix), (gold, ox) = data
     n = h.shape[0]
     names = ["corpus_layout", "corpus_restore", "corpus_begin", "corpus_complete", "corpus_save"]
+    if independent_forks:
+        names.append("corpus_clone")
     if program:
         names.append("corpus_advance")
     if plain_threads:
@@ -160,6 +162,30 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
             if not phase_tiles:
                 launch("corpus_remaining" if plain_threads else "corpus_complete", [states, status], [n])
 
+    if independent_forks:
+        restore()
+        parents = states
+        states = torch.empty_like(parents)
+        siblings = torch.empty_like(parents)
+        run("corpus_clone", [states, parents], [n])
+        run("corpus_clone", [siblings, parents], [n])
+        launches()
+        verify()
+
+        # Only the first copy advanced. Saving the parent and its sibling
+        # must still produce every original word, even after destroying that copy.
+        initial = h.clone()
+        initial[:, 5], initial[:, 9] = h[:, 4], h[:, 8]
+        initial[:, 7] = 0
+        original_prefix = h[:, 4].contiguous()
+        original_action = torch.zeros_like(chosen)
+        observed = torch.empty_like(before)
+        for untouched in (parents, siblings):
+            run("corpus_save", [untouched, initial, observed, ix, original_prefix, original_action], [n])
+            if not torch.equal(observed, before):
+                raise AssertionError("a native branch changed its parent or sibling")
+        states = parents
+        del siblings, observed, untouched
     counts = []
     restore()
     launches(counts=counts)
@@ -222,6 +248,8 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
         result["phase_tile_width"] = 64
     if player_sequence:
         result["player_sequence"] = True
+    if independent_forks:
+        result["forks"] = dict(parents=n, children=2*n, changed=n, unchanged_words=2*before.numel())
     if phase_rounds:
         result.update(phase_rounds=phase_rounds, phase_counts=phase_counts)
     m.close()
@@ -269,6 +297,7 @@ if __name__ == "__main__":
     parser.add_argument("corpus", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--program", action="store_true")
+    parser.add_argument("--independent-forks", action="store_true", help="advance one of two copies and verify both the sibling and the parent")
     parser.add_argument("--pair-sensitivity", action="store_true",
                         help="compare the same branches paired by identical or different rule paths")
     parser.add_argument("--plain-threads", type=int, choices=(2, 8, 32, 64),
@@ -312,5 +341,6 @@ if __name__ == "__main__":
             print(json.dumps({"group": label, **reports}), flush=True)
     else:
         result = bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0,
-                       phase_rounds=a.phase_rounds or 0, phase_tiles=a.phase_tiles, player_sequence=a.player_sequence)
+                       phase_rounds=a.phase_rounds or 0, phase_tiles=a.phase_tiles, player_sequence=a.player_sequence,
+                       independent_forks=a.independent_forks)
         print(json.dumps(result), flush=True)

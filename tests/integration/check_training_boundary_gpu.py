@@ -139,7 +139,7 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
     pre, ix = pack([r[3] for r in records])
     gold, ox = pack([r[4] for r in records])
     result = torch.empty_like(gold)
-    states = torch.empty((n, layout[0]), dtype=torch.uint8, device="cuda")
+    states = torch.empty((n, getattr(module, "battle_storage_bytes", layout[0])), dtype=torch.uint8, device="cuda")
     rows = torch.arange(n, dtype=torch.int32, device="cuda")
     arena = rows.long() * layout[0] + states.data_ptr()
     prefix, chosen, status = [torch.empty_like(rows) for _ in range(3)]
@@ -760,7 +760,7 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
           direct_module=None, length_profile=False, length_rows=0, facts_module=None, single_token=False,
           decision_module=None, input_changes=False, chain_module=None, branch_steps=False):
     records = load(directory)
-    names = ["boundary_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
+    names = ["boundary_layout", "corpus_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
              "boundary_write", "training_decision", "training_policy_inputs"]
     if role_inputs:
         names.extend(["boundary_plan", *FEATURE_KERNELS])
@@ -796,6 +796,9 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
     layout = torch.empty(5, dtype=torch.int32, device="cuda")
     m.launch("boundary_layout", [layout], grid=1, threads=1)
     layout = layout.cpu().tolist()
+    storage_bytes = torch.empty(1, dtype=torch.int32, device="cuda")
+    m.launch("corpus_layout", [storage_bytes], grid=1, threads=1)
+    m.battle_storage_bytes = storage_bytes.item()
     if (decision_module or chain_module) and sizes[0].item() != layout[0]:
         raise ValueError("decision queue and reference use different battle sizes")
     cases, cutoff_probes = {}, {}
