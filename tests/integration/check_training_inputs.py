@@ -269,6 +269,25 @@ def check_normal_turns(frame, size, stats, *, alternative_prefixes=False):
     live = w["live"][:size].clone()
     worlds = w["worlds"][:size].clone()
     saved = p.selection_prefix[live.long()].clone()
+    # Refuse an undersized action buffer before writing a button. Then the
+    # ordinary invocation below must succeed on exactly these same branches.
+    n_ready = len(ready)
+    rows_ready = live[ready]
+    allocator = torch.zeros_like(p.allocator)
+    meta = p.meta.new_full((n_ready, 4), -1)
+    bits = p.bits.new_full((1,), 123456)
+    buttons = w["branch_buttons"].new_full((1,), 654321)
+    frame.modules.launch("branch_turn_decision", [
+        p.arena, rows_ready, p.selection_prefix, p.flat.input_tables.bindings, bits, buttons,
+        p.canonical_sources, p.canonical_targets, meta, allocator, w["raw"], w["cat"], w["legal"],
+        w["selected"], w["remaining"], w["dispatch"].new_tensor([n_ready]), p.value_mode,
+        w["decision_slots"],
+    ], [0], triton.cdiv(n_ready, 32))
+    expected = [counts[i] for i in ready]
+    assert allocator.tolist() == [sum(expected), 0, 1, 0, max(expected)]
+    assert meta[:, 0].tolist() == expected and not meta[:, 3].any().item()
+    assert bits.item() == 123456 and buttons.item() == 654321
+    stats["capacity_rejections"] += n_ready
     try:
         for selected, values in ((ready, [0] * len(ready)),
                                  ([i for i, _ in targets], [32768 | ((g + 1) << 10) for _, g in targets])):
