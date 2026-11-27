@@ -183,14 +183,13 @@ inline IntentFields normal_intent(const BattleContext& b,int slot){
 struct NormalCategories {
  const BattleContext& b;
  const IntentFields* intent;
- int first_intent = 0;
  int operator[](int k)const{
   if(k<10)return k<b.cards.cardsInHand?int(b.cards.hand[k].getId()):0;
   if(k<25){
    const int j=(k-10)%5;
    if(j>=b.monsters.monsterCount || b.monsters.arr[j].id==MonsterId::INVALID)return 0;
    if(k<15)return int(b.monsters.arr[j].id);
-   return k<20?int(b.monsters.arr[j].moveHistory[0]):intent[j-first_intent].kind;
+   return k<20?int(b.monsters.arr[j].moveHistory[0]):intent[j].kind;
   }
   if(k<30 && k-25<b.potionCapacity)return int(b.potions[k-25]);
   return 0;
@@ -199,7 +198,6 @@ struct NormalCategories {
 struct NormalScalars {
  const BattleContext& b;
  const IntentFields* intent;
- int first_intent = 0;
  bool operator!()const{return false;}
  float operator[](int k)const{
   const auto& p=b.player;
@@ -243,7 +241,7 @@ struct NormalScalars {
    if(j>=b.monsters.monsterCount || b.monsters.arr[j].id==MonsterId::INVALID)return 0;
    const auto& m=b.monsters.arr[j];
    switch((k-first_monster)%6){case 0:return !m.isDeadOrEscaped();case 1:return m.curHp;
-    case 2:return m.maxHp;case 3:return m.block;case 4:return intent[j-first_intent].damage;default:return intent[j-first_intent].hits;}
+    case 2:return m.maxHp;case 3:return m.block;case 4:return intent[j].damage;default:return intent[j].hits;}
   }
   if(k<HAND){
    const int at=k-first_monster-30,j=at/MS;
