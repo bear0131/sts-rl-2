@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -106,6 +107,21 @@ static void checkInstructionQueue() {
         if (queue.head().args[0] != i) throw std::runtime_error("spilled sequence order");
         queue.consume();
     }
+    // Store multiple live captures inline, release a middle one on victory,
+    // reuse that slot, and then spill because all four captures are occupied.
+    ActionQueue<12> mixed;
+    auto owner = std::make_shared<int>(0);
+    for (int i = 0; i < 4; ++i)
+        mixed.pushBack(sts::Action([owner, i](BattleContext &) { *owner = *owner * 10 + i; }, i == 1));
+    mixed.clearOnCombatVictory();
+    mixed.pushFront(sts::Action([owner](BattleContext &) { *owner = *owner * 10 + 7; }, false));
+    auto withCaptures = mixed;
+    mixed.pushBack(sts::Action([owner](BattleContext &) { *owner = *owner * 10 + 9; }, false));
+    while (!mixed.isEmpty()) mixed.popFront()(battle);
+    if (*owner != 70239 || withCaptures.size != 4) throw std::runtime_error("overflowed capture order");
+    *owner = 0;
+    while (!withCaptures.isEmpty()) withCaptures.popFront()(battle);
+    if (*owner != 7023 || owner.use_count() != 1) throw std::runtime_error("capture lifetime after clone");
     const auto restored = sibling.pendingAt(0).actFunc;
     const auto *o = restored.target<OpeningAction>();
     if (!queue.isEmpty() || !o || o->kind != OpeningAction::Draw || o->a != 5)

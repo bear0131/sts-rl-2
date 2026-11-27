@@ -1,6 +1,6 @@
 // Pending instructions belong to one battle. Keep ordinary card and turn
 // effects as data from production through dispatch. The native deque takes
-// over, in order, if a callback or an unusually long sequence is encountered.
+// over, in order, only when the instruction or callback capacity is exceeded.
 #pragma once
 namespace sts {
 struct PendingInstruction {
@@ -28,17 +28,34 @@ class ActionQueue {
     static constexpr int width = capacity < 12 ? capacity : 12;
     PendingInstruction instructions[width];
     int first = 0;
+    // In the four-rank corpus all but two branches had at most four opaque
+    // effects pending together. Their place in the sequence is an ordinary slot.
+    static constexpr int callbackSlots = 4;
+    ActionFunction captured[callbackSlots];
+    unsigned occupied = 0;
     std::unique_ptr<CallbackQueue<capacity>> callbacks;
 
     int index(int offset) const {
         const int i = first + offset;
         return i < width ? i : i - width;
     }
+    void release(int slot) {
+        captured[slot] = nullptr;
+        occupied &= ~(1u << slot);
+    }
+    void clearCaptured() {
+        for (int i = 0; occupied; ++i)
+            if (occupied & (1u << i)) release(i);
+    }
+    Action materialize(const PendingInstruction &entry) const {
+        return entry.op.id ? entry.action() : Action(captured[entry.op.args[0]], entry.clears);
+    }
     void expand() {
         if (callbacks) return;
         auto queue = std::make_unique<CallbackQueue<capacity>>();
-        for (int i = 0; i < size; ++i) queue->pushBack(instructions[index(i)].action());
+        for (int i = 0; i < size; ++i) queue->pushBack(materialize(instructions[index(i)]));
         callbacks = std::move(queue);
+        clearCaptured();
     }
     template<bool front> void put(PendingInstruction entry) {
         if constexpr (front) first = first ? first - 1 : width - 1;
@@ -53,6 +70,14 @@ class ActionQueue {
         if (!callbacks && size < width) {
             auto entry = PendingInstruction::fromAction(a);
             if (entry.op.id) { put<front>(entry); return; }
+            for (int slot = 0; slot < callbackSlots; ++slot) {
+                if (occupied & (1u << slot)) continue;
+                captured[slot] = a.actFunc;
+                occupied |= 1u << slot;
+                entry.op.args[0] = slot;
+                put<front>(entry);
+                return;
+            }
         }
         expand();
         if constexpr (front) callbacks->pushFront(a);
@@ -67,14 +92,23 @@ public:
     ActionQueue() = default;
     ActionQueue(const ActionQueue &src) { *this = src; }
     ActionQueue &operator=(const ActionQueue &src) {
-        if (this != &src) {
-            if (src.callbacks) callbacks = std::make_unique<CallbackQueue<capacity>>(*src.callbacks);
-            else {
-                callbacks.reset();
-                for (int i = 0; i < src.size; ++i) instructions[i] = src.instructions[src.index(i)];
-            }
-            first = 0;
+        if (this == &src) return *this;
+        if (src.callbacks) {
+            auto copy = std::make_unique<CallbackQueue<capacity>>(*src.callbacks);
+            clear();
+            callbacks = std::move(copy);
             size = src.size;
+        } else {
+            clear();
+            for (int i = 0; i < src.size; ++i) {
+                auto entry = src.instructions[src.index(i)];
+                if (!entry.op.id) {
+                    const int slot = entry.op.args[0];
+                    captured[slot] = src.captured[slot];
+                    occupied |= 1u << slot;
+                }
+                put<false>(entry);
+            }
         }
         return *this;
     }
@@ -87,7 +121,7 @@ public:
 
     Action pendingAt(int i) const {
         assert(i >= 0 && i < size);
-        return callbacks ? callbacks->pendingAt(i) : instructions[index(i)].action();
+        return callbacks ? callbacks->pendingAt(i) : materialize(instructions[index(i)]);
     }
     RuleOperands head() const {
         if (!callbacks) return instructions[first].op;
@@ -98,20 +132,24 @@ public:
     }
     void consume() {
         if (callbacks) callbacks->popFront();
-        else first = index(1);
+        else {
+            if (!instructions[first].op.id) release(instructions[first].op.args[0]);
+            first = index(1);
+        }
         retired();
     }
     ActionFunction popFront() {
         if (!callbacks) {
-            auto a = instructions[first].action();
+            const auto &entry = instructions[first];
+            ActionFunction fn = entry.op.id ? entry.action().actFunc : std::move(captured[entry.op.args[0]]);
             consume();
-            return std::move(a.actFunc);
+            return fn;
         }
         auto fn = callbacks->popFront();
         retired();
         return fn;
     }
-    void clear() { callbacks.reset(); size = first = 0; }
+    void clear() { callbacks.reset(); clearCaptured(); size = first = 0; }
     void clearOnCombatVictory() {
         if (callbacks) {
             callbacks->clearOnCombatVictory();
@@ -123,6 +161,7 @@ public:
         for (int i = 0; i < size; ++i) {
             const auto &entry = instructions[index(i)];
             if (!entry.clears) instructions[index(kept++)] = entry;
+            else if (!entry.op.id) release(entry.op.args[0]);
         }
         size = kept;
         if (!size) first = 0;
