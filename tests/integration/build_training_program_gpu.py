@@ -56,7 +56,9 @@ def corpus_entry(game, cuda, boundaries):
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False):
+    if flat and reference:
+        raise ValueError("flat and reference select different rule implementations")
     if sampler and (sampler not in ("rules", "observer") or boundaries or reference):
         raise ValueError("sampler modules require independent rules without corpus probes")
     cuda = ROOT / "cuda"
@@ -82,22 +84,25 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program)
+        emit(game, program, flat=flat)
     dirs = [program, game, game / "include", flex, generated, generated / "include",
             compact, cuda, deck, Path(__file__).parent]
     flags = ["-I" + str(p) for p in dirs] + ["--std=c++17", "--gpu-architecture=sm_120",
              "--device-as-default-execution-space", "--fmad=false", "--generate-line-info",
              "--diag-suppress=177", "-DSTS_FULL480_DECK=1"]
-    if not reference:
+    if not reference and not flat:
         flags += ["--relocatable-device-code=true", "-DSTS_TRAINING_BATTLE=1"]
+    if flat:
+        flags.extend(["-DSTS_TRAINING_BATTLE=1", "-DSTS_FLAT_RULES=1"])
     if lto:
         flags.append("--dlink-time-opt")
     if sampler:
         battle = game / "src/combat/BattleContext.cpp"
         needle = "__noinline__ void BattleContext::executeActions() {"
-        write(battle, replace_once(battle.read_text(), needle,
-              "extern bool advanceKnown(sts::BattleContext &);\n" + needle +
-              "\n    if (advanceKnown(*this)) return;"))
+        if not flat:
+            write(battle, replace_once(battle.read_text(), needle,
+                  "extern bool advanceKnown(sts::BattleContext &);\n" + needle +
+                  "\n    if (advanceKnown(*this)) return;"))
         codec = "training_state_codec.h" if sampler == "rules" else "state_codec.h"
         full = replace_once((cuda / (sampler + "_entry.cu")).read_text(), '#include "' + codec + '"',
                             '#include "native/include/state_codec.h"')
@@ -106,12 +111,13 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
     complete = out / "complete.cu"
     write(complete, full)
     lib = c.CDLL(str(nvrtc))
-    if reference:
+    if reference or flat:
+        binary = out / ("flat.cubin" if flat else "reference.cubin")
         if lto:
             compile_nvrtc(lib, complete, flags, out / "complete.ltoir", lto=True)
-            link(jitlink, [out / "complete.ltoir"], out / "reference.cubin", True)
+            link(jitlink, [out / "complete.ltoir"], binary, True)
             return
-        compile_nvrtc(lib, complete, flags, out / "reference.cubin")
+        compile_nvrtc(lib, complete, flags, binary)
         return
     fast = out / "advance.cu"
     if sampler:
@@ -143,6 +149,7 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
+    parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat)

@@ -25,10 +25,11 @@ def restrict_cases(body, kind, names):
     return pattern.sub(lambda m: m[0] if m[2] in names else m[1], body)
 
 
-def emit(game, output):
+def emit(game, output, *, flat=False):
     families = json.loads((ROOT / "cuda/training/rule_families.json").read_text())
     bodies = []
     decl = {}
+    native = {}
     for owner, operations in (
         ("BattleContext", ("playCardQueueItem", "useCard", "useAttackCard", "useSkillCard", "usePowerCard",
                            "callEndOfTurnActions", "onTurnEnding", "afterMonsterTurns", "enterPostEnemyTurnBoundary")),
@@ -42,15 +43,17 @@ def emit(game, output):
             header = replace_once(header, "std::vector<RelicId> onUseRelicOrder;", "CardUseRelics onUseRelicOrder;")
         source_name = "MonsterSpecific" if owner == "Monster" else owner
         source = (game / f"src/combat/{source_name}.cpp").read_text()
-        if owner == "Monster":
+        if owner == "Monster" and not flat:
             bodies.append(definition(source, "getTriIdx").replace("getTriIdx", "trainingDifficulty"))
         for op in operations:
             alternate = "training" + op[0].upper() + op[1:]
             prototype = re.search(r"^        void " + op + r"\([^\n]*?\);", header, re.M)
             if not prototype:
                 raise ValueError(f"Missing declaration {owner}::{op}")
-            header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
+            if not flat:
+                header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
             body = definition(source, owner + "::" + op)
+            original = body
             if op == "useCard":
                 for kind, method, counter in (("ATTACK", "onUseAttackCard", "attacksPlayedThisTurn"),
                                                ("SKILL", "onUseSkillCard", "skillsPlayedThisTurn"),
@@ -64,6 +67,9 @@ def emit(game, output):
                 body = replace_once(body, "    triggerOnOtherCardPlayed(c);",
                                     "    if (cards.handPainCount || player.hasStatus<PS::THOUSAND_CUTS>())\n"
                                     "        triggerOnOtherCardPlayed(c);")
+            if flat:
+                native.setdefault(source_name, []).append((original, body))
+                continue
             if op in ("useAttackCard", "useSkillCard", "usePowerCard"):
                 body = restrict_cases(body, "CardId", families["card"])
             if op == "takeTurn":
@@ -80,11 +86,53 @@ def emit(game, output):
         cases = "\n".join(f"    case {enum}::{name}:" for name in families[group])
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
-    effects, producers, rules, openings = emit_effects(game, output, families)
+    effects, producers, rules, openings = emit_effects(game, output, families, flat)
+    if flat:
+        # All card IDs and enemy moves keep their native switch. Only the
+        # representation and dispatch of the effects they produce change.
+        write(output / "training_producers.h", "#pragma once\n" + producers)
+        for name, methods in native.items():
+            filename = f"src/combat/{name}.cpp"
+            source = (game / filename).read_text()
+            for original, body in methods:
+                source = replace_once(source, original, lower_producers(body, rules, openings))
+            source = replace_once(source, "using namespace sts;", 'using namespace sts;\n#include "training_producers.h"')
+            if name == "BattleContext":
+                source = flatten_queue(source)
+            write(output / filename, source)
+        actions = output / "src/combat/Actions.cpp"
+        write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
+              lower_producers(effects, rules, openings))
+        return
     program = ('#include "combat/BattleContext.h"\n#include "training/card_hooks.h"\n#include "game/Game.h"\n'
                '#ifndef __CUDACC_RTC__\n#include "game/GameContext.h"\n#endif\nusing namespace sts;\n' +
                producers + "\n\n".join(lower_producers(body, rules, openings) for body in bodies + guards + [effects]) + '\n#include "training/rule_program.h"\n')
     write(output / "training_program.cpp", program)
+
+
+def flatten_queue(source):
+    source = replace_once(source, '#include "training_producers.h"',
+                          '#include "training_producers.h"\n#include "training/card_hooks.h"\n'
+                          'namespace training_battle { bool runQueuedEffect(sts::BattleContext&); }')
+    body = definition(source, "BattleContext::executeActions")
+    start = body.index("        if (!actionQueue.isEmpty()) {")
+    end = body.index("            continue;\n        }", start)
+    effect = body[start:end]
+    popped, n = re.subn(r"            auto a = (?:std::move\(actionQueue.popFront\(\)\)|actionQueue.popFront\(\));\n"
+                        r"            a\(\*this\);",
+                        "            if (!training_battle::runQueuedEffect(*this)) actionQueue.popFront()(*this);", effect)
+    if n != 1:
+        raise ValueError("Missing native queued effect")
+    # The native outer loop already counted the first operation. Keep every
+    # trace boundary, including interrupts and victory effects that survive a kill.
+    guard = ("!actionQueue.isEmpty() && inputState == InputState::EXECUTING_ACTIONS &&\n"
+             "                    outcome != Outcome::PLAYER_LOSS && outcome != Outcome::PLAYER_ESCAPE &&\n"
+             "                    loopCount < 1000000 && monsters.monstersAlive >= 0 && turn <= 500")
+    lines = popped.splitlines()[1:]
+    inner = "\n".join("    " + line if not line.startswith("#") else line for line in lines)
+    drained = ("        if (!actionQueue.isEmpty()) {\n            while (true) {\n" + inner +
+               "\n                if (!(" + guard + ")) break;\n                ++loopCount;\n            }\n")
+    return replace_once(source, body, body[:start] + drained + body[end:])
 
 
 def lower_producers(source, rules, openings):
@@ -182,7 +230,7 @@ def pending_cards(actions, source):
     return actions, source
 
 
-def emit_effects(game, output, families):
+def emit_effects(game, output, families, flat=False):
     from training_battle import transform
     headers = game / "include/combat"
     actions = (headers / "Actions.h").read_text()
@@ -273,4 +321,8 @@ static bool runQueuedEffect(BattleContext &battle) {
 }
 } // namespace training_battle
 """)
-    return "\n".join(hot_body), producers, set(tags[:base_count]), set(portable_rules)
+    dispatch = "\n".join(hot_body)
+    if flat:
+        dispatch = replace_once(dispatch, "    ++battle.loopCount;\n", "")
+        dispatch = replace_once(dispatch, "static bool runQueuedEffect(", "bool runQueuedEffect(")
+    return dispatch, producers, set(tags[:base_count]), set(portable_rules)

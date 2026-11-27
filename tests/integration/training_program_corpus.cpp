@@ -208,6 +208,32 @@ static void checkTransmutation(Words &pre) {
     }
 }
 
+#ifdef STS_FLAT_RULES
+static void checkFlatInterruptions() {
+    using namespace sts;
+    BattleContext b{};
+    int ran = 0;
+    b.loopCount = 0;
+    b.outcome = Outcome::UNDECIDED;
+    b.inputState = InputState::EXECUTING_ACTIONS;
+    b.actionQueue.pushBack(sts::Action([&ran](BattleContext &s) {
+        ++ran;
+        s.inputState = InputState::PLAYER_NORMAL;
+    }));
+    b.actionQueue.pushBack(sts::Action([&ran](BattleContext &s) {
+        ++ran;
+        s.outcome = Outcome::PLAYER_LOSS;
+    }));
+    b.executeActions();
+    if (ran != 1 || b.actionQueue.size != 1 || b.loopCount != 2)
+        throw std::runtime_error("drained across a decision");
+    b.inputState = InputState::EXECUTING_ACTIONS;
+    b.executeActions();
+    if (ran != 2 || !b.actionQueue.isEmpty() || b.loopCount != 4)
+        throw std::runtime_error("incorrect resume after a decision");
+}
+#endif
+
 int main() {
     unsigned h[10];
     int frames = 0;
@@ -215,6 +241,9 @@ int main() {
     try {
         checkInstructionQueue();
         checkListenerChanges();
+#ifdef STS_FLAT_RULES
+        checkFlatInterruptions();
+#endif
         while (auto got = std::fread(h, 1, sizeof(h), stdin)) {
             if (got != sizeof(h) || h[3] < 1 || h[3] > 4 || !h[8] || h[8] > 8192 ||
                 !h[9] || h[9] > 8192) throw std::runtime_error("invalid frame header");
@@ -230,7 +259,10 @@ int main() {
             }
             ++frames;
         }
-        if (std::ferror(stdin) || !frames || !boundaries) throw std::runtime_error("missing frames");
+        if (std::ferror(stdin) || !frames) throw std::runtime_error("missing frames");
+#ifndef STS_FLAT_RULES
+        if (!boundaries) throw std::runtime_error("no split-program resume boundaries");
+#endif
     } catch (const std::exception &e) {
         std::fprintf(stderr, "frame %d cut %d committed %d: %s\n", frames, cut, committed, e.what());
         return 1;

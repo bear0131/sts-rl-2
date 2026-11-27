@@ -8,7 +8,7 @@ static inline unsigned char *packed_address(unsigned char *arena, int i) {
 #include "training/decision.cuh"
 #include "training/boundary.cuh"
 
-#ifdef STS_TRAINING_BATTLE
+#if defined(STS_TRAINING_BATTLE) && !defined(STS_FLAT_RULES)
 extern bool advanceProgram(Battle &);
 #endif
 static inline void settle(Battle *states, const unsigned *header, int *prefix, unsigned *chosen,
@@ -16,7 +16,7 @@ static inline void settle(Battle *states, const unsigned *header, int *prefix, u
     for (unsigned depth = 0; depth < header[row * 10 + 3]; ++depth) {
         start_step(states, header, prefix, chosen, status, depth, row);
         if (status[row]) {
-#ifdef STS_TRAINING_BATTLE
+#if defined(STS_TRAINING_BATTLE) && !defined(STS_FLAT_RULES)
             if (!advanceProgram(states[row]))
 #endif
                 states[row].executeActions();

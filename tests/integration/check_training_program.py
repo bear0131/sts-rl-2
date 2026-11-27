@@ -44,7 +44,7 @@ bool runTrainingRules(sts::BattleContext &b) {
 """
 
 
-def build(directory):
+def build(directory, flat=False):
     game = directory / "game"
     for name in ("src", "include"):
         shutil.copytree(ROOT / "game" / name, game / name)
@@ -52,10 +52,12 @@ def build(directory):
         (directory / name).symlink_to(ROOT / name)
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
-    emit(game, generated)
+    emit(game, generated, flat=flat)
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
     shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
     shutil.copytree(ROOT / "cuda/training", game / "include/training")
+    if flat:
+        shutil.copy(generated / "training_producers.h", game / "include")
     tape = game / "include/training/instruction_queue.h"
     source = replace_once(tape.read_text(), "namespace sts {", "extern void countInstruction(int);\nnamespace sts {")
     for method, counter in (("append<true>(a)", 0), ("append<false>(a)", 0),
@@ -63,26 +65,29 @@ def build(directory):
         source = replace_once(source, "{ " + method + "; }", f"{{ countInstruction({counter}); {method}; }}")
     tape.write_text(replace_once(source, "        auto queue = std::make_unique",
                                  "        countInstruction(2);\n        auto queue = std::make_unique"))
-    battle = game / "src/combat/BattleContext.cpp"
-    source = replace_once(battle.read_text(), "using namespace sts;",
-                          "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")
-    battle.write_text(replace_once(source, "    g_debug_bc = this;\n\n    while (true)",
-                                   "    g_debug_bc = this;\n    if (runTrainingRules(*this)) return;\n\n    while (true)"))
+    if not flat:
+        battle = game / "src/combat/BattleContext.cpp"
+        source = replace_once(battle.read_text(), "using namespace sts;",
+                              "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")
+        battle.write_text(replace_once(source, "    g_debug_bc = this;\n\n    while (true)",
+                                       "    g_debug_bc = this;\n    if (runTrainingRules(*this)) return;\n\n    while (true)"))
     target = directory / "build"
     subprocess.run(["cmake", "-S", directory, "-B", target, "-DCMAKE_BUILD_TYPE=Release"], check=True)
     subprocess.run(["cmake", "--build", target, "--target", "sts_game", "--parallel", "8"], check=True)
-    with (generated / "training_program.cpp").open("a") as f:
-        f.write(PROBE)
+    if not flat:
+        with (generated / "training_program.cpp").open("a") as f:
+            f.write(PROBE)
     exe = directory / "check-program"
     subprocess.run(["c++", "-std=c++17", "-O2", "-I" + str(game / "include"), "-I" + str(game / "vendor"),
                     "-I" + str(ROOT / "cuda"), "-I" + str(ROOT / "cuda/native/include"),
-                    Path(__file__).with_name("training_program_corpus.cpp"), generated / "training_program.cpp",
+                    Path(__file__).with_name("training_program_corpus.cpp"),
+                    *(["-DSTS_FLAT_RULES=1"] if flat else [generated / "training_program.cpp"]),
                     target / "libsts_game.a", "-o", exe], check=True)
     return exe
 
 
-def check(directory, inputs):
-    exe = build(directory)
+def check(directory, inputs, flat=False):
+    exe = build(directory, flat)
     for path in inputs:
         print(path, flush=True)
         with gzip.open(path, "rb") as data, subprocess.Popen([exe], stdin=subprocess.PIPE) as proc:
@@ -98,6 +103,7 @@ def check(directory, inputs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("corpora", type=Path, nargs="+")
+    parser.add_argument("--flat", action="store_true", help="check the single rule loop at decision boundaries")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(Path(temp), args.corpora)
+        check(Path(temp), args.corpora, args.flat)
