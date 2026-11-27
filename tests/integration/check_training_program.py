@@ -1,0 +1,86 @@
+"""Build the split rule program and compare every possible fallback cut with the saved GPU outcomes."""
+import argparse
+import gzip
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from training_battle import replace_once
+from training_rule_program import emit
+
+
+PROBE = """
+#include <array>
+#include <limits>
+extern int cut, committed, resumed, unsupported;
+extern std::array<long long, 11> phases;
+struct MeasuredRules : training_battle::Program {
+    bool accepts(training_battle::Phase phase, BattleContext &b) {
+        if (committed == cut) return false;
+        if (!Program::accepts(phase, b)) return false;
+        if (cut == std::numeric_limits<int>::max()) ++phases.at(int(phase));
+        ++committed;
+        return true;
+    }
+};
+bool runTrainingRules(sts::BattleContext &b) {
+    MeasuredRules program;
+    const bool done = training_battle::advance(b, program);
+    if (cut == std::numeric_limits<int>::max()) ++(done ? resumed : unsupported);
+    return done;
+}
+"""
+
+
+def build(directory):
+    game = directory / "game"
+    for name in ("src", "include"):
+        shutil.copytree(ROOT / "game" / name, game / name)
+    for name in ("game/vendor", "src"):
+        (directory / name).symlink_to(ROOT / name)
+    shutil.copy(ROOT / "CMakeLists.txt", directory)
+    generated = directory / "program"
+    emit(game, generated)
+    shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
+    battle = game / "src/combat/BattleContext.cpp"
+    source = replace_once(battle.read_text(), "using namespace sts;",
+                          "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")
+    battle.write_text(replace_once(source, "    g_debug_bc = this;\n\n    while (true)",
+                                   "    g_debug_bc = this;\n    if (runTrainingRules(*this)) return;\n\n    while (true)"))
+    target = directory / "build"
+    subprocess.run(["cmake", "-S", directory, "-B", target, "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    subprocess.run(["cmake", "--build", target, "--target", "sts_game", "--parallel", "8"], check=True)
+    with (generated / "training_program.cpp").open("a") as f:
+        f.write(PROBE)
+    exe = directory / "check-program"
+    subprocess.run(["c++", "-std=c++17", "-O2", "-I" + str(game / "include"), "-I" + str(game / "vendor"),
+                    "-I" + str(ROOT / "cuda"), "-I" + str(ROOT / "cuda/native/include"),
+                    Path(__file__).with_name("training_program_corpus.cpp"), generated / "training_program.cpp",
+                    target / "libsts_game.a", "-o", exe], check=True)
+    return exe
+
+
+def check(directory, inputs):
+    exe = build(directory)
+    for path in inputs:
+        print(path, flush=True)
+        with gzip.open(path, "rb") as data, subprocess.Popen([exe], stdin=subprocess.PIPE) as proc:
+            try:
+                shutil.copyfileobj(data, proc.stdin)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            if proc.wait():
+                raise RuntimeError(f"corpus failed: {path}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("corpora", type=Path, nargs="+")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as temp:
+        check(Path(temp), args.corpora)
