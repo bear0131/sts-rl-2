@@ -223,6 +223,26 @@ class TrainingWatchdogTest(unittest.TestCase):
         page["updated_at"] = 3333
         self.assertEqual(assess(c, page, state, 3333)["stalled"]["last_saved"], 5)
 
+    def test_completed_round_wall_uses_the_slowest_rank_and_keeps_missed_rounds(self):
+        limit = 337.636
+        config = dict(run_id="run", first_round=1, target_round=None, ranks=2, stall_seconds=1000,
+                      numeric_keys=[], win_window=400, optimizer_steps=16, sampling_limit=335.9,
+                      trend_window=12, round_wall_limit=limit)
+        ranks = [dict(rank=i, alive=True, saved_round=3) for i in range(2)]
+        page = dict(run_id="run", rows=rows([160, 162, 164]), ranks=ranks, updated_at=10)
+        first, second, third = page["rows"]
+        first.update(iteration_wall_sec=320, **{"monitor/slowest/iteration_wall_sec": 350})
+        second["iteration_wall_sec"] = 340
+        third["iteration_wall_sec"] = limit
+        state = {}
+        report = assess(config, page, state, 10)["round_wall"]
+        self.assertEqual(report, {"rounds": [{"round": 1, "seconds": 350}, {"round": 2, "seconds": 340}],
+                                  "seconds_limit": limit})
+        self.assertIn("round_wall", debounce({"round_wall": report}, state, 10, 120))
+        self.assertEqual(assess(config, page, state, 11)["round_wall"], report)
+        state["wall_reported_through"] = 2
+        self.assertNotIn("round_wall", assess(config, page, state, 12))
+
     def test_trend_uses_complete_windows_and_rearms_after_recovery(self):
         flat = rows([160] * 36)
         self.assertIsNone(trend(flat[:35], 12))

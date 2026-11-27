@@ -122,6 +122,17 @@ def assess(config, page, state, now):
         state["sampling_since"] = {}
     if rows:
         r = rows[-1]
+        wall_limit = config.get("round_wall_limit")
+        if wall_limit is not None:
+            after = state.get("wall_reported_through", first - 1)
+            overruns = []
+            for row in rows:
+                number = row["rollout_round"]
+                seconds = row.get("monitor/slowest/iteration_wall_sec", row.get("iteration_wall_sec"))
+                if number > after and isinstance(seconds, (int, float)) and seconds > wall_limit:
+                    overruns.append({"round": number, "seconds": seconds})
+            if overruns:
+                issues["round_wall"] = {"rounds": overruns, "seconds_limit": wall_limit}
         expected_return = config.get("combat_return")
         if expected_return and r.get("token/combat_return") != expected_return:
             issues["combat_return"] = {"round": n, "expected": expected_return, "observed": r.get("token/combat_return")}
@@ -231,6 +242,10 @@ def debounce(issues, state, now, grace):
     ready = {}
     for key, detail in issues.items():
         age = now - since.setdefault(key, now)
+        if key == "round_wall":
+            # Completed receipts are final. A pending incident can delay delivery.
+            ready[key] = detail
+            continue
         if key not in notified and (key in {"disk", "finished", "trend", "stalled", "collector_code"} or age >= grace):
             ready[key] = detail
     return ready
@@ -334,7 +349,9 @@ def run(config, directory):
             write_json(pending, event)
             with (directory / "events.jsonl").open("a", encoding="utf8") as log:
                 log.write(json.dumps(event, ensure_ascii=False) + "\n")
-            state["notified"].extend(ready)
+            if "round_wall" in ready:
+                state["wall_reported_through"] = ready["round_wall"]["rounds"][-1]["round"]
+            state["notified"].extend(key for key in ready if key != "round_wall")
         write_json(statefile, state)
         try:
             event = json.loads(pending.read_bytes())
