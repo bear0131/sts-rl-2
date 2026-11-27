@@ -489,9 +489,9 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
         if mode == "empty_relics" and not search.pool.frame_pipeline.counts["relic_diagnostic_input_builds"]:
             raise ValueError("replay did not exercise the diagnostic observer")
         observer = search.pool.frame_pipeline.modules if search.pool is not None else None
-        if observer is not None and "chain_relics" in observer.identity and not observer.carried_input_builds:
+        if mode != "rules" and observer is not None and "chain_relics" in observer.identity and not observer.carried_input_builds:
             raise ValueError("replay did not use branch-owned inputs")
-        if observer is not None and "branch_inputs" in observer.identity:
+        if mode != "rules" and observer is not None and "branch_inputs" in observer.identity:
             if not search.pool.frame_pipeline.counts["branch_input_builds"]:
                 raise ValueError("replay did not exercise the branch input writer")
         hashes = {
