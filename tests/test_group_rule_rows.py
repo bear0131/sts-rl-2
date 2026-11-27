@@ -5,6 +5,36 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available(), "requires Triton on CUDA")
 class RuleRowTests(unittest.TestCase):
+    def test_wide_groups_keep_physical_lanes_and_metadata_together(self):
+        from sts2.search.step_kernels import group_rule_rows
+
+        for width in (1024, 4096, 8192):
+            with self.subTest(width=width):
+                n = width + 17
+                rows = torch.arange(n + 3, dtype=torch.int32, device="cuda")
+                groups = torch.where(rows % 3 == 0, 32767, rows % 9)
+                live = 2 * (n + 2 - rows)
+                meta = 11 * rows[:, None] + rows[:4]
+                out_live, out_meta = torch.empty_like(live), torch.empty_like(meta)
+                dispatch = rows.new_tensor([n])
+                summary = rows.new_zeros(4)
+                status = rows.new_tensor([0, 0, 1, 0])
+                for interleave in (False, True):
+                    out_live.fill_(-1)
+                    out_meta.fill_(-1)
+                    group_rule_rows[(2,)](groups, live, meta, out_live, out_meta,
+                                         dispatch, summary, status, width, interleave)
+                    order = []
+                    for start in range(0, n, width):
+                        tile = sorted(range(start, min(start + width, n)), key=lambda i: 32767 if i % 3 == 0 else i % 9)
+                        if interleave:
+                            tile = [tile[i // 2] if i % 2 == 0 else tile[-1 - i // 2] for i in range(len(tile))]
+                        order.extend(tile)
+                    self.assertTrue(torch.equal(out_live[:n], live[order]))
+                    self.assertTrue(torch.equal(out_meta[:n], meta[order]))
+                    self.assertTrue(torch.all(out_live[n:] == -1).item())
+                    self.assertTrue(torch.all(out_meta[n:] == -1).item())
+
     def test_partial_tile_ties_and_gated_frames(self):
         from sts2.search.step_kernels import group_rule_rows
 

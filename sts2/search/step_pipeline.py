@@ -71,6 +71,7 @@ class StepPipeline(FramePipeline):
     device_tick_limit = 128
     active_limit = None
     interleave_rule_rows = False
+    rule_group_width = 256
     loop_library = False
     graph_limits = (32, 256, 2048, 16384)
 
@@ -136,7 +137,9 @@ class StepPipeline(FramePipeline):
                 p.context_roots,
                 p.root_stop_turn,
             )
-        return super().fingerprint() + (tuple(x.data_ptr() for x in extra),)
+        return super().fingerprint() + (
+            tuple(x.data_ptr() for x in extra), self.rule_group_width, self.interleave_rule_rows
+        )
 
     def execute_step(self):
         self.prepare_frame()
@@ -191,9 +194,10 @@ class StepPipeline(FramePipeline):
         kernel = "packed_apply_dynamic"
         if p.rule_groups is not None:
             p.launch("packed_select_dynamic", args, grid=self.launch_rows)
-            group_rule_rows[(triton.cdiv(self.launch_rows, 256),)](
+            width = min(self.rule_group_width, max(256, triton.next_power_of_2(self.launch_rows)))
+            group_rule_rows[(triton.cdiv(self.launch_rows, width),)](
                 p.rule_groups, w["live"], p.meta, p.grouped_live, p.grouped_meta,
-                w["dispatch"], w["summary"], p.step_status, 256, self.interleave_rule_rows,
+                w["dispatch"], w["summary"], p.step_status, width, self.interleave_rule_rows,
             )
             args[1], args[5] = p.grouped_live, p.grouped_meta
             kernel = "packed_apply_selected"

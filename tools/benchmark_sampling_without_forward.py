@@ -511,6 +511,7 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             mode=mode,
             rule_threads=search.pool.rule_apply_threads if search.pool is not None else None,
             interleaved_rule_rows=StepPipeline.interleave_rule_rows,
+            rule_group_width=StepPipeline.rule_group_width,
             module_identity=search.pool.modules.identity if search.pool is not None else None,
             branch_input_bytes=(observer.identity.get("branch_inputs", {}).get("allocated_bytes", 0)
                                 if observer is not None else 0),
@@ -548,6 +549,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--interleave-rules", action="store_true",
                         help="pair opposite ends of each sorted action tile during this replay")
+    parser.add_argument("--rule-group-width", type=int, choices=(256, 1024, 4096, 8192), default=256,
+                        help="maximum number of resident branch rows to sort together before applying their actions")
     parser.add_argument(
         "--profile-load",
         action="store_true",
@@ -586,7 +589,9 @@ def main():
     if args.isolate_observation:
         modes.append("rules")
     for mode in modes:
-        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules), use_observer(
+        with patch.object(StepPipeline, "rule_group_width", args.rule_group_width), patch.object(
+            StepPipeline, "interleave_rule_rows", args.interleave_rules
+        ), use_observer(
             args.branch_observer or args.chain_observer or args.decision_observer or args.facts_observer,
             split_decisions=args.decision_observer is not None, carry_relics=args.chain_observer is not None,
             branch_inputs=args.branch_observer is not None
