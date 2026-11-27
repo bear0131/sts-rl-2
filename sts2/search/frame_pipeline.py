@@ -190,6 +190,8 @@ class FramePipeline:
             )
             if "training_decision" in self.modules.functions:
                 w["decision_slots"] = arr((F, 8), torch.int32)
+                if "training_encode_tokens" in self.modules.functions:
+                    w["token_jobs"] = arr((ct, 2), torch.int32)
             else:
                 w.update(
                     shared_table=arr((triton.next_power_of_2(F) * 4,), torch.int32),
@@ -387,6 +389,25 @@ class FramePipeline:
              w["selected"], w["remaining"], w["dispatch"], p.value_mode, w["decision_slots"]],
             [p.action_cap], triton.cdiv(rows, 32),
         )
+        if "token_jobs" in w:
+            self.modules.launch(
+                "training_plan_inputs",
+                [p.meta, p.allocator, w["legal"], w["dispatch"], p.value_mode,
+                 w["decision_slots"], w["token_jobs"], w["symbols"], w["slots"],
+                 w["present"], w["queries"], w["blocks1"], w["blocks2"], w["owners"],
+                 m["starts"], m["lens"], p.query_map, p.scores, w["totals"]],
+                [self.capacity[0], self.capacity[1], len(w["blocks1"]), len(w["blocks2"])],
+                triton.cdiv(rows, 4), threads=128,
+            )
+            self.modules.launch(
+                "training_encode_tokens",
+                [arena, w["live"], w["worlds"], prefix, weights, p.allocator,
+                 w["totals"], w["token_jobs"], w["raw"], w["cat"], p.root_relics,
+                 p.root_counters, p.root_inputs if roots else p.chain_inputs,
+                 p.value_mode, w["features"]],
+                [p.m], min(rows * 4, self.model.sms * 16), threads=128,
+            )
+            return
         self.modules.launch(
             "training_policy_inputs",
             [arena, w["live"], w["worlds"], prefix, weights, p.meta, p.allocator,

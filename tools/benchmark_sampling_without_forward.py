@@ -209,14 +209,14 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         launch = FrameModules.launch
 
         def rule_launch(modules, name, tensors, ints, grid, **kwargs):
-            if name in {"pack_short", "pack_deck_encoded", "training_policy_inputs"}:
+            if name in {"pack_short", "pack_deck_encoded", "training_policy_inputs", "training_plan_inputs"}:
                 pool = search.pool
                 w = pool.frame_pipeline.buffers
                 _count_choices[(triton.cdiv(pool.frame_pipeline.launch_rows, 256),)](
                     pool.meta, w["dispatch"], w["totals"]
                 )
                 return
-            if name in {"deck_mask_features", "pack_medium", "pack_long"}:
+            if name in {"deck_mask_features", "pack_medium", "pack_long", "training_encode_tokens"}:
                 return
             return launch(modules, name, tensors, ints, grid, **kwargs)
 
@@ -352,6 +352,7 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
                 instrument(stack, search, tape, labels, mode, horizon) if tape else [0]
             )
             torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
             start = time.perf_counter()
             buf, stats, ends = collect_tokens(
                 model,
@@ -402,6 +403,10 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
             sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
+            torch_memory_bytes=dict(
+                allocated=torch.cuda.memory_allocated(), reserved=torch.cuda.memory_reserved(),
+                peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
+            ),
             real_actions=horizon * cfg.slots,
             optimizer_updates=0,
             teacher_calls=count[0],

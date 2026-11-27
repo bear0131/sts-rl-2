@@ -66,7 +66,13 @@ class FrameModules:
                 check(lib.cuModuleGetFunction(ctypes.byref(f), h, name.encode()), name)
                 self.functions[name] = f
             if kind == "observer" and layout[1] == 56:
-                for symbol in ("training_decision", "training_policy_inputs"):
+                manifest = json.loads((P / "build.json").read_text())
+                symbols = ["training_decision"]
+                if "training/flat_inputs.cuh" in manifest["training_sources"]:
+                    symbols.extend(("training_plan_inputs", "training_encode_tokens"))
+                else:
+                    symbols.append("training_policy_inputs")
+                for symbol in symbols:
                     fn = ptr()
                     check(lib.cuModuleGetFunction(ctypes.byref(fn), h, symbol.encode()), symbol)
                     self.functions[symbol] = fn

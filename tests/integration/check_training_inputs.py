@@ -74,6 +74,81 @@ def rows(frame, size):
     return out
 
 
+def check_token_plan(modules):
+    # Cross word boundaries and use the last selection slot. The forced row is
+    # included only for value-only inference. Allocation order across warps may vary.
+    visible = [{0, 7, 32, 65, 120}, {0, 22}, {0, 33, 97}]
+    requested = [{0, 7, 31, 65, 90}, {0}, {0, 60, 120}]
+    buttons = [{0, 31, 197}, {13}, {26, 91}]
+    device = torch.device("cuda")
+
+    def tensor(values, dtype=torch.int32):
+        return torch.as_tensor(values, dtype=dtype, device=device)
+
+    def buffer(shape, dtype=torch.int32):
+        return torch.full(shape, -1, dtype=dtype, device=device)
+
+    def words(bits, width):
+        return [sum(1 << (i % 32) for i in bits if i // 32 == w) for w in range(width)]
+
+    masks = tensor([words(v, 4) + words(q, 4) for v, q in zip(visible, requested)],
+                   torch.int64).int()
+    rows = len(buttons)
+    for value_only in (False, True):
+        included = [value_only or len(b) > 1 for b in buttons]
+        sizes = [len(v | q) if valid else 0 for v, q, valid in zip(visible, requested, included)]
+        nt = sum(sizes)
+        nq = sum(len(q) for q, valid in zip(requested, included) if valid)
+        active = sum(included)
+        offsets, n = [], 0
+        for b in buttons:
+            offsets.append(n)
+            n += len(b)
+        meta = tensor([[len(b), size, off, 0] for b, size, off in zip(buttons, sizes, offsets)])
+
+        def plan(limits):
+            legal = buffer((rows, 198))
+            legal[:, :7] = tensor([words(b, 7) for b in buttons], torch.int64).int()
+            allocator, totals = tensor([0] * 5), tensor([0] * 5)
+            jobs = buffer((nt, 2))
+            symbols, slots = buffer((nt,), torch.int64), buffer((nt,), torch.int64)
+            present = torch.zeros(nt, dtype=torch.bool, device=device)
+            queries = buffer((nq,), torch.int64)
+            blocks = [buffer((active, 2)) for _ in range(2)]
+            owners, scores = buffer((n,)), buffer((n,), torch.float32)
+            starts, lengths = [buffer((rows, 4), torch.int64) for _ in range(2)]
+            qmap = buffer((rows, 161))
+            modules.launch("training_plan_inputs", [
+                meta, allocator, legal, tensor([rows]), tensor([int(value_only)]), masks,
+                jobs, symbols, slots, present, queries, *blocks, owners, starts,
+                lengths, qmap, scores, totals], limits, 1, threads=128)
+            return (allocator.tolist()[2], totals.tolist(), jobs.tolist(), starts.tolist(),
+                    lengths.tolist(), queries.tolist(), qmap.tolist(), legal.tolist(),
+                    owners.tolist(), present.tolist(), slots.tolist())
+
+        limits = [nt, nq, active, active]
+        flag, totals, jobs, starts, lengths, queries, qmap, legal, owners, present, slots = plan(limits)
+        assert flag == 0 and totals == [*limits, active]
+        for row, (v, q, b) in enumerate(zip(visible, requested, buttons)):
+            assert {i for i, ok in enumerate(legal[row]) if ok} == b
+            assert owners[offsets[row]:offsets[row] + len(b)] == [row] * len(b)
+            if not included[row]:
+                assert starts[row] == lengths[row] == [0] * 4
+                continue
+            ts, qs = starts[row][:2]
+            ordered = sorted(v | q)
+            assert lengths[row] == [len(ordered), len(q), 1, 1]
+            assert jobs[ts:ts + len(ordered)] == [[row, j] for j in ordered]
+            assert present[ts:ts + len(ordered)] == [j in v for j in ordered]
+            assert slots[ts:ts + len(ordered)] == [min(33, j) for j in ordered]
+            assert queries[qs:qs + len(q)] == [ts + ordered.index(j) for j in sorted(q)]
+            assert qmap[row] == [sorted(q).index(j) if j in q else -1 for j in range(161)]
+        for k in range(4):
+            too_small = limits.copy()
+            too_small[k] -= 1
+            assert plan(too_small)[0] == (4 << k)
+
+
 def compare(frame, size, value_only, stats):
     p, w = frame.pool, frame.buffers
     p.value_mode.fill_(value_only)
@@ -112,6 +187,9 @@ def main(checkpoint, steps):
         p, w = frame.pool, frame.buffers
         if stats["batches"] >= 96 or not p.active_count:
             return
+        if stats["batches"] == 0 and "training_plan_inputs" in frame.modules.functions:
+            check_token_plan(frame.modules)
+            stats["token_plan_cases"] = 10
         size = min(32, p.active_count, frame.F)
         indices = torch.linspace(
             0, p.active_count - 1, size, device=p.live.device
