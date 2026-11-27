@@ -257,7 +257,7 @@ class GraphScorer:
             shared_bytes=compiled.metadata.shared,
         )
 
-    def execute(self, row_limit=None, *, action_scores_only=False, branch_inputs=None, branch_legal=None):
+    def execute(self, row_limit=None, *, action_scores_only=False, branch_inputs=None, branch_legal=None, branch_buttons=None):
         (
             feat,
             symbols,
@@ -459,7 +459,7 @@ class GraphScorer:
                 "action",
                 deck_actions,
                 self.grid(action_grid, 16),
-                keys,
+                keys if branch_buttons is None else branch_buttons,
                 owners,
                 meta,
                 query_map,
@@ -474,6 +474,7 @@ class GraphScorer:
                 policy_only,
                 self.live if legal_stride else None,
                 legal_stride,
+                keys.stride(0) if branch_buttons is None else 1,
                 warps=4,
             )
             return

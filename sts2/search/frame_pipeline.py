@@ -3,10 +3,12 @@
 from .run_device import artifact_directory
 from pathlib import Path
 import sys, collections, time
+import numpy as np
+import torch
+import triton
 
 P = artifact_directory()
 
-from .device_buffers import torch, triton, np
 from .frame_modules import FrameModules
 from .frame_kernels import prepare_lens, finalize, prefix_local, prefix_add
 
@@ -213,6 +215,9 @@ class FramePipeline:
                 if "branch_live_decision" in self.modules.functions:
                     # Packed graph growth changes the order and capacity of views only.
                     w["branch_inputs"] = self.branch_rows()
+                    if "branch_button_decision" in self.modules.functions:
+                        # Each frame writes either root keys or branch buttons.
+                        w["branch_buttons"] = p.keys.view(-1)[:p.action_cap]
                     at = self.modules.branch_mask_word
                     if at is not None:
                         w["branch_legal"] = w["branch_inputs"].view(torch.int32)[:, at:at+7]
@@ -271,7 +276,7 @@ class FramePipeline:
         if "decision_slots" in w:
             self.training_inputs(roots, rows)
             self.finalize_inputs()
-            branch = {} if roots else {k: w[k] for k in ("branch_inputs", "branch_legal") if k in w}
+            branch = {} if roots else {k: w[k] for k in ("branch_inputs", "branch_legal", "branch_buttons") if k in w}
             self.model.execute(row_limit=row_limit, action_scores_only=share, **branch)
             if share:
                 self.finish_branch_scores(rows)
@@ -405,6 +410,11 @@ class FramePipeline:
             1,
         )
 
+    def branch_button_ids(self):
+        if "decision_slots" in self.buffers and "branch_buttons" in self.buffers:
+            return self.buffers["branch_buttons"]
+        return self.pool.keys[:, 0]
+
     def training_inputs(self, roots, rows):
         p, w, m = self.pool, self.buffers, self.model.buffers
         arena = p.root_addresses if roots else p.arena
@@ -414,9 +424,14 @@ class FramePipeline:
         if owned is not None:
             self.counts["branch_input_builds"] += 1
         decision_extra = [] if owned is None else [owned, p.job_roots, p.root_generation, p.stats]
+        writer, buttons = "training_decision", p.keys
+        if owned is not None:
+            writer = "branch_live_decision"
+            if "branch_buttons" in w:
+                writer, buttons = "branch_button_decision", w["branch_buttons"]
         self.modules.launch(
-            "training_decision" if owned is None else "branch_live_decision",
-            [arena, w["live"], prefix, weights, p.bits, p.keys, p.canonical_sources,
+            writer,
+            [arena, w["live"], prefix, weights, p.bits, buttons, p.canonical_sources,
              p.canonical_targets, p.meta, p.allocator, w["raw"], w["cat"], w["legal"],
              w["selected"], w["remaining"], w["dispatch"], p.value_mode, w["decision_slots"], *decision_extra],
             [p.action_cap] if owned is None else [p.action_cap, p.stats.shape[1]], triton.cdiv(rows, 32),

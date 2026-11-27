@@ -109,6 +109,26 @@ extern "C" __global__ void branch_live_decision(unsigned char* arena, const int*
         meta,allocator,raw,cat,legal,selected,remaining,slots,capacity,training_battle::LiveActions{{&state.row}});
 }
 
+#ifdef STS_SCALAR_BUTTONS
+// The two optional source/target output pointers use the same launch ABI as
+// branch_live_decision. Here the student reads one button and a query mask.
+extern "C" __global__ void branch_button_decision(unsigned char* arena, const int* live, const int* prefixes,
+    const unsigned long long* weights, unsigned* bits, int* buttons, int*, int*, int* meta,
+    int* allocator, float* raw, int* cat, int* legal, float* selected, int* remaining, const int* count,
+    const int* mode, unsigned* slots, training_battle::LiveInputs* states, const int* roots,
+    const unsigned long long* generations, const unsigned long long* stats, int capacity, int stat_width) {
+    const int row = blockIdx.x*blockDim.x+threadIdx.x;
+    if (row >= *count) return;
+    const int lane = live[row], root = roots[lane];
+    const auto& b = *reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lane));
+    const auto* step = stats + static_cast<long long>(lane)*stat_width;
+    auto& state = states[lane];
+    training_battle::follow_rules(state,b,root,generations[root],step[0]-step[11],prefixes[lane],*mode);
+    training_battle::prepare_row<true>(b,row,prefixes[lane],*mode != 0,weights,bits,buttons,nullptr,nullptr,
+        meta,allocator,raw,cat,legal,selected,remaining,slots,capacity,training_battle::LiveActions{{&state.row}});
+}
+#endif
+
 extern "C" __global__ void branch_live_input_view(unsigned char* arena, const int* live, const int* worlds,
     const int* prefixes, const unsigned long long* weights, const int* meta, int* allocator, const float* raw,
     const int* cat, int* legal, const int* relics, const float* counters, const float* inputs, const int* count,

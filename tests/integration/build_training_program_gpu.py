@@ -137,7 +137,9 @@ def separate_battle_columns(header):
 
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
-          columns=False, compact_containers=False, gpu_architecture="sm_120"):
+          columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False):
+    if scalar_buttons and (not flat or sampler != "observer"):
+        raise ValueError("scalar buttons require --flat --sampler observer")
     if compact_containers and not flat:
         raise ValueError("compact containers require the flat training battle")
     if columns and (not flat or sampler or successors_only or live_observations):
@@ -210,6 +212,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags.append("-DSTS_PLAIN_DECISION=1")
     if columns:
         flags.append("-DSTS_CORPUS_COLUMNS=1")
+    if scalar_buttons:
+        flags.append("-DSTS_SCALAR_BUTTONS=1")
     if lto:
         flags.append("--dlink-time-opt")
     if sampler:
@@ -283,6 +287,8 @@ if __name__ == "__main__":
     parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
     parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
+    parser.add_argument("--scalar-buttons", action="store_true",
+                        help="emit one policy button per legal choice in resident search branches")
     parser.add_argument("--compact-containers", action="store_true",
                         help="short inline GPU vectors with owned storage on overflow")
     parser.add_argument("--gpu-architecture", default="sm_120", help="native GPU target for the compiler and linker")
@@ -290,4 +296,5 @@ if __name__ == "__main__":
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
-          columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture)
+          columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
+          scalar_buttons=opts.scalar_buttons)

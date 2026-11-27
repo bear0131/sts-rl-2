@@ -2,6 +2,7 @@ from .run_device import artifact_directory
 from pathlib import Path
 import sys, os, ctypes, json, hashlib, collections
 import numpy as np
+import triton
 
 P = artifact_directory()
 from .device_buffers import *

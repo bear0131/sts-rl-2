@@ -51,7 +51,7 @@ struct LocalActions {
  inline unsigned set(int, unsigned bits) const {return bits;}
  inline void mask(int, unsigned) const {}
 };
-template<bool compact_mask=false,bool direct=false,class Actions,class Store=LocalActions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
+template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Actions,class Store=LocalActions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
  float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
@@ -91,6 +91,8 @@ template<bool compact_mask=false,bool direct=false,class Actions,class Store=Loc
  atomicMax(allocator+4,na);
  if(start>action_capacity-na){atomicOr(allocator+2,1);return;}
  if constexpr(!compact_mask)for(int id=0;id<198;++id)legal[i*198+id]=mask.has(id);
+ static_assert(!scalar_buttons || (compact_mask && direct));
+ Slots<TOKENS> action_queries;
  int a=0;
  for(int word=0;word<7;++word){
   unsigned candidates=mask.words[word];
@@ -99,13 +101,17 @@ template<bool compact_mask=false,bool direct=false,class Actions,class Store=Loc
    const int id=32*word+__ffs(candidates)-1;
    candidates&=candidates-1;
    int at=start+a++;bits[at]=store.set(id,by_id[id]);
-   for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
+   if constexpr(scalar_buttons) keys[at]=id;
+   else for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
    int source=-1,target=-1;
    if(pending>=0)source=10+id;
    else if(id>=1&&id<=90){int g=(id-1)/6,t=(id-1)%6;source=split_target::source(g);if(t<5)target=11+t;}
    else if(id>=91&&id<187)source=25+id-91;
    else if(id>=187&&id<197)source=1+id-187;
-   source_rows[at*10]=source;targets[at]=target;
+   if constexpr(scalar_buttons) {
+    if(source>=0) action_queries.add(source);
+    if(target>=0) action_queries.add(target);
+   } else {source_rows[at*10]=source;targets[at]=target;}
   }
   store.mask(word,mask.words[word]);
  }
@@ -141,7 +147,9 @@ template<bool compact_mask=false,bool direct=false,class Actions,class Store=Loc
  for(int j=0;j<b.potionCapacity;++j){int id=int(b.potions[j]);if(id!=0&&id!=1)present.add(16+j);}
  for(int j=0;j<packed.selectionCount;++j)present.add(25+j);
  if(pending>=0)present.add(25);
- for(int j=0;j<na;++j){
+ if constexpr(scalar_buttons) {
+  for(int word=0;word<(TOKENS+31)/32;++word) queried.words[word]|=action_queries.words[word];
+ } else for(int j=0;j<na;++j){
   int src=source_rows[(start+j)*10],tgt=targets[start+j];
   if(src>=0)queried.add(src);
   if(tgt>=0)queried.add(tgt);

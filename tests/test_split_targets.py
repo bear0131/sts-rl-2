@@ -39,11 +39,8 @@ class Codec(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(
-    importlib.util.find_spec("slaythespire"), "requires the native training game"
-)
-class LiveCombat(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
+@unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
+class StudentGPU(unittest.TestCase):
     def test_branch_inputs_survive_frame_growth(self):
         from collections import Counter
         from types import SimpleNamespace
@@ -76,7 +73,6 @@ class LiveCombat(unittest.TestCase):
         self.assertIsNot(frame.branch_rows(), fresh)
         self.assertEqual(frame.counts["branch_storage_allocations"], 3)
 
-    @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
     def test_policy_only_readout_matches_all_action_families(self):
         import torch
         from sts2.search.combo_kernels import final_head, deck_global, deck_subset, deck_actions
@@ -124,6 +120,10 @@ class LiveCombat(unittest.TestCase):
                                    *subset, aux, counts, policy_only, *view)
             deck_actions[(1,)](keys, owners, meta, mapping, starts, z, aux, tokens, membership, out,
                                counts, split, policy_only, *view)
+            scalar = output(len(keys))
+            deck_actions[(1,)](keys[:, 0].contiguous(), owners, meta, mapping, starts, z, aux, tokens,
+                               membership, scalar, counts, split, policy_only, *view, BUTTON_STRIDE=1)
+            self.assertTrue(torch.equal(out.view(torch.int32), scalar.view(torch.int32)))
             return out
         full = logits(False)
         self.assertTrue(torch.isfinite(full).all())
@@ -132,6 +132,11 @@ class LiveCombat(unittest.TestCase):
             torch.testing.assert_close(logits(policy_only, True, split), logits(policy_only, False, split),
                                        atol=0, rtol=0)
 
+
+@unittest.skipUnless(
+    importlib.util.find_spec("slaythespire"), "requires the native training game"
+)
+class LiveCombat(unittest.TestCase):
     def test_pending_restore_fork_and_native_transition(self):
         from sts2.checkpoint import observation_digest
         from sts2.game import vocab

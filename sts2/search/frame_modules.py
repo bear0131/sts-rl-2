@@ -125,7 +125,14 @@ class FrameModules:
         handle = ptr()
         check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load branch inputs")
         self.handles.append(handle)
-        self.bind_branch_functions(handle, checksum, layout, allow_dense_mask=allow_dense_mask)
+        # Standalone successor writers and complete observers publish the same
+        # two layout sizes under their respective entry points.
+        fn = ptr()
+        rc = lib.cuModuleGetFunction(ctypes.byref(fn), handle, b"successor_layout")
+        if rc not in (0, 500):
+            check(rc, "successor_layout")
+        self.bind_branch_functions(handle, checksum, layout, allow_dense_mask=allow_dense_mask,
+                                   layout_kernel="successor_layout" if rc == 0 else "observer_layout")
 
     def bind_branch_functions(self, handle, checksum, layout, *, allow_dense_mask=False,
                               layout_kernel="successor_layout"):
@@ -137,6 +144,14 @@ class FrameModules:
         if masked:
             self.functions["branch_live_legal_layout"] = fn
         vector_kernel = "branch_live_input_view" if masked else "branch_live_vectors"
+        buttons = ptr()
+        status = lib.cuModuleGetFunction(ctypes.byref(buttons), handle, b"branch_button_decision")
+        if status == 0:
+            self.functions["branch_button_decision"] = buttons
+        elif status == 500:
+            self.functions.pop("branch_button_decision", None)
+        else:
+            check(status, "branch_button_decision")
         for name in (layout_kernel, "branch_live_size", "branch_live_decision", vector_kernel):
             fn = ptr()
             check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)

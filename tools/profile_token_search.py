@@ -53,7 +53,7 @@ def audit_entity_frames(engine):
             for row, (na, _, offset, _) in enumerate(pool.meta[:len(lanes)].tolist()):
                 if na <= 1:
                     continue
-                ids = pool.keys[offset:offset+na, 0].long()
+                ids = frame.branch_button_ids()[offset:offset+na].long()
                 if not torch.equal(ids.sort().values, obs["combat_legal"][row].nonzero().flatten()):
                     raise ValueError("the native action head lost a legal action")
                 actual = pool.scores[offset:offset+na].float().softmax(0)

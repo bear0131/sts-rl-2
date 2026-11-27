@@ -512,7 +512,7 @@ def deck_subset(
 
 
 @triton.jit
-def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False, POLICY_ONLY: tl.constexpr = False, LIVE=None, LEGAL_STRIDE: tl.constexpr = 0):
+def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False, POLICY_ONLY: tl.constexpr = False, LIVE=None, LEGAL_STRIDE: tl.constexpr = 0, BUTTON_STRIDE: tl.constexpr = 10):
     n = tl.load(COUNTS + 5)
     d = tl.arange(0, 64)
     for block in range(tl.program_id(0), tl.cdiv(n, 16), tl.num_programs(0)):
@@ -521,7 +521,7 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
         sid = tl.load(OWNERS + rows, valid, 0)
         na = tl.load(META + sid * 4, valid, 0)
         live = valid & (na > 1)
-        action = tl.load(KEYS + rows * 10, live, 0)
+        action = tl.load(KEYS + rows * BUTTON_STRIDE, live, 0)
         base = tl.load(STARTS + sid * 4 + 1, live, 0)
         group = (action - 1) // 6
         target = (action - 1) % 6

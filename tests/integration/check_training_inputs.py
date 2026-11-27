@@ -11,9 +11,25 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from benchmark_sampling_without_forward import run
-from sts2.search.frame_pipeline import FramePipeline
-from sts2.search.step_pipeline import StepPipeline
+
+
+def action_fields(buttons, prefixes):
+    """Expand scalar public buttons into the columns returned by the reference codec."""
+    keys = np.full((len(buttons), 10), -1, dtype=np.int32)
+    sources = np.full_like(keys, -1)
+    targets = np.full(len(buttons), -1, dtype=np.int32)
+    keys[:, 0] = buttons
+    pending = ((prefixes >> 10) & 15) != 0
+    play = ~pending & (buttons >= 1) & (buttons <= 90)
+    group, target = np.divmod(buttons[play] - 1, 6)
+    sources[play, 0] = np.where(group < 10, 1 + group, 16 + group - 10)
+    targets[play] = np.where(target < 5, 11 + target, -1)
+    pile = ~pending & (buttons >= 91) & (buttons < 187)
+    hand = ~pending & (buttons >= 187) & (buttons < 197)
+    sources[pile, 0] = 25 + buttons[pile] - 91
+    sources[hand, 0] = 1 + buttons[hand] - 187
+    sources[pending, 0] = 10 + buttons[pending]
+    return keys, sources, targets
 
 
 def rows(frame, size):
@@ -28,17 +44,35 @@ def rows(frame, size):
     if summary[2]:
         raise RuntimeError(f"Input comparison exceeded frame capacity: {summary}")
     na, nt, nq, nb, nc = map(int, summary[[0, 5, 6, 7, 8]])
-    actions, keys, owners = map(cpu, (p.bits[:na], p.keys[:na], w["owners"][:na]))
-    if "decision_slots" in w:
+    actions, owners = map(cpu, (p.bits[:na], w["owners"][:na]))
+    direct = "decision_slots" in w
+    keys = None
+    if direct and "branch_buttons" in w:
+        prefixes = cpu(p.selection_prefix[w["live"][:size].long()])
+        keys, sources, targets = action_fields(cpu(w["branch_buttons"][:na]), prefixes[owners])
+    elif direct:
         sources, targets = cpu(p.canonical_sources[:na]), cpu(p.canonical_targets[:na])
     else:
         sources, targets = cpu(p.source_rows[:na]), cpu(p.targets[:na])
-    legal, selected, remaining = map(
-        cpu, (w["legal"][:size], w["selected"][:size], w["remaining"][:size])
-    )
-    features, symbols, slots, present = (
-        cpu(w[key][:nt]) for key in ("features", "symbols", "slots", "present")
-    )
+    if keys is None:
+        keys = cpu(p.keys[:na])
+    selected, remaining = cpu(w["selected"][:size]), cpu(w["remaining"][:size])
+    if direct and "branch_legal" in w:
+        words = cpu(w["branch_legal"][w["live"][:size].long()]).view(np.uint32)
+        ids = np.arange(198)
+        legal = (words[:, ids // 32] >> (ids % 32)) & 1
+    else:
+        legal = cpu(w["legal"][:size])
+    symbols, slots, present = (cpu(w[key][:nt]) for key in ("symbols", "slots", "present"))
+    if direct and "branch_inputs" in w:
+        # The encoded model loads 64 FP32 channels from these word offsets.
+        memory = w["branch_inputs"].view(torch.float32).reshape(-1)
+        indices = w["symbols"][:nt, None] + torch.arange(64, device=memory.device)
+        features = np.zeros((nt, 128), dtype=np.float32)
+        features[:, :64] = cpu(memory[indices])
+        symbols = np.zeros_like(symbols)
+    else:
+        features = cpu(w["features"][:nt])
     query_map, queries = cpu(p.query_map[:size]), cpu(w["queries"][:nq])
     blocks1, blocks2 = cpu(w["blocks1"][:nb]), cpu(w["blocks2"][:nc])
     out = []
@@ -150,6 +184,8 @@ def check_token_plan(modules):
 
 
 def compare(frame, size, value_only, stats):
+    from sts2.search.frame_pipeline import FramePipeline
+
     p, w = frame.pool, frame.buffers
     p.value_mode.fill_(value_only)
     with patch.object(frame.model, "execute", lambda **kwargs: None):
@@ -179,6 +215,9 @@ def compare(frame, size, value_only, stats):
 
 
 def main(checkpoint, steps):
+    from benchmark_sampling_without_forward import run
+    from sts2.search.step_pipeline import StepPipeline
+
     old = StepPipeline.ensure_step_graph
     stats = Counter()
 

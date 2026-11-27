@@ -423,7 +423,7 @@ extern "C" __global__ void deck_prepare_mask(unsigned char*arena,const int*live,
 }
 #ifdef STS_TRAINING_BATTLE
 #include "training/decision.cuh"
-#ifdef STS_TRACK_PILES
+#if defined(STS_TRACK_PILES) || defined(STS_SCALAR_BUTTONS)
 #include "training/chain_relics.cuh"
 #include "training/branch_observer.cuh"
 #endif

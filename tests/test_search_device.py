@@ -37,12 +37,22 @@ class FirstSearch(unittest.TestCase):
                   patch('sts2.search.artifacts.binary', return_value=(root / "module", "approved")),
                   patch('sts2.search.artifacts.schema_digest', return_value=hashlib.sha256(b"schema").hexdigest())):
                 for packed in (True, False):
-                    driver.cuModuleGetFunction.side_effect = lambda ptr, h, key: 500 if key == b'branch_live_legal_layout' and not packed else 0
-                    modules = frame_modules.FrameModules(layout, deck=True, schema="schema")
-                    self.assertEqual(modules.branch_mask_word, 4 if packed else None)
-                    self.assertIn("branch_live_input_view" if packed else "branch_live_vectors", modules.functions)
-                    self.assertEqual(modules.identity["branch_inputs"]["sha256"], "approved")
-                    modules.close()
+                    for buttons in (True, False):
+                        def lookup(ptr, handle, key):
+                            present = {b"branch_live_legal_layout": packed, b"branch_button_decision": buttons}
+                            return 0 if present.get(key, True) else 500
+
+                        driver.cuModuleGetFunction.side_effect = lookup
+                        modules = frame_modules.FrameModules(layout, deck=True, schema="schema")
+                        self.assertEqual(modules.branch_mask_word, 4 if packed else None)
+                        self.assertEqual("branch_button_decision" in modules.functions, buttons)
+                        self.assertIn("branch_live_input_view" if packed else "branch_live_vectors", modules.functions)
+                        self.assertEqual(modules.identity["branch_inputs"]["sha256"], "approved")
+                        if buttons:
+                            driver.cuModuleGetFunction.side_effect = lambda p, h, key: 500 if key == b"branch_button_decision" else 0
+                            modules.bind_branch_functions(None, "replacement", layout, allow_dense_mask=True)
+                            self.assertNotIn("branch_button_decision", modules.functions)
+                        modules.close()
                 driver.cuModuleGetFunction.side_effect = lambda ptr, h, key: 500 if key in (b'branch_live_legal_layout', b'branch_live_vectors') else 0
                 with self.assertRaisesRegex(RuntimeError, "branch_live_vectors"):
                     frame_modules.FrameModules(layout, deck=True, schema="schema")
