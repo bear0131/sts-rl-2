@@ -6,6 +6,7 @@ import json
 import resource
 import struct
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
@@ -125,7 +126,7 @@ class Outputs:
 FEATURE_KERNELS = ["boundary_" + name for name in ("player", "monsters", "cards_and_potions", "relics", "piles")]
 
 
-def check_case(module, layout, records, tables, role, repeats, role_inputs=False):
+def check_case(module, layout, records, tables, role, repeats, role_inputs=False, *, prepare_only=False):
     n = len(records)
     headers = torch.from_numpy(np.array([r[2] for r in records], dtype="<u4").view("<i4")).cuda()
     pre, ix = pack([r[3] for r in records])
@@ -182,10 +183,13 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             for name in FEATURE_KERNELS:
                 run(name, [states, prefix, output.pointers], [mode, n], threads=128, items=n * 32)
 
+    def settle():
+        run("boundary_settle", [states, headers, prefix, chosen, status], [n])
+
     def execute(path, capacity=None):
         args = [states, headers, prefix, chosen, status]
         if path != "fused":
-            run("boundary_settle", args, [n])
+            settle()
         if path == "separate":
             write_reference()
         elif path == "role_inputs" and mode >= 0:
@@ -195,6 +199,9 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             run(kernel, args + [output.pointers], [mode, n, *(capacity or output.cap)],
                 threads=128, items=n * 32)
 
+    if prepare_only:
+        return SimpleNamespace(restore=restore, settle=settle, observe=write_reference,
+                               verify=verify, digest=output.digest)
     report, kernel_times = {}, {}
     gold_inputs = None
     for path in (("separate", "role_inputs") if role_inputs else ("separate", "split_warp", "fused")):
@@ -263,7 +270,58 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
                 kernel_ms=kernel_times, retries=retries)
 
 
-def check(directory, binary, repeats, role_inputs=False):
+def check_overlap(module, layout, subset, tables, repeats):
+    """Join two independent streams in the captured graph at each true data dependency."""
+    observer = torch.cuda.Stream()
+    reports = {}
+    for count in (1, 2, 4):
+        cuts = np.linspace(0, len(subset), count + 1, dtype=int)
+        chunks = [check_case(module, layout, subset[a:b], tables, 'policy', repeats, prepare_only=True)
+                  for a, b in zip(cuts[:-1], cuts[1:])]
+        graphs = {}
+        for overlap in ([False, True] if count > 1 else [False]):
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                main = torch.cuda.current_stream()
+                for part in chunks:
+                    part.settle()
+                    if overlap:
+                        observer.wait_stream(main)
+                        with torch.cuda.stream(observer):
+                            part.observe()
+                    else:
+                        part.observe()
+                if overlap:
+                    main.wait_stream(observer)
+            graphs[overlap] = g
+        expected = None
+        measurements = {k: [] for k in graphs}
+        for rep in range(repeats + 1):
+            for overlap in (graphs if rep % 2 == 0 else reversed(graphs)):
+                for part in chunks:
+                    part.restore()
+                start, end = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
+                start.record()
+                graphs[overlap].replay()
+                end.record()
+                for part in chunks:
+                    part.verify()
+                if rep:
+                    measurements[overlap].append(start.elapsed_time(end))
+                if rep in (0, repeats):
+                    outputs = [part.digest() for part in chunks]
+                    if expected is None:
+                        expected = outputs
+                    elif outputs != expected:
+                        raise AssertionError('multi-stream policy inputs differ from single-stream inputs')
+        reports[count] = dict(rows=np.diff(cuts).tolist(), expected=expected,
+                              serial_ms=measurements[False], concurrent_ms=measurements.get(True))
+        for g in graphs.values():
+            g.reset()
+    return reports
+
+
+def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1):
     records = load(directory)
     names = ["boundary_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
              "boundary_write", "training_decision", "training_policy_inputs"]
@@ -283,12 +341,17 @@ def check(directory, binary, repeats, role_inputs=False):
         for role in ("policy", "value", "terminal", "refresh"):
             subset = [r for r in records if r[-1] == role and r[0]["upgrade_capacity"] == capacity]
             if subset:
+                if overlap:
+                    if role == 'policy' and len(subset) >= 4:
+                        cases[f"{capacity}/{role}"] = check_overlap(m, layout, subset * copies, tables, repeats)
+                    continue
                 cases[f"{capacity}/{role}"] = check_case(m, layout, subset, tables, role, repeats, role_inputs)
                 if role == "policy":
                     # The sample may contain no natural search cutoff. Stop a
                     # subset at its captured decision and request only a value.
                     cutoff_probes[str(capacity)] = check_case(m, layout, subset[::32], tables, "value", 1, role_inputs)
     report = dict(layout=layout, resources=m.resources, cases=cases, cutoff_probes=cutoff_probes,
+                  independent_state_copies=copies,
                   device=torch.cuda.get_device_name(),
                   stack_bytes=_stack_limit(),
                   torch=torch.__version__, device_free_total=list(torch.cuda.mem_get_info()),
@@ -305,11 +368,17 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--role-inputs", action="store_true",
                         help="compare independent feature-family writers against the original complete inputs")
+    parser.add_argument("--overlap", action="store_true",
+                        help="time rule execution alongside encoding of independent successor states")
+    parser.add_argument("--copies", type=int, default=1, choices=(1, 2, 4),
+                        help="physically independent copies of the corpus in the overlap capacity experiment")
     parser.add_argument("--stack-kib", type=int, choices=(64, 96), default=96,
                         help="use 96 KiB for the fused reference, whose static frame exceeds 64 KiB")
     args = parser.parse_args()
     if not 1 <= args.repeats <= 100:
         parser.error("expected 1..100 repeats")
+    if args.copies != 1 and not args.overlap:
+        parser.error("--copies applies only to --overlap")
     initialize()
     driver_check(lib.cuCtxSetLimit(0, args.stack_kib * 1024), "boundary diagnostic stack")
-    print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs)), flush=True)
+    print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs, args.overlap, args.copies)), flush=True)
