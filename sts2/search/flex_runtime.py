@@ -18,6 +18,7 @@ class BattleModules:
         self.references = 0
         self.closed = False
         self.identity = {}
+        self.training_battle = json.loads((P / "build.json").read_text()).get("training_battle", False)
         self.deck_consumer = deck
         for kind, directory, names, probe in [
             (
@@ -107,7 +108,7 @@ class BattleModules:
                 "ABI",
             )
             layout = out.cpu().tolist()
-            assert layout == [16864, 112], layout
+            assert layout == ([8248, 56] if self.training_battle else [16864, 112]), layout
             if self.identity:
                 assert layout == self.identity["observer"]["abi_layout"]
             mode = torch.empty(3, dtype=torch.int64, device="cuda")
@@ -129,7 +130,7 @@ class BattleModules:
                 ),
                 "packed addressing ABI",
             )
-            assert mode.cpu().tolist() == [1, 16864, 8]
+            assert mode.cpu().tolist() == [1, layout[0], 8]
             self.identity[kind] = dict(
                 cubin_sha256=digest, abi_layout=layout, chain_addressing_version=1
             )
@@ -153,7 +154,7 @@ class BattleModules:
                     ),
                     "chain-step ABI",
                 )
-                assert step.cpu().tolist() == [1, 16864, 8]
+                assert step.cpu().tolist() == [1, layout[0], 8]
                 self.identity[kind]["chain_step_version"] = 1
 
     def close(self):

@@ -46,10 +46,10 @@ inline void validate_native_turn(const BattleContext& b){
  for(int i=0;i<b.potionCapacity;++i)
   device_state::require(b.potions[i]!=Potion::INVALID && unsigned(b.potions[i])<compact_leaf::kNativePotions);
 }
-template<bool compact_mask=false,class Actions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
+template<bool compact_mask=false,bool direct=false,class Actions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
- float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only){
+ float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr){
  int na=0;const int pending=split_target::pending(prefix);
  unsigned by_id[198];Slots<198> mask;
  auto add=[&](const sts::search::Action& a,int id){
@@ -143,6 +143,14 @@ template<bool compact_mask=false,class Actions> inline void prepare(const Battle
  int ne=0;
  for(int k=0;k<(TOKENS+31)/32;++k)ne+=__popc(present.words[k]|queried.words[k]);
  meta[i*4+1]=ne;atomicMax(allocator+3,ne);
+ if constexpr(direct){
+  for(int j=0;j<4;++j){
+   decision_slots[i*8+j]=present.words[j];
+   decision_slots[i*8+j+4]=queried.words[j];
+  }
+  meta[i*4+3]=value_only?2:1;
+  return;
+ }
  for(int ch=0;ch<(ne+63)/64;++ch){
   int at=atomicAdd(allocator+1,64);chunks[i*16+ch]=at;
   if(at>entity_capacity-64){atomicOr(allocator+2,2);return;}

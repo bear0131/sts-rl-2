@@ -13,7 +13,9 @@
 #include "src/game/Card.cpp"
 #include "src/sim/search/Action.cpp"
 #include "src/sim/search/Nosl.cpp"
-#ifdef STS_FULL480_DECK
+#ifdef STS_TRAINING_BATTLE
+#include "training_state_codec.h"
+#elif defined(STS_FULL480_DECK)
 #include "native/include/state_codec.h"
 #else
 #include "state_codec.h"
@@ -272,7 +274,7 @@ extern "C" __global__ void packed_clear(unsigned char*arena,int*constructed,int*
 }
 
 // All first actions in a paired world start from the same hidden state.
-#ifdef STS_FULL480_DECK
+#if defined(STS_FULL480_DECK) && !defined(STS_TRAINING_BATTLE)
 extern "C" __global__ void packed_seed_worlds(unsigned char*roots,unsigned char*arena,int*root_ids,
  const int*budgets,const int*counts,const unsigned long long*words,int*constructed,int count,int cap){
  const int k=blockIdx.x*blockDim.x+threadIdx.x;

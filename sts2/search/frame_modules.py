@@ -65,7 +65,12 @@ class FrameModules:
                 f = ptr()
                 check(lib.cuModuleGetFunction(ctypes.byref(f), h, name.encode()), name)
                 self.functions[name] = f
-            if kind == "observer":
+            if kind == "observer" and layout[1] == 56:
+                for symbol in ("training_decision", "training_policy_inputs"):
+                    fn = ptr()
+                    check(lib.cuModuleGetFunction(ctypes.byref(fn), h, symbol.encode()), symbol)
+                    self.functions[symbol] = fn
+            elif kind == "observer":
                 # Older verified observer binaries use the uncached entry point.
                 fn = ptr()
                 status = lib.cuModuleGetFunction(ctypes.byref(fn), h, b"deck_prepare_mask")
@@ -89,7 +94,7 @@ class FrameModules:
         assert actual == layout, (actual, layout)
         mode = torch.empty(3, device="cuda", dtype=torch.int64)
         self.launch("packed_layout", [mode], [], 1, threads=1)
-        assert mode.cpu().tolist() == [1, 16864, 8]
+        assert mode.cpu().tolist() == [1, layout[0], 8]
         self.identity["observer"]["chain_addressing_version"] = 1
 
     def launch(self, name, tensors, ints, grid, threads=32, shared=0, after=None):

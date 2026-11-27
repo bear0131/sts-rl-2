@@ -17,6 +17,8 @@ class TokenPolicyFrame(StepPipeline):
     def __init__(self, pool, search):
         from .deck_inputs import native_input_lookups
 
+        if pool.modules.training_battle:
+            raise ValueError("Training-battle pages require the entity playout student")
         self.pool, self.search = pool, search
         self.F = pool.frame_cap
         self.counts = Counter()

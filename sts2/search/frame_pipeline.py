@@ -188,13 +188,16 @@ class FramePipeline:
                 selected=arr((F, 10)),
                 remaining=arr((F,), torch.int32),
             )
-            w.update(
-                shared_table=arr((triton.next_power_of_2(F) * 4,), torch.int32),
-                shared_hash=arr((F,), torch.int32),
-                shared_rep=arr((F,), torch.int32),
-                shared_saved=arr((F,), torch.int32),
-                shared_total=arr((1,), torch.int64).zero_(),
-            )
+            if "training_decision" in self.modules.functions:
+                w["decision_slots"] = arr((F, 8), torch.int32)
+            else:
+                w.update(
+                    shared_table=arr((triton.next_power_of_2(F) * 4,), torch.int32),
+                    shared_hash=arr((F,), torch.int32),
+                    shared_rep=arr((F,), torch.int32),
+                    shared_saved=arr((F,), torch.int32),
+                    shared_total=arr((1,), torch.int64).zero_(),
+                )
             self.model.bind_deck(w["legal"], w["selected"], w["remaining"])
             self.model.live = w["live"]
         self.model.allocate(
@@ -236,6 +239,13 @@ class FramePipeline:
         rows = F if row_limit is None else min(F, row_limit)
         p.allocator.zero_()
         w["totals"].zero_()
+        if "decision_slots" in w:
+            self.training_inputs(roots, rows)
+            self.finalize_inputs()
+            self.model.execute(row_limit=row_limit, action_scores_only=share)
+            if share:
+                self.finish_branch_scores(rows)
+            return
         w["queue_counts"].zero_()
         observer_args = [
             p.root_addresses if roots else p.arena,
@@ -346,15 +356,48 @@ class FramePipeline:
                 threads=256,
                 shared=cap * 128 * 4,
             )
+        self.finalize_inputs()
+        self.model.execute(row_limit=row_limit, action_scores_only=share)
+        if share:
+            self.finish_branch_scores(rows)
+
+    def finish_branch_scores(self, rows):
+        if "decision_slots" not in self.buffers:
+            from . import shared_policy
+            shared_policy.finish(self.pool, self.buffers, min(rows, self.model.sms * 12))
+
+    def finalize_inputs(self):
+        p, w, m = self.pool, self.buffers, self.model.buffers
         self.modules.launch(
             "packed_finalize",
             [p.allocator, w["totals"], w["dispatch"], m["counts"], w["summary"]],
             [],
             1,
         )
-        self.model.execute(row_limit=row_limit, action_scores_only=share)
-        if share:
-            shared_policy.finish(p, w, min(rows, self.model.sms * 12))
+
+    def training_inputs(self, roots, rows):
+        p, w, m = self.pool, self.buffers, self.model.buffers
+        arena = p.root_addresses if roots else p.arena
+        prefix = p.root_prefix if roots else p.selection_prefix
+        weights = p.flat.input_tables.bindings
+        self.modules.launch(
+            "training_decision",
+            [arena, w["live"], prefix, weights, p.bits, p.keys, p.canonical_sources,
+             p.canonical_targets, p.meta, p.allocator, w["raw"], w["cat"], w["legal"],
+             w["selected"], w["remaining"], w["dispatch"], p.value_mode, w["decision_slots"]],
+            [p.action_cap], triton.cdiv(rows, 32),
+        )
+        self.modules.launch(
+            "training_policy_inputs",
+            [arena, w["live"], w["worlds"], prefix, weights, p.meta, p.allocator,
+             w["raw"], w["cat"], w["legal"], p.root_relics, p.root_counters,
+             p.root_inputs if roots else p.chain_inputs, w["dispatch"], p.value_mode,
+             w["decision_slots"], w["features"], w["symbols"], w["slots"], w["present"],
+             w["queries"], w["blocks1"], w["blocks2"], w["owners"], m["starts"], m["lens"],
+             p.query_map, p.scores, w["totals"]],
+            [p.m, self.capacity[0], self.capacity[1], len(w["blocks1"]), len(w["blocks2"])],
+            min(rows, self.model.sms * 16), threads=128,
+        )
 
     @torch.inference_mode()
     def run(

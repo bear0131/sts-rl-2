@@ -66,7 +66,9 @@ template<class A,int N>void visit(A&a,sts::ActionQueue<N>&q){
   sts::OpeningAction pending{};bool clear=true;
   if constexpr(!A::reading){
    const auto action=q.pendingAt(i);clear=action.clearOnCombatVictory;
-#ifdef __CUDACC_RTC__
+#if defined(STS_TRAINING_BATTLE)
+   const auto* stored = action.actFunc.template target<sts::OpeningAction>();
+#elif defined(__CUDACC_RTC__)
    const sts::ActionFunction probe(sts::OpeningAction{});
    const auto*stored=action.actFunc.call_==probe.call_?reinterpret_cast<const sts::OpeningAction*>(action.actFunc.data_):nullptr;
 #else

@@ -26,6 +26,7 @@ from sts2.learning.token_rollout import collect_tokens
 from sts2.search import shared_policy
 from sts2.search.combo_model import GraphScorer
 from sts2.search.frame_modules import FrameModules
+from sts2.search.frame_pipeline import FramePipeline
 from sts2.search.step_pipeline import StepPipeline
 from sts2.search.token_search import TokenSearch
 from sts2.session import Session
@@ -187,19 +188,17 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         )
     )
 
-    finish = shared_policy.finish
+    finish = FramePipeline.finish_branch_scores
 
-    def replay_scores(pool, buffers, n):
+    def replay_scores(frame, rows):
+        n = min(rows, frame.model.sms * 12)
         if mode == "record":
-            finish(pool, buffers, n)
-            tape.copy(pool, buffers, n)
-        elif mode == "rules":
-            tape.copy(pool, buffers, n)
-        else:
-            tape.copy(pool, buffers, n)
-            finish(pool, buffers, n)
+            finish(frame, rows)
+        tape.copy(frame.pool, frame.buffers, n)
+        if mode == "replay":
+            finish(frame, rows)
 
-    stack.enter_context(patch.object(shared_policy, "finish", replay_scores))
+    stack.enter_context(patch.object(FramePipeline, "finish_branch_scores", replay_scores))
     if without_forward:
         stack.enter_context(
             patch.object(GraphScorer, "execute", lambda self, *a, **kw: None)
@@ -210,7 +209,7 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         launch = FrameModules.launch
 
         def rule_launch(modules, name, tensors, ints, grid, **kwargs):
-            if name in {"pack_short", "pack_deck_encoded"}:
+            if name in {"pack_short", "pack_deck_encoded", "training_policy_inputs"}:
                 pool = search.pool
                 w = pool.frame_pipeline.buffers
                 _count_choices[(triton.cdiv(pool.frame_pipeline.launch_rows, 256),)](

@@ -45,7 +45,7 @@ def profile_entity_frame(frame, phase="first"):
             def native_stage(name):
                 if name.startswith(("pack_", "packed_")):
                     return "pack"
-                return "embedding" if name in ("normal_features", "deck_mask_features") else "observation"
+                return "embedding" if name in ("normal_features", "deck_mask_features", "training_policy_inputs") else "observation"
             wrap(patches, frame.modules, "launch", native_stage)
             wrap(patches, shared_policy, "prepare", "sharing")
             wrap(patches, shared_policy, "finish", "sharing")

@@ -170,7 +170,7 @@ def run_worker(commands, responses, settings, replay=None):
                 tile=settings["tile"],
                 step_batch=8 if settings.get("split_id") is not None else 4,
             )
-            assert engine.modules.identity["rules"]["abi_layout"] == [16864, 112]
+            assert engine.modules.identity["rules"]["abi_layout"] == engine.modules.identity["observer"]["abi_layout"]
             assert engine.graph_scorer.statistics()["chain_step_version"] == 1
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()

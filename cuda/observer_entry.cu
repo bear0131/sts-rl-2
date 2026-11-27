@@ -487,6 +487,9 @@ extern "C" __global__ void deck_prepare_mask(unsigned char*arena,const int*live,
  }
  if(*value_mode&&meta[i*4+3])meta[i*4+3]=2;
 }
+#ifdef STS_TRAINING_BATTLE
+#include "training/decision.cuh"
+#endif
 extern "C" __global__ void deck_cache_relics(const int*slot_ids,const unsigned long long*weights,
  const int*all_ids,const float*all_counts,float*cache){
  const int root=slot_ids[blockIdx.x],dim=threadIdx.x;

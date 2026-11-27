@@ -80,7 +80,7 @@ def queued_search_overlay(continuation, directory):
     return dest.parents[1]
 
 
-def build(inputs, output, nvrtc, nvcc):
+def build(inputs, output, nvrtc, nvcc, *, training_battle=False):
     inputs = inputs.resolve()
     expected = json.loads((ROOT / "inputs.json").read_text())
     for relative, digest in expected.items():
@@ -108,9 +108,28 @@ def build(inputs, output, nvrtc, nvcc):
             if kind == "rules":
                 dirs.insert(0, queued_search_overlay(continuation, Path(tmp) / "rules-include"))
             dirs.extend([flex, generated, generated / "include", compact, ROOT, deck])
+            if training_battle:
+                from training_battle import overlay, small_world, logical_codec, write
+
+                combat = continuation if kind == "rules" else generated
+                directory = Path(tmp) / ("training-" + kind)
+                queue = dirs[0] if kind == "rules" else generated / "include"
+                factories = overlay(combat, directory, (queue / "combat/ActionQueue.h").read_text(),
+                                    card_header=generated / "include/combat/CardManager.h")
+                if kind == "observer":
+                    observer_factories = factories
+                    write(directory / "state_codec.h", logical_codec((compact / "state_codec.h").read_text()))
+                else:
+                    if factories != observer_factories:
+                        raise ValueError("Rule and observer effect opcodes differ")
+                    write(directory / "small_redeterminize.cuh", small_world((generated / "small_redeterminize.cuh").read_text()))
+                    write(directory / "training_state_codec.h", logical_codec((ROOT / "native/include/state_codec.h").read_text()))
+                dirs.insert(0, directory)
             options = ["-I"+str(p) for p in dirs] + ["--std=c++17","--gpu-architecture=sm_120",
                 "--device-as-default-execution-space","--fmad=false","--generate-line-info",
                 "--display-error-number","--diag-suppress=177","-DSTS_FULL480_DECK=1"]
+            if training_battle:
+                options.append("-DSTS_TRAINING_BATTLE=1")
             compile_nvrtc(lib, ROOT / (kind + "_entry.cu"), options, stage / (kind + ".cubin"))
         subprocess.run([str(nvcc), "-std=c++17", "-arch=sm_120", "--fmad=false", "-DSTS_FULL480_DECK=1",
                         "--cubin", "-I"+str(deck), str(ROOT/"token_builder.cu"), "-o",
@@ -119,8 +138,12 @@ def build(inputs, output, nvrtc, nvcc):
         subprocess.run([str(nvcc), "-std=c++17", "-arch=sm_120", "-O3", "--shared", "-Xcompiler=-fPIC",
                         str(ROOT / "device_loop.cu"), "-o", str(loop)], check=True)
         files = {f.name: sha(f) for f in sorted(stage.iterdir())}
+        training_sources = {}
+        if training_battle:
+            training_sources = {str(p.relative_to(ROOT)): sha(p) for p in (ROOT / "training").glob("*") if p.is_file()}
+            training_sources["tools/training_battle.py"] = sha(Path(__file__).with_name("training_battle.py"))
         (stage/"build.json").write_text(json.dumps(dict(format="sts2.cuda/1", files=files,
-            inputs=sha(ROOT/"inputs.json"), nvrtc=sha(nvrtc),
+            training_battle=training_battle, training_sources=training_sources, inputs=sha(ROOT/"inputs.json"), nvrtc=sha(nvrtc),
             sources={name: sha(ROOT/name) for name in ("rules_entry.cu","observer_entry.cu","token_builder.cu",
                 "device_loop.cu","native/include/state_codec.h","public_action.h","deck_inputs.cuh","split_targets.cuh")},
             nvcc_version=subprocess.check_output([str(nvcc), "--version"], text=True).strip()), indent=2)+"\n")
@@ -132,5 +155,6 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     for name in ["inputs", "output", "nvrtc", "nvcc"]:
         p.add_argument(name, type=Path)
+    p.add_argument("--training-battle", action="store_true")
     a = p.parse_args()
-    build(a.inputs, a.output, a.nvrtc, a.nvcc)
+    build(a.inputs, a.output, a.nvrtc, a.nvcc, training_battle=a.training_battle)
