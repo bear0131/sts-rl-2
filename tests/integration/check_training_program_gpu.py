@@ -5,13 +5,24 @@ import gzip
 import json
 from pathlib import Path
 import struct
-import resource
+import sys
 import time
 
 import numpy as np
 import torch
 from sts2.search.device_buffers import ScoringPool
 from sts2.search.run_device import check, initialize, lib, ptr
+
+
+def peak_rss_kib():
+    if sys.platform == "win32":
+        try:
+            import psutil
+        except ImportError:
+            return None
+        return psutil.Process().memory_info().peak_wset // 1024
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 
 def corpus(path, selected=None):
@@ -243,7 +254,7 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, ph
                   allocated=torch.cuda.memory_allocated(), reserved=torch.cuda.memory_reserved(),
                   peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
                   device_free_total=list(torch.cuda.mem_get_info()),
-                  cpu_process_seconds=time.process_time(), rss_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+                  cpu_process_seconds=time.process_time(), rss_peak_kib=peak_rss_kib())
     if phase_tiles:
         result["phase_tile_width"] = 64
     if player_sequence:

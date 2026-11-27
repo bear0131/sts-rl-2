@@ -14,11 +14,11 @@ from training_battle import replace_once, write
 from training_rule_program import emit
 
 
-def link(library, objects, output, lto):
+def link(library, objects, output, lto, gpu_architecture="sm_120"):
     lib = c.CDLL(str(library))
     fn = lambda name: getattr(lib, "__nvJitLink" + name + "_13_2")
     handle = c.c_void_p()
-    flags = [b"-arch=sm_120"] + ([b"-lto", b"-fma=0"] if lto else [])
+    flags = [("-arch=" + gpu_architecture).encode()] + ([b"-lto", b"-fma=0"] if lto else [])
     options = (c.c_char_p * len(flags))(*flags)
     def check(code):
         if code:
@@ -137,7 +137,9 @@ def separate_battle_columns(header):
 
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
-          columns=False):
+          columns=False, compact_containers=False, gpu_architecture="sm_120"):
+    if compact_containers and not flat:
+        raise ValueError("compact containers require the flat training battle")
     if columns and (not flat or sampler or successors_only or live_observations):
         raise ValueError("component columns require a standalone flat comparison")
     if live_observations and (not flat or sampler or successors_only or phases or boundaries):
@@ -192,9 +194,12 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
               "    if (tryPlainPlayerCard()) return;\n    executeRemainingRules();\n}"
               "\n__noinline__ void BattleContext::executeRemainingRules() {")
         write(battle, source)
+    if compact_containers:
+        from training_container_storage import install
+        install(program, game, flex)
     dirs = [program, game, game / "include", flex, generated, generated / "include",
             compact, cuda, deck, Path(__file__).parent]
-    flags = ["-I" + str(p) for p in dirs] + ["--std=c++17", "--gpu-architecture=sm_120",
+    flags = ["-I" + str(p) for p in dirs] + ["--std=c++17", "--gpu-architecture=" + gpu_architecture,
              "--device-as-default-execution-space", "--fmad=false", "--generate-line-info",
              "--diag-suppress=177", "-DSTS_FULL480_DECK=1"]
     if not reference and not flat:
@@ -217,6 +222,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         codec = "training_state_codec.h" if sampler == "rules" else "state_codec.h"
         full = replace_once((cuda / (sampler + "_entry.cu")).read_text(), '#include "' + codec + '"',
                             '#include "native/include/state_codec.h"')
+        if compact_containers and sampler == "observer":
+            full += '\n#include "training_container_regression.cuh"\n'
     elif successors_only:
         full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
         full += '\n#include "training_successor_gpu.cuh"\n'
@@ -232,7 +239,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         binary = out / ("flat.cubin" if flat else "reference.cubin")
         if lto:
             compile_nvrtc(lib, complete, flags, out / "complete.ltoir", lto=True)
-            link(jitlink, [out / "complete.ltoir"], binary, True)
+            link(jitlink, [out / "complete.ltoir"], binary, True, gpu_architecture)
             return
         compile_nvrtc(lib, complete, flags, binary)
         return
@@ -256,7 +263,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
     for src in (fast, complete):
         print(f"compiling {src.name}", flush=True)
         compile_nvrtc(lib, src, flags, src.with_suffix(suffix), lto=lto)
-    link(jitlink, [fast.with_suffix(suffix), complete.with_suffix(suffix)], out / "program.cubin", lto)
+    link(jitlink, [fast.with_suffix(suffix), complete.with_suffix(suffix)], out / "program.cubin", lto, gpu_architecture)
 
 
 if __name__ == "__main__":
@@ -276,8 +283,11 @@ if __name__ == "__main__":
     parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
     parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
+    parser.add_argument("--compact-containers", action="store_true",
+                        help="short inline GPU vectors with owned storage on overflow")
+    parser.add_argument("--gpu-architecture", default="sm_120", help="native GPU target for the compiler and linker")
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
-          columns=opts.columns)
+          columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture)

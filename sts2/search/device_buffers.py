@@ -1,7 +1,6 @@
 import ctypes
 import numpy as np
 import torch
-import triton
 from .run_device import lib, ptr, check
 
 STAT = 12
@@ -48,7 +47,7 @@ class ScoringPool:
         self.scores = a((cap,), torch.float32)
 
     def allocate_entities(self, cap):
-        cap = triton.cdiv(int(cap), 64) * 64
+        cap = (int(cap) + 63) // 64 * 64
         self.entity_cap = cap
         a = self.arr
         self.ids = a((cap,))
