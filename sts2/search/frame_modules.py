@@ -19,6 +19,10 @@ class FrameModules:
             raise
 
     def load(self, layout, deck, schema):
+        from .artifacts import battle_layout, binary, schema_digest
+        manifest = json.loads((P / "build.json").read_text())
+        if layout != battle_layout(manifest):
+            raise ValueError("observer and battle artifacts use different layouts")
         for kind, receipt, name, functions in [
             (
                 "observer",
@@ -41,8 +45,6 @@ class FrameModules:
                 ["pack_short", "pack_medium", "pack_long", "packed_finalize"],
             ),
         ]:
-            from .artifacts import binary, schema_digest
-
             if not deck:
                 raise ValueError("expected the round-501 consumer")
             if kind == "observer":
@@ -65,8 +67,7 @@ class FrameModules:
                 f = ptr()
                 check(lib.cuModuleGetFunction(ctypes.byref(f), h, name.encode()), name)
                 self.functions[name] = f
-            if kind == "observer" and layout[1] == 56:
-                manifest = json.loads((P / "build.json").read_text())
+            if kind == "observer" and manifest.get("training_battle"):
                 symbols = ["training_decision"]
                 if "training/flat_inputs.cuh" in manifest["training_sources"]:
                     symbols.extend(("training_plan_inputs", "training_encode_tokens"))

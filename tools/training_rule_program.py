@@ -54,7 +54,18 @@ def emit(game, output, *, flat=False):
                 header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
             body = definition(source, owner + "::" + op)
             original = body
+            if flat and op == "playCardQueueItem":
+                body = replace_once(body, "playCardQueueItem(CardQueueItem playItem)",
+                                    "playCardQueueItem(CardQueueItem playItem, bool settleNow)")
+                body = replace_once(body, "            useCard();", "            useCard(settleNow);")
             if op == "useCard":
+                if flat:
+                    body = replace_once(body, "BattleContext::useCard() {", """BattleContext::useCard(bool settleNow) {
+    PendingInstruction firstEffect;
+    bool direct = false;
+    const bool maySettle = settleNow && loopCount < 999998 && !cards.handPainCount &&
+                           !player.hasStatus<PS::THOUSAND_CUTS>();
+""")
                 for kind, method, counter in (("ATTACK", "onUseAttackCard", "attacksPlayedThisTurn"),
                                                ("SKILL", "onUseSkillCard", "skillsPlayedThisTurn"),
                                                ("POWER", "onUsePowerCard", None),
@@ -63,10 +74,40 @@ def emit(game, output, *, flat=False):
                     guarded = f"if (training_battle::hasCardListener<CardType::{kind}>(*this)) {call}"
                     if counter:
                         guarded += f"\n            else ++player.{counter};"
+                    if flat and counter:
+                        producer = "useAttackCard" if kind == "ATTACK" else "useSkillCard"
+                        previous = producer + "();\n            " + call
+                        replacement = (f"if (training_battle::hasCardListener<CardType::{kind}>(*this)) {{\n"
+                                       f"                {producer}();\n                {call}\n"
+                                       "            } else {\n"
+                                       "                direct = maySettle && singleCardEffect(firstEffect);\n"
+                                       f"                if (!direct) {producer}();\n"
+                                       f"                ++player.{counter};\n            }}")
+                        body = replace_once(body, previous, replacement)
+                        continue
                     body = replace_once(body, call, guarded)
                 body = replace_once(body, "    triggerOnOtherCardPlayed(c);",
                                     "    if (cards.handPainCount || player.hasStatus<PS::THOUSAND_CUTS>())\n"
                                     "        triggerOnOtherCardPlayed(c);")
+                if flat:
+                    enqueue = "    addToBot(OpeningAction::create(OpeningAction::AfterCardUsed));"
+                    body = replace_once(body, enqueue,
+                        "    auto quiet = direct ? training_battle::quietEffect(*this, firstEffect) : "
+                        "training_battle::QuietEffect{};\n    if (!quiet.ready) " + enqueue.strip())
+                    body = body[:-1] + """    if (direct) {
+        ++loopCount;
+        if (quiet.ready) {
+            quiet.apply(*this);
+            ++loopCount;
+            onAfterUseCard();
+        } else {
+            // The pending after-card effect is already in its native position.
+            // This effect may insert ahead of it, append behind it, or clear on victory.
+            ProgramEffect effect(firstEffect.op);
+            effect(*this);
+        }
+    }
+}"""
             if flat:
                 native.setdefault(source_name, []).append((original, body))
                 continue
@@ -76,6 +117,11 @@ def emit(game, output, *, flat=False):
                 body = restrict_cases(body, "MMID", families["enemy"]).replace("getTriIdx(", "trainingDifficulty(")
             bodies.append(body)
             decl[op] = alternate
+        if flat and owner == "BattleContext":
+            header = replace_once(header, "void useCard();",
+                                  "void useCard(bool settleNow = false);\n        bool singleCardEffect(PendingInstruction &);")
+            header = replace_once(header, "void playCardQueueItem(CardQueueItem);",
+                                  "void playCardQueueItem(CardQueueItem, bool settleNow = false);")
         write(output / f"combat/{owner}.h", header)
     for i, body in enumerate(bodies):
         for op, alternate in decl.items():
@@ -99,6 +145,15 @@ def emit(game, output, *, flat=False):
             source = replace_once(source, "using namespace sts;", 'using namespace sts;\n#include "training_producers.h"')
             if name == "BattleContext":
                 source = flatten_queue(source)
+                source = replace_once(source, "            playCardQueueItem(item);",
+                    """#ifdef STS_ENABLE_RULE_TRACE
+            playCardQueueItem(item, !atomicStepObserver);
+#else
+            playCardQueueItem(item, true);
+#endif""")
+                source = replace_once(source, '#include "training/card_hooks.h"',
+                                      '#include "training/card_hooks.h"\n#include "training/ordinary_card.h"')
+                source += "\n" + single_card_effects((game / filename).read_text(), rules)
             write(output / filename, source)
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
@@ -133,6 +188,40 @@ def flatten_queue(source):
     drained = ("        if (!actionQueue.isEmpty()) {\n            while (true) {\n" + inner +
                "\n                if (!(" + guard + ")) break;\n                ++loopCount;\n            }\n")
     return replace_once(source, body, body[:start] + drained + body[end:])
+
+
+def single_card_effects(source, rules):
+    """Lower a single enqueue directly from its native case, including aliases."""
+    groups = []
+    for method in ("useAttackCard", "useSkillCard"):
+        body = definition(source, "BattleContext::" + method)
+        body = re.sub(r"//[^\n]*", "", body)
+        labels = list(re.finditer(r"^        (?:case CardId::(\w+)|default):", body, re.M))
+        pending = []
+        for index, label in enumerate(labels[:-1]):
+            pending.append(label[1])
+            statements = body[label.end():labels[index + 1].start()].strip()
+            if not statements:
+                continue
+            effect = re.fullmatch(r"\{?\s*addToBot\(\s*Actions::(\w+)\(([^;{}]*)\)\s*\)\s*;"
+                                  r"\s*break;\s*\}?", statements, re.S)
+            if effect and effect[1] in rules:
+                aliases = "\n".join("    case CardId::" + name + ":" for name in pending)
+                groups.append(aliases + "\n        result = emit_" + effect[1] + "(" + effect[2] + "); return true;")
+            pending = []
+    if not any("STRIKE_RED:" in group for group in groups) or not any("DEFEND_RED:" in group for group in groups):
+        raise ValueError("Missing ordinary card rules")
+    return """bool BattleContext::singleCardEffect(PendingInstruction &result) {
+    auto &item = curCardQueueItem;
+    auto &c = item.card;
+    const int t = item.target;
+    const bool up = c.isUpgraded();
+    switch (c.getId()) {
+""" + "\n".join(groups) + """
+    default: return false;
+    }
+}
+"""
 
 
 def lower_producers(source, rules, openings):

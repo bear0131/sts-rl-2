@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -24,9 +25,13 @@ using Type = sts::search::ActionType;
 int cut, committed, completed, unsupported;
 std::array<long long, 11> phases{};
 static std::array<long long, 3> instructions{};
+static std::array<long long, 4> cardPaths{};
 static bool countActualRun = false;
 void countInstruction(int category) {
     if (countActualRun) ++instructions.at(category);
+}
+void countCardPath(int index) {
+    if (countActualRun) ++cardPaths.at(index);
 }
 
 static Action forced(sts::BattleContext &b, int prefix) {
@@ -209,6 +214,45 @@ static void checkTransmutation(Words &pre) {
 }
 
 #ifdef STS_FLAT_RULES
+static void checkSingleEffectCards(Words &pre) {
+    using namespace sts;
+    BattleContext root{};
+    device_state::Archive<true> reader{pre.data(), int(pre.size())};
+    reader.field(root);
+    root.actionQueue.clear();
+    root.cardQueue.clear();
+    root.inputState = InputState::EXECUTING_ACTIONS;
+    root.onUseRelicOrder.clear();
+    root.player.energy = 3;
+    while (root.cards.cardsInHand) root.cards.removeFromHandAtIdx(root.cards.cardsInHand - 1);
+    int target = 0;
+    while (target < root.monsters.monsterCount && !root.monsters.arr[target].isTargetable()) ++target;
+    if (target == root.monsters.monsterCount) throw std::runtime_error("missing card-test target");
+    for (auto id : {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::CLEAVE, CardId::HAVOC, CardId::PURITY}) {
+        for (int condition = 0; condition < 8; ++condition) {
+            auto actual = root;
+            auto &monster = actual.monsters.arr[target];
+            CardInstance c(id);
+            actual.cards.moveToHand(c);
+            if (condition == 1) monster.curHp = 1;
+            if (condition == 2) monster.setStatus<MS::THORNS>(3);
+            if (condition == 3) actual.player.buff<PS::JUGGERNAUT>(2);
+            if (condition == 4) { monster.block = 2; actual.player.setHasRelic<R::HAND_DRILL>(true); }
+            if (condition == 5) { monster.block = 5; actual.player.setHasRelic<R::THE_BOOT>(true); }
+            if (condition == 6) actual.player.buff<PS::CORRUPTION>(1);
+            if (condition == 7) actual.player.buff<PS::DOUBLE_TAP>(1);
+            CardQueueItem item(c, target, actual.player.energy);
+            auto queued = actual;
+            queued.playCardQueueItem(item, false);
+            queued.executeActions();
+            actual.playCardQueueItem(item, true);
+            actual.executeActions();
+            if (saved(queued) != saved(actual) || queued.loopCount != actual.loopCount)
+                throw std::runtime_error("single-effect card differs from original queued order");
+        }
+    }
+}
+
 static void checkFlatInterruptions() {
     using namespace sts;
     BattleContext b{};
@@ -234,7 +278,12 @@ static void checkFlatInterruptions() {
 }
 #endif
 
-int main() {
+int main(int argc, char **argv) {
+    std::ofstream groups;
+    if (argc == 2) {
+        groups.open(argv[1], std::ios::binary);
+        if (!groups) return 2;
+    } else if (argc != 1) return 2;
     unsigned h[10];
     int frames = 0;
     long long boundaries = 0;
@@ -251,8 +300,21 @@ int main() {
             if (std::fread(pre.data(), sizeof(Word), pre.size(), stdin) != pre.size() ||
                 std::fread(post.data(), sizeof(Word), post.size(), stdin) != post.size())
                 throw std::runtime_error("incomplete frame");
-            if (frames == 0) checkTransmutation(pre);
+            if (frames == 0) {
+                checkTransmutation(pre);
+#ifdef STS_FLAT_RULES
+                checkSingleEffectCards(pre);
+#endif
+            }
+            const auto before = cardPaths;
             const int length = replay(h, pre, post, std::numeric_limits<int>::max());
+            if (groups.is_open()) {
+                // One byte per verified frame. Bit 0 means an in-place block/hit
+                // occurred, bit 1 means another card required ordered effects.
+                const bool quiet = cardPaths[2] != before[2] || cardPaths[3] != before[3];
+                const bool ordered = cardPaths[0] != before[0] || cardPaths[1] != before[1];
+                if (!groups.put(char(int(quiet) | (int(ordered) << 1)))) return 2;
+            }
             for (int i = 0; i < length; ++i) {
                 if (replay(h, pre, post, i) != i) throw std::runtime_error("missed requested cut");
                 ++boundaries;
@@ -271,4 +333,8 @@ int main() {
     for (auto n : phases) std::printf(" %lld", n);
     std::printf(" native_actions=%lld direct_instructions=%lld promotions=%lld\n",
                 instructions[0], instructions[1], instructions[2]);
+#ifdef STS_FLAT_RULES
+    std::printf("queued_cards=%lld single_with_pending_after=%lld direct_block=%lld direct_hit=%lld\n",
+                cardPaths[0], cardPaths[1], cardPaths[2], cardPaths[3]);
+#endif
 }

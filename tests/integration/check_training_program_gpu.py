@@ -14,10 +14,13 @@ from sts2.search.device_buffers import ScoringPool
 from sts2.search.run_device import check, initialize, lib, ptr
 
 
-def corpus(path):
+def corpus(path, selected=None):
     headers, starts, ends = [], [], []
+    rows = 0
     with gzip.open(path, "rb") as f:
         while raw := f.read(40):
+            if selected is not None and rows >= len(selected):
+                raise ValueError("card-group map ends before corpus")
             h = struct.unpack("<10I", raw)
             if not (1 <= h[3] <= 4 and 0 < h[8] <= 8192 and 0 < h[9] <= 8192):
                 raise ValueError("invalid corpus header")
@@ -25,8 +28,13 @@ def corpus(path):
                 data = f.read(length * 8)
                 if len(data) != length * 8:
                     raise EOFError(path)
-                target.append(np.frombuffer(data, dtype="<i8"))
-            headers.append(h)
+                if selected is None or selected[rows]:
+                    target.append(np.frombuffer(data, dtype="<i8"))
+            if selected is None or selected[rows]:
+                headers.append(h)
+            rows += 1
+    if selected is not None and len(selected) != rows:
+        raise ValueError("card-group map does not match corpus length")
     if not headers:
         raise ValueError("empty corpus")
     def pack(rows):
@@ -161,8 +169,26 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--program", action="store_true")
     parser.add_argument("--repeats", type=int, default=7)
+    parser.add_argument("--card-groups", type=Path, help="frame map from check_training_program.py")
+    parser.add_argument("--versus", type=Path, help="compare a previous complete engine in each group")
     a = parser.parse_args()
     if not 1 <= a.repeats <= 100:
         parser.error("--repeats must be 1..100")
+    if bool(a.versus) != bool(a.card_groups) or (a.card_groups and a.program):
+        parser.error("paired groups require --card-groups, --versus and complete rule binaries")
     initialize()
-    print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats)), flush=True)
+    if a.card_groups:
+        flags = np.fromfile(a.card_groups, np.uint8)
+        if not len(flags) or np.any(flags > 3):
+            raise ValueError("invalid card-group map")
+        for group, label in enumerate(("no_card", "direct_cards", "ordered_cards", "mixed_cards")):
+            selected = flags == group
+            if not selected.any():
+                continue
+            data = corpus(a.corpus, selected)
+            reports = {}
+            for name, path in (("previous", a.versus), ("direct", a.binary)):
+                reports[name] = bench(path, data, False, a.repeats)
+            print(json.dumps({"group": label, **reports}), flush=True)
+    else:
+        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats)), flush=True)

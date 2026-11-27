@@ -65,8 +65,14 @@ def build(directory, flat=False):
         source = replace_once(source, "{ " + method + "; }", f"{{ countInstruction({counter}); {method}; }}")
     tape.write_text(replace_once(source, "        auto queue = std::make_unique",
                                  "        countInstruction(2);\n        auto queue = std::make_unique"))
-    if not flat:
-        battle = game / "src/combat/BattleContext.cpp"
+    battle = game / "src/combat/BattleContext.cpp"
+    if flat:
+        source = replace_once(battle.read_text(), "using namespace sts;",
+                              "using namespace sts;\nextern void countCardPath(int);")
+        code = "    if (direct) {\n        ++loopCount;"
+        battle.write_text(replace_once(source, code,
+            "    countCardPath(!direct ? 0 : !quiet.ready ? 1 : quiet.target < 0 ? 2 : 3);\n" + code))
+    else:
         source = replace_once(battle.read_text(), "using namespace sts;",
                               "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")
         battle.write_text(replace_once(source, "    g_debug_bc = this;\n\n    while (true)",
@@ -86,11 +92,11 @@ def build(directory, flat=False):
     return exe
 
 
-def check(directory, inputs, flat=False):
+def check(directory, inputs, flat=False, groups=None):
     exe = build(directory, flat)
     for path in inputs:
         print(path, flush=True)
-        with gzip.open(path, "rb") as data, subprocess.Popen([exe], stdin=subprocess.PIPE) as proc:
+        with gzip.open(path, "rb") as data, subprocess.Popen([exe, *([groups] if groups else [])], stdin=subprocess.PIPE) as proc:
             try:
                 shutil.copyfileobj(data, proc.stdin)
                 proc.stdin.close()
@@ -104,6 +110,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("corpora", type=Path, nargs="+")
     parser.add_argument("--flat", action="store_true", help="check the single rule loop at decision boundaries")
+    parser.add_argument("--card-groups", type=Path, help="write one path-class byte per verified frame")
     args = parser.parse_args()
+    if args.card_groups and (len(args.corpora) != 1 or not args.flat):
+        parser.error("--card-groups needs --flat and one input corpus")
     with tempfile.TemporaryDirectory() as temp:
-        check(Path(temp), args.corpora, args.flat)
+        check(Path(temp), args.corpora, args.flat, args.card_groups)

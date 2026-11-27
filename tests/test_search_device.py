@@ -2,9 +2,21 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from sts2.search import run_device
+from sts2.search.artifacts import battle_layout
 
 
 class FirstSearch(unittest.TestCase):
+    def test_compiled_layout_and_previous_training_formats(self):
+        self.assertEqual(battle_layout({}), [16864, 112])
+        training = dict(training_battle=True, training_sources={})
+        self.assertEqual(battle_layout(training), [8248, 56])
+        training["training_sources"]["training/event_queue.h"] = "old"
+        self.assertEqual(battle_layout(training), [6512, 56])
+        self.assertEqual(battle_layout(dict(training, rule_program_layout=[13008, 128])), [13008, 128])
+        for invalid in (None, [], [13008, 0], [True, 128], [13008, "128"]):
+            with self.assertRaises(ValueError):
+                battle_layout(dict(training, rule_program_layout=invalid))
+
     def test_first_search_after_ppo_releases_idle_memory_and_can_retry(self):
         with (
             patch.object(run_device, "torch") as torch,

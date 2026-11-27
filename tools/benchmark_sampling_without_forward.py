@@ -400,6 +400,8 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
         }
         return dict(
             mode=mode,
+            rule_threads=search.pool.rule_apply_threads if search.pool is not None else None,
+            module_identity=search.pool.modules.identity if search.pool is not None else None,
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
             sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
