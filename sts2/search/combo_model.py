@@ -257,7 +257,7 @@ class GraphScorer:
             shared_bytes=compiled.metadata.shared,
         )
 
-    def execute(self, row_limit=None, *, action_scores_only=False):
+    def execute(self, row_limit=None, *, action_scores_only=False, branch_inputs=None):
         (
             feat,
             symbols,
@@ -292,7 +292,7 @@ class GraphScorer:
                 "input",
                 input_tokens,
                 self.grid(ct),
-                feat,
+                feat if branch_inputs is None else branch_inputs,
                 symbols,
                 slots,
                 feat,
@@ -302,6 +302,7 @@ class GraphScorer:
                 w["x"],
                 c,
                 True,
+                branch_inputs is not None,
                 warps=4,
             )
         else:

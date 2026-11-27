@@ -9,6 +9,9 @@ static inline unsigned char *packed_address(unsigned char *arena, int i) {
 #include "training/boundary.cuh"
 #include "training/role_inputs.cuh"
 #include "training/successor_block.cuh"
+#ifdef STS_PLAIN_DECISION
+#include "training/branch_inputs.cuh"
+#endif
 
 #if defined(STS_TRAINING_BATTLE) && !defined(STS_FLAT_RULES)
 extern bool advanceProgram(Battle &);
@@ -34,6 +37,71 @@ extern "C" __global__ void boundary_settle(Battle *b, const unsigned *h, int *pr
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) settle(b, h, prefix, chosen, status, i);
 }
+#ifdef STS_PLAIN_DECISION
+using BranchInputs = training_battle::BranchInputs;
+extern "C" __global__ void branch_input_size(int* size) { *size = sizeof(BranchInputs); }
+
+// operation: 0 = admit/observe, 1 = advance/observe, 2 = observe existing.
+// The native arena and the persistent model inputs share the physical lane.
+// A single block finishes all effects (including forced moves) before reading
+// or publishing the next decision. There is no intervening batch-wide reset.
+extern "C" __global__ void branch_rule_inputs(Battle* battles, const unsigned* header,
+    int* prefixes, unsigned* chosen, int* status, const int* physical, BranchInputs* inputs,
+    const training_battle::BoundaryBuffers* buffers, int* counts, int operation, int mode,
+    int n, int ac, int tc, int qc, int b1, int b2) {
+    const int row = blockIdx.x;
+    if (row >= n) return;
+    const int lane = physical[row], tid = threadIdx.x;
+    auto& state = inputs[lane];
+    auto& battle = battles[lane];
+    const auto& io = *buffers;
+    if (!tid) {
+        if (operation == 0) state.admit();
+        if (operation == 1) {
+            for (unsigned k = 0; k < header[lane*10+3]; ++k) {
+                const int before = prefixes[lane];
+                const auto old_mode = battle.inputState;
+                start_step(battles, header, prefixes, chosen, status, k, lane);
+                const unsigned bits = chosen[lane];
+                const NativeAction action(bits);
+                if ((bits >> 29) == 7 || action.getActionType() == sts::search::kSelectNext) {
+                    state.select(before, prefixes[lane]);
+                    ++counts[lane*5];
+                } else if (status[lane] && old_mode == sts::InputState::PLAYER_NORMAL &&
+                           action.getActionType() == NativeType::CARD && battle.tryPlainPlayerCard()) {
+                    state.played_plain_card();
+                    ++counts[lane*5+1];
+                } else {
+                    if (status[lane]) battle.executeActions();
+                    state.discard_vectors();
+                    ++counts[lane*5+2];
+                }
+            }
+        }
+        if (mode >= 0)
+            training_battle::prepare_row(battle, row, prefixes[lane], mode != 0, io.weights,
+                io.bits, io.keys, io.sources, io.targets, io.meta, io.allocator, io.raw, io.cat,
+                io.legal, io.selected, io.remaining, io.masks, ac, training_battle::BranchActions{&state});
+    }
+    __syncthreads();
+    if (mode < 0 || !io.meta[row*4+3]) return;
+    __shared__ training_battle::RowScratch scratch;
+    training_battle::write_row(training_battle::Block{}, scratch, battle, row, prefixes[lane],
+        mode != 0, io.weights, io.meta, io.allocator, io.raw, io.cat, io.legal,
+        io.relics + lane*deck_input::RELIC_WIDTH, io.counters + lane*deck_input::RELIC_WIDTH,
+        io.inputs + lane*68, io.masks, io.features, io.symbols, io.slots, io.present, io.queries,
+        io.blocks1, io.blocks2, io.owners, io.starts, io.lengths, io.query_map, io.scores, io.totals,
+        tc, qc, b1, b2, training_battle::BranchVectors{&state, lane});
+    __syncthreads();
+    if ((io.meta[row*4] != 1 || mode) && !scratch.overflow && tid < 4) {
+        const unsigned used = io.masks[row*8+tid] | io.masks[row*8+4+tid];
+        const unsigned old = state.valid[tid];
+        atomicAdd(counts + lane*5+3, __popc(used & old));
+        atomicAdd(counts + lane*5+4, __popc(used & ~old));
+        state.valid[tid] = old | used;
+    }
+}
+#endif
 template<bool advance>
 __device__ void boundary_tile(Battle *b, const unsigned *h, int *prefix, unsigned *chosen, int *status,
                               const training_battle::BoundaryBuffers *io, int mode, int n,

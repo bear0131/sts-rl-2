@@ -86,6 +86,12 @@ class Outputs:
         if int(v["allocator"][2].item()):
             raise AssertionError("output capacity exceeded")
         meta = v["meta"]
+        starts_sorted, order = meta[:, 2].sort()
+        counts_sorted = meta[order, 0].long()
+        if (counts_sorted <= 0).any() or not torch.equal(starts_sorted, counts_sorted.cumsum(0) - counts_sorted):
+            raise AssertionError("each decision must own one nonempty, disjoint action range without gaps")
+        if counts_sorted.sum().item() != v["allocator"][0].item():
+            raise AssertionError("an action range was allocated without an owning decision")
         row = torch.arange(len(meta), device="cuda")
         lengths = v["lengths"]
         starts = v["starts"]
@@ -143,6 +149,9 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
                 for k in ("relics", "counters", "inputs")}
     output = Outputs(n, layout, tables, contexts)
     fields = output.fields
+    carried = (torch.zeros((n, 2, 400), dtype=torch.uint8, device="cuda")
+               if prepare_only and "training_chain_inputs" in module.funcs else None)
+    generation = rows.long() if carried is not None else None
 
     markers = None
 
@@ -165,25 +174,25 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             word = int(torch.nonzero(result != gold)[0].item())
             raise AssertionError(f"native state differs at output word {word}")
 
-    def enumerate_actions(action_cap=None):
+    def enumerate_actions(action_cap=None, order=rows):
         if mode < 0:
             return
-        run("training_decision", [arena, rows, prefix] +
+        run("training_decision", [arena, order, prefix] +
             fields("weights bits keys sources targets meta allocator raw cat legal selected remaining") +
             [count, value] + fields("masks"), [output.cap[0] if action_cap is None else action_cap], threads=32)
 
-    def encode_inputs():
+    def encode_inputs(capacity=None, carry=False, order=rows):
         if mode < 0:
             return
-        run("training_policy_inputs", [arena, rows, rows, prefix] +
+        run("training_chain_inputs" if carry else "training_policy_inputs", [arena, order, order, prefix] +
             fields("weights meta allocator raw cat legal relics counters inputs") +
             [count, value] + fields("masks features symbols slots present queries blocks1 blocks2 owners "
-                                    "starts lengths query_map scores totals"),
-            [n, *output.cap[1:]], threads=128, items=n * 128)
+                                    "starts lengths query_map scores totals") + ([carried, generation] if carry else []),
+            [n, *(capacity or output.cap)[1:]], threads=128, items=n * 128)
 
-    def write_reference():
-        enumerate_actions()
-        encode_inputs()
+    def write_reference(order=rows):
+        enumerate_actions(order=order)
+        encode_inputs(order=order)
 
     def write_roles(capacity):
         run("boundary_plan", [states, headers, prefix, chosen, status, output.pointers],
@@ -195,9 +204,19 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
     def settle():
         run("boundary_settle", [states, headers, prefix, chosen, status], [n])
 
-    writer = {"direct": "successor_direct", "facts": "successor_facts"}.get(block_inputs, "successor_block")
+    writer = {"direct": "successor_direct", "facts": "successor_facts", "decisions": "queued_decisions"}.get(block_inputs, "successor_block")
+    exceptions = rows.new_empty(n + 1) if block_inputs == "decisions" else None
 
     def write_block(capacity):
+        if block_inputs == "decisions":
+            exceptions[:1].zero_()
+            arrays = ([arena, rows, prefix] +
+                      fields("weights bits keys sources targets meta allocator raw cat legal selected remaining") +
+                      [count, value] + fields("masks") + [exceptions])
+            run("decision_normal_rows", arrays, [capacity[0]], threads=128, items=n * 32)
+            run("decision_exception_rows", arrays, [capacity[0]], threads=32, items=n)
+            encode_inputs(capacity)
+            return
         if block_inputs == "facts":
             enumerate_actions(capacity[0])
             run("successor_facts", [states, prefix, output.pointers], [mode, n, *capacity],
@@ -226,12 +245,18 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             run(kernel, args + [output.pointers], [mode, n, *(capacity or output.cap)],
                 threads=128, items=n * 32)
 
+    if prepare_only == "branch":
+        return SimpleNamespace(restore=restore, reset=output.reset, settle=settle, verify=verify,
+                               observe=write_reference, digest=output.digest, rows=rows, mode=mode,
+                               args=[states, headers, prefix, chosen, status], output=output,
+                               headers=headers, contexts=contexts)
     if prepare_only:
         return SimpleNamespace(restore=restore, settle=settle, observe=write_reference,
                                verify=verify, digest=output.digest, enumerate_actions=enumerate_actions,
                                encode=encode_inputs, reset=output.reset,
                                lengths=output.v["lengths"], features=output.v["features"], meta=output.v["meta"],
-                               starts=output.v["starts"], masks=output.v["masks"])
+                               starts=output.v["starts"], masks=output.v["masks"], present=output.v["present"],
+                               allocator=output.v["allocator"], generation=generation, contexts=contexts)
     report, kernel_times = {}, {}
     gold_inputs = None
     paths = ("separate", writer) if block_inputs else (
@@ -301,8 +326,17 @@ def check_case(module, layout, records, tables, role, repeats, role_inputs=False
             if output.digest() != gold_inputs:
                 raise AssertionError(f"{name}: incorrect inputs after retry")
             retries.append(name)
-    return dict(rows=n, state_words=len(gold), inputs=gold_inputs, elapsed_ms=report,
-                kernel_ms=kernel_times, retries=retries)
+    result = dict(rows=n, state_words=len(gold), inputs=gold_inputs, elapsed_ms=report,
+                  kernel_ms=kernel_times, retries=retries)
+    if exceptions is not None and mode >= 0:
+        rare = int(exceptions[0])
+        queued = exceptions[1:1 + rare].tolist()
+        if not 0 <= rare <= n or len(set(queued)) != rare or any(not 0 <= j < n for j in queued):
+            raise ValueError("invalid exceptional decision queue")
+        if mode and rare != n:
+            raise ValueError("value inputs require the complete decision codec")
+        result.update(normal_rows=n - rare, exceptional_rows=rare)
+    return result
 
 
 def check_overlap(module, layout, subset, tables, repeats):
@@ -519,8 +553,212 @@ def check_lengths(module, layout, subset, tables, repeats, target_rows, single_t
     return dict(natural_histogram=dict(zip(map(str, unique), map(int, counts))), groups=result)
 
 
+def measure_input_changes(module, layout, records, weights):
+    """Compare the same physical slot before and after a recorded branch action."""
+    groups = ("player", "hand", "monster", "potion", "relics", "draw", "discard", "exhaust", "selection")
+    roles = np.repeat(np.arange(len(groups)), [1, 10, 5, 5, 1, 1, 1, 1, 96])
+    counts = np.zeros((len(groups), 4), dtype=np.int64)
+    pairs = 0
+    def snapshot(part):
+        if int(part.allocator[2]):
+            raise AssertionError("a resized observation must be regenerated before comparing inputs")
+        lengths = part.lengths[:, 0].cpu().numpy()
+        active = lengths > 0
+        masks = part.masks.cpu().numpy().view(np.uint32)
+        slot = np.arange(len(roles))
+        bits = np.bitwise_or(masks[:, :4], masks[:, 4:])
+        valid = active[:, None] & ((bits[:, slot // 32] >> (slot % 32)) & 1).astype(bool)
+        row, col = np.nonzero(valid)
+        if not np.array_equal(valid.sum(1), lengths):
+            raise AssertionError("packed entities and slot masks disagree")
+        ordinal = np.arange(len(row)) - (lengths.cumsum() - lengths)[row]
+        at = part.starts[:, 0].cpu().numpy()[row] + ordinal
+        vec = part.features[torch.as_tensor(at, device="cuda"), :64].contiguous().view(torch.int32).cpu().numpy()
+        pos = np.full(valid.shape, -1, dtype=np.int32)
+        pos[row, col] = np.arange(len(row))
+        return active, pos, vec, part.present[torch.as_tensor(at, device="cuda")].cpu().numpy()
+
+    for offset in range(0, len(records), 512):
+        part = check_case(module, layout, records[offset:offset+512], weights, "policy", 1, prepare_only=True)
+        def compare_carried():
+            if part.generation is not None:
+                expected = part.digest()
+                for _ in range(2):
+                    part.reset()
+                    part.enumerate_actions()
+                    part.encode(carry=True)
+                    if part.digest() != expected:
+                        raise AssertionError("carried inputs differ from complete encoding")
+        part.restore()
+        part.observe()
+        compare_carried()
+        old_active, old, before, old_visible = snapshot(part)
+        part.settle()
+        part.reset()
+        part.observe()
+        compare_carried()
+        new_active, new, after, new_visible = snapshot(part)
+        if part.generation is not None:
+            # Reuse these exact lanes for new roots. Switch the inventories
+            # while leaving the battle counters untouched to expose stale data.
+            part.generation.add_(1)
+            for name in ("relics", "counters"):
+                source = part.contexts[name]
+                source.copy_(source.roll(1, 0))
+            part.reset()
+            part.observe()
+            compare_carried()
+        part.verify()  # Saving the native state also releases it.
+        comparable = old_active & new_active
+        pairs += int(comparable.sum())
+        for r, c in zip(*np.nonzero(comparable[:, None] & ((old >= 0) | (new >= 0)))):
+            a, b = old[r, c], new[r, c]
+            if a < 0: outcome = 2
+            elif b < 0: outcome = 3
+            else: outcome = int(old_visible[a] != new_visible[b] or not np.array_equal(before[a], after[b]))
+            counts[roles[c], outcome] += 1
+    return dict(records=len(records), two_policy_inputs=pairs, fields=["same", "changed", "added", "removed"],
+                by_slot={k:v.tolist() for k,v in zip(groups,counts,strict=True)})
+
+
+def check_branch_steps(m, layout, records, tables, role):
+    from sts2.search.combo_kernels import input_tokens
+    size = cuda_vector([0])
+    m.launch("branch_input_size", [size], threads=1, grid=1)
+    stride = size.item()
+    overall = np.zeros(5, dtype=np.int64)
+    times = {"separate_ms": [], "branch_ms": []}
+    for offset in range(0, len(records), 256):
+        chunk = records[offset:offset+256]
+        part = check_case(m, layout, chunk, tables, role, 1, prepare_only="branch")
+        n = len(chunk)
+        order = part.rows.flip([0])
+        part.restore()
+        if part.mode >= 0:
+            part.observe()
+            before = part.digest()
+        part.settle()
+        part.reset()
+        if part.mode >= 0:
+            part.observe(order)
+            after = part.digest()
+        part.verify()
+
+        # Poison the storage: admission must set membership before reading a
+        # previous occupant. After the first snapshot reverse the packed rows
+        # while retaining the physical branch slots.
+        state = torch.full((n, stride), 0xa5, dtype=torch.uint8, device="cuda")
+        counts = torch.zeros((n, 5), dtype=torch.int32, device="cuda")
+        output = part.output.v
+        # The candidate may write offsets and the branch-owned vectors. The
+        # old transient feature buffer must remain completely untouched.
+        output["features"].fill_(17.25)
+        def student_digest():
+            total = int(output["totals"][0])
+            offsets = output["symbols"][:total]
+            if total and (offsets.min().item() < 0 or offsets.max().item()+64 > state.numel()//4):
+                raise AssertionError("student input offset outside the branch arena")
+            dense = torch.zeros((total, 128), dtype=torch.float32, device="cuda")
+            actual = torch.empty((total, 64), dtype=torch.float32, device="cuda")
+            if total:
+                input_tokens[(min(256, (total+31)//32),)](
+                    state.view(torch.float32), offsets, output["slots"], actual, actual, actual,
+                    actual, actual, output["totals"], True, True, num_warps=4, num_stages=1)
+                dense[:, :64] = actual
+            # Only the oracle needs dense rows and zero symbol IDs.
+            saved = output["features"], output["symbols"]
+            output["features"], output["symbols"] = dense, torch.zeros_like(offsets)
+            try:
+                return part.digest()
+            finally:
+                output["features"], output["symbols"] = saved
+        def step(op, indices, cap=None):
+            part.reset()
+            m.launch("branch_rule_inputs",
+                     [*part.args, indices, state, part.output.pointers, counts],
+                     [op, part.mode, n, *(cap or part.output.cap)], threads=128, grid=n * 128)
+        def check_decision(expected, stage):
+            actual = student_digest()
+            differences = [field for field in expected if expected[field] != actual[field]]
+            if differences:
+                raise AssertionError(f"{stage}, {role} rows {offset}..{offset+n}: {differences}")
+        part.restore()
+        step(0, part.rows)
+        if part.mode >= 0:
+            check_decision(before, "branch admission")
+        counts.zero_()
+        step(1, order)
+        if part.mode >= 0:
+            check_decision(after, "after rules")
+        overall += counts.long().sum(0).cpu().numpy()
+        if part.mode >= 0:
+            counts.zero_()
+            step(2, order)
+            check_decision(after, "repeated read")
+            if counts[:, 4].count_nonzero().item():
+                raise AssertionError("reading an unchanged decision regenerated vectors")
+            # Retry in the same lane; do not execute any action a second time.
+            step(2, order, (0, 0, 0, 0, 0))
+            if not part.output.v["allocator"][2].item():
+                raise AssertionError("undersized frame did not request a retry")
+            step(2, order)
+            check_decision(after, "frame retry")
+        if torch.any(output["features"] != 17.25).item():
+            raise AssertionError("branch input writer repacked a transient feature tensor")
+        if not offset and part.mode >= 0:
+            # Assign this physical lane a different root's relics and outer
+            # input. Compare the new occupant before releasing its game state.
+            for values in part.contexts.values():
+                values.copy_(values.roll(1, 0))
+            part.reset()
+            part.observe(order)
+            rotated = part.digest()
+            step(0, order)
+            check_decision(rotated, "new root")
+            for values in part.contexts.values():
+                values.copy_(values.roll(-1, 0))
+        part.verify()
+        if role == "policy" and n == 256 and offset % 1024 == 0:
+            # Restore the same populated branch before every timed advance.
+            # Both intervals end with the exact FP32 tensor the student reads.
+            x = torch.empty((part.output.cap[1], 64), dtype=torch.float32, device="cuda")
+            for trial in range(4):
+                order_of_runs = ("branch_ms", "separate_ms") if trial % 2 else ("separate_ms", "branch_ms")
+                for label in order_of_runs:
+                    indexed = label == "branch_ms"
+                    part.restore()
+                    if indexed:
+                        step(0, part.rows)
+                    else:
+                        part.observe()
+                    part.reset()
+                    start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+                    start.record()
+                    if indexed:
+                        m.launch("branch_rule_inputs", [*part.args, order, state, part.output.pointers, counts],
+                                 [1, part.mode, n, *part.output.cap], threads=128, grid=n*128)
+                    else:
+                        part.settle()
+                        part.observe(order)
+                    input_tokens[(256,)](
+                        state.view(torch.float32) if indexed else output["features"], output["symbols"],
+                        output["slots"], x, x, x, x, x, output["totals"], True, indexed,
+                        num_warps=4, num_stages=1)
+                    end.record()
+                    end.synchronize()
+                    if trial:
+                        times[label].append(start.elapsed_time(end))
+                    part.verify()
+    if sum(overall[:3]) != sum(r[2][3] for r in records):
+        raise AssertionError("each recorded rule or selection must update its own branch")
+    return dict(rows=len(records), branch_bytes=stride, select=int(overall[0]), plain=int(overall[1]),
+                general=int(overall[2]), reused=int(overall[3]), projected=int(overall[4]),
+                timing_rows=256, **times)
+
+
 def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1, block_inputs=False,
-          direct_module=None, length_profile=False, length_rows=0, facts_module=None, single_token=False):
+          direct_module=None, length_profile=False, length_rows=0, facts_module=None, single_token=False,
+          decision_module=None, input_changes=False, chain_module=None, branch_steps=False):
     records = load(directory)
     names = ["boundary_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
              "boundary_write", "training_decision", "training_policy_inputs"]
@@ -528,13 +766,28 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
         names.extend(["boundary_plan", *FEATURE_KERNELS])
     if block_inputs:
         names.append("boundary_successor_block")
+    if branch_steps:
+        names.extend(["branch_rule_inputs", "branch_input_size"])
     m = Module(binary, names)
     direct = None
-    if direct_module:
+    if chain_module:
+        direct = Module(chain_module, ["training_chain_inputs", "successor_layout"])
+        sizes = torch.empty(2, dtype=torch.int64, device="cuda")
+        direct.launch("successor_layout", [sizes], grid=1, threads=1)
+        m.funcs.update(direct.funcs)
+        input_changes = True
+    elif direct_module:
         direct = Module(direct_module, ["successor_common", "successor_exception"])
         m.funcs.update(direct.funcs)
         m.resources.update(direct.resources)
         block_inputs = "direct"
+    elif decision_module:
+        direct = Module(decision_module, ["decision_normal_rows", "decision_exception_rows", "successor_layout"])
+        sizes = torch.empty(2, dtype=torch.int64, device="cuda")
+        direct.launch("successor_layout", [sizes], grid=1, threads=1)
+        m.funcs.update(direct.funcs)
+        m.resources.update(direct.resources)
+        block_inputs = "decisions"
     elif facts_module:
         direct = Module(facts_module, ["successor_facts"])
         m.funcs.update(direct.funcs)
@@ -543,6 +796,8 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
     layout = torch.empty(5, dtype=torch.int32, device="cuda")
     m.launch("boundary_layout", [layout], grid=1, threads=1)
     layout = layout.cpu().tolist()
+    if (decision_module or chain_module) and sizes[0].item() != layout[0]:
+        raise ValueError("decision queue and reference use different battle sizes")
     cases, cutoff_probes = {}, {}
     for capacity in sorted({r[0]["upgrade_capacity"] for r in records}):
         saved = torch.load(directory / f"weights-{capacity}.pt", map_location="cpu", weights_only=True)
@@ -553,6 +808,15 @@ def check(directory, binary, repeats, role_inputs=False, overlap=False, copies=1
         for role in ("policy", "value", "terminal", "refresh"):
             subset = [r for r in records if r[-1] == role and r[0]["upgrade_capacity"] == capacity]
             if subset:
+                if branch_steps:
+                    cases[f"{capacity}/{role}"] = check_branch_steps(m, layout, subset, tables, role)
+                    if role == "policy":
+                        cutoff_probes[str(capacity)] = check_branch_steps(m, layout, subset[::32], tables, "value")
+                    continue
+                if input_changes:
+                    if role == "policy":
+                        cases[f"{capacity}/{role}"] = measure_input_changes(m, layout, subset, tables)
+                    continue
                 if length_profile or single_token:
                     if role == "policy":
                         cases[f"{capacity}/{role}"] = check_lengths(m, layout, subset, tables, repeats, length_rows, single_token)
@@ -596,12 +860,20 @@ if __name__ == "__main__":
                         help="pair the reference with standalone common and exceptional writers")
     parser.add_argument("--facts-module", type=Path,
                         help="decode ordinary public state once and project its ordered facts to the full model rows")
+    parser.add_argument("--decision-module", type=Path,
+                        help="enumerate ordinary decisions in parallel and send other rows to the full codec")
     parser.add_argument("--length-profile", action="store_true",
                         help="time the original decision and encoding kernels at equal row counts by true token length")
     parser.add_argument("--length-rows", type=int, default=0,
                         help="balanced independently stored rows per length group, reusing observations when needed")
     parser.add_argument("--single-token", action="store_true",
                         help="on identical states time only one genuine feature vector or the full projection")
+    parser.add_argument("--input-changes", action="store_true",
+                        help="compare individual input vectors across a recorded transition of the same branch")
+    parser.add_argument("--chain-module", type=Path,
+                        help="compare carried relic vectors against complete encoding before/after actions and root rotation")
+    parser.add_argument("--branch-steps", action="store_true",
+                        help="apply real rules to branch-owned vectors and legal actions, including row reordering and retries")
     parser.add_argument("--copies", type=int, default=1, choices=(1, 2, 4),
                         help="physically independent copies of the corpus in the overlap capacity experiment")
     parser.add_argument("--stack-kib", type=int, choices=(64, 96), default=96,
@@ -613,9 +885,9 @@ if __name__ == "__main__":
         parser.error("--copies applies only to --overlap")
     if args.length_rows < 0 or (args.length_rows and not (args.length_profile or args.single_token)):
         parser.error("--length-rows requires length profiling and a nonnegative row count")
-    if sum(map(bool, (args.block_inputs, args.direct_module, args.role_inputs, args.overlap, args.length_profile, args.facts_module, args.single_token))) > 1:
+    if sum(map(bool, (args.block_inputs, args.direct_module, args.role_inputs, args.overlap, args.length_profile, args.facts_module, args.single_token, args.decision_module, args.input_changes, args.chain_module, args.branch_steps))) > 1:
         parser.error("choose one comparison mode")
     initialize()
     driver_check(lib.cuCtxSetLimit(0, args.stack_kib * 1024), "boundary diagnostic stack")
     print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs, args.overlap,
-                           args.copies, args.block_inputs, args.direct_module, args.length_profile, args.length_rows, args.facts_module, args.single_token)), flush=True)
+                           args.copies, args.block_inputs, args.direct_module, args.length_profile, args.length_rows, args.facts_module, args.single_token, args.decision_module, args.input_changes, args.chain_module, args.branch_steps)), flush=True)

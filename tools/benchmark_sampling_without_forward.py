@@ -34,7 +34,7 @@ from sts2.session import Session
 
 
 @contextmanager
-def use_facts_observer(path):
+def use_observer(path, *, split_decisions=False, carry_relics=False, branch_inputs=False):
     if path is None:
         yield
         return
@@ -48,19 +48,82 @@ def use_facts_observer(path):
         if "training_policy_inputs" not in modules.functions:
             raise ValueError("the paired control must use the same policy input ABI")
         handle = ptr()
-        check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load public facts observer")
+        check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load paired observer")
         modules.handles.append(handle)
-        for name in ("successor_layout", "training_policy_inputs"):
+        symbols = (("decision_normal_rows", "decision_exception_rows") if split_decisions
+                   else ("branch_live_size","branch_live_decision","branch_live_vectors") if branch_inputs
+                   else ("training_chain_inputs",) if carry_relics else ("training_policy_inputs",))
+        for name in ("successor_layout", *symbols):
             fn = ptr()
             check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)
             modules.functions[name] = fn
         sizes = torch.empty(2, dtype=torch.int64, device="cuda")
         modules.launch("successor_layout", [sizes], [], 1, threads=1)
         if sizes.tolist() != list(layout):
-            raise ValueError("public facts observer has incompatible battle and action sizes")
-        modules.identity["public_facts_inputs"] = {"sha256": checksum}
+            raise ValueError("paired observer has incompatible battle and action sizes")
+        label = ("split_decisions" if split_decisions else "chain_relics" if carry_relics
+                 else "branch_inputs" if branch_inputs else "public_facts_inputs")
+        modules.identity[label] = {"sha256": checksum}
+        if branch_inputs:
+            stride = sizes.new_empty(1, dtype=torch.int32)
+            modules.launch("branch_live_size", [stride], [], 1, threads=1)
+            modules.branch_bytes = stride.item()
+            if modules.branch_bytes % 4 or modules.branch_bytes < 121*64*4:
+                raise ValueError("invalid per-branch student input layout")
 
-    with patch.object(FrameModules, "load", load):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(FrameModules, "load", load))
+        if branch_inputs:
+            allocate = FramePipeline.allocate
+            def allocate_branch_inputs(frame, key):
+                allocate(frame, key)
+                pool = frame.pool
+                frame.buffers["branch_inputs"] = torch.zeros(
+                    (pool.n, frame.modules.branch_bytes // 4), dtype=torch.float32, device=pool.arena.device)
+                frame.modules.identity["branch_inputs"]["allocated_bytes"] = pool.n * frame.modules.branch_bytes
+            stack.enter_context(patch.object(FramePipeline, "allocate", allocate_branch_inputs))
+        if split_decisions:
+            allocate = FramePipeline.allocate
+            launch = FrameModules.launch
+
+            def allocate_queue(frame, key):
+                allocate(frame, key)
+                frame.modules.exception_rows = frame.buffers["live"].new_empty(frame.F + 1)
+
+            def launch_decision(modules, name, tensors, ints, grid, **kwargs):
+                if name != "training_decision":
+                    return launch(modules, name, tensors, ints, grid, **kwargs)
+                queue = modules.exception_rows
+                queue[:1].zero_()
+                arrays = [*tensors, queue]
+                # Original grid is one thread per row, 32 threads per block.
+                # The common writer uses four warps per block, one warp per row.
+                launch(modules, "decision_normal_rows", arrays, ints, grid * 8, threads=128)
+                launch(modules, "decision_exception_rows", arrays, ints, grid, threads=32)
+
+            stack.enter_context(patch.object(FramePipeline, "allocate", allocate_queue))
+            stack.enter_context(patch.object(FrameModules, "launch", launch_decision))
+        if carry_relics:
+            allocate = FramePipeline.allocate
+            launch = FrameModules.launch
+
+            def allocate_carried(frame, key):
+                allocate(frame, key)
+                pool = frame.pool
+                state = torch.zeros((pool.n, 2, 400), dtype=torch.uint8, device=pool.arena.device)
+                frame.modules.carried_relics = (pool.arena, state, pool.root_generation)
+                frame.modules.carried_input_builds = 0
+
+            def launch_carried(modules, name, tensors, ints, grid, **kwargs):
+                if name == "training_policy_inputs":
+                    arena, state, generations = modules.carried_relics
+                    if tensors[0] is arena:
+                        modules.carried_input_builds += 1
+                        return launch(modules, "training_chain_inputs", [*tensors, state, generations], ints, grid, **kwargs)
+                return launch(modules, name, tensors, ints, grid, **kwargs)
+
+            stack.enter_context(patch.object(FramePipeline, "allocate", allocate_carried))
+            stack.enter_context(patch.object(FrameModules, "launch", launch_carried))
         yield
 
 
@@ -198,7 +261,7 @@ class BranchTape:
 
 
 def instrument(stack, search, tape, teacher_rows, mode, horizon):
-    without_forward = mode in ("replay", "rules")
+    without_forward = mode in ("replay", "rules", "empty_relics")
     teacher = search.teacher
     sample = search.sample_with_timings
 
@@ -235,6 +298,25 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         stack.enter_context(
             patch.object(GraphScorer, "execute", lambda self, *a, **kw: None)
         )
+    if mode == "empty_relics":
+        allocate = FramePipeline.allocate
+        training_inputs = FramePipeline.training_inputs
+
+        def allocate_empty_relics(frame, key):
+            allocate(frame, key)
+            if "training_policy_inputs" not in frame.modules.functions:
+                raise ValueError("relic timing requires the training policy input kernel")
+            frame.buffers["replay_empty_relics"] = torch.zeros_like(frame.pool.root_relics)
+
+        def inputs_with_empty_relics(frame, roots, rows):
+            # Only the student's projection receives empty IDs. Keep the actual
+            # inventory for rules, teacher leaf values and real game decisions.
+            with patch.object(frame.pool, "root_relics", frame.buffers["replay_empty_relics"]):
+                training_inputs(frame, roots, rows)
+            frame.counts["relic_diagnostic_input_builds"] += 1
+
+        stack.enter_context(patch.object(FramePipeline, "allocate", allocate_empty_relics))
+        stack.enter_context(patch.object(FramePipeline, "training_inputs", inputs_with_empty_relics))
     if mode == "rules":
         # This separate ablation keeps native legal action generation, selection,
         # simulator rules and completion. The main replay retains all input work.
@@ -404,6 +486,14 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             seconds = time.perf_counter() - start
         if tape and (len(chunks) != tape.index or count[0] != len(labels)):
             raise ValueError("incomplete tape consumption")
+        if mode == "empty_relics" and not search.pool.frame_pipeline.counts["relic_diagnostic_input_builds"]:
+            raise ValueError("replay did not exercise the diagnostic observer")
+        observer = search.pool.frame_pipeline.modules if search.pool is not None else None
+        if observer is not None and "chain_relics" in observer.identity and not observer.carried_input_builds:
+            raise ValueError("replay did not use branch-owned inputs")
+        if observer is not None and "branch_inputs" in observer.identity:
+            if not search.pool.frame_pipeline.counts["branch_input_builds"]:
+                raise ValueError("replay did not exercise the branch input writer")
         hashes = {
             k: hashlib.sha256(np.ascontiguousarray(v).view(np.uint8)).hexdigest()
             for k, v in dict(
@@ -435,6 +525,8 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             rule_threads=search.pool.rule_apply_threads if search.pool is not None else None,
             interleaved_rule_rows=StepPipeline.interleave_rule_rows,
             module_identity=search.pool.modules.identity if search.pool is not None else None,
+            branch_input_bytes=(observer.identity.get("branch_inputs", {}).get("allocated_bytes", 0)
+                                if observer is not None else 0),
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
             sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
@@ -478,8 +570,16 @@ def main():
         action="store_true",
         help="also measure the remaining path with branch vectors and token packing bypassed",
     )
-    parser.add_argument("--facts-observer", type=Path, help="exercise the separately built public-state projector on every real search frame")
+    observers = parser.add_mutually_exclusive_group()
+    observers.add_argument("--facts-observer", type=Path, help="exercise the separately built public-state projector on every real search frame")
+    observers.add_argument("--decision-observer", type=Path, help="split ordinary decisions from the queue for special game states")
+    observers.add_argument("--chain-observer", type=Path, help="retain the latest relic input on each physical branch")
+    observers.add_argument("--branch-observer", type=Path, help="let the student read persistent entity vectors by branch and slot")
+    parser.add_argument("--profile-relics", action="store_true",
+                        help="pair complete replay with empty inventory in the student projection only")
     args = parser.parse_args()
+    if (args.chain_observer or args.branch_observer) and args.profile_relics:
+        parser.error("empty-inventory timing and carried inputs require separate controls")
     if min(args.steps, args.chunk) < 1 or args.repeat < 0:
         parser.error("steps and chunk must be positive, repeat must be nonnegative")
     torch.set_num_threads(1)
@@ -488,10 +588,21 @@ def main():
     chunks, labels = [], []
     results = []
     modes = ["normal", "record", "replay"] + ["control", "replay"] * args.repeat
+    if args.profile_relics:
+        if args.repeat < 2:
+            parser.error("--profile-relics requires at least two paired repetitions")
+        modes = ["normal", "record"]
+        for i in range(args.repeat):
+            pair = ["replay", "empty_relics"]
+            modes.extend(pair if i % 2 == 0 else reversed(pair))
     if args.isolate_observation:
         modes.append("rules")
     for mode in modes:
-        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules), use_facts_observer(args.facts_observer):
+        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules), use_observer(
+            args.branch_observer or args.chain_observer or args.decision_observer or args.facts_observer,
+            split_decisions=args.decision_observer is not None, carry_relics=args.chain_observer is not None,
+            branch_inputs=args.branch_observer is not None
+        ):
             result = run(cp, args.steps, mode, chunks, labels, args.chunk, args.profile_load)
         if results:
             base = results[0]
@@ -515,6 +626,14 @@ def main():
         )
         if args.facts_observer:
             output["facts_observer_sha256"] = hashlib.sha256(args.facts_observer.read_bytes()).hexdigest()
+        if args.decision_observer:
+            output["decision_observer_sha256"] = hashlib.sha256(args.decision_observer.read_bytes()).hexdigest()
+        if args.chain_observer:
+            output["chain_observer_sha256"] = hashlib.sha256(args.chain_observer.read_bytes()).hexdigest()
+        if args.branch_observer:
+            output["branch_observer_sha256"] = hashlib.sha256(args.branch_observer.read_bytes()).hexdigest()
+            if not all(r["branch_input_bytes"] for r in results):
+                raise AssertionError("branch input allocation was bypassed")
         temporary = args.output.with_suffix(args.output.suffix + ".tmp")
         temporary.write_text(json.dumps(output), encoding="utf8")
         temporary.replace(args.output)

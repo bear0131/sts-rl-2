@@ -2,6 +2,7 @@
 // rule-to-input path. All lanes in a group must own the same branch.
 #pragma once
 namespace training_battle {
+struct NoChainVectors { static constexpr bool active = false, indexed = false; };
 struct Block {
   int lane() const { return threadIdx.x; }
   int width() const { return blockDim.x; }
@@ -17,16 +18,17 @@ struct RowScratch {
   int token_slot[deck_input::TOKENS];
   int token_base, query_base, block1_base, block2_base, overflow;
 };
+template<class ActionStore = deck_input::LocalActions>
 inline void prepare_row(const sts::BattleContext &battle, int row, int prefix, bool value_mode,
     const unsigned long long *weights, unsigned *bits, int *keys,
     int *sources, int *targets, int *meta, int *allocator, float *raw,
     int *cat, int *legal, float *selected, int *remaining, unsigned *slots,
-    int action_capacity) {
+    int action_capacity, ActionStore store = {}) {
   auto emit = [&](const auto &actions) {
     deck_input::prepare<true, true>(
         battle, actions, row, prefix, weights, bits, keys, sources, targets,
         nullptr, nullptr, nullptr, meta, nullptr, allocator, action_capacity, 0,
-        raw, cat, legal, selected, remaining, value_mode, slots);
+        raw, cat, legal, selected, remaining, value_mode, slots, store);
   };
   if (parallel_capable(battle)) {
     const int group = split_target::pending(prefix);
@@ -38,7 +40,8 @@ inline void prepare_row(const sts::BattleContext &battle, int row, int prefix, b
   }
 }
 
-template<bool separate_normal_features = false, bool layout_only = false, class Group>
+template<bool separate_normal_features = false, bool layout_only = false, class Group,
+         class Carried = NoChainVectors>
 inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext &battle,
     int row, int prefix, bool value_mode, const unsigned long long *weights,
     const int *meta, int *allocator, const float *raw, const int *cat, int *legal,
@@ -46,7 +49,8 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
     const unsigned *slot_masks, float *features, long long *symbols, long long *slots,
     bool *present, long long *queries, int *blocks1, int *blocks2, int *owners,
     long long *starts, long long *lengths, int *query_map, float *scores, int *totals,
-    int token_capacity, int query_capacity, int block1_capacity, int block2_capacity) {
+    int token_capacity, int query_capacity, int block1_capacity, int block2_capacity,
+    Carried carried = {}) {
   const int tid = group.lane();
   const int actions = meta[row * 4], start = meta[row * 4 + 2];
   for (int a = tid; a < actions; a += group.width())
@@ -120,7 +124,10 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
           q += __popc(requested[j]);
         }
         scratch.token_slot[t] = sl;
-        symbols[scratch.token_base + t] = 0;
+        if constexpr (Carried::indexed)
+          symbols[scratch.token_base + t] = carried.offset(sl);
+        else
+          symbols[scratch.token_base + t] = 0;
         slots[scratch.token_base + t] = sl < 33 ? sl : 33;
         present[scratch.token_base + t] = (visible[w] & bit) != 0;
         if (requested[w] & bit) {
@@ -148,7 +155,20 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
   auto embed = [&](auto scalars, auto categories) {
     for (int k = tid; k < nt * 64; k += group.width()) {
       const int t = k / 64, dim = k % 64;
+      if constexpr (Carried::indexed) {
+        carried.update(battle, weights, scalars, categories, input, root_relics,
+                       root_counters, prefix, scratch.token_slot[t], dim);
+        continue;
+      }
       float *out = features + (static_cast<long long>(scratch.token_base) + t) * 128;
+      if constexpr (Carried::active && !Carried::indexed) {
+        if (carried.owns(scratch.token_slot[t])) {
+          out[dim] = carried.channel(battle, weights, scalars, categories, input, root_relics,
+                                     root_counters, prefix, scratch.token_slot[t], dim);
+          out[64 + dim] = 0.f;
+          continue;
+        }
+      }
       out[dim] = deck_input::token<true>(
           battle, weights, scalars, categories, input,
           root_relics,

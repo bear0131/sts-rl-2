@@ -46,10 +46,14 @@ inline void validate_native_turn(const BattleContext& b){
  for(int i=0;i<b.potionCapacity;++i)
   device_state::require(b.potions[i]!=Potion::INVALID && unsigned(b.potions[i])<compact_leaf::kNativePotions);
 }
-template<bool compact_mask=false,bool direct=false,class Actions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
+struct LocalActions {
+ inline unsigned set(int, unsigned bits) const {return bits;}
+ inline void mask(int, unsigned) const {}
+};
+template<bool compact_mask=false,bool direct=false,class Actions,class Store=LocalActions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
- float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr){
+ float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
  int na=0;const int pending=split_target::pending(prefix);
  unsigned by_id[198];Slots<198> mask;
  auto add=[&](const sts::search::Action& a,int id){
@@ -93,7 +97,7 @@ template<bool compact_mask=false,bool direct=false,class Actions> inline void pr
   while(candidates){
    const int id=32*word+__ffs(candidates)-1;
    candidates&=candidates-1;
-   int at=start+a++;bits[at]=by_id[id];
+   int at=start+a++;bits[at]=store.set(id,by_id[id]);
    for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
    int source=-1,target=-1;
    if(pending>=0)source=10+id;
@@ -102,6 +106,7 @@ template<bool compact_mask=false,bool direct=false,class Actions> inline void pr
    else if(id>=187&&id<197)source=1+id-187;
    source_rows[at*10]=source;targets[at]=target;
   }
+  store.mask(word,mask.words[word]);
  }
  // The original packer bypasses all neural inputs for a forced action.
  // Value-only consumers still require the complete observation and tokens.

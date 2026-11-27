@@ -244,7 +244,8 @@ class FramePipeline:
         if "decision_slots" in w:
             self.training_inputs(roots, rows)
             self.finalize_inputs()
-            self.model.execute(row_limit=row_limit, action_scores_only=share)
+            branch = {} if roots or "branch_inputs" not in w else {"branch_inputs": w["branch_inputs"]}
+            self.model.execute(row_limit=row_limit, action_scores_only=share, **branch)
             if share:
                 self.finish_branch_scores(rows)
             return
@@ -382,14 +383,18 @@ class FramePipeline:
         arena = p.root_addresses if roots else p.arena
         prefix = p.root_prefix if roots else p.selection_prefix
         weights = p.flat.input_tables.bindings
+        owned = None if roots else w.get("branch_inputs")
+        if owned is not None:
+            self.counts["branch_input_builds"] += 1
+        decision_extra = [] if owned is None else [owned, p.job_roots, p.root_generation, p.stats]
         self.modules.launch(
-            "training_decision",
+            "training_decision" if owned is None else "branch_live_decision",
             [arena, w["live"], prefix, weights, p.bits, p.keys, p.canonical_sources,
              p.canonical_targets, p.meta, p.allocator, w["raw"], w["cat"], w["legal"],
-             w["selected"], w["remaining"], w["dispatch"], p.value_mode, w["decision_slots"]],
-            [p.action_cap], triton.cdiv(rows, 32),
+             w["selected"], w["remaining"], w["dispatch"], p.value_mode, w["decision_slots"], *decision_extra],
+            [p.action_cap] if owned is None else [p.action_cap, p.stats.shape[1]], triton.cdiv(rows, 32),
         )
-        if "token_jobs" in w:
+        if "token_jobs" in w and owned is None:
             self.modules.launch(
                 "training_plan_inputs",
                 [p.meta, p.allocator, w["legal"], w["dispatch"], p.value_mode,
@@ -409,13 +414,13 @@ class FramePipeline:
             )
             return
         self.modules.launch(
-            "training_policy_inputs",
+            "training_policy_inputs" if owned is None else "branch_live_vectors",
             [arena, w["live"], w["worlds"], prefix, weights, p.meta, p.allocator,
              w["raw"], w["cat"], w["legal"], p.root_relics, p.root_counters,
              p.root_inputs if roots else p.chain_inputs, w["dispatch"], p.value_mode,
              w["decision_slots"], w["features"], w["symbols"], w["slots"], w["present"],
              w["queries"], w["blocks1"], w["blocks2"], w["owners"], m["starts"], m["lens"],
-             p.query_map, p.scores, w["totals"]],
+             p.query_map, p.scores, w["totals"]] + ([] if owned is None else [owned]),
             [p.m, self.capacity[0], self.capacity[1], len(w["blocks1"]), len(w["blocks2"])],
             min(rows, self.model.sms * 16), threads=128,
         )

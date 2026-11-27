@@ -1,0 +1,66 @@
+// One owner per physical search branch. The model's packed row is a view of
+// the currently visible entities. It never owns the authoritative vectors.
+#pragma once
+namespace training_battle {
+struct BranchInputs {
+    unsigned valid[4], legal[7], bits[198];
+    float vectors[deck_input::TOKENS][64];
+
+    void discard_vectors() {
+        for (auto& word : valid) word = 0;
+    }
+    // A policy snapshot can be requested again after a packed-frame overflow.
+    // Initialize only membership when the lane is admitted for another branch.
+    void admit() {
+        discard_vectors();
+        for (auto& word : legal) word = 0;
+    }
+    void select(int before, int after) {
+        const unsigned changed = (before ^ after) & split_target::hand_mask;
+        valid[0] &= ~((changed << 1) | unsigned(changed != 0));
+        if (split_target::pending(before) != split_target::pending(after))
+            valid[0] &= ~(1u << 25);
+    }
+    void played_plain_card() {
+        // The plain rule pays, discards one hand card and settles a quiet hit
+        // or block. Intent damage can depend on the player as well as the
+        // enemy. Only potions, draw and exhaust are guaranteed untouched.
+        constexpr unsigned retained = (31u << 16) | (1u << 22) | (1u << 24);
+        valid[0] &= retained;
+        for (int i = 1; i < 4; ++i) valid[i] = 0;
+    }
+};
+
+struct BranchActions {
+    BranchInputs* state;
+    unsigned set(int id, unsigned value) const {
+        if (!(state->legal[id / 32] & (1u << (id % 32))) || state->bits[id] != value)
+            state->bits[id] = value;
+        return state->bits[id];
+    }
+    void mask(int word, unsigned current) const {
+        if (state->legal[word] != current) state->legal[word] = current;
+    }
+};
+
+struct BranchVectors {
+    static constexpr bool active = true, indexed = true;
+    BranchInputs* state;
+    int physical_lane;
+    // The student reads FP32 words relative to the start of the allocation.
+    // Reordering a packed batch moves one offset, leaving the vector in place.
+    long long offset(int slot) const {
+        const auto bytes = reinterpret_cast<const unsigned char*>(&state->vectors[slot][0])
+                           - reinterpret_cast<const unsigned char*>(state);
+        return (static_cast<long long>(physical_lane) * sizeof(BranchInputs) + bytes) / sizeof(float);
+    }
+    template<class Scalars, class Categories>
+    void update(const sts::BattleContext& b, const unsigned long long* w, Scalars s, Categories c,
+                  const float* inputs, const int* ids, const float* counters, int prefix,
+                  int slot, int dim) const {
+        auto& out = state->vectors[slot][dim];
+        if (!(state->valid[slot / 32] & (1u << (slot % 32))))
+            out = deck_input::token<true>(b, w, s, c, inputs, ids, counters, prefix, slot, dim);
+    }
+};
+} // namespace training_battle
