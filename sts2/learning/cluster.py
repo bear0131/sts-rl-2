@@ -1,4 +1,4 @@
-"""The four-rank 5090 transport. Local config specifies only the next SSH peer."""
+"""The training ring. Local config specifies its size and the next SSH peer."""
 
 import json
 from pathlib import Path
@@ -34,8 +34,8 @@ class Cluster:
             raise ValueError("use a unique short run ID")
         args = json.loads(path.read_text())
         self.rank = int(args["rank"])
-        self.world_size = 4
-        if self.rank not in range(4):
+        self.world_size = int(args.get("world_size", 4))
+        if self.world_size < 2 or self.rank not in range(self.world_size):
             raise ValueError("invalid rank")
         peer = args["next"]
         key = Path(args["key"])
@@ -50,7 +50,7 @@ class Cluster:
                     marker = Path(prefix + str(self.rank))
                     marker.touch(exist_ok=False)
                     self.markers.append(marker)
-                    target = prefix + str((self.rank + 1) % 4)
+                    target = prefix + str((self.rank + 1) % self.world_size)
                     wait_for_listener([
                         "ssh", "-i", str(key), "-o", "BatchMode=yes",
                         "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=6",
@@ -61,7 +61,7 @@ class Cluster:
                 links.append(
                     SshRingAllReduce(
                         rank=self.rank,
-                        world_size=4,
+                        world_size=self.world_size,
                         next_host=peer["host"],
                         next_port=peer["port"],
                         next_user=peer["user"],
@@ -108,14 +108,14 @@ class Cluster:
         lengths = np.array([len(payload)], dtype=np.int64)
         data = np.frombuffer(payload, dtype=np.uint8)
         output = {self.rank: payload}
-        for i in range(1, 4):
+        for i in range(1, self.world_size):
             next_len = np.empty_like(lengths)
             self.link._exchange(lengths, next_len)
             if not 0 <= next_len[0] <= 128 * 1024 * 1024:
                 raise ValueError("invalid rank payload size")
             other = np.empty(int(next_len[0]), dtype=np.uint8)
             self.link._exchange(data, other)
-            output[(self.rank - i) % 4] = other.tobytes()
+            output[(self.rank - i) % self.world_size] = other.tobytes()
             lengths, data = next_len, other
         return output
 

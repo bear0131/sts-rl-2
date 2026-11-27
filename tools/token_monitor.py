@@ -184,7 +184,7 @@ def initialise(state, config):
         history_through=boundary,
         history_step=boundary * config["iteration_steps"] if boundary else 0,
         training_curve_scopes={
-            "legacy_last_400": "各机按完成顺序取最近 100 个自然终局"
+            "legacy_last_400": "每轮合计最近 400 个自然终局，按当轮训练机器数均分名额"
         },
         original_rank_count=len(config["ports"]),
         live_comparisons=[],

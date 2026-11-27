@@ -63,6 +63,8 @@ class FrameModules:
             )
             self.handles.append(h)
             self.identity[kind] = dict(sha256=digest)
+            if kind == "observer":
+                observer_handle = h
             for name in functions:
                 f = ptr()
                 check(lib.cuModuleGetFunction(ctypes.byref(f), h, name.encode()), name)
@@ -106,6 +108,16 @@ class FrameModules:
         if "branch_inputs.cubin" in manifest["files"]:
             path, checksum = binary("branch_inputs")
             self.bind_branch_observer(path, checksum, layout)
+        elif manifest.get("training_battle"):
+            # A writer compiled with the rules' pile revisions lives inside the
+            # already verified observer and uses its exact BattleContext layout.
+            fn = ptr()
+            rc = lib.cuModuleGetFunction(ctypes.byref(fn), observer_handle, b"branch_live_input_view")
+            if rc == 0:
+                self.bind_branch_functions(observer_handle, self.identity["observer"]["sha256"], layout,
+                                           layout_kernel="observer_layout")
+            elif rc != 500:
+                check(rc, "branch_live_input_view")
 
     def bind_branch_observer(self, path, checksum, layout, *, allow_dense_mask=False):
         if "training_decision" not in self.functions:
@@ -113,6 +125,10 @@ class FrameModules:
         handle = ptr()
         check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load branch inputs")
         self.handles.append(handle)
+        self.bind_branch_functions(handle, checksum, layout, allow_dense_mask=allow_dense_mask)
+
+    def bind_branch_functions(self, handle, checksum, layout, *, allow_dense_mask=False,
+                              layout_kernel="successor_layout"):
         fn = ptr()
         status = lib.cuModuleGetFunction(ctypes.byref(fn), handle, b"branch_live_legal_layout")
         if status and not (allow_dense_mask and status == 500):
@@ -121,12 +137,12 @@ class FrameModules:
         if masked:
             self.functions["branch_live_legal_layout"] = fn
         vector_kernel = "branch_live_input_view" if masked else "branch_live_vectors"
-        for name in ("successor_layout", "branch_live_size", "branch_live_decision", vector_kernel):
+        for name in (layout_kernel, "branch_live_size", "branch_live_decision", vector_kernel):
             fn = ptr()
             check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)
             self.functions[name] = fn
         sizes = torch.empty(2, dtype=torch.int64, device="cuda")
-        self.launch("successor_layout", [sizes], [], 1, threads=1)
+        self.launch(layout_kernel, [sizes], [], 1, threads=1)
         if sizes.tolist() != list(layout):
             raise ValueError("branch inputs and rules have different state/action sizes")
         value = sizes.new_empty(1, dtype=torch.int32)

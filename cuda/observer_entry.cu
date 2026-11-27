@@ -423,6 +423,10 @@ extern "C" __global__ void deck_prepare_mask(unsigned char*arena,const int*live,
 }
 #ifdef STS_TRAINING_BATTLE
 #include "training/decision.cuh"
+#ifdef STS_TRACK_PILES
+#include "training/chain_relics.cuh"
+#include "training/branch_observer.cuh"
+#endif
 #endif
 extern "C" __global__ void deck_cache_relics(const int*slot_ids,const unsigned long long*weights,
  const int*all_ids,const float*all_counts,float*cache){
