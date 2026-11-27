@@ -56,7 +56,9 @@ def corpus_entry(game, cuda, boundaries):
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False):
+    if plain and not flat:
+        raise ValueError("--plain requires --flat")
     if flat and reference:
         raise ValueError("flat and reference select different rule implementations")
     if sampler and (sampler not in ("rules", "observer") or boundaries or reference):
@@ -84,7 +86,18 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program, flat=flat)
+        emit(game, program, flat=flat, plain=plain)
+    if plain and not sampler:
+        # Expose the same remaining rules to a separate kernel. A declined row
+        # must not repeat admission when it enters the wide-dispatch comparison.
+        header = program / "combat/BattleContext.h"
+        write(header, replace_once(header.read_text(), "bool tryPlainPlayerCard();",
+              "bool tryPlainPlayerCard();\n        void executeRemainingRules();"))
+        battle = program / "src/combat/BattleContext.cpp"
+        source = replace_once(battle.read_text(), "    if (tryPlainPlayerCard()) return;",
+              "    if (tryPlainPlayerCard()) return;\n    executeRemainingRules();\n}"
+              "\n__noinline__ void BattleContext::executeRemainingRules() {")
+        write(battle, source)
     dirs = [program, game, game / "include", flex, generated, generated / "include",
             compact, cuda, deck, Path(__file__).parent]
     flags = ["-I" + str(p) for p in dirs] + ["--std=c++17", "--gpu-architecture=sm_120",
@@ -94,6 +107,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags += ["--relocatable-device-code=true", "-DSTS_TRAINING_BATTLE=1"]
     if flat:
         flags.extend(["-DSTS_TRAINING_BATTLE=1", "-DSTS_FLAT_RULES=1"])
+    if plain:
+        flags.append("-DSTS_PLAIN_DECISION=1")
     if lto:
         flags.append("--dlink-time-opt")
     if sampler:
@@ -150,6 +165,7 @@ if __name__ == "__main__":
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
+    parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain)

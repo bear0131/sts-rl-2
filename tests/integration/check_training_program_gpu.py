@@ -65,12 +65,14 @@ class Module:
         check(lib.cuModuleUnload(self.handle), "unload corpus module")
 
 
-def bench(binary, data, program, repeats):
+def bench(binary, data, program, repeats, plain_threads=0):
     h, (before, ix), (gold, ox) = data
     n = h.shape[0]
     names = ["corpus_layout", "corpus_restore", "corpus_begin", "corpus_complete", "corpus_save"]
     if program:
         names.append("corpus_advance")
+    if plain_threads:
+        names.extend(["corpus_plain", "corpus_remaining"])
     m = Module(binary, names)
     def run(name, arrays, ints=(), count=n, threads=2):
         m.launch(name, arrays, ints, grid=count, threads=threads)
@@ -92,22 +94,24 @@ def bench(binary, data, program, repeats):
 
     def launches(stages=None, counts=None):
         for depth in range(4):
-            def launch(name, arrays, args):
+            def launch(name, arrays, args, threads=2):
                 if stages is None:
-                    run(name, arrays, args)
+                    run(name, arrays, args, threads=threads)
                 else:
                     start, stop = stages[name][depth]
                     start.record()
-                    run(name, arrays, args)
+                    run(name, arrays, args, threads=threads)
                     stop.record()
             launch("corpus_begin", [states, h, prefix, chosen, status], [depth, n])
             if counts is not None:
                 active = status.sum().item()
             if program:
                 launch("corpus_advance", [states, status], [n])
+            if plain_threads:
+                launch("corpus_plain", [states, status], [n], plain_threads)
             if counts is not None:
                 counts.append([active, status.sum().item()])
-            launch("corpus_complete", [states, status], [n])
+            launch("corpus_remaining" if plain_threads else "corpus_complete", [states, status], [n])
 
     counts = []
     restore()
@@ -129,7 +133,11 @@ def bench(binary, data, program, repeats):
     def graph_measure(per_stage):
         stages = None
         if per_stage:
-            phases = ["corpus_begin", "corpus_complete"] + (["corpus_advance"] if program else [])
+            phases = ["corpus_begin"]
+            if plain_threads:
+                phases.extend(["corpus_plain", "corpus_remaining"])
+            else:
+                phases += (["corpus_advance"] if program else []) + ["corpus_complete"]
             stages = {name: [(torch.cuda.Event(enable_timing=True, external=True),
                               torch.cuda.Event(enable_timing=True, external=True)) for _ in range(4)]
                       for name in phases}
@@ -153,7 +161,7 @@ def bench(binary, data, program, repeats):
     baseline = graph_measure(False)
     detailed = graph_measure(True)
     result = dict(rows=n, words=out.numel(), layout=size, resources=m.resources,
-                  active_and_remaining=counts, elapsed_ms=times, graph=baseline,
+                  active_and_remaining=counts, plain_threads=plain_threads, elapsed_ms=times, graph=baseline,
                   graph_with_events=detailed, device=torch.cuda.get_device_name(), torch=torch.__version__,
                   allocated=torch.cuda.memory_allocated(), reserved=torch.cuda.memory_reserved(),
                   peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
@@ -168,6 +176,8 @@ if __name__ == "__main__":
     parser.add_argument("corpus", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--program", action="store_true")
+    parser.add_argument("--plain-threads", type=int, choices=(2, 8, 32, 64),
+                        help="launch ordinary decisions separately from the complete rule kernel")
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--card-groups", type=Path, help="frame map from check_training_program.py")
     parser.add_argument("--versus", type=Path, help="compare a previous complete engine in each group")
@@ -176,6 +186,8 @@ if __name__ == "__main__":
         parser.error("--repeats must be 1..100")
     if bool(a.versus) != bool(a.card_groups) or (a.card_groups and a.program):
         parser.error("paired groups require --card-groups, --versus and complete rule binaries")
+    if a.plain_threads and (a.program or a.card_groups):
+        parser.error("a separate ordinary-decision launch requires the complete unfiltered corpus")
     initialize()
     if a.card_groups:
         flags = np.fromfile(a.card_groups, np.uint8)
@@ -191,4 +203,4 @@ if __name__ == "__main__":
                 reports[name] = bench(path, data, False, a.repeats)
             print(json.dumps({"group": label, **reports}), flush=True)
     else:
-        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats)), flush=True)
+        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0)), flush=True)

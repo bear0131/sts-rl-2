@@ -54,6 +54,16 @@ extern "C" __global__ void corpus_complete(Battle *b, int *status, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n && status[i]) { b[i].executeActions(); status[i] = 0; }
 }
+#ifdef STS_PLAIN_DECISION
+extern "C" __global__ void corpus_plain(Battle *b, int *status, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n && status[i] && b[i].tryPlainPlayerCard()) status[i] = 0;
+}
+extern "C" __global__ void corpus_remaining(Battle *b, int *status, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n && status[i]) { b[i].executeRemainingRules(); status[i] = 0; }
+}
+#endif
 extern "C" __global__ void corpus_save(Battle *b, const unsigned *header, Word *words,
                                        const int *offset, const int *prefix, const unsigned *chosen, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;

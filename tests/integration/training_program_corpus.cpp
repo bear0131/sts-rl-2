@@ -27,6 +27,10 @@ std::array<long long, 11> phases{};
 static std::array<long long, 3> instructions{};
 static std::array<long long, 4> cardPaths{};
 static bool countActualRun = false;
+static int plainDecisions = 0;
+void countPlainDecision() {
+    if (countActualRun) ++plainDecisions;
+}
 void countInstruction(int category) {
     if (countActualRun) ++instructions.at(category);
 }
@@ -242,6 +246,9 @@ static void checkSingleEffectCards(Words &pre) {
             if (condition == 6) actual.player.buff<PS::CORRUPTION>(1);
             if (condition == 7) actual.player.buff<PS::DOUBLE_TAP>(1);
             CardQueueItem item(c, target, actual.player.energy);
+#ifdef STS_PLAIN_DECISION
+            auto batch = actual;
+#endif
             auto queued = actual;
             queued.playCardQueueItem(item, false);
             queued.executeActions();
@@ -249,6 +256,20 @@ static void checkSingleEffectCards(Words &pre) {
             actual.executeActions();
             if (saved(queued) != saved(actual) || queued.loopCount != actual.loopCount)
                 throw std::runtime_error("single-effect card differs from original queued order");
+#ifdef STS_PLAIN_DECISION
+            batch.cardQueue.pushBack(item);
+            const auto original = saved(batch);
+            auto slow = batch;
+            if (batch.tryPlainPlayerCard()) {
+                ++slow.loopCount;
+                slow.playCardQueueItem(slow.cardQueue.popFront(), false);
+                slow.executeActions();
+                if (saved(slow) != saved(batch) || slow.loopCount != batch.loopCount)
+                    throw std::runtime_error("plain player decision differs from native queue");
+            } else if (saved(batch) != original) {
+                throw std::runtime_error("declined plain decision mutated its input");
+            }
+#endif
         }
     }
 }
@@ -336,5 +357,9 @@ int main(int argc, char **argv) {
 #ifdef STS_FLAT_RULES
     std::printf("queued_cards=%lld single_with_pending_after=%lld direct_block=%lld direct_hit=%lld\n",
                 cardPaths[0], cardPaths[1], cardPaths[2], cardPaths[3]);
+#endif
+#ifdef STS_PLAIN_DECISION
+    std::printf("plain_decisions=%d\n", plainDecisions);
+    if (!plainDecisions) return 1;
 #endif
 }

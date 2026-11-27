@@ -44,7 +44,7 @@ bool runTrainingRules(sts::BattleContext &b) {
 """
 
 
-def build(directory, flat=False):
+def build(directory, flat=False, plain=False):
     game = directory / "game"
     for name in ("src", "include"):
         shutil.copytree(ROOT / "game" / name, game / name)
@@ -52,7 +52,7 @@ def build(directory, flat=False):
         (directory / name).symlink_to(ROOT / name)
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
-    emit(game, generated, flat=flat)
+    emit(game, generated, flat=flat, plain=plain)
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
     shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
     shutil.copytree(ROOT / "cuda/training", game / "include/training")
@@ -72,6 +72,11 @@ def build(directory, flat=False):
         code = "    if (direct) {\n        ++loopCount;"
         battle.write_text(replace_once(source, code,
             "    countCardPath(!direct ? 0 : !quiet.ready ? 1 : quiet.target < 0 ? 2 : 3);\n" + code))
+        if plain:
+            source = replace_once(battle.read_text(), "extern void countCardPath(int);",
+                                  "extern void countCardPath(int);\nextern void countPlainDecision();")
+            battle.write_text(replace_once(source, "if (tryPlainPlayerCard()) return;",
+                "if (tryPlainPlayerCard()) { countPlainDecision(); return; }"))
     else:
         source = replace_once(battle.read_text(), "using namespace sts;",
                               "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")
@@ -88,12 +93,13 @@ def build(directory, flat=False):
                     "-I" + str(ROOT / "cuda"), "-I" + str(ROOT / "cuda/native/include"),
                     Path(__file__).with_name("training_program_corpus.cpp"),
                     *(["-DSTS_FLAT_RULES=1"] if flat else [generated / "training_program.cpp"]),
+                    *(["-DSTS_PLAIN_DECISION=1"] if plain else []),
                     target / "libsts_game.a", "-o", exe], check=True)
     return exe
 
 
-def check(directory, inputs, flat=False, groups=None):
-    exe = build(directory, flat)
+def check(directory, inputs, flat=False, groups=None, plain=False):
+    exe = build(directory, flat, plain)
     for path in inputs:
         print(path, flush=True)
         with gzip.open(path, "rb") as data, subprocess.Popen([exe, *([groups] if groups else [])], stdin=subprocess.PIPE) as proc:
@@ -110,9 +116,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("corpora", type=Path, nargs="+")
     parser.add_argument("--flat", action="store_true", help="check the single rule loop at decision boundaries")
+    parser.add_argument("--plain", action="store_true", help="allow ordinary cards to finish the complete decision")
     parser.add_argument("--card-groups", type=Path, help="write one path-class byte per verified frame")
     args = parser.parse_args()
-    if args.card_groups and (len(args.corpora) != 1 or not args.flat):
+    if args.card_groups and (len(args.corpora) != 1 or not args.flat or args.plain):
         parser.error("--card-groups needs --flat and one input corpus")
     with tempfile.TemporaryDirectory() as temp:
-        check(Path(temp), args.corpora, args.flat, args.card_groups)
+        check(Path(temp), args.corpora, args.flat, args.card_groups, args.plain)

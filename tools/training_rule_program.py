@@ -25,7 +25,9 @@ def restrict_cases(body, kind, names):
     return pattern.sub(lambda m: m[0] if m[2] in names else m[1], body)
 
 
-def emit(game, output, *, flat=False):
+def emit(game, output, *, flat=False, plain=False):
+    if plain and not flat:
+        raise ValueError("plain player decisions require the complete flat engine")
     families = json.loads((ROOT / "cuda/training/rule_families.json").read_text())
     bodies = []
     decl = {}
@@ -122,6 +124,10 @@ def emit(game, output, *, flat=False):
                                   "void useCard(bool settleNow = false);\n        bool singleCardEffect(PendingInstruction &);")
             header = replace_once(header, "void playCardQueueItem(CardQueueItem);",
                                   "void playCardQueueItem(CardQueueItem, bool settleNow = false);")
+            if plain:
+                header = replace_once(header, "bool singleCardEffect(PendingInstruction &);",
+                    "bool singleCardEffect(PendingInstruction &);\n        bool tryPlainPlayerCard();\n"
+                    "        bool plainCardOperands(const CardInstance &, int, PendingInstruction &) const;")
         write(output / f"combat/{owner}.h", header)
     for i, body in enumerate(bodies):
         for op, alternate in decl.items():
@@ -154,6 +160,13 @@ def emit(game, output, *, flat=False):
                 source = replace_once(source, '#include "training/card_hooks.h"',
                                       '#include "training/card_hooks.h"\n#include "training/ordinary_card.h"')
                 source += "\n" + single_card_effects((game / filename).read_text(), rules)
+                if plain:
+                    source += "\n" + single_card_effects((game / filename).read_text(),
+                                                         {"AttackEnemy", "GainBlock"}, plain=True)
+                    source += '\n#include "training/plain_turn.h"\n'
+                    native_loop = definition(source, "BattleContext::executeActions")
+                    source = replace_once(source, native_loop, replace_once(native_loop, "\n    while (true)\n",
+                                          "\n    if (tryPlainPlayerCard()) return;\n    while (true)\n"))
             write(output / filename, source)
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
@@ -190,7 +203,7 @@ def flatten_queue(source):
     return replace_once(source, body, body[:start] + drained + body[end:])
 
 
-def single_card_effects(source, rules):
+def single_card_effects(source, rules, *, plain=False):
     """Lower a single enqueue directly from its native case, including aliases."""
     groups = []
     for method in ("useAttackCard", "useSkillCard"):
@@ -211,10 +224,12 @@ def single_card_effects(source, rules):
             pending = []
     if not any("STRIKE_RED:" in group for group in groups) or not any("DEFEND_RED:" in group for group in groups):
         raise ValueError("Missing ordinary card rules")
-    return """bool BattleContext::singleCardEffect(PendingInstruction &result) {
+    start = ("bool BattleContext::plainCardOperands(const CardInstance &c, int t, PendingInstruction &result) const {"
+             if plain else """bool BattleContext::singleCardEffect(PendingInstruction &result) {
     auto &item = curCardQueueItem;
     auto &c = item.card;
-    const int t = item.target;
+    const int t = item.target;""")
+    return start + """
     const bool up = c.isUpgraded();
     switch (c.getId()) {
 """ + "\n".join(groups) + """
