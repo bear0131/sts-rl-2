@@ -40,7 +40,7 @@ def link(library, objects, output, lto):
         fn("Destroy")(c.byref(handle))
 
 
-def corpus_entry(game, cuda, boundaries):
+def corpus_entry(game, cuda, boundaries, phases):
     begin = (game / "src/sim/search/Action.cpp").read_text().split(
         "void search::Action::execute(BattleContext &bc) const {", 1)[1].split("\n}", 1)[0]
     begin = begin.split("#endif", 1)[1]
@@ -51,12 +51,16 @@ def corpus_entry(game, cuda, boundaries):
     full += ('\n#include "native/include/state_codec.h"\n#include "sim/search/CombatChoices.h"\n#include "split_targets.cuh"\nusing sts::search::ActionType;\n'
              'static bool beginNative(const sts::search::Action &a, sts::BattleContext &bc) {' + begin +
              '\n}\n#include "training_program_gpu.cuh"\n')
+    if phases:
+        full += '#include "training_phase_gpu.cuh"\n'
     if boundaries:
         full += '#include "training_boundary_gpu.cuh"\n'
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False, successors_only=False):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False, successors_only=False, phases=False):
+    if phases and (not flat or sampler or successors_only):
+        raise ValueError("phase queues require the flat corpus engine")
     if plain and not flat:
         raise ValueError("--plain requires --flat")
     if flat and reference:
@@ -127,7 +131,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
         full += '\n#include "training_successor_gpu.cuh"\n'
     else:
-        full = corpus_entry(game, cuda, boundaries)
+        full = corpus_entry(game, cuda, boundaries, phases)
     complete = out / "complete.cu"
     write(complete, full)
     lib = c.CDLL(str(nvrtc))
@@ -169,6 +173,7 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
+    parser.add_argument("--phases", action="store_true", help="build per-phase search branch queues")
     parser.add_argument("--successors-only", action="store_true",
                         help="compile the independent common and exceptional successor writers for paired replay")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
@@ -176,4 +181,4 @@ if __name__ == "__main__":
     parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only, opts.phases)

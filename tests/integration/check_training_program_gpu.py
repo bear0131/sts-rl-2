@@ -65,7 +65,7 @@ class Module:
         check(lib.cuModuleUnload(self.handle), "unload corpus module")
 
 
-def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
+def bench(binary, data, program, repeats, plain_threads=0, split_labels=None, phase_rounds=0, phase_tiles=False):
     h, (before, ix), (gold, ox) = data
     n = h.shape[0]
     names = ["corpus_layout", "corpus_restore", "corpus_begin", "corpus_complete", "corpus_save"]
@@ -73,6 +73,13 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
         names.append("corpus_advance")
     if plain_threads:
         names.extend(["corpus_plain", "corpus_remaining"])
+    phase_names = ["corpus_stage_" + group for group in ("effects", "cards", "enemies", "turns")]
+    if phase_tiles:
+        names.append("corpus_phase_tile")
+    if phase_rounds:
+        names.extend(["corpus_classify", *phase_names])
+        lists = torch.empty((2, 4, n), device=h.device, dtype=torch.int32)
+        lengths = torch.empty((2, 4), device=h.device, dtype=torch.int32)
     m = Module(binary, names)
     def run(name, arrays, ints=(), count=n, threads=2):
         m.launch(name, arrays, ints, grid=count, threads=threads)
@@ -94,30 +101,59 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
             row = order[torch.searchsorted(offsets, word, right=True) - 1].item()
             raise AssertionError(f"state mismatch at row {row}, word {index - ox[row].item()}")
 
+    phase_counts = []
+    def scheduled(counts):
+        lengths[0].zero_()
+        run("corpus_classify", [states, status, lists[0], lengths[0]], [n], threads=64)
+        history = []
+        for turn in range(phase_rounds):
+            src, dst = turn % 2, (turn + 1) % 2
+            if counts is not None:
+                history.append(lengths[src].tolist())
+            lengths[dst].zero_()
+            for name in phase_names:
+                run(name, [states, status, lists[src], lengths[src], lists[dst], lengths[dst]], [n], threads=8)
+        if counts is not None:
+            pending = lengths[dst].sum().item()
+            if pending != status.sum().item():
+                raise AssertionError("queued branch count differs from live states")
+            phase_counts.append(history)
+
     def launches(stages=None, counts=None):
         for depth in range(4):
-            def launch(name, arrays, args, threads=2):
+            def measure(name, work):
                 if stages is None:
-                    run(name, arrays, args, threads=threads)
+                    work()
                 else:
                     start, stop = stages[name][depth]
                     start.record()
-                    run(name, arrays, args, threads=threads)
+                    work()
                     stop.record()
+            def launch(name, arrays, args, threads=2, items=n):
+                measure(name, lambda: run(name, arrays, args, count=items, threads=threads))
             launch("corpus_begin", [states, h, prefix, chosen, status], [depth, n])
             if counts is not None:
                 active = status.sum().item()
                 if split_labels is not None:
                     before_plain = status.clone()
+            if phase_rounds:
+                measure("queued_phases", lambda: scheduled(counts))
             if program:
                 launch("corpus_advance", [states, status], [n])
             if plain_threads:
                 launch("corpus_plain", [states, status], [n], plain_threads)
+            if phase_tiles:
+                launch("corpus_phase_tile", [states, status], [n],
+                       threads=128, items=((n + 63) // 64) * 128)
             if counts is not None:
-                counts.append([active, status.sum().item()])
+                remaining = status.sum().item()
+                counts.append([active, remaining])
+                if phase_tiles and remaining:
+                    raise AssertionError("phase tile returned a live branch")
                 if split_labels is not None:
                     split_labels.append((before_plain + status).cpu().numpy())
-            launch("corpus_remaining" if plain_threads else "corpus_complete", [states, status], [n])
+            if not phase_tiles:
+                launch("corpus_remaining" if plain_threads else "corpus_complete", [states, status], [n])
 
     counts = []
     restore()
@@ -139,8 +175,10 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
     def graph_measure(per_stage):
         stages = None
         if per_stage:
-            phases = ["corpus_begin"]
-            if plain_threads:
+            phases = ["corpus_begin"] + (["queued_phases"] if phase_rounds else [])
+            if phase_tiles:
+                phases.append("corpus_phase_tile")
+            elif plain_threads:
                 phases.extend(["corpus_plain", "corpus_remaining"])
             else:
                 phases += (["corpus_advance"] if program else []) + ["corpus_complete"]
@@ -173,6 +211,10 @@ def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
                   peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
                   device_free_total=list(torch.cuda.mem_get_info()),
                   cpu_process_seconds=time.process_time(), rss_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    if phase_tiles:
+        result["phase_tile_width"] = 64
+    if phase_rounds:
+        result.update(phase_rounds=phase_rounds, phase_counts=phase_counts)
     m.close()
     return result
 
@@ -223,6 +265,11 @@ if __name__ == "__main__":
     parser.add_argument("--plain-threads", type=int, choices=(2, 8, 32, 64),
                         help="launch ordinary decisions separately from the complete rule kernel")
     parser.add_argument("--repeats", type=int, default=7)
+    phase_options = parser.add_mutually_exclusive_group()
+    phase_options.add_argument("--phase-tiles", action="store_true",
+                               help="run each tile of 64 branches to completion in one GPU block")
+    phase_options.add_argument("--phase-rounds", type=int, choices=range(1, 17),
+                        help="group branches by live rule phase before finishing any remaining tails")
     parser.add_argument("--card-groups", type=Path, help="frame map from check_training_program.py")
     parser.add_argument("--versus", type=Path, help="compare a previous complete engine in each group")
     a = parser.parse_args()
@@ -232,6 +279,8 @@ if __name__ == "__main__":
         parser.error("paired groups require --card-groups, --versus and complete rule binaries")
     if a.plain_threads and (a.program or a.card_groups):
         parser.error("a separate ordinary-decision launch requires the complete unfiltered corpus")
+    if (a.phase_rounds or a.phase_tiles) and (a.program or a.card_groups or a.plain_threads or a.pair_sensitivity):
+        parser.error("phase scheduling needs a complete unfiltered flat corpus binary")
     initialize()
     if a.pair_sensitivity:
         if a.card_groups or a.plain_threads or a.program:
@@ -251,4 +300,4 @@ if __name__ == "__main__":
                 reports[name] = bench(path, data, False, a.repeats)
             print(json.dumps({"group": label, **reports}), flush=True)
     else:
-        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0)), flush=True)
+        print(json.dumps(bench(a.binary, corpus(a.corpus), a.program, a.repeats, a.plain_threads or 0, phase_rounds=a.phase_rounds or 0, phase_tiles=a.phase_tiles)), flush=True)
