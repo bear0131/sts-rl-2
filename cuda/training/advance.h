@@ -9,13 +9,18 @@ enum class Phase {
     nextTurn, endTurn, emptyHand, decision
 };
 
+inline bool atLimit(const sts::BattleContext &b) {
+    return b.loopCount >= 1000000 || b.monsters.monstersAlive < 0 || b.turn > 500;
+}
+inline bool executing(const sts::BattleContext &b) {
+    using namespace sts;
+    return b.inputState == InputState::EXECUTING_ACTIONS &&
+           b.outcome != Outcome::PLAYER_LOSS && b.outcome != Outcome::PLAYER_ESCAPE;
+}
 inline Phase phase(sts::BattleContext &b) {
     using namespace sts;
-    if (b.loopCount >= 1000000 || b.monsters.monstersAlive < 0 || b.turn > 500)
-        return Phase::limit;
-    if (b.inputState != InputState::EXECUTING_ACTIONS ||
-        b.outcome == Outcome::PLAYER_LOSS || b.outcome == Outcome::PLAYER_ESCAPE)
-        return Phase::finished;
+    if (atLimit(b)) return Phase::limit;
+    if (!executing(b)) return Phase::finished;
     if (!b.actionQueue.isEmpty()) return Phase::effect;
     if (b.outcome != Outcome::UNDECIDED) return Phase::finished;
     if (!b.cardQueue.isEmpty()) return Phase::card;
@@ -33,14 +38,19 @@ bool advance(sts::BattleContext &b, Rules &rules) {
     using namespace sts;
     while (true) {
         const Phase next = phase(b);
+        if (next == Phase::effect) {
+            // Drain consecutive operations from this card or turn in place.
+            // A handler can interrupt for a choice, finish combat or hit a limit.
+            do {
+                if (!rules.accepts(Phase::effect, b) || !rules.effect(b)) return false;
+            } while (!b.actionQueue.isEmpty() && executing(b) && !atLimit(b));
+            continue;
+        }
         if (next == Phase::limit || !rules.accepts(next, b)) return false;
-        // A queued rule commits its counter only after recognizing the queue head.
-        if (next != Phase::effect) ++b.loopCount;
+        ++b.loopCount;
         switch (next) {
         case Phase::finished: return true;
-        case Phase::effect:
-            if (!rules.effect(b)) return false;
-            break;
+        case Phase::effect: return false; // drained above
         case Phase::card: rules.card(b); break;
         case Phase::victory:
             b.outcome = Outcome::PLAYER_VICTORY;

@@ -18,9 +18,9 @@ struct Program {
     void card(BattleContext &b) const { b.trainingPlayCardQueueItem(b.cardQueue.popFront()); }
     void enemy(BattleContext &b) const { b.monsters.trainingDoMonsterTurn(b); }
     bool effect(BattleContext &b) const { return runQueuedEffect(b); }
-    void enemyBoundary(BattleContext &b) const { b.enterPostEnemyTurnBoundary(); }
-    void nextTurn(BattleContext &b) const { b.afterMonsterTurns(); }
-    void endTurn(BattleContext &b) const { b.onTurnEnding(); }
+    void enemyBoundary(BattleContext &b) const { b.trainingEnterPostEnemyTurnBoundary(); }
+    void nextTurn(BattleContext &b) const { b.trainingAfterMonsterTurns(); }
+    void endTurn(BattleContext &b) const { b.trainingOnTurnEnding(); }
     void drawOne(BattleContext &b) const { b.drawCards(1); }
 };
 } // namespace training_battle

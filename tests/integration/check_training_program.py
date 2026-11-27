@@ -56,6 +56,13 @@ def build(directory):
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
     shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
     shutil.copytree(ROOT / "cuda/training", game / "include/training")
+    tape = game / "include/training/instruction_queue.h"
+    source = replace_once(tape.read_text(), "namespace sts {", "extern void countInstruction(int);\nnamespace sts {")
+    for method, counter in (("append<true>(a)", 0), ("append<false>(a)", 0),
+                            ("emit<true>(entry)", 1), ("emit<false>(entry)", 1)):
+        source = replace_once(source, "{ " + method + "; }", f"{{ countInstruction({counter}); {method}; }}")
+    tape.write_text(replace_once(source, "        auto queue = std::make_unique",
+                                 "        countInstruction(2);\n        auto queue = std::make_unique"))
     battle = game / "src/combat/BattleContext.cpp"
     source = replace_once(battle.read_text(), "using namespace sts;",
                           "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")

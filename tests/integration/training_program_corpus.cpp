@@ -21,6 +21,11 @@ using Action = sts::search::Action;
 using Type = sts::search::ActionType;
 int cut, committed, completed, unsupported;
 std::array<long long, 11> phases{};
+static std::array<long long, 3> instructions{};
+static bool countActualRun = false;
+void countInstruction(int category) {
+    if (countActualRun) ++instructions.at(category);
+}
 
 static Action forced(sts::BattleContext &b, int prefix) {
     const int group = split_target::pending(prefix);
@@ -41,6 +46,7 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     input.field(b);
     if (input.at != int(pre.size())) throw std::runtime_error("incomplete restored state");
     cut = stop;
+    countActualRun = stop == std::numeric_limits<int>::max();
     committed = 0;
     int prefix = int(h[4]);
     Action a(h[6]);
@@ -60,7 +66,50 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     output.field(b);
     if (a.bits != h[7] || unsigned(prefix) != h[5] || output.at != int(post.size()) || post != actual)
         throw std::runtime_error("action, prefix or result differs from GPU");
+    countActualRun = false;
     return committed;
+}
+
+// Interleave portable, numbered and opaque effects, crossing both the inline
+// tape and the native deque capacity. Inspect, clone and compact while pending.
+static void checkInstructionQueue() {
+    using namespace sts;
+    ActionQueue<3> queue;
+    const PendingInstruction numbered{RuleOperands::make<7>(31), false};
+    const PendingInstruction portable{{-1 - int(OpeningAction::Draw), {5}}, true};
+    queue.pushBack(numbered);
+    queue.pushFront(portable);
+    if (queue.head().id != portable.op.id) throw std::runtime_error("instruction order");
+    auto sibling = queue;
+    queue.consume();
+    queue.pushBack(portable);
+    queue.pushFront(numbered); // wrapped tape
+    queue.clearOnCombatVictory();
+    if (queue.size != 2 || queue.head().args[0] != 31 || sibling.size != 2)
+        throw std::runtime_error("wrapped victory compaction or clone");
+    int calls = 0;
+    queue.pushFront(sts::Action([&](BattleContext &) {
+        ++calls;
+        queue.clear();
+        for (int i = 0; i < 9; ++i)
+            queue.pushBack(PendingInstruction{RuleOperands::make<7>(i), i % 2 == 0});
+    }, false));
+    auto inspected = queue.pendingAt(0);
+    if (inspected.clearOnCombatVictory || queue.head().id != 0)
+        throw std::runtime_error("opaque promotion");
+    auto clone = queue;
+    BattleContext battle{};
+    queue.popFront()(battle);
+    queue.clearOnCombatVictory();
+    if (calls != 1 || queue.size != 4 || clone.size != 3) throw std::runtime_error("callback mutation");
+    for (int i = 1; i < 9; i += 2) {
+        if (queue.head().args[0] != i) throw std::runtime_error("spilled sequence order");
+        queue.consume();
+    }
+    const auto restored = sibling.pendingAt(0).actFunc;
+    const auto *o = restored.target<OpeningAction>();
+    if (!queue.isEmpty() || !o || o->kind != OpeningAction::Draw || o->a != 5)
+        throw std::runtime_error("portable metadata after clone");
 }
 
 static void checkListenerChanges() {
@@ -109,6 +158,7 @@ int main() {
     int frames = 0;
     long long boundaries = 0;
     try {
+        checkInstructionQueue();
         checkListenerChanges();
         while (auto got = std::fread(h, 1, sizeof(h), stdin)) {
             if (got != sizeof(h) || h[3] < 1 || h[3] > 4 || !h[8] || h[8] > 8192 ||
@@ -131,5 +181,6 @@ int main() {
     }
     std::printf("frames=%d cuts=%lld complete=%d fallback=%d phases=", frames, boundaries, completed, unsupported);
     for (auto n : phases) std::printf(" %lld", n);
-    std::puts("");
+    std::printf(" native_actions=%lld direct_instructions=%lld promotions=%lld\n",
+                instructions[0], instructions[1], instructions[2]);
 }

@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 
-def transform(source, *, numbered=False):
+def transform(source, *, numbered=False, instruction_specs=None):
     head = re.compile(
         r"^(?:__noinline__ )?Action Actions::(\w+)\(([^()\n]*)\)\s*\{([^\n]*)\n(.*?)^\}",
         re.M | re.S,
@@ -69,6 +69,8 @@ def transform(source, *, numbered=False):
             raise ValueError(f"Ambiguous effect factory {name}")
         opening_rules[name] = (helper, len(operands), not keep)
         call = ", ".join(operands)
+        if instruction_specs is not None:
+            instruction_specs[name] = (tag, call, not keep)
         operation = (f"RuleOperands::make<{tag}>" if numbered
                      else f"TrainingEffect::rule<&Actions::{helper}>")
         return (

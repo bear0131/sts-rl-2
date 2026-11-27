@@ -30,7 +30,8 @@ def emit(game, output):
     bodies = []
     decl = {}
     for owner, operations in (
-        ("BattleContext", ("playCardQueueItem", "useCard", "useAttackCard", "useSkillCard", "usePowerCard")),
+        ("BattleContext", ("playCardQueueItem", "useCard", "useAttackCard", "useSkillCard", "usePowerCard",
+                           "callEndOfTurnActions", "onTurnEnding", "afterMonsterTurns", "enterPostEnemyTurnBoundary")),
         ("Monster", ("takeTurn",)), ("MonsterGroup", ("doMonsterTurn",)),
     ):
         headers = game / "include/combat"
@@ -79,11 +80,50 @@ def emit(game, output):
         cases = "\n".join(f"    case {enum}::{name}:" for name in families[group])
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
-    effects = emit_effects(game, output, families)
+    effects, producers, rules, openings = emit_effects(game, output, families)
     program = ('#include "combat/BattleContext.h"\n#include "training/card_hooks.h"\n#include "game/Game.h"\n'
                '#ifndef __CUDACC_RTC__\n#include "game/GameContext.h"\n#endif\nusing namespace sts;\n' +
-               "\n\n".join(bodies + guards + [effects]) + '\n#include "training/rule_program.h"\n')
+               producers + "\n\n".join(lower_producers(body, rules, openings) for body in bodies + guards + [effects]) + '\n#include "training/rule_program.h"\n')
     write(output / "training_program.cpp", program)
+
+
+def lower_producers(source, rules, openings):
+    # Rewrite only a direct native enqueue. The arguments are still evaluated
+    # at the producer site, before any later listener, move or energy charge.
+    def lower(match):
+        method, factory = match.groups()
+        if factory not in rules:
+            return match[0]
+        end = "pushFront" if method == "addToTop" else "pushBack"
+        return f"actionQueue.{end}(emit_{factory}("
+
+    source = re.sub(r"\b(addToTop|addToBot)\(\s*Actions::(\w+)\(", lower, source)
+
+    def opening(match):
+        method, name = match.groups()
+        if name not in openings:
+            return match[0]
+        end = "pushFront" if method == "addToTop" else "pushBack"
+        return f"actionQueue.{end}(emit_opening_{name}("
+
+    return re.sub(r"\b(addToTop|addToBot)\(\s*OpeningAction::create\(OpeningAction::(\w+)\s*,?\s*", opening, source)
+
+
+def instruction_producers(actions, specs, portable_rules):
+    declarations = []
+    flags = {}
+    for name, (tag, operands, clears) in specs.items():
+        # Include the native declaration's default argument values at call sites.
+        prototype = re.search(r"static Action " + name + r"\(([^;]*)\);", actions)
+        if not prototype:
+            raise ValueError(f"Missing instruction producer {name}")
+        flags[tag] = "true" if clears else "false"
+        declarations.append(f"static inline PendingInstruction emit_{name}({prototype[1]}) {{ "
+                            f"return {{RuleOperands::make<{tag}>({operands}), {flags[tag]}}}; }}")
+    for name, (tag, _) in portable_rules.items():
+        declarations.append(f"static inline PendingInstruction emit_opening_{name}(int a=0, int b=0, int c=0) {{ "
+                            f"return {{{{-1-int(OpeningAction::{name}), {{a,b,c}}}}, {flags[tag]}}}; }}")
+    return "\n".join(declarations) + "\n"
 
 
 def status_effects(header, families, tags):
@@ -131,9 +171,13 @@ def emit_effects(game, output, families):
                          portable + '\n}\n#include "training/program_effect.h"\nnamespace sts {')
     marker = "        Action pendingAt(int offset) const {"
     queue = replace_once(queue, marker, "        const ActionFunction &firstEffect() const { return callback(front); }\n" + marker)
+    queue = re.sub(r"\bActionQueue\b", "CallbackQueue", queue)
+    queue = replace_once(queue, "#endif //STS_LIGHTSPEED_ACTIONQUEUE_H",
+                         '#include "training/instruction_queue.h"\n#endif //STS_LIGHTSPEED_ACTIONQUEUE_H')
     write(output / "combat/ActionQueue.h", queue)
     source = (game / "src/combat/Actions.cpp").read_text()
-    generated, declarations, tags = transform(source, numbered=True)
+    specs = {}
+    generated, declarations, tags = transform(source, numbered=True, instruction_specs=specs)
     pos = generated.index("\nvoid Actions::trainingEffect1(")
     full, definitions = generated[:pos], generated[pos:]
     base_count = len(tags)
@@ -146,6 +190,7 @@ def emit_effects(game, output, families):
                        source.split("Action OpeningAction::materialize()", 1)[1].split(
                            "void OpeningAction::operator()", 1)[0], re.M)
     portable_rules = {kind: (tags.index(name) + 1, arguments) for kind, name, arguments in cases if name in tags}
+    producers = instruction_producers(actions, specs, portable_rules)
     hot = {i for i, name in enumerate(tags, 1) if name in families["effects"] or i > base_count}
     hot.update(i for i, _ in portable_rules.values())
     call = {i: (f"Actions::trainingEffect{i}" if i <= base_count else f"statusRule{i}") for i in range(1, len(tags) + 1)}
@@ -181,23 +226,21 @@ def emit_effects(game, output, families):
 template<void (*apply)(const int *, BattleContext &)>
 static bool consumeEffect(BattleContext &battle, RuleOperands op) {
     ++battle.loopCount;
-    battle.actionQueue.popFront();
+    battle.actionQueue.consume();
     apply(op.args, battle);
     return true;
 }
 static bool runQueuedEffect(BattleContext &battle) {
-    const auto &effect = battle.actionQueue.firstEffect();
-    if (const auto *numbered = effect.operands()) {
-        switch (numbered->id) {
-""" + "\n".join(f"        case {i}: return consumeEffect<{call[i]}>(battle, *numbered);"
+    auto op = battle.actionQueue.head();
+    if (op.id >= 0) {
+        switch (op.id) {
+""" + "\n".join(f"        case {i}: return consumeEffect<{call[i]}>(battle, op);"
                 for i in sorted(hot)) + """
         default: return false;
         }
     }
-    const auto *entry = effect.target<OpeningAction>();
-    if (!entry) return false;
-    const int a = entry->a, b = entry->b, c = entry->c;
-    switch (entry->kind) {
+    const int a = op.args[0], b = op.args[1], c = op.args[2];
+    switch (static_cast<OpeningAction::Kind>(-1 - op.id)) {
 """ + "\n".join(f"    case OpeningAction::{kind}: return consumeEffect<{call[i]}>("
                 f"battle, RuleOperands::make<{i}>({args}));"
                 for kind, (i, args) in portable_rules.items()) + """
@@ -206,4 +249,4 @@ static bool runQueuedEffect(BattleContext &battle) {
 }
 } // namespace training_battle
 """)
-    return "\n".join(hot_body)
+    return "\n".join(hot_body), producers, set(tags[:base_count]), set(portable_rules)
