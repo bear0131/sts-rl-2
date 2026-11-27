@@ -195,7 +195,7 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         if mode == "record":
             finish(frame, rows)
         tape.copy(frame.pool, frame.buffers, n)
-        if mode == "replay":
+        if mode not in ("record", "rules"):
             finish(frame, rows)
 
     stack.enter_context(patch.object(FramePipeline, "finish_branch_scores", replay_scores))
