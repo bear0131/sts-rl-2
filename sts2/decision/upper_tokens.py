@@ -16,9 +16,10 @@ WIDTH = 256
 POINTERS = {"MAP_NODE": "map_choice", **dict(UPPER_ACTION_ENTITIES)}
 
 
-def _indices(present):
+def _indices(present, width=None):
     """Retain every occupied slot, including holes, with minimal batch padding."""
-    width = int(present.sum(1).max().item())
+    if width is None:
+        width = int(present.sum(1).max().item())
     return torch.argsort(~present, dim=1, stable=True)[:, :width]
 
 
@@ -32,10 +33,10 @@ class Tokens:
     present: torch.Tensor
 
     @classmethod
-    def pack(cls, blocks):
+    def pack(cls, blocks, width=None):
         vectors = torch.cat([block[0] for block in blocks], dim=1)
         valid = torch.cat([block[1] for block in blocks], dim=1)
-        index = _indices(valid)
+        index = _indices(valid, width)
         return cls(_gather(vectors, index), valid.gather(1, index))
 
 
@@ -187,7 +188,7 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
             objects["map_choice"] = choices.reshape(len(rooms), encode.MAP_ROWS, A.N_COLS, WIDTH).sum(1)
         return state, objects
 
-    def _resources(self, obs, phase, *, live_combat=False):
+    def _resources(self, obs, phase, *, live_combat=False, exit_widths=None):
         flags = torch.zeros_like(obs["run_keys"][:, :2])
         ids, counters = obs["relics"].long(), obs["relic_counters"].float()
         if phase == EXIT:
@@ -196,7 +197,7 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
                 if flags.any():
                     raise ValueError("live combat cannot include a pre-reward exit")
             else:
-                if not flags.any(1).all():
+                if exit_widths is None and not flags.any(1).all():
                     raise ValueError("exit value requires a live pre-reward anchor in every row")
                 fixed = self.exit_counters[ids]
                 counters = torch.where(fixed >= 0, fixed, counters)
@@ -209,13 +210,14 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
                             self.keys_and_exit(torch.cat((obs["run_keys"].float(), flags), 1))), 1)
         # S identifies every held relic. An absent counter token denotes its zero state.
         active = (ids != 0) & (counters != 0)
-        idx = _indices(active)
+        idx = _indices(active, None if exit_widths is None else exit_widths[0])
         relic = self.entities.relics(ids.gather(1, idx), counters.gather(1, idx))
         relic = relic + self.counter_role + self.position["relic"][idx]
         _, potion, potion_pad = self._potion_block(obs, self.entities, "potion", "potions")
         potion = potion + self.roles["potion"]
         resources = Tokens.pack([(base, torch.ones_like(base[..., 0], dtype=torch.bool)),
-                                 (relic, active.gather(1, idx)), (potion, ~potion_pad)])
+                                 (relic, active.gather(1, idx)), (potion, ~potion_pad)],
+                                None if exit_widths is None else exit_widths[1])
         return resources, potion
 
     def _actions(self, legal, objects):
@@ -328,8 +330,40 @@ class UpperTokens(OverworldScreenInputs, nn.Module):
             return out
         return self._cached_resources(cache, obs, owners)
 
-    def _cached_resources(self, cache, obs, owners):
-        resources, _ = self._resources(obs, cache.phase)
+    @torch.no_grad()
+    def exit_values_in_blocks(self, cache, obs, owners, block_size):
+        """Plan all exit widths in one transfer. Each original block keeps its own FP32 model shape."""
+        if self.training or cache.phase != EXIT or self._signature() != cache.signature:
+            raise ValueError("exit blocks require a matching, frozen combat prefix")
+        if owners.ndim != 1 or len(owners) != len(obs["gold"]) or not len(owners) or block_size < 1:
+            raise ValueError("expected a positive block size and one owner per exit")
+        changed = (self._source_key(obs, cache.fields) != cache.source.index_select(0, owners)).any(1)
+        ids = obs["relics"].long()
+        fixed = self.exit_counters[ids]
+        counters = torch.where(fixed >= 0, fixed, obs["relic_counters"])
+        relics = ((ids != 0) & (counters != 0)).sum(1)
+        width = 3 + relics + (obs["potions"] != 0).sum(1)
+        invalid = ~obs["combat_exit_anchor"].bool().any(1)
+        shape = torch.stack((relics, width, changed, invalid), 1)
+        padding = (-len(owners)) % block_size
+        if padding:
+            shape = torch.nn.functional.pad(shape, (0, 0, 0, padding))
+        blocks = shape.reshape(-1, block_size, 4).amax(1).tolist()
+        values = []
+        for block, (relic_width, resource_width, refresh, bad_anchor) in enumerate(blocks):
+            if bad_anchor:
+                raise ValueError("exit value requires a live pre-reward anchor in every row")
+            rows = slice(block * block_size, (block + 1) * block_size)
+            part = {key: value[rows] for key, value in obs.items()}
+            if refresh:
+                value = self.value_from_prefix(cache, part, owners[rows])
+            else:
+                value = self._cached_resources(cache, part, owners[rows], (relic_width, resource_width))
+            values.append(value)
+        return torch.cat(values)
+
+    def _cached_resources(self, cache, obs, owners, exit_widths=None):
+        resources, _ = self._resources(obs, cache.phase, exit_widths=exit_widths)
         if self.value_token is not None:
             return self._state_readouts((resources,), prefix=cache.rows(owners))[0]
         x = resources.vectors

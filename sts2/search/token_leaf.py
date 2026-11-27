@@ -88,19 +88,12 @@ class ExitValues:
             self.roots["relics"].shape[1],
             self.roots["outer_deck_misc"].shape[1],
         ]
-        scored = []
-        for rows in features.split(128):
-            owners = rows[:, 0].long()
-            root_fields = set(self.prefix.fields) | {"run_keys", "relics"}
-            obs = {key: self.roots[key].index_select(0, owners) for key in root_fields}
-            obs.update(zip(self.fields, rows[:, 1:].split(widths, 1), strict=True))
-            obs["potions"] = obs["potions"].long()
-            scored.append(
-                self.teacher.value_from_prefix(self.prefix, obs, owners)
-                .flatten()
-                .float()
-            )
-        return torch.cat(scored)
+        owners = features[:, 0].long()
+        root_fields = set(self.prefix.fields) | {"run_keys", "relics"}
+        obs = {key: self.roots[key].index_select(0, owners) for key in root_fields}
+        obs.update(zip(self.fields, features[:, 1:].split(widths, 1), strict=True))
+        obs["potions"] = obs["potions"].long()
+        return self.teacher.exit_values_in_blocks(self.prefix, obs, owners, 128).flatten().float()
 
 
 class ExitScopes:

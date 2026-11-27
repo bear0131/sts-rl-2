@@ -93,6 +93,26 @@ class UpperTokenContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exit"):
             self.net.value({**obs, "combat_exit_anchor": obs["combat_exit_anchor"] * 0}, EXIT)
 
+    def test_exit_blocks_preserve_per_block_resource_widths_and_model_inputs(self):
+        source = self.obs(EXIT)
+        source["relics"][:, :2] = torch.tensor([vocab.RELIC_VOCAB_INDEX[k] for k in ("Shuriken", "Pen Nib")])
+        cache = self.net.prepare_prefix(source, EXIT)
+        owners = torch.tensor([0, 1, 1, 0, 1, 0, 0])
+        branches = {key: field[owners] for key, field in source.items()}
+        branches["relic_counters"][3:5, 1] = 0.4
+        branches["potions"][3:5, :2] = 1
+        branches["outer_deck_misc"][4, 0] += 1
+        original = []
+        for begin in range(0, len(owners), 3):
+            rows = slice(begin, begin + 3)
+            part = {key: field[rows] for key, field in branches.items()}
+            original.append(self.net.value_from_prefix(cache, part, owners[rows]))
+        actual = self.net.exit_values_in_blocks(cache, branches, owners, 3)
+        torch.testing.assert_close(actual, torch.cat(original), rtol=0, atol=0)
+        branches["combat_exit_anchor"][-1] = 0
+        with self.assertRaisesRegex(ValueError, "anchor"):
+            self.net.exit_values_in_blocks(cache, branches, owners, 3)
+
     def test_public_map_columns_and_handle_only_selection(self):
         phase = vocab.PHASE_VOCAB_INDEX["map"]
         obs = self.obs(phase)
