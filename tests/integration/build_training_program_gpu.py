@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build_cuda import compile_nvrtc, search_rule_overlay, sha
+from build_cuda import compile_nvrtc, queued_search_overlay, search_rule_overlay, sha
 from training_battle import replace_once, write
 from training_rule_program import emit
 
@@ -40,7 +40,25 @@ def link(library, objects, output, lto):
         fn("Destroy")(c.byref(handle))
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False):
+def corpus_entry(game, cuda, boundaries):
+    begin = (game / "src/sim/search/Action.cpp").read_text().split(
+        "void search::Action::execute(BattleContext &bc) const {", 1)[1].split("\n}", 1)[0]
+    begin = begin.split("#endif", 1)[1]
+    begin = begin.replace("*this", "a").replace("getActionType()", "a.getActionType()").replace(
+        "getSourceIdx()", "a.getSourceIdx()").replace("getTargetIdx()", "a.getTargetIdx()").replace("return;", "return false;")
+    begin = replace_once(begin, "    bc.executeActions();", "    return true;")
+    full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
+    full += ('\n#include "native/include/state_codec.h"\n#include "sim/search/CombatChoices.h"\n#include "split_targets.cuh"\nusing sts::search::ActionType;\n'
+             'static bool beginNative(const sts::search::Action &a, sts::BattleContext &bc) {' + begin +
+             '\n}\n#include "training_program_gpu.cuh"\n')
+    if boundaries:
+        full += '#include "training_boundary_gpu.cuh"\n'
+    return full
+
+
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None):
+    if sampler and (sampler not in ("rules", "observer") or boundaries or reference):
+        raise ValueError("sampler modules require independent rules without corpus probes")
     cuda = ROOT / "cuda"
     for name, expected in json.loads((cuda / "inputs.json").read_text()).items():
         if sha(inputs / name) != expected:
@@ -58,6 +76,11 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False):
     overlay = search_rule_overlay(continuation, out / "base")
     shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
     program = out / "program"
+    if sampler == "rules":
+        # The sampler entry requires the production queue's alias-safe copy on growth.
+        queued_search_overlay(game, overlay)
+        shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
+        shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
         emit(game, program)
     dirs = [program, game, game / "include", flex, generated, generated / "include",
@@ -69,18 +92,17 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False):
         flags += ["--relocatable-device-code=true", "-DSTS_TRAINING_BATTLE=1"]
     if lto:
         flags.append("--dlink-time-opt")
-    begin = (game / "src/sim/search/Action.cpp").read_text().split(
-        "void search::Action::execute(BattleContext &bc) const {", 1)[1].split("\n}", 1)[0]
-    begin = begin.split("#endif", 1)[1]
-    begin = begin.replace("*this", "a").replace("getActionType()", "a.getActionType()").replace(
-        "getSourceIdx()", "a.getSourceIdx()").replace("getTargetIdx()", "a.getTargetIdx()").replace("return;", "return false;")
-    begin = replace_once(begin, "    bc.executeActions();", "    return true;")
-    full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
-    full += ('\n#include "native/include/state_codec.h"\n#include "sim/search/CombatChoices.h"\n#include "split_targets.cuh"\nusing sts::search::ActionType;\n'
-             'static bool beginNative(const sts::search::Action &a, sts::BattleContext &bc) {' + begin +
-             '\n}\n#include "training_program_gpu.cuh"\n')
-    if boundaries:
-        full += '#include "training_boundary_gpu.cuh"\n'
+    if sampler:
+        battle = game / "src/combat/BattleContext.cpp"
+        needle = "__noinline__ void BattleContext::executeActions() {"
+        write(battle, replace_once(battle.read_text(), needle,
+              "extern bool advanceKnown(sts::BattleContext &);\n" + needle +
+              "\n    if (advanceKnown(*this)) return;"))
+        codec = "training_state_codec.h" if sampler == "rules" else "state_codec.h"
+        full = replace_once((cuda / (sampler + "_entry.cu")).read_text(), '#include "' + codec + '"',
+                            '#include "native/include/state_codec.h"')
+    else:
+        full = corpus_entry(game, cuda, boundaries)
     complete = out / "complete.cu"
     write(complete, full)
     lib = c.CDLL(str(nvrtc))
@@ -92,12 +114,17 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False):
         compile_nvrtc(lib, complete, flags, out / "reference.cubin")
         return
     fast = out / "advance.cu"
-    write(fast, '#include "device_std.h"\n#include "training_program.cpp"\n'
-          'extern "C" __global__ void corpus_advance(sts::BattleContext *b, int *status, int n) {\n'
-          '    const int i = blockIdx.x * blockDim.x + threadIdx.x;\n'
-          '    if (i >= n || !status[i]) return;\n'
-          '    training_battle::Program program;\n'
-          '    if (training_battle::advance(b[i], program)) status[i] = 0;\n}\n')
+    if sampler:
+        write(fast, '#include "device_std.h"\n#include "training_program.cpp"\n'
+              'bool advanceKnown(sts::BattleContext &b) { training_battle::Program rules; '
+              'return training_battle::advance(b,rules); }\n')
+    else:
+        write(fast, '#include "device_std.h"\n#include "training_program.cpp"\n'
+              'extern "C" __global__ void corpus_advance(sts::BattleContext *b, int *status, int n) {\n'
+              '    const int i = blockIdx.x * blockDim.x + threadIdx.x;\n'
+              '    if (i >= n || !status[i]) return;\n'
+              '    training_battle::Program program;\n'
+              '    if (training_battle::advance(b[i], program)) status[i] = 0;\n}\n')
     if boundaries:
         with fast.open("a") as f:
             f.write("bool advanceProgram(sts::BattleContext& b) { training_battle::Program rules; "
@@ -116,5 +143,6 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
+    parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler)
