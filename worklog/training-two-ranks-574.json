@@ -1,0 +1,196 @@
+{
+  "parent_round": 569,
+  "last_round_before_switch": 573,
+  "original_four_rank_wall_seconds": 168.81771352421492,
+  "two_rank_wall_limit_seconds": 337.63542704842985,
+  "release": {
+    "files": {
+      "branch_inputs.cubin.gz": "c667644103feb708bde4b2f4346c35f631d5ddd9c42248e92f37b6a5d6dccd78",
+      "sts2/search/artifacts.py": "7ff2e66019762f7727537a5b12a16c86a92b87695f054053d5877cf66f1fc29b",
+      "sts2/search/frame_modules.py": "640104829ed74ef3629c6d2f290d16a223348f2f2c1246cf09874ea6bd0f2b72",
+      "sts2/search/frame_pipeline.py": "baa534a1c123585bfe20fb3ab02c2d5d5ca2ab2c858f2ae6b7f07b976c10b487",
+      "sts2/search/combo_model.py": "39bfff6b4fe604592b3ff94c3f1d0904fbe26997797aecd3967a7760f8b38f96",
+      "sts2/search/combo_kernels.py": "60dafc03cb205f2134f2cd919756e6b75b567589ab37ef865fa4711caa22206b",
+      "sts2/search/token_profile.py": "774820ae93dfe19b2c9b295a28f54bb84b80af15f5ed495780d60daeb761525d",
+      "sts2/learning/cluster.py": "40c02684f200b940f89a08de31ce8a9056aa02a69d9edccd01aca326fedf2227",
+      "tools/benchmark_sampling_without_forward.py": "5c556296c616c72caf7b7f06f083cc50917b0d8a8bfb079eab8781ee75ecd050"
+    },
+    "branch": "98ea3f6d6b617419655db665792391b892580d8e039369253915b8204fb60f75",
+    "kernels": {
+      "libsts_device_loop.so": "3b11b048b0b550a0090e8873c28c00f1d846a67353577ded7000287c9cabf643",
+      "observer.cubin": "63353b8604c5c10c7e2b0c02e6f629d25da61c9b2fe8f6f1d28ee367b23919d1",
+      "rules.cubin": "de239f25e1209b5b5f7c84bae876702d82c2a44963b134e5546f4198ef16ad73",
+      "token_builder.cubin": "c77d1d42bd0a86d59fae55af102d8e15e66cd8d837011b161dcda631f3d2bc2d"
+    },
+    "layout": [
+      13008,
+      128
+    ],
+    "id": "branch-inputs-7a175ce09659"
+  },
+  "same_trajectory_pilots": [
+    {
+      "rank": 0,
+      "steps": 96,
+      "release": "branch-inputs-7a175ce09659",
+      "times": [
+        17.44665073789656,
+        15.853350881487131,
+        10.907112708780915,
+        15.633106895256788,
+        10.921081390697509
+      ],
+      "work": {
+        "transitions": 8883,
+        "search_roots": 6065,
+        "search_leaves": 2521088,
+        "search_transitions": 45945457,
+        "search_game_actions": 67500520,
+        "search_decisions": 40410511,
+        "search_cutoff": 0,
+        "search_exit": 2136747
+      },
+      "report_sha256": "f44835a77ac03166a677a3056252066613670d032eb96495ec5f8e0e4d80e652"
+    },
+    {
+      "rank": 1,
+      "steps": 96,
+      "release": "branch-inputs-7a175ce09659",
+      "times": [
+        16.97839250508696,
+        15.634564162464812,
+        10.881100035039708,
+        15.606630611931905,
+        10.941848677583039
+      ],
+      "work": {
+        "transitions": 8891,
+        "search_roots": 6237,
+        "search_leaves": 2654208,
+        "search_transitions": 47190852,
+        "search_game_actions": 70011611,
+        "search_decisions": 41632239,
+        "search_cutoff": 0,
+        "search_exit": 2137463
+      },
+      "report_sha256": "7d08f7702a805db5b32b8769832684cb29e3058be5f2c43bdbd7b61e92cb7ff0"
+    }
+  ],
+  "switch": [
+    {
+      "release": "branch-inputs-7a175ce09659",
+      "from_round": 573,
+      "weights": "4166f9887c559eabf126bbe76a9b8a71338d7c2987bc3f86e4e97549ddc2968b",
+      "physical": 2,
+      "rank": 0
+    },
+    {
+      "release": "branch-inputs-7a175ce09659",
+      "from_round": 573,
+      "weights": "4166f9887c559eabf126bbe76a9b8a71338d7c2987bc3f86e4e97549ddc2968b",
+      "physical": 3,
+      "rank": 1
+    }
+  ],
+  "first_training_round": {
+    "round": 574,
+    "ranks": [
+      {
+        "round": 574,
+        "rank": 0,
+        "rows": 196608,
+        "world": 2,
+        "adam_steps": 12,
+        "normal_budget": 256,
+        "boss_budget": 1024,
+        "weight_sha256": "7a0f6677c8d7f3055a2422b225308a323ebc26c24d4da073481b482951fecf5a",
+        "rollout_sec": 239.52173310518265,
+        "update_sec": 35.37929058633745,
+        "iteration_wall_sec": 275.52056084852666,
+        "rollout_peak_allocated_bytes": 10088064512,
+        "update_peak_allocated_bytes": 21281929216,
+        "release": "branch-inputs-7a175ce09659",
+        "branch_sha256": "98ea3f6d6b617419655db665792391b892580d8e039369253915b8204fb60f75",
+        "start_sha256": "4166f9887c559eabf126bbe76a9b8a71338d7c2987bc3f86e4e97549ddc2968b",
+        "work": {
+          "transitions": 142119,
+          "search_roots": 97998,
+          "search_leaves": 43294464,
+          "search_transitions": 788832818
+        }
+      },
+      {
+        "round": 574,
+        "rank": 1,
+        "rows": 196608,
+        "world": 2,
+        "adam_steps": 12,
+        "normal_budget": 256,
+        "boss_budget": 1024,
+        "weight_sha256": "7a0f6677c8d7f3055a2422b225308a323ebc26c24d4da073481b482951fecf5a",
+        "rollout_sec": 231.44167117029428,
+        "update_sec": 43.47276689298451,
+        "iteration_wall_sec": 275.55439102835953,
+        "rollout_peak_allocated_bytes": 10144600576,
+        "update_peak_allocated_bytes": 21522114560,
+        "release": "branch-inputs-7a175ce09659",
+        "branch_sha256": "98ea3f6d6b617419655db665792391b892580d8e039369253915b8204fb60f75",
+        "start_sha256": "4166f9887c559eabf126bbe76a9b8a71338d7c2987bc3f86e4e97549ddc2968b",
+        "work": {
+          "transitions": 142379,
+          "search_roots": 97563,
+          "search_leaves": 41786112,
+          "search_transitions": 737374450
+        }
+      }
+    ],
+    "pilot": [
+      {
+        "rank": 0,
+        "steps": 96,
+        "release": "branch-inputs-7a175ce09659",
+        "times": [
+          17.44665073789656,
+          15.853350881487131,
+          10.907112708780915,
+          15.633106895256788,
+          10.921081390697509
+        ],
+        "work": {
+          "transitions": 8883,
+          "search_roots": 6065,
+          "search_leaves": 2521088,
+          "search_transitions": 45945457,
+          "search_game_actions": 67500520,
+          "search_decisions": 40410511,
+          "search_cutoff": 0,
+          "search_exit": 2136747
+        },
+        "report_sha256": "f44835a77ac03166a677a3056252066613670d032eb96495ec5f8e0e4d80e652"
+      },
+      {
+        "rank": 1,
+        "steps": 96,
+        "release": "branch-inputs-7a175ce09659",
+        "times": [
+          16.97839250508696,
+          15.634564162464812,
+          10.881100035039708,
+          15.606630611931905,
+          10.941848677583039
+        ],
+        "work": {
+          "transitions": 8891,
+          "search_roots": 6237,
+          "search_leaves": 2654208,
+          "search_transitions": 47190852,
+          "search_game_actions": 70011611,
+          "search_decisions": 41632239,
+          "search_cutoff": 0,
+          "search_exit": 2137463
+        },
+        "report_sha256": "7d08f7702a805db5b32b8769832684cb29e3058be5f2c43bdbd7b61e92cb7ff0"
+      }
+    ]
+  }
+}

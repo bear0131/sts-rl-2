@@ -1,11 +1,52 @@
+import hashlib
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-from sts2.search import run_device
+import torch
+
+from sts2.search import frame_modules, run_device
 from sts2.search.artifacts import battle_layout
 
 
 class FirstSearch(unittest.TestCase):
+    def test_release_loads_both_branch_action_layouts_and_rejects_missing_writer(self):
+        layout = [13008, 128]
+        build = dict(training_battle=True, training_sources={}, rule_program_layout=layout,
+                     files={"branch_inputs.cubin": "approved"})
+        driver = Mock()
+        driver.cuModuleLoad.return_value = driver.cuFuncSetAttribute.return_value = driver.cuModuleUnload.return_value = 0
+        empty = torch.empty
+
+        def cpu_empty(*args, **kwargs):
+            return empty(*args, **dict(kwargs, device="cpu"))
+
+        def launch(module, name, tensors, *args, **kwargs):
+            values = {"observer_layout": layout, "packed_layout": [1, layout[0], 8],
+                      "successor_layout": layout, "branch_live_size": [32768], "branch_live_legal_layout": [4]}
+            tensors[0].copy_(torch.tensor(values[name]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "build.json").write_text(json.dumps(build))
+            with (patch.object(frame_modules, "P", root), patch.object(frame_modules, "lib", driver),
+                  patch.object(frame_modules.FrameModules, "launch", launch),
+                  patch.object(torch, "empty", cpu_empty), patch.object(torch.cuda, "synchronize"),
+                  patch('sts2.search.artifacts.binary', return_value=(root / "module", "approved")),
+                  patch('sts2.search.artifacts.schema_digest', return_value=hashlib.sha256(b"schema").hexdigest())):
+                for packed in (True, False):
+                    driver.cuModuleGetFunction.side_effect = lambda ptr, h, key: 500 if key == b'branch_live_legal_layout' and not packed else 0
+                    modules = frame_modules.FrameModules(layout, deck=True, schema="schema")
+                    self.assertEqual(modules.branch_mask_word, 4 if packed else None)
+                    self.assertIn("branch_live_input_view" if packed else "branch_live_vectors", modules.functions)
+                    self.assertEqual(modules.identity["branch_inputs"]["sha256"], "approved")
+                    modules.close()
+                driver.cuModuleGetFunction.side_effect = lambda ptr, h, key: 500 if key in (b'branch_live_legal_layout', b'branch_live_vectors') else 0
+                with self.assertRaisesRegex(RuntimeError, "branch_live_vectors"):
+                    frame_modules.FrameModules(layout, deck=True, schema="schema")
+
     def test_compiled_layout_and_previous_training_formats(self):
         self.assertEqual(battle_layout({}), [16864, 112])
         training = dict(training_battle=True, training_sources={})

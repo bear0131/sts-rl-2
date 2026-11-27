@@ -107,7 +107,7 @@ class FrameModules:
         self.identity["observer"]["chain_addressing_version"] = 1
         if "branch_inputs.cubin" in manifest["files"]:
             path, checksum = binary("branch_inputs")
-            self.bind_branch_observer(path, checksum, layout)
+            self.bind_branch_observer(path, checksum, layout, allow_dense_mask=True)
         elif manifest.get("training_battle"):
             # A writer compiled with the rules' pile revisions lives inside the
             # already verified observer and uses its exact BattleContext layout.
