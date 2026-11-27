@@ -59,7 +59,9 @@ def corpus_entry(game, cuda, boundaries, phases):
 
 
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
-          turns=False, successors_only=False, phases=False, track_piles=False):
+          turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False):
+    if live_observations and (not flat or sampler or successors_only or phases or boundaries):
+        raise ValueError("the live observation reader uses the standalone flat battle layout")
     if phases and (not flat or sampler or successors_only):
         raise ValueError("phase queues require the flat corpus engine")
     if track_piles and not flat:
@@ -133,6 +135,9 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
     elif successors_only:
         full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
         full += '\n#include "training_successor_gpu.cuh"\n'
+    elif live_observations:
+        full = (cuda / "rules_entry.cu").read_text().split("#ifdef STS_TRAINING_BATTLE", 1)[0]
+        full += '\n#include "training/live_observations.cuh"\n'
     else:
         full = corpus_entry(game, cuda, boundaries, phases)
     complete = out / "complete.cu"
@@ -177,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("--lto", action="store_true")
     parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--phases", action="store_true", help="build per-phase search branch queues")
+    parser.add_argument("--live-observations", action="store_true", help="read the public state of resident real combat slots")
     parser.add_argument("--successors-only", action="store_true",
                         help="compile the independent common and exceptional successor writers for paired replay")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
@@ -187,4 +193,4 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
-          phases=opts.phases, track_piles=opts.track_piles)
+          phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations)

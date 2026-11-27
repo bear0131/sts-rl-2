@@ -31,6 +31,7 @@
 constexpr int POLICY_STATS=12;
 #ifdef STS_FULL480_DECK
 #include "split_targets.cuh"
+#include "training/permanent_state.cuh"
 namespace paired_pcg {
 inline unsigned long long next(unsigned long long*s){
  const unsigned long long lo=s[0],hi=s[1],ml=0x4385df649fccf645ull,mh=0x2360ed051fc65da4ull;
@@ -53,16 +54,6 @@ __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
  if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
  else action.execute(s);
  prefix&=split_target::mode;return true;
-}
-inline void permanent_card(const sts::CardInstance&c,unsigned long long*out){
- if(c.id==sts::CardId::RITUAL_DAGGER&&c.uniqueId>=0&&c.uniqueId<sts::Deck::MAX_SIZE)out[c.uniqueId]=static_cast<unsigned>(c.specialData);
-}
-__noinline__ void permanent_state(const sts::BattleContext&s,unsigned long long*out){
- for(int j=0;j<sts::Deck::MAX_SIZE;++j)out[j]=~0ull;
- for(const auto&c:s.cards.drawPile)permanent_card(c,out);
- for(const auto&c:s.cards.discardPile)permanent_card(c,out);
- for(const auto&c:s.cards.exhaustPile)permanent_card(c,out);
- for(int j=0;j<s.cards.cardsInHand;++j)permanent_card(s.cards.hand[j],out);
 }
 inline void context_changed(const sts::BattleContext&s,int i,int root,unsigned long long*previous,int*dirty,const int*enabled){
  if(!enabled[root])return;
