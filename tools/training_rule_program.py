@@ -25,7 +25,9 @@ def restrict_cases(body, kind, names):
     return pattern.sub(lambda m: m[0] if m[2] in names else m[1], body)
 
 
-def emit(game, output, *, flat=False, plain=False):
+def emit(game, output, *, flat=False, plain=False, turns=False):
+    if turns and not flat:
+        raise ValueError("direct turn settlement requires the complete flat engine")
     if plain and not flat:
         raise ValueError("plain player decisions require the complete flat engine")
     families = json.loads((ROOT / "cuda/training/rule_families.json").read_text())
@@ -56,6 +58,11 @@ def emit(game, output, *, flat=False, plain=False):
                 header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
             body = definition(source, owner + "::" + op)
             original = body
+            if turns and op == "onTurnEnding":
+                body = replace_once(body, "BattleContext::onTurnEnding()", "BattleContext::onTurnEnding(bool settleNow)")
+                after_powers = "    player.applyEndOfTurnPowers(*this);"
+                body = replace_once(body, after_powers, after_powers +
+                                    "\n    if (settleNow && tryBeginEnemyTurn()) return;")
             if flat and op == "playCardQueueItem":
                 body = replace_once(body, "playCardQueueItem(CardQueueItem playItem)",
                                     "playCardQueueItem(CardQueueItem playItem, bool settleNow)")
@@ -120,6 +127,9 @@ def emit(game, output, *, flat=False, plain=False):
             bodies.append(body)
             decl[op] = alternate
         if flat and owner == "BattleContext":
+            if turns:
+                header = replace_once(header, "void onTurnEnding();",
+                    "void onTurnEnding(bool settleNow = false);\n        bool tryBeginEnemyTurn();")
             header = replace_once(header, "void useCard();",
                                   "void useCard(bool settleNow = false);\n        bool singleCardEffect(PendingInstruction &);")
             header = replace_once(header, "void playCardQueueItem(CardQueueItem);",
@@ -151,6 +161,9 @@ def emit(game, output, *, flat=False, plain=False):
             source = replace_once(source, "using namespace sts;", 'using namespace sts;\n#include "training_producers.h"')
             if name == "BattleContext":
                 source = flatten_queue(source)
+                if turns:
+                    source = replace_once(source, "            onTurnEnding();", "            onTurnEnding(true);")
+                    source += '\n#include "training/end_turn.h"\n'
                 source = replace_once(source, "            playCardQueueItem(item);",
                     """#ifdef STS_ENABLE_RULE_TRACE
             playCardQueueItem(item, !atomicStepObserver);
@@ -168,6 +181,16 @@ def emit(game, output, *, flat=False, plain=False):
                     source = replace_once(source, native_loop, replace_once(native_loop, "\n    while (true)\n",
                                           "\n    if (tryPlainPlayerCard()) return;\n    while (true)\n"))
             write(output / filename, source)
+        if turns:
+            filename = "include/combat/CardManager.h"
+            header = (game / filename).read_text()
+            decl = re.search(r"^\s*void draw\([^\n]*?\);", header, re.M)[0]
+            write(output / "combat/CardManager.h", replace_once(header, decl, decl + decl.replace("draw(", "drawWithTriggers(")))
+            filename = "src/combat/CardManager.cpp"
+            source = (game / filename).read_text()
+            source = replace_once(source, "void CardManager::draw(BattleContext &bc, int amount)",
+                                  "void CardManager::drawWithTriggers(BattleContext &bc, int amount)")
+            write(output / filename, source + '\n#include "training/draw_phase.h"\n')
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
               lower_producers(effects, rules, openings))

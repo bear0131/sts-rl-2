@@ -56,7 +56,7 @@ def corpus_entry(game, cuda, boundaries):
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False):
     if plain and not flat:
         raise ValueError("--plain requires --flat")
     if flat and reference:
@@ -86,7 +86,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program, flat=flat, plain=plain)
+        emit(game, program, flat=flat, plain=plain, turns=turns)
     if plain and not sampler:
         # Expose the same remaining rules to a separate kernel. A declined row
         # must not repeat admission when it enters the wide-dispatch comparison.
@@ -166,6 +166,7 @@ if __name__ == "__main__":
     parser.add_argument("--boundaries", action="store_true")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
     parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
+    parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns)

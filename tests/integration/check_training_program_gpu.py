@@ -65,7 +65,7 @@ class Module:
         check(lib.cuModuleUnload(self.handle), "unload corpus module")
 
 
-def bench(binary, data, program, repeats, plain_threads=0):
+def bench(binary, data, program, repeats, plain_threads=0, split_labels=None):
     h, (before, ix), (gold, ox) = data
     n = h.shape[0]
     names = ["corpus_layout", "corpus_restore", "corpus_begin", "corpus_complete", "corpus_save"]
@@ -89,7 +89,9 @@ def bench(binary, data, program, repeats, plain_threads=0):
         run("corpus_save", [states, h, out, ox, prefix, chosen], [n])
         if not torch.equal(out, gold):
             index = (out != gold).nonzero()[0].item()
-            row = torch.searchsorted(ox, torch.tensor(index, device="cuda"), right=True).item() - 1
+            offsets, order = ox.sort()
+            word = torch.tensor(index, device="cuda")
+            row = order[torch.searchsorted(offsets, word, right=True) - 1].item()
             raise AssertionError(f"state mismatch at row {row}, word {index - ox[row].item()}")
 
     def launches(stages=None, counts=None):
@@ -105,12 +107,16 @@ def bench(binary, data, program, repeats, plain_threads=0):
             launch("corpus_begin", [states, h, prefix, chosen, status], [depth, n])
             if counts is not None:
                 active = status.sum().item()
+                if split_labels is not None:
+                    before_plain = status.clone()
             if program:
                 launch("corpus_advance", [states, status], [n])
             if plain_threads:
                 launch("corpus_plain", [states, status], [n], plain_threads)
             if counts is not None:
                 counts.append([active, status.sum().item()])
+                if split_labels is not None:
+                    split_labels.append((before_plain + status).cpu().numpy())
             launch("corpus_remaining" if plain_threads else "corpus_complete", [states, status], [n])
 
     counts = []
@@ -171,11 +177,49 @@ def bench(binary, data, program, repeats, plain_threads=0):
     return result
 
 
+def compare_schedules(binary, data, repeats):
+    # Discover which decision depth in each row is prefix-only (0), ordinary
+    # (1), or requires general rules (2). Discovery is outside every timing.
+    labels = []
+    bench(binary, data, False, 1, plain_threads=2, split_labels=labels)
+    stages = np.stack(labels, axis=1)
+    h, (before, ix), (gold, ox) = data
+    header = h.cpu().numpy()
+    identity = np.arange(len(header))
+    groups = np.split(identity, np.flatnonzero(np.any(header[1:, :2] != header[:-1, :2], axis=1)) + 1)
+    ordered, interleaved = [], []
+    for group in groups:
+        # The first decision has priority; ties retain the original branch order.
+        at = group[np.lexsort(tuple(stages[group, j] for j in range(3, -1, -1)))]
+        ordered.extend(at)
+        half = (len(at) + 1) // 2
+        mixed = np.empty_like(at)
+        mixed[::2], mixed[1::2] = at[:half], at[half:][::-1]
+        interleaved.extend(mixed)
+    permutations = dict(native=identity, grouped=np.asarray(ordered), interleaved=np.asarray(interleaved))
+    results = {}
+    for name, order in permutations.items():
+        if not np.array_equal(header[order, :2], header[:, :2]) or not np.array_equal(np.sort(order), identity):
+            raise AssertionError("scheduler probe changed frame membership")
+        times = stages[order]
+        pairs = len(times) // 2
+        distinct = np.count_nonzero(times[:2*pairs:2] != times[1:2*pairs:2], axis=0)
+        nonempty = np.count_nonzero((times[:2*pairs:2] > 0) | (times[1:2*pairs:2] > 0), axis=0)
+        results[name] = dict(different_pairs=distinct.tolist(), active_pairs=nonempty.tolist(), reports=[])
+    for name in ("native", "grouped", "interleaved", "interleaved", "grouped", "native"):
+        perm = torch.as_tensor(permutations[name], device=h.device)
+        measured = bench(binary, (h[perm], (before, ix[perm]), (gold, ox[perm])), False, repeats)
+        results[name]["reports"].append(dict(graph=measured["graph"], kernel=measured["graph_with_events"]))
+    return dict(rows=len(h), frames=len(groups), schedules=results)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("corpus", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--program", action="store_true")
+    parser.add_argument("--pair-sensitivity", action="store_true",
+                        help="compare the same branches paired by identical or different rule paths")
     parser.add_argument("--plain-threads", type=int, choices=(2, 8, 32, 64),
                         help="launch ordinary decisions separately from the complete rule kernel")
     parser.add_argument("--repeats", type=int, default=7)
@@ -189,7 +233,11 @@ if __name__ == "__main__":
     if a.plain_threads and (a.program or a.card_groups):
         parser.error("a separate ordinary-decision launch requires the complete unfiltered corpus")
     initialize()
-    if a.card_groups:
+    if a.pair_sensitivity:
+        if a.card_groups or a.plain_threads or a.program:
+            parser.error("pair-sensitivity needs an unfiltered plain-decision binary")
+        print(json.dumps(compare_schedules(a.binary, corpus(a.corpus), a.repeats)), flush=True)
+    elif a.card_groups:
         flags = np.fromfile(a.card_groups, np.uint8)
         if not len(flags) or np.any(flags > 3):
             raise ValueError("invalid card-group map")

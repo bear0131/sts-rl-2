@@ -28,6 +28,9 @@ static std::array<long long, 3> instructions{};
 static std::array<long long, 4> cardPaths{};
 static bool countActualRun = false;
 static int plainDecisions = 0;
+static int directTurns = 0, directDraws = 0;
+void countTurnBoundary() { if (countActualRun) ++directTurns; }
+void countPlainDraw() { if (countActualRun) ++directDraws; }
 void countPlainDecision() {
     if (countActualRun) ++plainDecisions;
 }
@@ -218,6 +221,53 @@ static void checkTransmutation(Words &pre) {
 }
 
 #ifdef STS_FLAT_RULES
+static void checkDirectTurns(Words &pre) {
+#ifdef STS_DIRECT_TURNS
+    using namespace sts;
+    BattleContext root{};
+    device_state::Archive<true> reader{pre.data(), int(pre.size())};
+    reader.field(root);
+    root.inputState = InputState::EXECUTING_ACTIONS;
+    root.actionQueue.clear();
+    root.cardQueue.clear();
+    root.endTurnQueued = false;
+    root.stopAfterEnemyTurn = true;
+    for (int i = 0; i < 7; ++i) {
+        auto direct = root;
+        if (i == 1) direct.skipMonsterTurn = true;
+        if (i == 2) direct.player.setHasRelic<R::RUNIC_PYRAMID>(true);
+        if (i == 3) direct.cards.moveToHand(CardInstance(CardId::DAZED));
+        if (i == 4 && direct.cards.cardsInHand) direct.cards.hand[0].retain = true;
+        if (i == 5) direct.player.buff<PS::CORRUPTION>(1);
+        if (i == 6) direct.addToBot(Actions::DrawCards(1));
+        auto queued = direct;
+        queued.onTurnEnding(false);
+        direct.onTurnEnding(true);
+        queued.executeActions();
+        direct.executeActions();
+        if (saved(direct) != saved(queued) || direct.loopCount != queued.loopCount)
+            throw std::runtime_error("end-turn boundary differs from ordered phase execution");
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto direct = root;
+        while (direct.cards.cardsInHand) direct.cards.removeFromHandAtIdx(direct.cards.cardsInHand - 1);
+        direct.cards.moveToHand(CardInstance(CardId::MIND_BLAST));
+        if (i == 1)
+            while (direct.cards.cardsInHand < CardManager::MAX_HAND_SIZE)
+                direct.cards.moveToHand(CardInstance(CardId::STRIKE_RED));
+        if (i == 2) direct.player.buff<PS::CONFUSED>(1);
+        if (i == 3) direct.player.buff<PS::CORRUPTION>(1);
+        for (const auto id : {CardId::DEFEND_RED, CardId::VOID, CardId::MIND_BLAST})
+            direct.cards.moveToDrawPileTop(CardInstance(id));
+        auto queued = direct;
+        queued.cards.drawWithTriggers(queued, 3);
+        direct.cards.draw(direct, 3);
+        if (saved(direct) != saved(queued))
+            throw std::runtime_error("bulk draw changed cards, queued effects or RNG");
+    }
+#endif
+}
+
 static void checkSingleEffectCards(Words &pre) {
     using namespace sts;
     BattleContext root{};
@@ -325,6 +375,7 @@ int main(int argc, char **argv) {
                 checkTransmutation(pre);
 #ifdef STS_FLAT_RULES
                 checkSingleEffectCards(pre);
+                checkDirectTurns(pre);
 #endif
             }
             const auto before = cardPaths;
@@ -361,5 +412,9 @@ int main(int argc, char **argv) {
 #ifdef STS_PLAIN_DECISION
     std::printf("plain_decisions=%d\n", plainDecisions);
     if (!plainDecisions) return 1;
+#endif
+#ifdef STS_DIRECT_TURNS
+    std::printf("direct_turns=%d direct_draws=%d\n", directTurns, directDraws);
+    if (!directTurns || !directDraws) return 1;
 #endif
 }
