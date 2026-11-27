@@ -2,6 +2,9 @@
 // for all decisions and one for decisions which changed only the prefix.
 #pragma once
 #include "training/branch_inputs.cuh"
+#ifdef STS_NORMAL_TURNS
+#include "training/normal_turn_row.cuh"
+#endif
 namespace training_battle {
 struct LiveInputs {
     BranchInputs row;

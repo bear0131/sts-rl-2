@@ -138,11 +138,13 @@ def separate_battle_columns(header):
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
           columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False,
-          frame_selections=False):
+          frame_selections=False, normal_turns=False):
     if scalar_buttons and (not flat or sampler != "observer"):
         raise ValueError("scalar buttons require --flat --sampler observer")
     if frame_selections and not scalar_buttons:
         raise ValueError("frame selection vectors require the scalar branch observer")
+    if normal_turns and (not flat or not sampler or (sampler == "observer" and not scalar_buttons)):
+        raise ValueError("normal turn records require flat sampler rules or a scalar branch observer")
     if compact_containers and not flat:
         raise ValueError("compact containers require the flat training battle")
     if columns and (not flat or sampler or successors_only or live_observations):
@@ -219,6 +221,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags.append("-DSTS_SCALAR_BUTTONS=1")
     if frame_selections:
         flags.append("-DSTS_FRAME_SELECTIONS=1")
+    if normal_turns:
+        flags.append("-DSTS_NORMAL_TURNS=1")
     if lto:
         flags.append("--dlink-time-opt")
     if sampler:
@@ -299,9 +303,11 @@ if __name__ == "__main__":
     parser.add_argument("--gpu-architecture", default="sm_120", help="native GPU target for the compiler and linker")
     parser.add_argument("--frame-selections", action="store_true",
                         help="keep long selection lists in the packed frame and 26 common entity vectors per branch")
+    parser.add_argument("--normal-turns", action="store_true",
+                        help="publish the next normal combat decision in the branch that settled its rules")
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
           columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
-          scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections)
+          scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns)

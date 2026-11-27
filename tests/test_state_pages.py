@@ -5,6 +5,28 @@ from sts2.search.state_pages import DevicePages, SlotPages
 
 
 class DevicePageLifetime(unittest.TestCase):
+    def test_turn_record_follows_each_native_branch_in_the_slot_address_table(self):
+        import torch
+        from types import SimpleNamespace
+        from sts2.search.flex_stream import StreamingPool
+
+        pool = StreamingPool.__new__(StreamingPool)
+        pool.m, pool.budget_cap, pool.layout = 3, 5, 13008
+        width = pool.layout + 16
+        pool.state_pages = SimpleNamespace(state_bytes=width)
+        pool.arena = torch.zeros(pool.m * pool.budget_cap, dtype=torch.int64)
+        pool.upload = lambda values, _dtype: torch.tensor(values, dtype=torch.int64)
+        blocks = {1: torch.empty((2, width), dtype=torch.uint8),
+                  2: torch.empty((5, width), dtype=torch.uint8)}
+        pool.publish_slot_blocks(blocks)
+        addresses = pool.arena.view(pool.m, -1)
+        self.assertEqual(addresses[0].tolist(), [0] * 5)
+        for root, block in blocks.items():
+            expected = [block[i].data_ptr() for i in range(len(block))] + [0] * (5 - len(block))
+            self.assertEqual(addresses[root].tolist(), expected)
+            for i in range(len(block) - 1):
+                self.assertEqual(expected[i] + pool.layout + 16, expected[i + 1])
+
     def test_slot_addresses_change_only_on_growth(self):
         installs = []
         pages = SlotPages(2, 8, 7, bytearray)

@@ -125,8 +125,13 @@ class FramePipeline:
             p.flat.lookup.data_ptr(),
             p.flat.head_weight.data_ptr(),
             tuple(t.data_ptr() for t in p.net.parameters()),
+            self.uses_normal_turns(),
             self.branch_owner() if "branch_live_decision" in self.modules.functions else None,
         )
+
+    def uses_normal_turns(self):
+        return ("branch_turn_decision" in self.modules.functions and
+                self.pool.modules.identity["rules"].get("normal_turn_bytes", 0) == 16)
 
     def branch_owner(self):
         p = self.pool
@@ -212,7 +217,9 @@ class FramePipeline:
             )
             if "training_decision" in self.modules.functions:
                 w["decision_slots"] = arr((F, 8), torch.int32)
-                if "branch_live_decision" in self.modules.functions:
+                if self.uses_normal_turns():
+                    w["branch_buttons"] = p.keys.view(-1)[:p.action_cap]
+                elif "branch_live_decision" in self.modules.functions:
                     # Packed graph growth changes the order and capacity of views only.
                     w["branch_inputs"] = self.branch_rows()
                     if "branch_button_decision" in self.modules.functions:
@@ -277,7 +284,7 @@ class FramePipeline:
             self.training_inputs(roots, rows)
             self.finalize_inputs()
             branch = {} if roots else {k: w[k] for k in ("branch_inputs", "branch_legal", "branch_buttons") if k in w}
-            if branch and self.modules.branch_frame_selections:
+            if "branch_inputs" in branch and self.modules.branch_frame_selections:
                 branch["frame_selections"] = True
             self.model.execute(row_limit=row_limit, action_scores_only=share, **branch)
             if share:
@@ -427,7 +434,10 @@ class FramePipeline:
             self.counts["branch_input_builds"] += 1
         decision_extra = [] if owned is None else [owned, p.job_roots, p.root_generation, p.stats]
         writer, buttons = "training_decision", p.keys
-        if owned is not None:
+        if not roots and owned is None and "branch_buttons" in w:
+            writer, buttons = "branch_turn_decision", w["branch_buttons"]
+            self.counts["normal_turn_builds"] += 1
+        elif owned is not None:
             writer = "branch_live_decision"
             if "branch_buttons" in w:
                 writer, buttons = "branch_button_decision", w["branch_buttons"]

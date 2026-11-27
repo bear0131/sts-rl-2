@@ -8,10 +8,28 @@ from unittest.mock import Mock, call, patch
 import torch
 
 from sts2.search import frame_modules, run_device
-from sts2.search.artifacts import battle_layout
+from sts2.search.artifacts import battle_layout, branch_layout
 
 
 class FirstSearch(unittest.TestCase):
+    def test_branch_turn_layout_matches_rules_and_reader(self):
+        from types import SimpleNamespace
+        from sts2.search.frame_pipeline import FramePipeline
+
+        frame = FramePipeline.__new__(FramePipeline)
+        frame.pool = SimpleNamespace(modules=SimpleNamespace(identity={}))
+        frame.modules = SimpleNamespace(functions={})
+        for version, width in ((1, 8), (2, 16)):
+            info = branch_layout(13008, [version, 13008, width])
+            frame.pool.modules.identity["rules"] = info
+            self.assertEqual(info["normal_turn_bytes"], 0 if version == 1 else 16)
+            for reader in (False, True):
+                frame.modules.functions = {"branch_turn_decision": object()} if reader else {}
+                self.assertEqual(frame.uses_normal_turns(), version == 2 and reader)
+        for words in ([1, 13008, 16], [2, 13008, 8], [2, 13024, 16], [3, 13008, 16]):
+            with self.assertRaisesRegex(ValueError, "unsupported native branch layout"):
+                branch_layout(13008, words)
+
     def test_release_loads_both_branch_action_layouts_and_rejects_missing_writer(self):
         layout = [13008, 128]
         build = dict(training_battle=True, training_sources={}, rule_program_layout=layout,

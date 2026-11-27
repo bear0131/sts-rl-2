@@ -479,7 +479,8 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
         if mode != "rules" and observer is not None and "chain_relics" in observer.identity and not observer.carried_input_builds:
             raise ValueError("replay did not use branch-owned inputs")
         if mode != "rules" and observer is not None and "branch_inputs" in observer.identity:
-            if not search.pool.frame_pipeline.counts["branch_input_builds"]:
+            builds = search.pool.frame_pipeline.counts
+            if not (builds["branch_input_builds"] or builds["normal_turn_builds"]):
                 raise ValueError("replay did not exercise the branch input writer")
         hashes = {
             k: hashlib.sha256(np.ascontiguousarray(v).view(np.uint8)).hexdigest()
@@ -513,9 +514,11 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             interleaved_rule_rows=StepPipeline.interleave_rule_rows,
             rule_group_width=StepPipeline.rule_group_width,
             module_identity=search.pool.modules.identity if search.pool is not None else None,
+            branch_state_pages=(search.pool.state_pages.statistics() if search.pool is not None else None),
             branch_input_bytes=(observer.identity.get("branch_inputs", {}).get("allocated_bytes", 0)
                                 if observer is not None else 0),
             branch_input_sha256=(observer.identity.get("branch_inputs", {}).get("sha256") if observer else None),
+            normal_turn_builds=(search.pool.frame_pipeline.counts["normal_turn_builds"] if observer else 0),
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
             sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
@@ -627,7 +630,8 @@ def main():
             checksum = result["branch_input_sha256"]
             if args.branch_observer and checksum != hashlib.sha256(args.branch_observer.read_bytes()).hexdigest():
                 raise AssertionError("branch input module does not match the requested file")
-            if not checksum or not all(r["branch_input_sha256"] == checksum and r["branch_input_bytes"] for r in results):
+            if not checksum or not all(r["branch_input_sha256"] == checksum and
+                                       (r["branch_input_bytes"] or r["normal_turn_builds"]) for r in results):
                 raise AssertionError("branch input allocation or module differs between runs")
             output["branch_observer_sha256"] = checksum
         temporary = args.output.with_suffix(args.output.suffix + ".tmp")

@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+import triton
+import triton.language as tl
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -218,6 +220,74 @@ def compare(frame, size, value_only, stats):
             )
 
 
+@triton.jit
+def _read_normal_turns(addresses, lanes, out, n: tl.constexpr, native_bytes: tl.constexpr):
+    row = tl.arange(0, triton.next_power_of_2(n))
+    lane = tl.load(lanes + row, row < n, 0)
+    address = tl.load(addresses + lane, row < n, 0)
+    fields = (address + native_bytes).to(tl.pointer_type(tl.int32))
+    for col in tl.static_range(4):
+        tl.store(out + row * 4 + col, tl.load(fields + col, row < n, 0), row < n)
+
+
+def check_normal_turns(frame, size, stats, *, alternative_prefixes=False):
+    """Read the published record and compare both public target conventions on its native state."""
+    p, w = frame.pool, frame.buffers
+    records = w["dispatch"].new_empty((size, 4))
+    _read_normal_turns[(1,)](p.arena, w["live"], records, size, p.layout)
+    prefixes = p.selection_prefix[w["live"][:size].long()].tolist()
+    counts = p.meta[:size, 0].tolist()
+    ready, targets = [], []
+    for i, ((masks, enemies, visible, levels), prefix, count) in enumerate(zip(records.tolist(), prefixes, counts, strict=True)):
+        if not levels:
+            stats["full_codec"] += 1
+            continue
+        playable, targeted = masks & 32767, masks >> 16
+        assert levels > 0 and visible & 1 and not (visible >> 25)
+        assert not (targeted & ~playable) and not (enemies & ~31)
+        pending = ((prefix >> 10) & 15) - 1
+        if pending >= 0:
+            assert targeted & (1 << pending)
+            expected = enemies.bit_count()
+            stats["pending_target"] += 1
+        elif prefix & 32768:
+            expected = 1 + playable.bit_count()
+            stats["split_source"] += 1
+        else:
+            expected = 1 + (playable & ~targeted).bit_count() + targeted.bit_count() * enemies.bit_count()
+            stats["joint"] += 1
+        assert count == expected, (prefix, masks, count, expected)
+        stats["ready"] += 1
+        stats["published_choices"] += count
+        stats["potion_sources"] += (playable >> 10).bit_count()
+        ready.append(i)
+        if targeted:
+            # Include potions and high hand slots when available.
+            targets.append((i, targeted.bit_length() - 1))
+    if not alternative_prefixes or not ready:
+        return
+    live = w["live"][:size].clone()
+    worlds = w["worlds"][:size].clone()
+    saved = p.selection_prefix[live.long()].clone()
+    try:
+        for selected, values in ((ready, [0] * len(ready)),
+                                 ([i for i, _ in targets], [32768 | ((g + 1) << 10) for _, g in targets])):
+            n = len(selected)
+            if not n:
+                continue
+            w["live"][:n] = live[selected]
+            w["worlds"][:n] = worlds[selected]
+            p.selection_prefix[live[selected].long()] = saved.new_tensor(values)
+            w["dispatch"].fill_(n)
+            compare(frame, n, 0, stats)
+            stats["alternative_joint" if values[0] == 0 else "alternative_pending"] += n
+    finally:
+        p.selection_prefix[live.long()] = saved
+        w["dispatch"].fill_(size)
+        w["live"][:size].copy_(live)
+        w["worlds"][:size].copy_(worlds)
+
+
 def main(checkpoint, steps):
     from benchmark_sampling_without_forward import run
     from sts2.search.step_pipeline import StepPipeline
@@ -244,6 +314,8 @@ def main(checkpoint, steps):
             w["live"][:size] = p.live[indices]
             w["worlds"][:size] = p.logical_ids[indices]
             compare(frame, size, 0, stats)
+            if frame.uses_normal_turns():
+                check_normal_turns(frame, size, stats, alternative_prefixes=stats["batches"] < 8)
             compare(frame, size, 1, stats)
             stats["batches"] += 1
         finally:

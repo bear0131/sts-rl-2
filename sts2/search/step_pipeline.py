@@ -413,7 +413,7 @@ class StepPipeline(FramePipeline):
     def statistics(self):
         s = super().statistics()
         s.update(
-            chain_step_version=1,
+            chain_step_version=self.pool.modules.identity["rules"]["chain_step_version"],
             step_graph_cached=int(self.step_graph is not None),
             cached=int(self.graph is not None)
             + int(self.root_graph is not None)

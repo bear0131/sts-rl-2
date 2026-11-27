@@ -153,6 +153,14 @@ class FrameModules:
             self.functions.pop("branch_button_decision", None)
         else:
             check(status, "branch_button_decision")
+        turn = ptr()
+        status = lib.cuModuleGetFunction(ctypes.byref(turn), handle, b"branch_turn_decision")
+        if status == 0:
+            self.functions["branch_turn_decision"] = turn
+        elif status == 500:
+            self.functions.pop("branch_turn_decision", None)
+        else:
+            check(status, "branch_turn_decision")
         for name in (layout_kernel, "branch_live_size", "branch_live_decision", vector_kernel):
             fn = ptr()
             check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)

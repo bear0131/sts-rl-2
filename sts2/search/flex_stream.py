@@ -101,11 +101,12 @@ class StreamingPool(ScoringPool):
         assert self.modules.identity["rules"]["chain_addressing_version"] == 1
         self.fixed_slots = getattr(self.flat, "prefix_bank", None) is not None
         pages = SlotPages if self.fixed_slots else DevicePages
+        branch_bytes = self.layout + self.modules.identity["rules"].get("normal_turn_bytes", 0)
         self.state_pages = pages(
             self.m,
             self.budget_cap,
-            self.layout,
-            lambda count: arr((count, self.layout), torch.uint8),
+            branch_bytes,
+            lambda count: arr((count, branch_bytes), torch.uint8),
         )
         self.page_leases = {}
         self.root_constructed = arr((self.m,)).zero_()
@@ -247,7 +248,7 @@ class StreamingPool(ScoringPool):
         base = self.upload([block.data_ptr() for block in blocks.values()], np.int64)
         lengths = self.upload([len(block) for block in blocks.values()], np.int32)
         columns = torch.arange(self.budget_cap, device=self.arena.device)
-        addresses = torch.where(columns < lengths[:, None], base[:, None] + columns * self.layout, 0)
+        addresses = torch.where(columns < lengths[:, None], base[:, None] + columns * self.state_pages.state_bytes, 0)
         self.arena.view(self.m, self.budget_cap).index_copy_(0, ids, addresses)
 
     def retire_roots(self, output):

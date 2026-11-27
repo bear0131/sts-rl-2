@@ -20,7 +20,7 @@ class BattleModules:
         self.identity = {}
         build = json.loads((P / "build.json").read_text())
         self.training_battle = build.get("training_battle", False)
-        from .artifacts import battle_layout
+        from .artifacts import battle_layout, branch_layout
         expected_layout = battle_layout(build)
         self.deck_consumer = deck
         for kind, directory, names, probe in [
@@ -157,8 +157,7 @@ class BattleModules:
                     ),
                     "chain-step ABI",
                 )
-                assert step.cpu().tolist() == [1, layout[0], 8]
-                self.identity[kind]["chain_step_version"] = 1
+                self.identity[kind].update(branch_layout(layout[0], step.cpu().tolist()))
 
     def close(self):
         if self.closed:

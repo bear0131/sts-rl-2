@@ -23,6 +23,15 @@ def battle_layout(build):
     return [6512 if pending_only else 8248, 56]
 
 
+def branch_layout(native_bytes, words):
+    """Decode the three-word rule ABI without changing the stride of roots or saves."""
+    if words == [1, native_bytes, 8]:
+        return dict(chain_step_version=1, normal_turn_bytes=0)
+    if words == [2, native_bytes, 16]:
+        return dict(chain_step_version=2, normal_turn_bytes=16)
+    raise ValueError(f"unsupported native branch layout {words} for a {native_bytes}-byte battle")
+
+
 def binary(kind):
     root = artifact_directory()
     manifest = Path(__file__).resolve().parents[2] / "cuda/inputs.json"

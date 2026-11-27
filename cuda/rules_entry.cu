@@ -32,6 +32,9 @@ constexpr int POLICY_STATS=12;
 #ifdef STS_FULL480_DECK
 #include "split_targets.cuh"
 #include "training/permanent_state.cuh"
+#ifdef STS_NORMAL_TURNS
+#include "training/normal_turn.cuh"
+#endif
 namespace paired_pcg {
 inline unsigned long long next(unsigned long long*s){
  const unsigned long long lo=s[0],hi=s[1],ml=0x4385df649fccf645ull,mh=0x2360ed051fc65da4ull;
@@ -304,6 +307,9 @@ template<bool SharedWorld> inline void start_paired_branches(unsigned char*roots
   new(dest)sts::BattleContext(root);
  }
  auto&s=*dest;if(!SharedWorld || j%na)constructed[i]=1;alive[i]=1;
+#ifdef STS_NORMAL_TURNS
+ new (&s + 1) training_battle::NormalTurn{};
+#endif
  auto*st=stats+i*POLICY_STATS;for(int x=0;x<POLICY_STATS;++x)st[x]=0;
  job_generation[i]=root_generation[r];
 #ifdef STS_FULL480_DECK
@@ -363,6 +369,9 @@ extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*bud
  sts::search::Action(bits).execute(s);
 #endif
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[r],root_maximum[r],root_limits[r],root_done+r DECK_HORIZON(r));
+#ifdef STS_NORMAL_TURNS
+ training_battle::publish_turn(s,prefix[i],alive[i]);
+#endif
 }
 
 extern "C" __global__ void packed_snapshot(unsigned char*arena,int*constructed,int*selected,unsigned long long*words,int*meta,unsigned*actions,int count){
@@ -410,6 +419,9 @@ extern "C" __global__ void packed_apply(unsigned char*arena,int*live,int*job_roo
 #endif
  ++st[0];++st[na>1?1:2];++st[7];st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+#ifdef STS_NORMAL_TURNS
+ training_battle::publish_turn(s,prefix[i],alive[i]);
+#endif
 }
 
 
@@ -511,6 +523,9 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* groups) {
    stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
   }
  }
+#ifdef STS_NORMAL_TURNS
+ training_battle::publish_turn(s,prefix[i],alive[i]);
+#endif
 #endif
 }
 extern "C" __global__ void packed_apply_dynamic(FRAME_PARAMS) {
@@ -525,7 +540,18 @@ extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
 #undef FRAME_PARAMS
 #undef FRAME_ARGS
 #undef FRAME_DECK_ARGS
-extern "C" __global__ void chain_step_layout(unsigned long long*x){if(!blockIdx.x&&!threadIdx.x){x[0]=1;x[1]=sizeof(sts::BattleContext);x[2]=sizeof(long long);}}
+extern "C" __global__ void chain_step_layout(unsigned long long* x) {
+    if (!blockIdx.x && !threadIdx.x) {
+        x[1] = sizeof(sts::BattleContext);
+#ifdef STS_NORMAL_TURNS
+        x[0] = 2;
+        x[2] = sizeof(training_battle::NormalTurn);
+#else
+        x[0] = 1;
+        x[2] = sizeof(long long);
+#endif
+    }
+}
 #endif
 
 #ifndef STS_SEARCH_QUEUE_DIRECT_COPY

@@ -171,7 +171,7 @@ def run_worker(commands, responses, settings, replay=None):
                 step_batch=8 if settings.get("split_id") is not None else 4,
             )
             assert engine.modules.identity["rules"]["abi_layout"] == engine.modules.identity["observer"]["abi_layout"]
-            assert engine.graph_scorer.statistics()["chain_step_version"] == 1
+            assert engine.graph_scorer.statistics()["chain_step_version"] == engine.modules.identity["rules"]["chain_step_version"]
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
             pids = [
