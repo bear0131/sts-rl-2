@@ -68,7 +68,9 @@ def refresh(pool):
 
 
 class StepPipeline(FramePipeline):
+    device_tick_limit = 128
     active_limit = None
+    interleave_rule_rows = False
     loop_library = False
     graph_limits = (32, 256, 2048, 16384)
 
@@ -191,7 +193,7 @@ class StepPipeline(FramePipeline):
             p.launch("packed_select_dynamic", args, grid=self.launch_rows)
             group_rule_rows[(triton.cdiv(self.launch_rows, 256),)](
                 p.rule_groups, w["live"], p.meta, p.grouped_live, p.grouped_meta,
-                w["dispatch"], w["summary"], p.step_status, 256,
+                w["dispatch"], w["summary"], p.step_status, 256, self.interleave_rule_rows,
             )
             args[1], args[5] = p.grouped_live, p.grouped_meta
             kernel = "packed_apply_selected"
@@ -299,7 +301,7 @@ class StepPipeline(FramePipeline):
             from .run_device import artifact_directory
             self.loop_library = load_library(artifact_directory()) or False
         use_loop = self.loop_library and self._draining and "replay_step" not in self.__dict__
-        target_ticks = before[5] + (128 if use_loop else steps)
+        target_ticks = before[5] + (self.device_tick_limit if use_loop else steps)
         floor = 0
         p.step_status[27].zero_()
         p.step_status[28].fill_(target_ticks)

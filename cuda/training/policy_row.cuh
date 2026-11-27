@@ -38,7 +38,7 @@ inline void prepare_row(const sts::BattleContext &battle, int row, int prefix, b
   }
 }
 
-template<class Group>
+template<bool separate_normal_features = false, class Group>
 inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext &battle,
     int row, int prefix, bool value_mode, const unsigned long long *weights,
     const int *meta, int *allocator, const float *raw, const int *cat, int *legal,
@@ -105,7 +105,7 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
 
 
   const bool native = deck_input::native_turn(battle, prefix, value_mode);
-  if (native && tid < 5)
+  if (!separate_normal_features && native && tid < 5)
     scratch.intents[tid] = deck_input::normal_intent(battle, tid);
   for (int sl = tid; sl < 161; sl += group.width()) {
     int query = -1;
@@ -141,6 +141,9 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
   }
   group.sync();
 
+  if constexpr (separate_normal_features) {
+    if (native) return;
+  }
   auto embed = [&](auto scalars, auto categories) {
     for (int k = tid; k < nt * 64; k += group.width()) {
       const int t = k / 64, dim = k % 64;

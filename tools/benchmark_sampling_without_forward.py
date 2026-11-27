@@ -401,6 +401,7 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
         return dict(
             mode=mode,
             rule_threads=search.pool.rule_apply_threads if search.pool is not None else None,
+            interleaved_rule_rows=StepPipeline.interleave_rule_rows,
             module_identity=search.pool.modules.identity if search.pool is not None else None,
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
@@ -433,6 +434,8 @@ def main():
     parser.add_argument("--steps", type=int, default=768)
     parser.add_argument("--chunk", type=int, default=4)
     parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--interleave-rules", action="store_true",
+                        help="pair opposite ends of each sorted action tile during this replay")
     parser.add_argument(
         "--profile-load",
         action="store_true",
@@ -455,9 +458,8 @@ def main():
     if args.isolate_observation:
         modes.append("rules")
     for mode in modes:
-        result = run(
-            cp, args.steps, mode, chunks, labels, args.chunk, args.profile_load
-        )
+        with patch.object(StepPipeline, "interleave_rule_rows", args.interleave_rules):
+            result = run(cp, args.steps, mode, chunks, labels, args.chunk, args.profile_load)
         if results:
             base = results[0]
             for k in ("hashes", "ends", "work", "real_actions"):

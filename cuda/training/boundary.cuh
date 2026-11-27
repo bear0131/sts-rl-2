@@ -139,6 +139,7 @@ inline void prepare_normal(const sts::BattleContext &b, int row, int prefix,
   }
 }
 
+template<bool separate_normal_features = false>
 inline void emit_boundary(const sts::BattleContext &battle, int row, int root, int lane,
                           int prefix, bool value,
                           const BoundaryBuffers &io, Capacity cap, RowScratch &scratch) {
@@ -152,7 +153,7 @@ inline void emit_boundary(const sts::BattleContext &battle, int row, int root, i
   }
   group.sync();
   if (!io.meta[row * 4 + 3]) return;
-  write_row(group, scratch, battle, row, prefix, value, io.weights, io.meta, io.allocator,
+  write_row<separate_normal_features>(group, scratch, battle, row, prefix, value, io.weights, io.meta, io.allocator,
             io.raw, io.cat, io.legal, io.relics + root * deck_input::RELIC_WIDTH,
             io.counters + root * deck_input::RELIC_WIDTH, io.inputs + lane * 68,
             io.masks, io.features, io.symbols, io.slots, io.present, io.queries,

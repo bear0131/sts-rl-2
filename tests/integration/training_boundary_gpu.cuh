@@ -7,6 +7,7 @@ static inline unsigned char *packed_address(unsigned char *arena, int i) {
 }
 #include "training/decision.cuh"
 #include "training/boundary.cuh"
+#include "training/role_inputs.cuh"
 
 #if defined(STS_TRAINING_BATTLE) && !defined(STS_FLAT_RULES)
 extern bool advanceProgram(Battle &);
@@ -57,4 +58,33 @@ extern "C" __global__ void boundary_fused(BOUNDARY_PARAMETERS) {
 extern "C" __global__ void boundary_write(BOUNDARY_PARAMETERS) {
     boundary_tile<false>(b, h, prefix, chosen, status, io, mode, n, {ac, tc, qc, b1, b2});
 }
+extern "C" __global__ void boundary_plan(BOUNDARY_PARAMETERS) {
+    const int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    if (row >= n || mode < 0) return;
+    __shared__ training_battle::RowScratch scratch[4];
+    training_battle::emit_boundary<true>(b[row], row, row, row, prefix[row], mode != 0, *io,
+        {ac, tc, qc, b1, b2}, scratch[threadIdx.x >> 5]);
+}
 #undef BOUNDARY_PARAMETERS
+
+template<training_battle::FeatureFamily family>
+__device__ void successor_features(Battle *b, const int *prefix,
+                                   const training_battle::BoundaryBuffers *io, int mode, int n) {
+    const int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    if (row >= n || mode != 0 || io->allocator[2] || io->meta[row * 4] <= 1 ||
+        !deck_input::native_turn(b[row], prefix[row], false)) return;
+    __shared__ deck_input::IntentFields intents[4][5];
+    training_battle::write_family<family>(b[row], row, row, row, prefix[row], *io,
+                                         intents[threadIdx.x >> 5]);
+}
+#define FEATURE_KERNEL(family) \
+extern "C" __global__ void boundary_##family(Battle *b, int *prefix, \
+        const training_battle::BoundaryBuffers *io, int mode, int n) { \
+    successor_features<training_battle::FeatureFamily::family>(b, prefix, io, mode, n); \
+}
+FEATURE_KERNEL(player)
+FEATURE_KERNEL(monsters)
+FEATURE_KERNEL(cards_and_potions)
+FEATURE_KERNEL(relics)
+FEATURE_KERNEL(piles)
+#undef FEATURE_KERNEL

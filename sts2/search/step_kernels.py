@@ -140,7 +140,8 @@ def frame_commit(SUMMARY, DISPATCH, C):
 
 
 @triton.jit
-def group_rule_rows(GROUPS, LIVE, META, OUT_LIVE, OUT_META, DISPATCH, SUMMARY, CONTROL, B: tl.constexpr):
+def group_rule_rows(GROUPS, LIVE, META, OUT_LIVE, OUT_META, DISPATCH, SUMMARY, CONTROL,
+                    B: tl.constexpr, INTERLEAVE: tl.constexpr = False):
     """Keep each selected action and its metadata on the same simulation lane."""
     base = tl.program_id(0) * B
     count = tl.load(DISPATCH)
@@ -150,6 +151,10 @@ def group_rule_rows(GROUPS, LIVE, META, OUT_LIVE, OUT_META, DISPATCH, SUMMARY, C
         group = tl.load(GROUPS + base + lane, valid, 0x7fffff).to(tl.uint32)
         # Original lane breaks ties. Padded entries sort after all action groups.
         order = tl.sort((group * B + lane).to(tl.uint32))
+        if INTERLEAVE:
+            n = tl.minimum(count - base, B)
+            position = tl.where(lane % 2 == 0, lane // 2, n - 1 - lane // 2)
+            order = tl.gather(order, tl.where(valid, position, lane), axis=0)
         source = base + (order & (B - 1)).to(tl.int32)
         tl.store(OUT_LIVE + base + lane, tl.load(LIVE + source, valid, 0), valid)
         for field in tl.static_range(4):

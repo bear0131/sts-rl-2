@@ -122,7 +122,10 @@ class Outputs:
         return outputs
 
 
-def check_case(module, layout, records, tables, role, repeats):
+FEATURE_KERNELS = ["boundary_" + name for name in ("player", "monsters", "cards_and_potions", "relics", "piles")]
+
+
+def check_case(module, layout, records, tables, role, repeats, role_inputs=False):
     n = len(records)
     headers = torch.from_numpy(np.array([r[2] for r in records], dtype="<u4").view("<i4")).cuda()
     pre, ix = pack([r[3] for r in records])
@@ -172,12 +175,21 @@ def check_case(module, layout, records, tables, role, repeats):
                                     "starts lengths query_map scores totals"),
             [n, *output.cap[1:]], threads=128, items=n * 128)
 
+    def write_roles(capacity):
+        run("boundary_plan", [states, headers, prefix, chosen, status, output.pointers],
+            [mode, n, *capacity], threads=128, items=n * 32)
+        if mode == 0:
+            for name in FEATURE_KERNELS:
+                run(name, [states, prefix, output.pointers], [mode, n], threads=128, items=n * 32)
+
     def execute(path, capacity=None):
         args = [states, headers, prefix, chosen, status]
         if path != "fused":
             run("boundary_settle", args, [n])
         if path == "separate":
             write_reference()
+        elif path == "role_inputs" and mode >= 0:
+            write_roles(capacity or output.cap)
         elif mode >= 0 or path == "fused":
             kernel = "boundary_fused" if path == "fused" else "boundary_write"
             run(kernel, args + [output.pointers], [mode, n, *(capacity or output.cap)],
@@ -185,7 +197,7 @@ def check_case(module, layout, records, tables, role, repeats):
 
     report, kernel_times = {}, {}
     gold_inputs = None
-    for path in ("separate", "split_warp", "fused"):
+    for path in (("separate", "role_inputs") if role_inputs else ("separate", "split_warp", "fused")):
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
             execute(path)
@@ -193,6 +205,8 @@ def check_case(module, layout, records, tables, role, repeats):
         times = []
         for i in range(repeats + 1):
             restore()
+            if role_inputs:
+                output.v["features"].fill_(float("nan"))
             start.record()
             graph.replay()
             stop.record()
@@ -231,12 +245,16 @@ def check_case(module, layout, records, tables, role, repeats):
             limits = list(output.cap)
             limits[column] = need - 1
             restore()
-            execute("fused", limits)
+            execute("role_inputs" if role_inputs else "fused", limits)
             if not int(output.v["allocator"][2].item()) & bit:
                 raise AssertionError(f"{name}: capacity failure was not reported")
             output.reset()
-            run("boundary_write", [states, headers, prefix, chosen, status, output.pointers],
-                [mode, n, *output.cap], threads=128, items=n * 32)
+            if role_inputs:
+                output.v["features"].fill_(float("nan"))
+                write_roles(output.cap)
+            else:
+                run("boundary_write", [states, headers, prefix, chosen, status, output.pointers],
+                    [mode, n, *output.cap], threads=128, items=n * 32)
             verify()
             if output.digest() != gold_inputs:
                 raise AssertionError(f"{name}: incorrect inputs after retry")
@@ -245,10 +263,12 @@ def check_case(module, layout, records, tables, role, repeats):
                 kernel_ms=kernel_times, retries=retries)
 
 
-def check(directory, binary, repeats):
+def check(directory, binary, repeats, role_inputs=False):
     records = load(directory)
     names = ["boundary_layout", "corpus_restore", "corpus_save", "boundary_settle", "boundary_fused",
              "boundary_write", "training_decision", "training_policy_inputs"]
+    if role_inputs:
+        names.extend(["boundary_plan", *FEATURE_KERNELS])
     m = Module(binary, names)
     layout = torch.empty(5, dtype=torch.int32, device="cuda")
     m.launch("boundary_layout", [layout], grid=1, threads=1)
@@ -263,11 +283,11 @@ def check(directory, binary, repeats):
         for role in ("policy", "value", "terminal", "refresh"):
             subset = [r for r in records if r[-1] == role and r[0]["upgrade_capacity"] == capacity]
             if subset:
-                cases[f"{capacity}/{role}"] = check_case(m, layout, subset, tables, role, repeats)
+                cases[f"{capacity}/{role}"] = check_case(m, layout, subset, tables, role, repeats, role_inputs)
                 if role == "policy":
                     # The sample may contain no natural search cutoff. Stop a
                     # subset at its captured decision and request only a value.
-                    cutoff_probes[str(capacity)] = check_case(m, layout, subset[::32], tables, "value", 1)
+                    cutoff_probes[str(capacity)] = check_case(m, layout, subset[::32], tables, "value", 1, role_inputs)
     report = dict(layout=layout, resources=m.resources, cases=cases, cutoff_probes=cutoff_probes,
                   device=torch.cuda.get_device_name(),
                   stack_bytes=_stack_limit(),
@@ -283,6 +303,8 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--repeats", type=int, default=7)
+    parser.add_argument("--role-inputs", action="store_true",
+                        help="compare independent feature-family writers against the original complete inputs")
     parser.add_argument("--stack-kib", type=int, choices=(64, 96), default=96,
                         help="use 96 KiB for the fused reference, whose static frame exceeds 64 KiB")
     args = parser.parse_args()
@@ -290,4 +312,4 @@ if __name__ == "__main__":
         parser.error("expected 1..100 repeats")
     initialize()
     driver_check(lib.cuCtxSetLimit(0, args.stack_kib * 1024), "boundary diagnostic stack")
-    print(json.dumps(check(args.directory, args.binary, args.repeats)), flush=True)
+    print(json.dumps(check(args.directory, args.binary, args.repeats, args.role_inputs)), flush=True)

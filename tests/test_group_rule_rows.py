@@ -31,3 +31,17 @@ class RuleRowTests(unittest.TestCase):
                 self.assertTrue(torch.equal(out_meta[:n], meta[expected]))
             self.assertTrue(torch.all(out_live[n:] == -1).item())
             self.assertTrue(torch.all(out_meta[n:] == -1).item())
+
+        for size in (1, 2, 255, 256, 269):
+            dispatch[0] = size
+            out_live.fill_(-1)
+            out_meta.fill_(-1)
+            group_rule_rows[(2,)](groups, live, meta, out_live, out_meta, dispatch, summary, status, 256, True)
+            expected = []
+            for start in range(0, size, 256):
+                group = sorted(range(start, min(start + 256, size)), key=lambda row: row * 11 % 5)
+                expected.extend(group[i // 2] if i % 2 == 0 else group[-1 - i // 2] for i in range(len(group)))
+            self.assertTrue(torch.equal(out_live[:size], live[expected]))
+            self.assertTrue(torch.equal(out_meta[:size], meta[expected]))
+            self.assertTrue(torch.all(out_live[size:] == -1).item())
+            self.assertTrue(torch.all(out_meta[size:] == -1).item())
