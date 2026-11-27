@@ -15,7 +15,7 @@ def sha(path):
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
-def compile_nvrtc(lib, source, options, output):
+def compile_nvrtc(lib, source, options, output, *, lto=False):
     handle = c.c_void_p()
     def check(code):
         if code:
@@ -30,9 +30,11 @@ def compile_nvrtc(lib, source, options, output):
             buf = c.create_string_buffer(size.value)
             check(lib.nvrtcGetProgramLog(handle, buf))
             raise RuntimeError(buf.value.decode(errors="replace"))
-        check(lib.nvrtcGetCUBINSize(handle, c.byref(size)))
+        get_size = lib.nvrtcGetLTOIRSize if lto else lib.nvrtcGetCUBINSize
+        get_code = lib.nvrtcGetLTOIR if lto else lib.nvrtcGetCUBIN
+        check(get_size(handle, c.byref(size)))
         buf = c.create_string_buffer(size.value)
-        check(lib.nvrtcGetCUBIN(handle, buf))
+        check(get_code(handle, buf))
         output.write_bytes(buf.raw)
     finally:
         check(lib.nvrtcDestroyProgram(c.byref(handle)))

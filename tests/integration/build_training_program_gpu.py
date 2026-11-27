@@ -13,11 +13,12 @@ from training_battle import replace_once, write
 from training_rule_program import emit
 
 
-def link(library, objects, output):
+def link(library, objects, output, lto):
     lib = c.CDLL(str(library))
     fn = lambda name: getattr(lib, "__nvJitLink" + name + "_13_2")
     handle = c.c_void_p()
-    options = (c.c_char_p * 1)(b"-arch=sm_120")
+    flags = [b"-arch=sm_120"] + ([b"-lto", b"-fma=0"] if lto else [])
+    options = (c.c_char_p * len(flags))(*flags)
     def check(code):
         if code:
             size = c.c_size_t()
@@ -28,7 +29,7 @@ def link(library, objects, output):
     check(fn("Create")(c.byref(handle), len(options), options))
     try:
         for obj in objects:
-            check(fn("AddFile")(handle, 1, str(obj).encode()))
+            check(fn("AddFile")(handle, 3 if lto else 1, str(obj).encode()))
         check(fn("Complete")(handle))
         size = c.c_size_t()
         check(fn("GetLinkedCubinSize")(handle, c.byref(size)))
@@ -39,7 +40,7 @@ def link(library, objects, output):
         fn("Destroy")(c.byref(handle))
 
 
-def build(inputs, out, nvrtc, jitlink, reference):
+def build(inputs, out, nvrtc, jitlink, reference, lto):
     cuda = ROOT / "cuda"
     for name, expected in json.loads((cuda / "inputs.json").read_text()).items():
         if sha(inputs / name) != expected:
@@ -66,6 +67,8 @@ def build(inputs, out, nvrtc, jitlink, reference):
              "--diag-suppress=177", "-DSTS_FULL480_DECK=1"]
     if not reference:
         flags += ["--relocatable-device-code=true", "-DSTS_TRAINING_BATTLE=1"]
+    if lto:
+        flags.append("--dlink-time-opt")
     begin = (game / "src/sim/search/Action.cpp").read_text().split(
         "void search::Action::execute(BattleContext &bc) const {", 1)[1].split("\n}", 1)[0]
     begin = begin.split("#endif", 1)[1]
@@ -80,6 +83,10 @@ def build(inputs, out, nvrtc, jitlink, reference):
     write(complete, full)
     lib = c.CDLL(str(nvrtc))
     if reference:
+        if lto:
+            compile_nvrtc(lib, complete, flags, out / "complete.ltoir", lto=True)
+            link(jitlink, [out / "complete.ltoir"], out / "reference.cubin", True)
+            return
         compile_nvrtc(lib, complete, flags, out / "reference.cubin")
         return
     fast = out / "advance.cu"
@@ -89,10 +96,11 @@ def build(inputs, out, nvrtc, jitlink, reference):
           '    if (i >= n || !status[i]) return;\n'
           '    training_battle::Program program;\n'
           '    if (training_battle::advance(b[i], program)) status[i] = 0;\n}\n')
+    suffix = ".ltoir" if lto else ".o"
     for src in (fast, complete):
         print(f"compiling {src.name}", flush=True)
-        compile_nvrtc(lib, src, flags, src.with_suffix(".o"))
-    link(jitlink, [fast.with_suffix(".o"), complete.with_suffix(".o")], out / "program.cubin")
+        compile_nvrtc(lib, src, flags, src.with_suffix(suffix), lto=lto)
+    link(jitlink, [fast.with_suffix(suffix), complete.with_suffix(suffix)], out / "program.cubin", lto)
 
 
 if __name__ == "__main__":
@@ -100,5 +108,6 @@ if __name__ == "__main__":
     for name in ("inputs", "out", "nvrtc", "jitlink"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--reference", action="store_true")
+    parser.add_argument("--lto", action="store_true")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto)
