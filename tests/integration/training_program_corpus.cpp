@@ -1,6 +1,7 @@
 // Feed the chosen action, all forced continuations and the logical states saved
 // from packed_apply_selected. Repeat each frame with a cut before every phase.
 #include "combat/BattleContext.h"
+#include "game/Game.h"
 #include "sim/search/Action.h"
 #include "sim/search/CombatChoices.h"
 #include "state_codec.h"
@@ -169,6 +170,44 @@ static void checkListenerChanges() {
     if (attack()) throw std::runtime_error("cleared relic order");
 }
 
+static Words saved(sts::BattleContext &state) {
+    Words words(32768);
+    device_state::Archive<false> writer{words.data(), int(words.size())};
+    writer.field(state);
+    words.resize(writer.at);
+    return words;
+}
+
+static void checkTransmutation(Words &pre) {
+    using namespace sts;
+    for (int energy : {0, 1, 6, 129}) {
+        BattleContext actual{};
+        device_state::Archive<true> input{pre.data(), int(pre.size())};
+        input.field(actual);
+        actual.actionQueue.clear();
+        BattleContext expected = actual;
+        const bool upgraded = energy > 1;
+        Actions::TransmutationAction(upgraded, energy, true).actFunc(actual);
+        const int amount = energy + (expected.player.hasRelic<R::CHEMICAL_X>() ? 2 : 0);
+        if (amount) {
+            std::vector<CardInstance> cards;
+            for (int i = 0; i < amount; ++i) {
+                CardInstance card(getTrulyRandomColorlessCardInCombat(expected.cardRandomRng), upgraded);
+                card.setCostForTurn(0);
+                cards.push_back(card);
+            }
+            expected.addToBot(Actions::MakeTempCardsInHand(cards));
+            expected.player.useEnergy(expected.player.energy);
+        }
+        if (saved(actual) != saved(expected)) throw std::runtime_error("Transmutation generation");
+        BattleContext branch = actual;
+        actual.actionQueue.clear();
+        while (!expected.actionQueue.isEmpty()) expected.actionQueue.popFront()(expected);
+        while (!branch.actionQueue.isEmpty()) branch.actionQueue.popFront()(branch);
+        if (saved(branch) != saved(expected)) throw std::runtime_error("Transmutation continuation");
+    }
+}
+
 int main() {
     unsigned h[10];
     int frames = 0;
@@ -183,6 +222,7 @@ int main() {
             if (std::fread(pre.data(), sizeof(Word), pre.size(), stdin) != pre.size() ||
                 std::fread(post.data(), sizeof(Word), post.size(), stdin) != post.size())
                 throw std::runtime_error("incomplete frame");
+            if (frames == 0) checkTransmutation(pre);
             const int length = replay(h, pre, post, std::numeric_limits<int>::max());
             for (int i = 0; i < length; ++i) {
                 if (replay(h, pre, post, i) != i) throw std::runtime_error("missed requested cut");

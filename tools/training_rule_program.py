@@ -159,6 +159,29 @@ def status_effects(header, families, tags):
     return result, bodies
 
 
+def pending_cards(actions, source):
+    # The CUDA compatibility vector reserves 128 inline CardInstances. Capturing
+    # that container by value exhausts the sampler stack in packed_begin.
+    native = "MakeTempCardsInHand(std::vector<CardInstance> cards)"
+    compact = "MakeTempCardsInHand(training_battle::PendingCards cards)"
+    actions = replace_once(actions, '#include "combat/ActionQueue.h"',
+                           '#include "combat/ActionQueue.h"\n#include "training/pending_cards.h"')
+    actions = replace_once(actions, "static Action " + native + ";",
+                           "static Action " + native + ";\n        static Action " + compact + ";")
+    factory = re.search(r"^(?:__noinline__ )?Action Actions::" + re.escape(native) + r" \{.*?^\}",
+                        source, re.M | re.S)
+    if not factory:
+        raise ValueError("Missing pending hand effect")
+    overload = factory[0].replace(native, compact).replace("return {[=]", "return {[cards = std::move(cards)]")
+    overload = replace_once(overload, "createTempCardInHand(bc, c)", "createTempCardInHand(bc, c.card)")
+    source = replace_once(source, factory[0], factory[0] + "\n" + overload)
+    source = replace_once(source, "std::vector<CardInstance> cards;",
+                          "training_battle::PendingCards cards;")
+    source = replace_once(source, "cards.push_back(c);", "cards.push_back({c});")
+    source = replace_once(source, "Actions::MakeTempCardsInHand(cards)", "Actions::MakeTempCardsInHand(std::move(cards))")
+    return actions, source
+
+
 def emit_effects(game, output, families):
     from training_battle import transform
     headers = game / "include/combat"
@@ -176,6 +199,7 @@ def emit_effects(game, output, families):
                          '#include "training/instruction_queue.h"\n#endif //STS_LIGHTSPEED_ACTIONQUEUE_H')
     write(output / "combat/ActionQueue.h", queue)
     source = (game / "src/combat/Actions.cpp").read_text()
+    actions, source = pending_cards(actions, source)
     specs = {}
     generated, declarations, tags = transform(source, numbered=True, instruction_specs=specs)
     pos = generated.index("\nvoid Actions::trainingEffect1(")
