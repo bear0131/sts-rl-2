@@ -115,7 +115,8 @@ def build(inputs, output, nvrtc, nvcc, *, training_battle=False):
                 directory = Path(tmp) / ("training-" + kind)
                 queue = dirs[0] if kind == "rules" else generated / "include"
                 factories = overlay(combat, directory, (queue / "combat/ActionQueue.h").read_text(),
-                                    card_header=generated / "include/combat/CardManager.h")
+                                    card_header=generated / "include/combat/CardManager.h",
+                                    battle_source=dirs[1] / "src/combat/BattleContext.cpp" if kind == "rules" else None)
                 if kind == "observer":
                     observer_factories = factories
                     write(directory / "state_codec.h", logical_codec((compact / "state_codec.h").read_text()))

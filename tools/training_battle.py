@@ -11,6 +11,7 @@ def transform(source):
     )
     cases = []
     converted = []
+    opening_rules = {}
 
     def factory(match):
         name, params, opening, body = match.groups()
@@ -64,10 +65,13 @@ def transform(source):
         helper = f"trainingEffect{tag}"
         cases.append((tag, helper, ctx, locals, logic))
         converted.append(name)
-        call = ", ".join([str(tag), *operands])
+        if name in opening_rules:
+            raise ValueError(f"Ambiguous effect factory {name}")
+        opening_rules[name] = (helper, len(operands), not keep)
+        call = ", ".join(operands)
         return (
             match[0][: match.start(4) - match.start()]
-            + f"    return {{TrainingEffect::rule({call})"
+            + f"    return {{TrainingEffect::rule<&Actions::{helper}>({call})"
             + (", false" if keep else "")
             + "};\n}"
         )
@@ -86,23 +90,73 @@ def transform(source):
         + "\n}"
         for _, helper, ctx, locals, logic in cases
     ]
-    dispatch = "\n".join(
-        f"case {tag}:return Actions::{helper}(arg,battle);" for tag, helper, *_ in cases
-    )
-    definitions.append(
-        "void sts::execute_training_effect(unsigned id,const int* arg,BattleContext& battle){switch(id){\n"
-        + dispatch
-        + "\ndefault:assert(false);}}"
-    )
+    if "Action OpeningAction::materialize()" in source:
+        rewritten = portable_rules(rewritten, opening_rules)
     return rewritten + "\n" + "\n".join(definitions), names, converted
 
 
+def portable_rules(source, rules):
+    """Use the frozen opening descriptor for snapshots and dispatch its simple factories directly."""
+    cases = re.findall(
+        r"^        case (\w+): return Actions::(\w+)\((.*)\);$",
+        source.split("Action OpeningAction::materialize()", 1)[1].split(
+            "void OpeningAction::operator()", 1
+        )[0],
+        re.M,
+    )
+    execute, clear = [], []
+    for kind, name, arguments in cases:
+        if name not in rules:
+            continue
+        helper, arity, clears = rules[name]
+        args = arguments.split(", ") if arguments else []
+        if len(args) != arity:
+            raise ValueError(f"Unexpected operands for portable effect {kind}")
+        enter = f"case {kind}: {{"
+        if args:
+            enter += " const int args[] = {" + ", ".join(f"int({v})" for v in args) + "};"
+        execute.append(enter + f" Actions::{helper}({'args' if args else 'nullptr'}, bc); return; }}")
+        clear.append(f"case {kind}: return Action(pending, {'true' if clears else 'false'});")
+    if not any("case AfterCardUsed:" in case for case in execute):
+        raise ValueError("Missing portable after-card rule")
+    source = replace_once(source, "    materialize().actFunc(bc);",
+        "    switch (kind) {\n" + "\n".join(execute) +
+        "\n    default: materialize().actFunc(bc); return;\n    }")
+    original = "    return Action(pending, pending.materialize().clearOnCombatVictory);"
+    return replace_once(source, original, "    switch (kind) {\n" + "\n".join(clear) +
+        "\n    default:\n" + original + "\n    }")
+
+
 def queue_header(source):
-    key = "    typedef std::function<void (BattleContext &)> ActionFunction;"
-    assert source.count(key) == 1
-    return source.replace(
-        "namespace sts {", '#include "training/effect.h"\nnamespace sts {', 1
-    ).replace(key, "    using ActionFunction=TrainingEffect;")
+    start = source.index("    // Simple deque")
+    return replace_once(
+        source[:start], "namespace sts {", '#include "training/effect.h"\nnamespace sts {'
+    ).replace("typedef std::function<void (BattleContext &)> ActionFunction;",
+              "using ActionFunction = TrainingEffect;") + (
+        '} // namespace sts\n#include "training/event_queue.h"\n#endif\n'
+    )
+
+
+def battle_driver(source):
+    for variable in ("a", "action"):
+        before = f"auto {variable} = std::move(actionQueue.popFront());"
+        if before not in source:
+            before = f"auto {variable} = actionQueue.popFront();"
+        source = replace_once(source, before + f"\n            {variable}(*this);",
+                              "actionQueue.runFront(*this);")
+    source = replace_once(source, "auto item = cardQueue.popFront();\n            playCardQueueItem(item);",
+                          "resolveNextCard();")
+    source = replace_once(source, "playCardQueueItem(cardQueue.popFront());", "resolveNextCard();")
+    return replace_once(source, "    curCardQueueItem = playItem;", """    curCardQueueItem = playItem;
+    resolveCurrentCard();
+}
+
+void BattleContext::resolveNextCard() {
+    curCardQueueItem = cardQueue.popFront();
+    resolveCurrentCard();
+}
+
+void BattleContext::resolveCurrentCard() {""")
 
 
 CARD_FIELDS = (
@@ -179,13 +233,19 @@ def write(path, source):
     path.write_text(source)
 
 
-def overlay(source, output, queue, *, card_header=None):
+def overlay(source, output, queue, *, card_header=None, battle_source=None):
     headers = source / "include/combat"
     write(
         output / "combat/CardManager.h",
         card_manager((card_header or headers / "CardManager.h").read_text()),
     )
     write(output / "combat/ActionQueue.h", queue_header(queue))
+    write(output / "src/combat/BattleContext.cpp",
+          battle_driver((battle_source or source / "src/combat/BattleContext.cpp").read_text()))
+    declaration = "        void playCardQueueItem(CardQueueItem);"
+    write(output / "combat/BattleContext.h", replace_once(
+        (headers / "BattleContext.h").read_text(), declaration,
+        declaration + "\n        void resolveNextCard();\n        void resolveCurrentCard();"))
     body, declarations, factories = transform(
         (source / "src/combat/Actions.cpp").read_text()
     )

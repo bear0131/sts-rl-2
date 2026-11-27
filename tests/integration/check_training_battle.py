@@ -59,6 +59,15 @@ def build_driver(directory, owned, sampler):
         ],
         check=True,
     )
+    if owned:
+        queue_test = directory / "event-queue"
+        subprocess.run(
+            ["c++", "-std=c++17", "-fsanitize=address,undefined", "-I" + str(headers),
+             "-I" + str(directory), "-I" + str(game / "vendor"),
+             Path(__file__).with_name("training_event_queue.cpp"), build / "libsts_game.a",
+             "-o", queue_test], check=True,
+        )
+        subprocess.run([queue_test], check=True)
     return driver
 
 

@@ -18,7 +18,13 @@ class BattleModules:
         self.references = 0
         self.closed = False
         self.identity = {}
-        self.training_battle = json.loads((P / "build.json").read_text()).get("training_battle", False)
+        build = json.loads((P / "build.json").read_text())
+        self.training_battle = build.get("training_battle", False)
+        expected_layout = [16864, 112]
+        if self.training_battle:
+            # Older independent kernels carried 50 preconstructed effect slots per branch.
+            pending_only = "training/event_queue.h" in build["training_sources"]
+            expected_layout = [6512 if pending_only else 8248, 56]
         self.deck_consumer = deck
         for kind, directory, names, probe in [
             (
@@ -108,7 +114,7 @@ class BattleModules:
                 "ABI",
             )
             layout = out.cpu().tolist()
-            assert layout == ([8248, 56] if self.training_battle else [16864, 112]), layout
+            assert layout == expected_layout, (layout, expected_layout)
             if self.identity:
                 assert layout == self.identity["observer"]["abi_layout"]
             mode = torch.empty(3, dtype=torch.int64, device="cuda")

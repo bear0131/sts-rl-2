@@ -1,13 +1,11 @@
-// Normal queued effects carry an opcode and its integer operands. Other
+// Normal queued effects carry their rule function and its integer operands. Other
 // closures preserve their exact capture types, including ownership, when the
 // queue grows, copies or wraps.
 #pragma once
 namespace sts {
 class BattleContext;
-void execute_training_effect(unsigned id, const int *args,
-                             BattleContext &battle);
 struct TrainingEffect {
-  enum class Operation { copy, destroy, invoke };
+  enum class Operation { copy, move, destroy, invoke };
   union Payload {
     int args[8];
     alignas(8) unsigned char local[32];
@@ -16,16 +14,17 @@ struct TrainingEffect {
   };
   using Handler = void (*)(Operation, Payload &, const Payload &,
                            BattleContext *);
-  unsigned id = 0;
+  using Rule = void (*)(const int *, BattleContext &);
+  Rule executeRule = nullptr;
   Handler handler = nullptr;
   Payload value;
   TrainingEffect() = default;
   TrainingEffect(decltype(nullptr)) {}
-  template <class... Args>
-  static TrainingEffect rule(unsigned id, Args... args) {
+  template <Rule fn, class... Args>
+  static TrainingEffect rule(Args... args) {
     static_assert(sizeof...(args) <= 8);
     TrainingEffect out;
-    out.id = id;
+    out.executeRule = fn;
     int data[sizeof...(args) + 1] = {int(args)..., 0};
     for (unsigned i = 0; i < sizeof...(args); ++i)
       out.value.args[i] = data[i];
@@ -33,7 +32,8 @@ struct TrainingEffect {
   }
   template <class F>
   static constexpr bool small =
-      sizeof(F) <= 32 && alignof(F) <= alignof(Payload);
+      sizeof(F) <= 32 && alignof(F) <= alignof(Payload) &&
+      __is_nothrow_constructible(F, F &&);
   template <class F> static const F *get(const Payload &p) {
     if constexpr (small<F>)
       return reinterpret_cast<const F *>(p.local);
@@ -53,7 +53,15 @@ struct TrainingEffect {
                       BattleContext *battle) {
     if (op == Operation::copy)
       construct(out, *get<F>(in));
-    else if (op == Operation::destroy) {
+    else if (op == Operation::move) {
+      if constexpr (small<F>) {
+        auto *src = const_cast<F *>(get<F>(in));
+        new (out.local) F(std::move(*src));
+        src->~F();
+      } else {
+        out.heap = in.heap;
+      }
+    } else if (op == Operation::destroy) {
       if constexpr (small<F>)
         reinterpret_cast<F *>(out.local)->~F();
       else
@@ -69,10 +77,7 @@ struct TrainingEffect {
     return handler == &operate<F> ? get<F>(value) : nullptr;
   }
   TrainingEffect(const TrainingEffect &other) { *this = other; }
-  TrainingEffect(TrainingEffect &&other)
-      : TrainingEffect(static_cast<const TrainingEffect &>(other)) {
-    other.clear();
-  }
+  TrainingEffect(TrainingEffect &&other) { *this = std::move(other); }
   TrainingEffect &operator=(const TrainingEffect &other) {
     if (this != &other) {
       clear();
@@ -82,14 +87,23 @@ struct TrainingEffect {
       } else
         for (int j = 0; j < 8; ++j)
           value.args[j] = other.value.args[j];
-      id = other.id;
+      executeRule = other.executeRule;
     }
     return *this;
   }
   TrainingEffect &operator=(TrainingEffect &&other) {
     if (this != &other) {
-      *this = static_cast<const TrainingEffect &>(other);
-      other.clear();
+      clear();
+      if (other.handler) {
+        other.handler(Operation::move, value, other.value, nullptr);
+        handler = other.handler;
+        other.handler = nullptr;
+        new (&other.value) Payload();
+      } else {
+        for (int i = 0; i < 8; ++i) value.args[i] = other.value.args[i];
+      }
+      executeRule = other.executeRule;
+      other.executeRule = nullptr;
     }
     return *this;
   }
@@ -99,16 +113,16 @@ struct TrainingEffect {
       new (&value) Payload();
     }
     handler = nullptr;
-    id = 0;
+    executeRule = nullptr;
   }
   TrainingEffect &operator=(decltype(nullptr)) {
     clear();
     return *this;
   }
-  explicit operator bool() const { return id || handler; }
+  explicit operator bool() const { return executeRule || handler; }
   void operator()(BattleContext &battle) const {
-    if (id)
-      execute_training_effect(id, value.args, battle);
+    if (executeRule)
+      executeRule(value.args, battle);
     else {
       assert(handler);
       handler(Operation::invoke, const_cast<Payload &>(value), value, &battle);
