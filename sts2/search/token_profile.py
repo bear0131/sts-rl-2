@@ -43,9 +43,11 @@ def profile_entity_frame(frame, phase="first"):
         with ExitStack() as patches:
             wrap(patches, frame, "prepare_frame", "prepare")
             def native_stage(name):
-                if name.startswith(("pack_", "packed_")):
+                if name.startswith(("pack_", "packed_")) or name == "training_plan_inputs":
                     return "pack"
-                return "embedding" if name in ("normal_features", "deck_mask_features", "training_policy_inputs") else "observation"
+                if name in ("normal_features", "deck_mask_features", "training_policy_inputs", "training_encode_tokens"):
+                    return "embedding"
+                return "observation"
             wrap(patches, frame.modules, "launch", native_stage)
             wrap(patches, shared_policy, "prepare", "sharing")
             wrap(patches, shared_policy, "finish", "sharing")
