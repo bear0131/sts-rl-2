@@ -26,6 +26,8 @@ class FramePipeline:
         self.graph = None
         self.root_graph = None
         self.buffers = {}
+        self.branch_storage = None
+        self.branch_storage_key = None
         self.key = None
         self.bound = ()
         self.capacity = (0, 0, self.F)
@@ -121,7 +123,25 @@ class FramePipeline:
             p.flat.lookup.data_ptr(),
             p.flat.head_weight.data_ptr(),
             tuple(t.data_ptr() for t in p.net.parameters()),
+            self.branch_owner() if "branch_live_decision" in self.modules.functions else None,
         )
+
+    def branch_owner(self):
+        p = self.pool
+        return (p.arena.data_ptr(), p.root_generation.data_ptr(), p.n,
+                self.modules.branch_bytes, p.flat.input_tables.version)
+
+    def branch_rows(self):
+        key = self.branch_owner()
+        if key != self.branch_storage_key:
+            self.branch_storage = None
+            self.branch_storage_key = None
+            self.branch_storage = self.pool.arena.new_zeros(
+                (self.pool.n, self.modules.branch_bytes // 4), dtype=torch.float32
+            )
+            self.branch_storage_key = key
+            self.counts["branch_storage_allocations"] += 1
+        return self.branch_storage
 
     def release(self):
         if "shared_total" in self.buffers:
@@ -190,6 +210,13 @@ class FramePipeline:
             )
             if "training_decision" in self.modules.functions:
                 w["decision_slots"] = arr((F, 8), torch.int32)
+                if "branch_live_decision" in self.modules.functions:
+                    # Packed graph growth changes the order and capacity of views only.
+                    w["branch_inputs"] = self.branch_rows()
+                    at = self.modules.branch_mask_word
+                    if at is not None:
+                        w["branch_legal"] = w["branch_inputs"].view(torch.int32)[:, at:at+7]
+                    self.modules.identity["branch_inputs"]["allocated_bytes"] = p.n * self.modules.branch_bytes
                 if "training_encode_tokens" in self.modules.functions:
                     w["token_jobs"] = arr((ct, 2), torch.int32)
             else:
@@ -244,7 +271,7 @@ class FramePipeline:
         if "decision_slots" in w:
             self.training_inputs(roots, rows)
             self.finalize_inputs()
-            branch = {} if roots or "branch_inputs" not in w else {"branch_inputs": w["branch_inputs"]}
+            branch = {} if roots else {k: w[k] for k in ("branch_inputs", "branch_legal") if k in w}
             self.model.execute(row_limit=row_limit, action_scores_only=share, **branch)
             if share:
                 self.finish_branch_scores(rows)
@@ -414,7 +441,8 @@ class FramePipeline:
             )
             return
         self.modules.launch(
-            "training_policy_inputs" if owned is None else "branch_live_vectors",
+            ("training_policy_inputs" if owned is None else
+             "branch_live_input_view" if "branch_legal" in w else "branch_live_vectors"),
             [arena, w["live"], w["worlds"], prefix, weights, p.meta, p.allocator,
              w["raw"], w["cat"], w["legal"], p.root_relics, p.root_counters,
              p.root_inputs if roots else p.chain_inputs, w["dispatch"], p.value_mode,
@@ -796,6 +824,8 @@ class FramePipeline:
         if self.closed:
             return
         self.release()
+        self.branch_storage = None
+        self.branch_storage_key = None
         self.model.close()
         self.modules.close()
         if self.owns_leaf_inference:

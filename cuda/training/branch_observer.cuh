@@ -9,6 +9,7 @@ struct LiveInputs {
     int root, initialized, prefix, native, value_mode;
     struct HandCard { int id, upgrade, cost; } hand[10];
     int potions[5];
+    RelicCounters relic[2];
 };
 inline void follow_rules(LiveInputs& branch, const sts::BattleContext& b, int root,
                          unsigned long long generation, unsigned long long simulated,
@@ -17,6 +18,9 @@ inline void follow_rules(LiveInputs& branch, const sts::BattleContext& b, int ro
     const bool same = branch.initialized && branch.root == root && branch.generation == generation;
     const bool compare = same && native && branch.native && mode == branch.value_mode;
     auto& row = branch.row;
+#ifdef STS_TRACK_PILES
+    const unsigned previous_piles = same ? row.valid[0] : 0;
+#endif
     unsigned previous = 0;
     if (!same) row.admit();
     else if (branch.simulated != simulated || mode != branch.value_mode || native != branch.native) {
@@ -48,6 +52,9 @@ inline void follow_rules(LiveInputs& branch, const sts::BattleContext& b, int ro
             branch.potions[i] = potion;
         }
     }
+#ifdef STS_TRACK_PILES
+    row.follow_piles(b, previous_piles);
+#endif
     branch.initialized = 1;
     branch.root = root;
     branch.generation = generation;
@@ -59,11 +66,32 @@ inline void follow_rules(LiveInputs& branch, const sts::BattleContext& b, int ro
 
 struct LiveVectors : BranchVectors {
     long long base_words;
+    LiveInputs* branch;
     long long offset(int slot) const { return base_words + BranchVectors::offset(slot); }
+    template<class Scalars, class Categories>
+    void update(const sts::BattleContext& battle, const unsigned long long* weights, Scalars s, Categories c,
+                const float* context, const int* ids, const float* counters, int prefix, int slot, int dim) const {
+        if (slot != 21) {
+            BranchVectors::update(battle, weights, s, c, context, ids, counters, prefix, slot, dim);
+            return;
+        }
+        if (state->valid[0] & (1u << 21)) return;
+        const int half = dim / 32;
+        ChainRelics::update(branch->relic[half], state->vectors[21] + half*32,
+                            branch->generation, branch->root, battle, weights, s, c, context, ids, counters,
+                            prefix, dim);
+    }
 };
+struct LiveActions : BranchActions { static constexpr bool write_frame_mask = false; };
 } // namespace training_battle
 
 extern "C" __global__ void branch_live_size(int* size) { *size = sizeof(training_battle::LiveInputs); }
+extern "C" __global__ void branch_live_legal_layout(int* word) {
+    training_battle::LiveInputs layout;
+    const auto* begin = reinterpret_cast<const unsigned char*>(&layout);
+    const auto* mask = reinterpret_cast<const unsigned char*>(layout.row.legal);
+    *word = (mask - begin) / sizeof(unsigned);
+}
 
 extern "C" __global__ void branch_live_decision(unsigned char* arena, const int* live, const int* prefixes,
     const unsigned long long* weights, unsigned* bits, int* keys, int* sources, int* targets, int* meta,
@@ -78,10 +106,10 @@ extern "C" __global__ void branch_live_decision(unsigned char* arena, const int*
     auto& state = states[lane];
     training_battle::follow_rules(state, b, root, generations[root], step[0]-step[11], prefixes[lane], *mode);
     training_battle::prepare_row(b,row,prefixes[lane],*mode != 0,weights,bits,keys,sources,targets,
-        meta,allocator,raw,cat,legal,selected,remaining,slots,capacity,training_battle::BranchActions{&state.row});
+        meta,allocator,raw,cat,legal,selected,remaining,slots,capacity,training_battle::LiveActions{{&state.row}});
 }
 
-extern "C" __global__ void branch_live_vectors(unsigned char* arena, const int* live, const int* worlds,
+extern "C" __global__ void branch_live_input_view(unsigned char* arena, const int* live, const int* worlds,
     const int* prefixes, const unsigned long long* weights, const int* meta, int* allocator, const float* raw,
     const int* cat, int* legal, const int* relics, const float* counters, const float* inputs, const int* count,
     const int* mode, const unsigned* masks, float* features, long long* offsets, long long* slots, bool* present,
@@ -95,11 +123,11 @@ extern "C" __global__ void branch_live_vectors(unsigned char* arena, const int* 
         auto& state = states[lane].row;
         const auto& b = *reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lane));
         const long long base = static_cast<long long>(lane)*sizeof(training_battle::LiveInputs)/sizeof(float);
-        training_battle::write_row(training_battle::Block{},scratch,b,row,prefixes[lane],*mode != 0,weights,
+        training_battle::write_row<false,false,true>(training_battle::Block{},scratch,b,row,prefixes[lane],*mode != 0,weights,
             meta,allocator,raw,cat,legal,relics+root*deck_input::RELIC_WIDTH,counters+root*deck_input::RELIC_WIDTH,
             inputs+lane*68,masks,features,offsets,slots,present,queries,blocks1,blocks2,owners,starts,lengths,
             query_map,scores,totals,tokens,query_capacity,first_blocks,second_blocks,
-            training_battle::LiveVectors{{&state,0},base});
+            training_battle::LiveVectors{{&state,0},base,states+lane});
         __syncthreads();
         if ((meta[row*4] != 1 || *mode) && !scratch.overflow && tid < 4)
             state.valid[tid] |= masks[row*8+tid] | masks[row*8+4+tid];

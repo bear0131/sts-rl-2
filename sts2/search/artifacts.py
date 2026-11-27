@@ -33,7 +33,7 @@ def binary(kind):
     ):
         raise ValueError("wrong material generation")
     path = root / (
-        {"builder": "token_builder", "observer": "observer", "rules": "rules"}[kind]
+        {"builder": "token_builder", "observer": "observer", "rules": "rules", "branch_inputs": "branch_inputs"}[kind]
         + ".cubin"
     )
     with path.open("rb") as stream:

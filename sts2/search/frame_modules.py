@@ -103,6 +103,44 @@ class FrameModules:
         self.launch("packed_layout", [mode], [], 1, threads=1)
         assert mode.cpu().tolist() == [1, layout[0], 8]
         self.identity["observer"]["chain_addressing_version"] = 1
+        if "branch_inputs.cubin" in manifest["files"]:
+            path, checksum = binary("branch_inputs")
+            self.bind_branch_observer(path, checksum, layout)
+
+    def bind_branch_observer(self, path, checksum, layout, *, allow_dense_mask=False):
+        if "training_decision" not in self.functions:
+            raise ValueError("branch inputs require the training decision interface")
+        handle = ptr()
+        check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load branch inputs")
+        self.handles.append(handle)
+        fn = ptr()
+        status = lib.cuModuleGetFunction(ctypes.byref(fn), handle, b"branch_live_legal_layout")
+        if status and not (allow_dense_mask and status == 500):
+            check(status, "branch_live_legal_layout")
+        masked = status == 0
+        if masked:
+            self.functions["branch_live_legal_layout"] = fn
+        vector_kernel = "branch_live_input_view" if masked else "branch_live_vectors"
+        for name in ("successor_layout", "branch_live_size", "branch_live_decision", vector_kernel):
+            fn = ptr()
+            check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)
+            self.functions[name] = fn
+        sizes = torch.empty(2, dtype=torch.int64, device="cuda")
+        self.launch("successor_layout", [sizes], [], 1, threads=1)
+        if sizes.tolist() != list(layout):
+            raise ValueError("branch inputs and rules have different state/action sizes")
+        value = sizes.new_empty(1, dtype=torch.int32)
+        self.launch("branch_live_size", [value], [], 1, threads=1)
+        self.branch_bytes = value.item()
+        if self.branch_bytes % 4 or self.branch_bytes < 121 * 64 * 4:
+            raise ValueError("invalid per-branch student input layout")
+        self.branch_mask_word = None
+        if masked:
+            self.launch("branch_live_legal_layout", [value], [], 1, threads=1)
+            self.branch_mask_word = value.item()
+            if not 0 <= self.branch_mask_word <= self.branch_bytes // 4 - 7:
+                raise ValueError("legal mask outside per-branch input")
+        self.identity["branch_inputs"] = {"sha256": checksum}
 
     def launch(self, name, tensors, ints, grid, threads=32, shared=0, after=None):
         assert not self.closed

@@ -257,7 +257,7 @@ class GraphScorer:
             shared_bytes=compiled.metadata.shared,
         )
 
-    def execute(self, row_limit=None, *, action_scores_only=False, branch_inputs=None):
+    def execute(self, row_limit=None, *, action_scores_only=False, branch_inputs=None, branch_legal=None):
         (
             feat,
             symbols,
@@ -392,6 +392,9 @@ class GraphScorer:
         if self.deck:
             assert self.deck_inputs is not None
             legal, selected, remaining = self.deck_inputs
+            legal_stride = 0
+            if branch_legal is not None:
+                legal, legal_stride = branch_legal, branch_legal.stride(0)
             flat = self.flat
             subset = net.complete_head.subset
             policy_only = action_scores_only and getattr(net, "split_targets", False)
@@ -448,6 +451,8 @@ class GraphScorer:
                 w["coef"],
                 c,
                 policy_only,
+                self.live if legal_stride else None,
+                legal_stride,
                 warps=4,
             )
             self.launch(
@@ -467,6 +472,8 @@ class GraphScorer:
                 c,
                 getattr(self.net, "split_targets", False),
                 policy_only,
+                self.live if legal_stride else None,
+                legal_stride,
                 warps=4,
             )
             return

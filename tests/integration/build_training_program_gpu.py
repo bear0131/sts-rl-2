@@ -58,9 +58,12 @@ def corpus_entry(game, cuda, boundaries, phases):
     return full
 
 
-def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False, turns=False, successors_only=False, phases=False):
+def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
+          turns=False, successors_only=False, phases=False, track_piles=False):
     if phases and (not flat or sampler or successors_only):
         raise ValueError("phase queues require the flat corpus engine")
+    if track_piles and not flat:
+        raise ValueError("--track-piles requires --flat")
     if plain and not flat:
         raise ValueError("--plain requires --flat")
     if flat and reference:
@@ -92,7 +95,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program, flat=flat, plain=plain, turns=turns)
+        emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles)
     if plain and not sampler:
         # Expose the same remaining rules to a separate kernel. A declined row
         # must not repeat admission when it enters the wide-dispatch comparison.
@@ -177,8 +180,11 @@ if __name__ == "__main__":
     parser.add_argument("--successors-only", action="store_true",
                         help="compile the independent common and exceptional successor writers for paired replay")
     parser.add_argument("--flat", action="store_true", help="settle the complete move in one rule loop")
+    parser.add_argument("--track-piles", action="store_true", help="publish pile mutations to the student in the same branch")
     parser.add_argument("--plain", action="store_true", help="settle qualifying player decisions outside the full rule loop")
     parser.add_argument("--turns", action="store_true", help="settle ordinary turn boundaries and draws directly")
     parser.add_argument("--sampler", choices=["rules", "observer"], help="build a complete sampling module")
     opts = parser.parse_args()
-    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto, opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only, opts.phases)
+    build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
+          opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
+          phases=opts.phases, track_piles=opts.track_piles)

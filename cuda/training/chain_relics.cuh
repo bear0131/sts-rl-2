@@ -2,12 +2,13 @@
 // Each 32-channel half is owned by one warp and can be regenerated independently.
 #pragma once
 namespace training_battle {
-struct RelicHalf {
+struct RelicCounters {
     unsigned long long generation;
     int root, size_plus_one;
     int slots[32];
-    float counters[32], vector[32];
+    float counters[32];
 };
+struct RelicHalf : RelicCounters { float vector[32]; };
 static_assert(sizeof(RelicHalf) == 400);
 static_assert(deck_input::LIVE_RELIC_COUNT <= 32);
 
@@ -20,11 +21,11 @@ struct ChainRelics {
     bool owns(int slot) const { return slot == 21; }
 
     template<class Piles, class Scalars, class Categories>
-    float channel(const Piles& battle, const unsigned long long* weights, Scalars s, Categories c,
-                  const float* input, const int* ids, const float* base, int prefix, int, int dim) const {
+    static void update(RelicCounters& h, float* vector, unsigned long long generation, int root,
+                       const Piles& battle, const unsigned long long* weights, Scalars s, Categories c,
+                       const float* input, const int* ids, const float* base, int prefix, int dim) {
         constexpr unsigned all = 0xffffffffu;
         const int lane = dim & 31;
-        auto& h = halves[dim / 32];
         const bool valid = h.size_plus_one && h.generation == generation && h.root == root;
         int n = valid ? h.size_plus_one - 1 : 0;
         if (!valid) {
@@ -51,11 +52,10 @@ struct ChainRelics {
         }
         if (valid && n <= 32 && __all_sync(all, lane >= n ||
                     __float_as_uint(value) == __float_as_uint(h.counters[lane])))
-            return h.vector[lane];
-        const float result = deck_input::token<true>(battle, weights, s, c, input, ids, base, prefix, 21, dim);
+            return;
+        vector[lane] = deck_input::token<true>(battle, weights, s, c, input, ids, base, prefix, 21, dim);
         if (n <= 32) {
             if (lane < n) h.counters[lane] = value;
-            h.vector[lane] = result;
             if (!lane) {
                 h.generation = generation;
                 h.root = root;
@@ -64,7 +64,13 @@ struct ChainRelics {
         } else if (!lane) {
             h.size_plus_one = 0;
         }
-        return result;
+    }
+    template<class Piles, class Scalars, class Categories>
+    float channel(const Piles& battle, const unsigned long long* weights, Scalars s, Categories c,
+                  const float* input, const int* ids, const float* base, int prefix, int, int dim) const {
+        auto& half = halves[dim / 32];
+        update(half, half.vector, generation, root, battle, weights, s, c, input, ids, base, prefix, dim);
+        return half.vector[dim & 31];
     }
 };
 } // namespace training_battle

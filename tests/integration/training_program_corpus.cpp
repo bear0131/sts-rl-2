@@ -17,6 +17,10 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 using Word = unsigned long long;
 using Words = std::vector<Word>;
@@ -29,6 +33,26 @@ static std::array<long long, 4> cardPaths{};
 static bool countActualRun = false;
 static int plainDecisions = 0;
 static int directTurns = 0, directDraws = 0;
+#ifdef STS_TRACK_PILES
+struct PileSnapshot {
+    unsigned long long revision;
+    std::vector<std::pair<int, int>> cards;
+};
+static auto readPiles(const sts::CardManager& cards) {
+    std::array<PileSnapshot, 3> result;
+    int i = 0;
+    for (const auto* pile : {&cards.drawPile, &cards.discardPile, &cards.exhaustPile}) {
+        auto& snapshot = result[i++];
+        snapshot.revision = pile->revision();
+        for (const auto& card : *pile)
+            snapshot.cards.emplace_back(int(card.id), card.getUpgradeCount());
+    }
+    return result;
+}
+// Unchanged without touching the pile, accessed for writing without changing
+// its encoder inputs, or a real change (including card order).
+static long long pileChanges[3][3]{};
+#endif
 void countTurnBoundary() { if (countActualRun) ++directTurns; }
 void countPlainDraw() { if (countActualRun) ++directDraws; }
 void countPlainDecision() {
@@ -65,6 +89,9 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     int prefix = int(h[4]);
     Action a(h[6]);
     for (unsigned i = 0; i < h[3]; ++i) {
+#ifdef STS_TRACK_PILES
+        const auto before = readPiles(b.cards);
+#endif
         if (i) a = forced(b, prefix);
         if ((a.bits >> 29) == 7) prefix |= (int(a.bits & 0xffff) + 1) << 10;
         else if (a.getActionType() == sts::search::kSelectNext) prefix |= 1 << a.getSourceIdx();
@@ -74,6 +101,15 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
             else a.execute(b);
             prefix &= split_target::mode;
         }
+#ifdef STS_TRACK_PILES
+        const auto after = readPiles(b.cards);
+        for (int j = 0; j < 3; ++j) {
+            bool touched = before[j].revision != after[j].revision;
+            bool changed = before[j].cards != after[j].cards;
+            if (changed && !touched) throw std::runtime_error("student pile changed without a rule write");
+            if (countActualRun) ++pileChanges[j][changed ? 2 : int(touched)];
+        }
+#endif
     }
     Words actual(post.size());
     device_state::Archive<false> output{actual.data(), int(actual.size())};
@@ -350,6 +386,9 @@ static void checkFlatInterruptions() {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 1;
+#endif
     std::ofstream groups;
     if (argc == 2) {
         groups.open(argv[1], std::ios::binary);
@@ -416,5 +455,10 @@ int main(int argc, char **argv) {
 #ifdef STS_DIRECT_TURNS
     std::printf("direct_turns=%d direct_draws=%d\n", directTurns, directDraws);
     if (!directTurns || !directDraws) return 1;
+#endif
+#ifdef STS_TRACK_PILES
+    for (int j = 0; j < 3; ++j)
+        std::printf("pile=%d untouched=%lld touched_same=%lld changed=%lld\n",
+            j, pileChanges[j][0], pileChanges[j][1], pileChanges[j][2]);
 #endif
 }

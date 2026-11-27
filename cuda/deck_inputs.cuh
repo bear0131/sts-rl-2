@@ -47,6 +47,7 @@ inline void validate_native_turn(const BattleContext& b){
   device_state::require(b.potions[i]!=Potion::INVALID && unsigned(b.potions[i])<compact_leaf::kNativePotions);
 }
 struct LocalActions {
+ static constexpr bool write_frame_mask = true;
  inline unsigned set(int, unsigned bits) const {return bits;}
  inline void mask(int, unsigned) const {}
 };
@@ -93,7 +94,7 @@ template<bool compact_mask=false,bool direct=false,class Actions,class Store=Loc
  int a=0;
  for(int word=0;word<7;++word){
   unsigned candidates=mask.words[word];
-  if constexpr(compact_mask)legal[i*198+word]=int(candidates);
+  if constexpr(compact_mask && Store::write_frame_mask)legal[i*198+word]=int(candidates);
   while(candidates){
    const int id=32*word+__ffs(candidates)-1;
    candidates&=candidates-1;

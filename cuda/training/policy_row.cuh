@@ -40,7 +40,7 @@ inline void prepare_row(const sts::BattleContext &battle, int row, int prefix, b
   }
 }
 
-template<bool separate_normal_features = false, bool layout_only = false, class Group,
+template<bool separate_normal_features = false, bool layout_only = false, bool branch_legal = false, class Group,
          class Carried = NoChainVectors>
 inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext &battle,
     int row, int prefix, bool value_mode, const unsigned long long *weights,
@@ -55,7 +55,7 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
   const int actions = meta[row * 4], start = meta[row * 4 + 2];
   for (int a = tid; a < actions; a += group.width())
     owners[start + a] = row;
-  if (tid < 32) {
+  if (!branch_legal && tid < 32) {
     int *buttons = legal + row * 198;
     const unsigned word = tid < 7 ? unsigned(buttons[tid]) : 0u;
     __syncwarp();

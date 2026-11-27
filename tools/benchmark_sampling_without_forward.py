@@ -45,13 +45,15 @@ def use_observer(path, *, split_decisions=False, carry_relics=False, branch_inpu
     old_load = FrameModules.load
     def load(modules, layout, deck, schema):
         old_load(modules, layout, deck, schema)
+        if branch_inputs:
+            modules.bind_branch_observer(path, checksum, layout, allow_dense_mask=True)
+            return
         if "training_policy_inputs" not in modules.functions:
             raise ValueError("the paired control must use the same policy input ABI")
         handle = ptr()
         check(lib.cuModuleLoad(ctypes.byref(handle), str(path).encode()), "load paired observer")
         modules.handles.append(handle)
         symbols = (("decision_normal_rows", "decision_exception_rows") if split_decisions
-                   else ("branch_live_size","branch_live_decision","branch_live_vectors") if branch_inputs
                    else ("training_chain_inputs",) if carry_relics else ("training_policy_inputs",))
         for name in ("successor_layout", *symbols):
             fn = ptr()
@@ -61,27 +63,11 @@ def use_observer(path, *, split_decisions=False, carry_relics=False, branch_inpu
         modules.launch("successor_layout", [sizes], [], 1, threads=1)
         if sizes.tolist() != list(layout):
             raise ValueError("paired observer has incompatible battle and action sizes")
-        label = ("split_decisions" if split_decisions else "chain_relics" if carry_relics
-                 else "branch_inputs" if branch_inputs else "public_facts_inputs")
+        label = "split_decisions" if split_decisions else "chain_relics" if carry_relics else "public_facts_inputs"
         modules.identity[label] = {"sha256": checksum}
-        if branch_inputs:
-            stride = sizes.new_empty(1, dtype=torch.int32)
-            modules.launch("branch_live_size", [stride], [], 1, threads=1)
-            modules.branch_bytes = stride.item()
-            if modules.branch_bytes % 4 or modules.branch_bytes < 121*64*4:
-                raise ValueError("invalid per-branch student input layout")
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(FrameModules, "load", load))
-        if branch_inputs:
-            allocate = FramePipeline.allocate
-            def allocate_branch_inputs(frame, key):
-                allocate(frame, key)
-                pool = frame.pool
-                frame.buffers["branch_inputs"] = torch.zeros(
-                    (pool.n, frame.modules.branch_bytes // 4), dtype=torch.float32, device=pool.arena.device)
-                frame.modules.identity["branch_inputs"]["allocated_bytes"] = pool.n * frame.modules.branch_bytes
-            stack.enter_context(patch.object(FramePipeline, "allocate", allocate_branch_inputs))
         if split_decisions:
             allocate = FramePipeline.allocate
             launch = FrameModules.launch
@@ -323,7 +309,8 @@ def instrument(stack, search, tape, teacher_rows, mode, horizon):
         launch = FrameModules.launch
 
         def rule_launch(modules, name, tensors, ints, grid, **kwargs):
-            if name in {"pack_short", "pack_deck_encoded", "training_policy_inputs", "training_plan_inputs"}:
+            if name in {"pack_short", "pack_deck_encoded", "training_policy_inputs", "training_plan_inputs",
+                        "branch_live_vectors", "branch_live_input_view"}:
                 pool = search.pool
                 w = pool.frame_pipeline.buffers
                 _count_choices[(triton.cdiv(pool.frame_pipeline.launch_rows, 256),)](
@@ -527,6 +514,7 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             module_identity=search.pool.modules.identity if search.pool is not None else None,
             branch_input_bytes=(observer.identity.get("branch_inputs", {}).get("allocated_bytes", 0)
                                 if observer is not None else 0),
+            branch_input_sha256=(observer.identity.get("branch_inputs", {}).get("sha256") if observer else None),
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,
             sample_seconds=seconds - (tape.io_seconds if tape else 0.0),
@@ -630,10 +618,13 @@ def main():
             output["decision_observer_sha256"] = hashlib.sha256(args.decision_observer.read_bytes()).hexdigest()
         if args.chain_observer:
             output["chain_observer_sha256"] = hashlib.sha256(args.chain_observer.read_bytes()).hexdigest()
-        if args.branch_observer:
-            output["branch_observer_sha256"] = hashlib.sha256(args.branch_observer.read_bytes()).hexdigest()
-            if not all(r["branch_input_bytes"] for r in results):
-                raise AssertionError("branch input allocation was bypassed")
+        if args.branch_observer or result["branch_input_sha256"]:
+            checksum = result["branch_input_sha256"]
+            if args.branch_observer and checksum != hashlib.sha256(args.branch_observer.read_bytes()).hexdigest():
+                raise AssertionError("branch input module does not match the requested file")
+            if not checksum or not all(r["branch_input_sha256"] == checksum and r["branch_input_bytes"] for r in results):
+                raise AssertionError("branch input allocation or module differs between runs")
+            output["branch_observer_sha256"] = checksum
         temporary = args.output.with_suffix(args.output.suffix + ".tmp")
         temporary.write_text(json.dumps(output), encoding="utf8")
         temporary.replace(args.output)

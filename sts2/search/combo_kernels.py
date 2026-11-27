@@ -426,6 +426,15 @@ def deck_global(TOKEN, STARTS, MAP, META, W, BIAS, Z, COUNTS, SPLIT_POLICY_ONLY:
 
 
 @triton.jit
+def _legal_action(LEGAL, LIVE, row, action, valid, STRIDE: tl.constexpr):
+    if STRIDE:
+        lane = tl.load(LIVE + row).to(tl.int64)
+        word = tl.load(LEGAL + lane * STRIDE + action // 32, valid, 0).to(tl.uint32)
+        return ((word >> (action % 32)) & 1).to(tl.int32)
+    return tl.load(LEGAL + row * 198 + action, valid, 0).to(tl.int32)
+
+
+@triton.jit
 def deck_subset(
     TOKEN,
     STARTS,
@@ -445,6 +454,8 @@ def deck_subset(
     OUT,
     COUNTS,
     SPLIT_POLICY_ONLY: tl.constexpr = False,
+    LIVE=None,
+    LEGAL_STRIDE: tl.constexpr = 0,
 ):
     n = tl.load(COUNTS + 4)
     d = tl.arange(0, 32)
@@ -453,7 +464,7 @@ def deck_subset(
     for sid in range(tl.program_id(0), n, tl.num_programs(0)):
         needed = (tl.load(META + sid * 4) > 1) | (tl.load(META + sid * 4 + 3) == 2)
         if SPLIT_POLICY_ONLY:
-            needed &= tl.sum(tl.load(LEGAL + sid * 198 + 187 + h, h < 11, 0), 0) > 0
+            needed &= tl.sum(_legal_action(LEGAL, LIVE, sid, 187 + h, h < 11, LEGAL_STRIDE), 0) > 0
         if needed:
             base = tl.load(STARTS + sid * 4 + 1)
             indices = tl.load(MAP + sid * 161 + 1 + h, h < 10, -1)
@@ -470,11 +481,11 @@ def deck_subset(
             kw = tl.load(KEY + d[:, None] * 32 + d[None, :])
             key_query = tl.sum(query[:, None] * kw, 0)
             score = tl.sum(hand * key_query[None, :], 1) * 0.1767766952966369
-            legal = tl.load(LEGAL + sid * 198 + 187 + h, h < 11, 0).to(tl.int32)
+            legal = _legal_action(LEGAL, LIVE, sid, 187 + h, h < 11, LEGAL_STRIDE)
             later = (
                 tl.sum(legal)
                 - tl.cumsum(legal)
-                - tl.load(LEGAL + sid * 198 + 197).to(tl.int32)
+                - _legal_action(LEGAL, LIVE, sid, 197, True, LEGAL_STRIDE)
             )
             later = tl.maximum(later, 0)
             capacity = tl.minimum(
@@ -501,7 +512,7 @@ def deck_subset(
 
 
 @triton.jit
-def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False, POLICY_ONLY: tl.constexpr = False):
+def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COUNTS, SPLIT_TARGETS: tl.constexpr = False, POLICY_ONLY: tl.constexpr = False, LIVE=None, LEGAL_STRIDE: tl.constexpr = 0):
     n = tl.load(COUNTS + 5)
     d = tl.arange(0, 64)
     for block in range(tl.program_id(0), tl.cdiv(n, 16), tl.num_programs(0)):
@@ -557,7 +568,7 @@ def deck_actions(KEYS, OWNERS, META, MAP, STARTS, Z, AUX, TOKEN, LEGAL, OUT, COU
                     score = tl.sum(query * tk, 1) * 0.125
                 else:
                     score = tl.full((16,), 0.0, tl.float32)
-                allowed = tl.load(LEGAL + sid * 198 + 1 + group * 6 + t, target_live, 0)
+                allowed = _legal_action(LEGAL, LIVE, sid, 1 + group * 6 + t, target_live, LEGAL_STRIDE)
                 score = tl.where(allowed != 0, score, -1.0e9)
                 next_max = tl.maximum(maximum, score)
                 summed = summed * tl.exp(maximum - next_max) + tl.exp(score - next_max)

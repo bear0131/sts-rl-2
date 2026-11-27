@@ -57,6 +57,9 @@ extern "C" __global__ void branch_rule_inputs(Battle* battles, const unsigned* h
     const auto& io = *buffers;
     if (!tid) {
         if (operation == 0) state.admit();
+#ifdef STS_TRACK_PILES
+        const unsigned previous_piles = state.valid[0];
+#endif
         if (operation == 1) {
             for (unsigned k = 0; k < header[lane*10+3]; ++k) {
                 const int before = prefixes[lane];
@@ -78,6 +81,9 @@ extern "C" __global__ void branch_rule_inputs(Battle* battles, const unsigned* h
                 }
             }
         }
+#ifdef STS_TRACK_PILES
+        state.follow_piles(battle, previous_piles);
+#endif
         if (mode >= 0)
             training_battle::prepare_row(battle, row, prefixes[lane], mode != 0, io.weights,
                 io.bits, io.keys, io.sources, io.targets, io.meta, io.allocator, io.raw, io.cat,

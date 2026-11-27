@@ -46,7 +46,7 @@ def profile_entity_frame(frame, phase="first"):
                 if name.startswith(("pack_", "packed_")) or name == "training_plan_inputs":
                     return "pack"
                 if name in ("normal_features", "deck_mask_features", "training_policy_inputs",
-                            "training_encode_tokens", "branch_live_vectors"):
+                            "training_encode_tokens", "branch_live_vectors", "branch_live_input_view"):
                     return "embedding"
                 return "observation"
             wrap(patches, frame.modules, "launch", native_stage)

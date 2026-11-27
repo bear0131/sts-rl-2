@@ -5,6 +5,20 @@ namespace training_battle {
 struct BranchInputs {
     unsigned valid[4], legal[7], bits[198];
     float vectors[deck_input::TOKENS][64];
+#ifdef STS_TRACK_PILES
+    unsigned long long pile_revision[3];
+
+    void follow_piles(const sts::BattleContext& b, unsigned previously_valid) {
+        const unsigned long long current[] = {b.cards.drawPile.revision(), b.cards.discardPile.revision(),
+                                              b.cards.exhaustPile.revision()};
+        for (int i = 0; i < 3; ++i) {
+            const unsigned bit = 1u << (22 + i);
+            if ((previously_valid & bit) && current[i] == pile_revision[i]) valid[0] |= bit;
+            else valid[0] &= ~bit;
+            pile_revision[i] = current[i];
+        }
+    }
+#endif
 
     void discard_vectors() {
         for (auto& word : valid) word = 0;
@@ -32,6 +46,7 @@ struct BranchInputs {
 };
 
 struct BranchActions {
+    static constexpr bool write_frame_mask = true;
     BranchInputs* state;
     unsigned set(int id, unsigned value) const {
         if (!(state->legal[id / 32] & (1u << (id % 32))) || state->bits[id] != value)

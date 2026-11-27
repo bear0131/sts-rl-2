@@ -25,7 +25,9 @@ def restrict_cases(body, kind, names):
     return pattern.sub(lambda m: m[0] if m[2] in names else m[1], body)
 
 
-def emit(game, output, *, flat=False, plain=False, turns=False):
+def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False):
+    if track_piles and not flat:
+        raise ValueError("branch-owned pile inputs require the flat rule program")
     if turns and not flat:
         raise ValueError("direct turn settlement requires the complete flat engine")
     if plain and not flat:
@@ -191,6 +193,18 @@ def emit(game, output, *, flat=False, plain=False, turns=False):
             source = replace_once(source, "void CardManager::draw(BattleContext &bc, int amount)",
                                   "void CardManager::drawWithTriggers(BattleContext &bc, int amount)")
             write(output / filename, source + '\n#include "training/draw_phase.h"\n')
+        if track_piles:
+            path = output / "combat/CardManager.h"
+            header = (path if turns else game / "include/combat/CardManager.h").read_text()
+            header = replace_once(header, "namespace sts {",
+                '#define STS_TRACK_PILES 1\n#include "training/student_pile.h"\nnamespace sts {')
+            # Both the fixed-list and vector builds use the same mutation contract.
+            for name in ("drawPile", "discardPile", "exhaustPile"):
+                pattern = rf"^(\s*)(std::vector<CardInstance>|fixed_list<CardInstance, MAX_GROUP_SIZE>) {name};"
+                header, count = re.subn(pattern, rf"\1training_battle::StudentPile<\2> {name};", header, flags=re.M)
+                if count not in (1, 2):
+                    raise ValueError(f"unexpected training storage for {name}")
+            write(path, header)
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
               lower_producers(effects, rules, openings))

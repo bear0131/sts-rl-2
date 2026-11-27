@@ -44,6 +44,39 @@ class Codec(unittest.TestCase):
 )
 class LiveCombat(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
+    def test_branch_inputs_survive_frame_growth(self):
+        from collections import Counter
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import torch
+        from sts2.search.frame_pipeline import FramePipeline
+
+        frame = FramePipeline.__new__(FramePipeline)
+        tables = SimpleNamespace(version=((1, 0),))
+        frame.pool = SimpleNamespace(arena=torch.empty(4, device="cuda"), n=4,
+                                     root_generation=torch.zeros(2, device="cuda"),
+                                     flat=SimpleNamespace(input_tables=tables))
+        frame.modules = SimpleNamespace(branch_bytes=64)
+        frame.counts = Counter()
+        frame.model = Mock()
+        frame.F = 2
+        frame.graph = frame.root_graph = None
+        frame.branch_storage = frame.branch_storage_key = None
+        rows = frame.branch_rows()
+        rows[2, 3] = 17.25
+        frame.buffers = {"branch_inputs": rows}
+        frame.release()
+        self.assertIs(frame.branch_rows(), rows)
+        self.assertEqual(frame.branch_rows()[2, 3].item(), 17.25)
+        tables.version = ((1, 1),)
+        fresh = frame.branch_rows()
+        self.assertIsNot(fresh, rows)
+        self.assertEqual(fresh.count_nonzero().item(), 0)
+        frame.pool.root_generation = frame.pool.root_generation.clone()
+        self.assertIsNot(frame.branch_rows(), fresh)
+        self.assertEqual(frame.counts["branch_storage_allocations"], 3)
+
+    @unittest.skipUnless(os.environ.get("STS_SPLIT_GPU_TEST"), "requires CUDA and Triton")
     def test_policy_only_readout_matches_all_action_families(self):
         import torch
         from sts2.search.combo_kernels import final_head, deck_global, deck_subset, deck_actions
@@ -57,7 +90,7 @@ class LiveCombat(unittest.TestCase):
             return torch.as_tensor(data, dtype=torch.int32, device="cuda")
 
         # End turn, card/potion sources, enemy targets, choice list, multi-pick and stop.
-        actions = [[0, 6, 66], [1, 3], [91, 92], [187, 190, 197]]
+        actions = [[0, 6, 31, 66], [1, 3], [91, 92], [187, 190, 191, 197]]
         states, length = len(actions), 30
         keys = ints([[a] + [0] * 9 for row in actions for a in row])
         owners = ints([i for i, row in enumerate(actions) for _ in row])
@@ -71,7 +104,12 @@ class LiveCombat(unittest.TestCase):
         selected, remaining = rand(states, 10), ints([0, 0, 0, 2])
         subset = [rand(32, 32), rand(32, 32), rand(32), rand(1),
                   rand(11, 11).abs() + 1, rand(64), rand(1)]
-        def logits(policy_only):
+        live = ints([2, 0, 3, 1])
+        words = ints([[0]*14 for _ in actions])[:, 4:11]
+        for row, ids in enumerate(actions):
+            mask = [sum(1 << (i % 32) for i in ids if i // 32 == w) for w in range(7)]
+            words[live[row]] = torch.tensor(mask, device="cuda").int()
+        def logits(policy_only, branch=False, split=True):
             def output(*shape):
                 return torch.full(shape, float("nan"), device="cuda")
             tokens, z, aux = output(states * length, 288), output(states, 225), output(states, 24)
@@ -80,14 +118,19 @@ class LiveCombat(unittest.TestCase):
                 x, nw, nb, weight, tokens, counts, 1e-5, 288, bias, policy_only)
             deck_global[(1, 2 if policy_only else 4)](
                 tokens, starts, mapping, meta, sw, sb, z, counts, policy_only)
-            deck_subset[(states,)](tokens, starts, mapping, meta, z, legal, selected, remaining,
-                                   *subset, aux, counts, policy_only)
-            deck_actions[(1,)](keys, owners, meta, mapping, starts, z, aux, tokens, legal, out,
-                               counts, True, policy_only)
+            membership = words if branch else legal
+            view = (live, words.stride(0)) if branch else ()
+            deck_subset[(states,)](tokens, starts, mapping, meta, z, membership, selected, remaining,
+                                   *subset, aux, counts, policy_only, *view)
+            deck_actions[(1,)](keys, owners, meta, mapping, starts, z, aux, tokens, membership, out,
+                               counts, split, policy_only, *view)
             return out
         full = logits(False)
         self.assertTrue(torch.isfinite(full).all())
         torch.testing.assert_close(logits(True), full, atol=0, rtol=0)
+        for split, policy_only in ((True, True), (True, False), (False, False)):
+            torch.testing.assert_close(logits(policy_only, True, split), logits(policy_only, False, split),
+                                       atol=0, rtol=0)
 
     def test_pending_restore_fork_and_native_transition(self):
         from sts2.checkpoint import observation_digest
