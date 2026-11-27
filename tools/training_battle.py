@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 
-def transform(source):
+def transform(source, *, numbered=False):
     head = re.compile(
         r"^(?:__noinline__ )?Action Actions::(\w+)\(([^()\n]*)\)\s*\{([^\n]*)\n(.*?)^\}",
         re.M | re.S,
@@ -69,9 +69,11 @@ def transform(source):
             raise ValueError(f"Ambiguous effect factory {name}")
         opening_rules[name] = (helper, len(operands), not keep)
         call = ", ".join(operands)
+        operation = (f"RuleOperands::make<{tag}>" if numbered
+                     else f"TrainingEffect::rule<&Actions::{helper}>")
         return (
             match[0][: match.start(4) - match.start()]
-            + f"    return {{TrainingEffect::rule<&Actions::{helper}>({call})"
+            + f"    return {{{operation}({call})"
             + (", false" if keep else "")
             + "};\n}"
         )
@@ -90,7 +92,7 @@ def transform(source):
         + "\n}"
         for _, helper, ctx, locals, logic in cases
     ]
-    if "Action OpeningAction::materialize()" in source:
+    if not numbered and "Action OpeningAction::materialize()" in source:
         rewritten = portable_rules(rewritten, opening_rules)
     return rewritten + "\n" + "\n".join(definitions), names, converted
 

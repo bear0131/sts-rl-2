@@ -62,7 +62,109 @@ def emit(game, output):
         cases = "\n".join(f"    case {enum}::{name}:" for name in families[group])
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
+    effects = emit_effects(game, output, families)
     program = ('#include "combat/BattleContext.h"\n#include "game/Game.h"\n'
-               '#include "game/GameContext.h"\nusing namespace sts;\n' +
-               "\n\n".join(bodies + guards) + '\n#include "training/rule_program.h"\n')
+               '#ifndef __CUDACC_RTC__\n#include "game/GameContext.h"\n#endif\nusing namespace sts;\n' +
+               "\n\n".join(bodies + guards + [effects]) + '\n#include "training/rule_program.h"\n')
     write(output / "training_program.cpp", program)
+
+
+def status_effects(header, families, tags):
+    # A status is a compile-time argument in the native rules. Keep it a
+    # constant in the generated body so status-specific hooks retain their type.
+    pattern = re.compile(
+        r"    template\s*<\s*(PlayerStatus|MonsterStatus) s>\s+Action Actions::(\w+)\(([^()]*)\) \{"
+        r"(.*?)return \{\[=\] \(BattleContext &bc\) \{\n(.*?)\n        \}\};\n    \}",
+        re.S,
+    )
+    bodies, seen = [], set()
+
+    def convert(m):
+        typ, name, params, prefix, logic = m.groups()
+        if name not in families:
+            return m[0]
+        seen.add(name)
+        arguments = [arg.split()[-1] for arg in params.split(",") if arg]
+        locals_ = "\n".join(f"    const {arg} = args[{i}];" for i, arg in enumerate(params.split(", ") if params else ()))
+        options = ""
+        for value in families[name]:
+            tag = len(tags) + 1
+            tags.append(f"{name}_{value}")
+            options += (f"        if constexpr (int(s) == {value}) "
+                        f"return {{RuleOperands::make<{tag}>({', '.join(arguments)})}};\n")
+            bodies.append(f"static void statusRule{tag}(const int* args, BattleContext& bc) {{\n"
+                          f"    constexpr {typ} s = static_cast<{typ}>({value});\n{locals_}\n{logic}\n}}")
+        return m[0].replace(prefix + "return {", "\n" + options + prefix + "return {", 1)
+
+    result = pattern.sub(convert, header)
+    if seen != set(families):
+        raise ValueError(f"Missing status factory definitions: {set(families) - seen}")
+    return result, bodies
+
+
+def emit_effects(game, output, families):
+    from training_battle import transform
+    headers = game / "include/combat"
+    actions = (headers / "Actions.h").read_text()
+    queue = (headers / "ActionQueue.h").read_text()
+    portable = re.search(r"    struct OpeningAction \{.*?^    \};", actions, re.S | re.M)[0]
+    actions = replace_once(actions, portable, "")
+    queue = replace_once(queue, "    typedef std::function<void (BattleContext &)> ActionFunction;",
+                         "    struct Action;\n    class ProgramEffect;\n    using ActionFunction = ProgramEffect;\n" +
+                         portable + '\n}\n#include "training/program_effect.h"\nnamespace sts {')
+    marker = "        Action pendingAt(int offset) const {"
+    queue = replace_once(queue, marker, "        const ActionFunction &firstEffect() const { return callback(front); }\n" + marker)
+    write(output / "combat/ActionQueue.h", queue)
+    source = (game / "src/combat/Actions.cpp").read_text()
+    generated, declarations, tags = transform(source, numbered=True)
+    pos = generated.index("\nvoid Actions::trainingEffect1(")
+    full, definitions = generated[:pos], generated[pos:]
+    base_count = len(tags)
+    battle = output / "combat/BattleContext.h"
+    updated, status_rules = status_effects(battle.read_text(), families["status_effects"], tags)
+    write(battle, updated)
+    write(output / "combat/Actions.h", replace_once(actions, "    struct Actions {",
+                                                  "    struct Actions {\n" + declarations))
+    cases = re.findall(r"^        case (\w+): return Actions::(\w+)\((.*)\);$",
+                       source.split("Action OpeningAction::materialize()", 1)[1].split(
+                           "void OpeningAction::operator()", 1)[0], re.M)
+    portable_rules = {kind: (tags.index(name) + 1, arguments) for kind, name, arguments in cases if name in tags}
+    hot = {i for i, name in enumerate(tags, 1) if name in families["effects"] or i > base_count}
+    hot.update(i for i, _ in portable_rules.values())
+    call = {i: (f"Actions::trainingEffect{i}" if i <= base_count else f"statusRule{i}") for i in range(1, len(tags) + 1)}
+    # The uncommon numbered factory bodies stay in the complete translation
+    # unit. Both dispatchers call the same definition for each admitted effect.
+    helpers = re.split(r"(?=\nvoid Actions::trainingEffect\d+\()", definitions)
+    hot_body = []
+    for i, body in enumerate(helpers[1:], 1):
+        if i in hot:
+            hot_body.append(body)
+        else:
+            full += body
+    if len(helpers) != base_count + 1:
+        raise ValueError("Unexpected number of rule definitions")
+    hot_body.extend(status_rules)
+    full += "\nnamespace training_battle { void applyHot(const sts::RuleOperands&, sts::BattleContext&); }\n"
+    full += """void ProgramEffect::operator()(BattleContext &b) const {
+    if (kind == Kind::callback) { callback(b); return; }
+    if (kind == Kind::opening) { opening(b); return; }
+    switch (rule.id) {
+""" + "\n".join(f"    case {i}: {call[i]}(rule.args,b); return;" for i in call if i not in hot) + """
+    default: training_battle::applyHot(rule,b); return;
+    }
+}
+"""
+    write(output / "src/combat/Actions.cpp", full)
+    hot_body.append("namespace training_battle {\nvoid applyHot(const RuleOperands &op, BattleContext &b) {\n"
+                    "    switch(op.id) {\n" + "\n".join(f"    case {i}: {call[i]}(op.args,b); return;" for i in sorted(hot)) +
+                    "\n    default: assert(false); return;\n    }\n}")
+    hot_body.append("static bool decode(const ProgramEffect &effect, RuleOperands &op) {\n"
+                    "    if (const auto* numbered = effect.operands()) {\n        switch (numbered->id) {\n" +
+                    "\n".join(f"        case {i}:" for i in sorted(hot)) +
+                    "\n            op = *numbered; return true;\n        default: return false;\n        }\n    }\n"
+                    "    const auto *entry = effect.target<OpeningAction>();\n    if (!entry) return false;\n"
+                    "    const int a=entry->a, b=entry->b, c=entry->c;\n    switch(entry->kind) {\n" +
+                    "\n".join(f"    case OpeningAction::{kind}: op = RuleOperands::make<{i}>({args}); return true;"
+                              for kind, (i, args) in portable_rules.items()) +
+                    "\n    default: return false;\n    }\n}\n} // namespace training_battle")
+    return "\n".join(hot_body)

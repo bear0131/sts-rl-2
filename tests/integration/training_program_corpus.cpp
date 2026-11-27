@@ -18,7 +18,7 @@ using Word = unsigned long long;
 using Words = std::vector<Word>;
 using Action = sts::search::Action;
 using Type = sts::search::ActionType;
-int cut, committed, resumed, unsupported;
+int cut, committed, completed, unsupported;
 std::array<long long, 11> phases{};
 
 static Action forced(sts::BattleContext &b, int prefix) {
@@ -34,9 +34,9 @@ static Action forced(sts::BattleContext &b, int prefix) {
     return Action(group < 10 ? Type::CARD : Type::POTION, group < 10 ? group : group - 10, target);
 }
 
-static int replay(const unsigned *h, const Words &pre, const Words &post, int stop) {
+static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     sts::BattleContext b{};
-    device_state::Archive<true> input{const_cast<Word*>(pre.data()), int(pre.size())};
+    device_state::Archive<true> input{pre.data(), int(pre.size())};
     input.field(b);
     if (input.at != int(pre.size())) throw std::runtime_error("incomplete restored state");
     cut = stop;
@@ -86,7 +86,7 @@ int main() {
         std::fprintf(stderr, "frame %d cut %d committed %d: %s\n", frames, cut, committed, e.what());
         return 1;
     }
-    std::printf("frames=%d cuts=%lld complete=%d fallback=%d phases=", frames, boundaries, resumed, unsupported);
+    std::printf("frames=%d cuts=%lld complete=%d fallback=%d phases=", frames, boundaries, completed, unsupported);
     for (auto n : phases) std::printf(" %lld", n);
     std::puts("");
 }

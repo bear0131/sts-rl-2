@@ -16,7 +16,7 @@ from training_rule_program import emit
 PROBE = """
 #include <array>
 #include <limits>
-extern int cut, committed, resumed, unsupported;
+extern int cut, committed, completed, unsupported;
 extern std::array<long long, 11> phases;
 struct MeasuredRules : training_battle::Program {
     bool accepts(training_battle::Phase phase, BattleContext &b) {
@@ -30,7 +30,7 @@ struct MeasuredRules : training_battle::Program {
 bool runTrainingRules(sts::BattleContext &b) {
     MeasuredRules program;
     const bool done = training_battle::advance(b, program);
-    if (cut == std::numeric_limits<int>::max()) ++(done ? resumed : unsupported);
+    if (cut == std::numeric_limits<int>::max()) ++(done ? completed : unsupported);
     return done;
 }
 """
@@ -46,6 +46,8 @@ def build(directory):
     generated = directory / "program"
     emit(game, generated)
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
+    shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
+    shutil.copytree(ROOT / "cuda/training", game / "include/training")
     battle = game / "src/combat/BattleContext.cpp"
     source = replace_once(battle.read_text(), "using namespace sts;",
                           "using namespace sts;\nextern bool runTrainingRules(sts::BattleContext&);")

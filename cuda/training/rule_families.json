@@ -151,5 +151,106 @@
     "TIME_EATER_RIPPLE",
     "TORCH_HEAD_TACKLE",
     "TRANSIENT_ATTACK"
-  ]
+  ],
+  "effects": [
+    "ArmamentsAction",
+    "AttackAllEnemy",
+    "AttackAllMonsterRecursive",
+    "AttackEnemy",
+    "AttackPlayer",
+    "ChooseExhaustOne",
+    "ClearCardQueue",
+    "CodexAction",
+    "DamageAllEnemy",
+    "DamageEnemy",
+    "DamagePlayer",
+    "DiscardAtEndOfTurn",
+    "DiscardAtEndOfTurnHelper",
+    "DiscardNoTriggerCard",
+    "DiscoveryAction",
+    "DrawCards",
+    "DropkickAction",
+    "EmptyDeckShuffle",
+    "EndTurnAction",
+    "ExhaustRandomCardInHand",
+    "ExhaustSpecificCardInHand",
+    "FeedAction",
+    "FiendFireAction",
+    "GainBlock",
+    "GainEnergy",
+    "HeadbuttAction",
+    "HealMonster",
+    "HealPlayer",
+    "HexaghostActivateOrb",
+    "HexaghostDeactivateOrbs",
+    "IncreaseCardSpecialData",
+    "MakeTempCardInDiscard",
+    "MakeTempCardInDrawPile",
+    "MakeTempCardInHand",
+    "MonsterGainBlock",
+    "MonsterStartTurnAction",
+    "NoOpRollMove",
+    "PlayTopCard",
+    "PlayerLoseHp",
+    "ReaperAction",
+    "RecordStolenGold",
+    "RollMove",
+    "SecondWindAction",
+    "SetMonsterMove",
+    "SeverSoulExhaustAction",
+    "ShuffleTempCardIntoDrawPile",
+    "SpawnTorchHeads",
+    "SpotWeaknessAction",
+    "StealingAttackPlayer",
+    "SuicideAction",
+    "SwordBoomerangAction",
+    "UnnamedEndOfTurnAction",
+    "UpgradeAllCardsInHand",
+    "WarcryAction",
+    "WhirlwindAction"
+  ],
+  "status_effects": {
+    "BuffEnemy": [
+      11,
+      24,
+      39
+    ],
+    "BuffPlayer": [
+      30,
+      41,
+      44,
+      52,
+      54,
+      64,
+      71,
+      84,
+      85
+    ],
+    "DebuffAllEnemy": [
+      12,
+      13
+    ],
+    "DebuffEnemy": [
+      11,
+      12,
+      13
+    ],
+    "DebuffPlayer": [
+      2,
+      3,
+      5,
+      6,
+      12,
+      14,
+      16,
+      85
+    ],
+    "DecrementStatus": [
+      72
+    ],
+    "RemoveStatus": [
+      14,
+      16
+    ]
+  }
 }
