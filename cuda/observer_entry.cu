@@ -560,19 +560,13 @@ extern "C" __global__ void normal_features(unsigned char*arena,int*worlds,int*li
 }
 
 #ifdef STS_FULL480_DECK
+#include "training/exit_resources.cuh"
 extern "C" __global__ void deck_anchor_inputs(unsigned char*arena,const int*jobs,const int*roots,
  const unsigned long long*weights,const int*relics,const float*counters,float*out,int count){
  int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=count)return;
  const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,jobs[row]));
- device_state::require(b.outcome==sts::Outcome::PLAYER_VICTORY||b.outcome==sts::Outcome::PLAYER_ESCAPE);
- const auto packed=compact_leaf::pack(b);const auto*s=packed.scalars.data();const auto*c=packed.categorical.data();
- const int root=roots[row];auto*o=out+row*(10+deck_input::RELIC_WIDTH);
- o[0]=fminf(s[0],deck_input::HP_SCALE)/deck_input::HP_SCALE;
- o[1]=fminf(s[1],deck_input::HP_SCALE)/deck_input::HP_SCALE;
- for(int j=0;j<5;++j)o[2+j]=deck_input::potion(weights)[c[25+j]];
- o[7]=s[5]/deck_input::GOLD_SCALE;
- o[8]=b.outcome==sts::Outcome::PLAYER_VICTORY;o[9]=b.outcome==sts::Outcome::PLAYER_ESCAPE;
- for(int j=0;j<deck_input::RELIC_WIDTH;++j)o[10+j]=deck_input::relic_value(weights,relics[root*deck_input::RELIC_WIDTH+j],counters[root*deck_input::RELIC_WIDTH+j],s);
+ const int base=roots[row]*deck_input::RELIC_WIDTH;
+ training_battle::writeExitResources(b,weights,relics+base,counters+base,out+row*(10+deck_input::RELIC_WIDTH));
 }
 inline void deck_misc_card(const sts::CardInstance&card,float*out,int width){
  if(card.id==sts::CardId::RITUAL_DAGGER&&card.uniqueId>=0&&card.uniqueId<width)out[card.uniqueId]=float(card.specialData)/100.f;
