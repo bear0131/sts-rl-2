@@ -436,13 +436,12 @@ extern "C" cudaError_t stsExitBegin(ExitCache *c, const std::int64_t *scopes, fl
     c->phase = ExitCache::Receiving;
     return cudaSuccess;
 }
-extern "C" cudaError_t stsExitReceive(ExitCache *c, const float *features, const std::int64_t *leafIds,
-                                      const int *rows, int capacity) {
+extern "C" cudaError_t stsExitReceiveOnStream(ExitCache *c, const float *features, const std::int64_t *leafIds,
+                                              const int *rows, int capacity, cudaStream_t st) {
     if (!c || c->phase != ExitCache::Receiving || !rows || capacity < 0 || capacity > c->maxRows ||
         (capacity && (!features || !leafIds)))
         return cudaErrorInvalidValue;
     const auto *b = c->current;
-    auto st = c->stream;
     openPacket<<<1, 1, 0, st>>>(b, rows, capacity);
     if (capacity) {
         indexPacket<<<blocks(capacity), threads, 0, st>>>(b, features, leafIds);

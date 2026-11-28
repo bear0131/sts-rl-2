@@ -60,18 +60,21 @@ void verify(cudaStream_t stream) {
     check(stsExitCreate(&cache, 3, 8, 2, 8 * (524 + 4), stream));
     seed<<<1, 1, 0, stream>>>(f);
     check(stsExitBegin(cache, f->scopes, f->values, 3, &f->counts));
-    check(stsExitReceive(cache, f->features, f->ids, &f->rows, 3));
+    check(stsExitReceiveOnStream(cache, f->features, f->ids, &f->rows, 3, stream));
     check(stsExitSeal(cache));
     check(stsExitFinish(cache, f->scores));
 
     arm<<<1, 1, 0, stream>>>(f);
     check(stsExitBegin(cache, f->scopes, f->values, 3, &f->counts));
-    check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-    produce<<<1, 1, 0, stream>>>(f);
-    check(stsExitReceive(cache, f->features, f->ids, &f->rows, 1));
-    observe<<<1, 1, 0, stream>>>(f);
+    cudaStream_t producer;
+    check(cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking));
+    check(cudaStreamBeginCapture(producer, cudaStreamCaptureModeThreadLocal));
+    produce<<<1, 1, 0, producer>>>(f);
+    check(stsExitReceiveOnStream(cache, f->features, f->ids, &f->rows, 1, producer));
+    observe<<<1, 1, 0, producer>>>(f);
     cudaGraph_t frame;
-    check(cudaStreamEndCapture(stream, &frame));
+    check(cudaStreamEndCapture(producer, &frame));
+    check(cudaStreamDestroy(producer));
     FrameLoop *loop = nullptr;
     check(cudaError_t(make_loop(&loop, frame, f->loop, 0)));
     check(cudaError_t(run_loop(loop, stream)));

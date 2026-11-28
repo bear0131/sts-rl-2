@@ -3,8 +3,9 @@
 // A pre-reward exit reads resources of the finished fight. The public combat
 // observation also builds intents, selection choices and pile histograms.
 namespace training_battle {
+template <class Destination>
 inline void writeExitResources(const sts::BattleContext& battle, const unsigned long long* weights,
-                               const int* ids, const float* initial, float* out) {
+                               const int* ids, const float* initial, Destination out) {
     using namespace deck_input;
     device_state::require(battle.outcome == sts::Outcome::PLAYER_VICTORY || battle.outcome == sts::Outcome::PLAYER_ESCAPE);
     device_state::require(unsigned(battle.potionCapacity) <= compact_leaf::kPotionSlots);

@@ -16,15 +16,17 @@ extern "C" {
 cudaError_t stsExitCreate(ExitCache **out, int maxOwners, int maxLeavesPerOwner, int width,
                           std::uint64_t budgetBytes, cudaStream_t stream);
 cudaError_t stsExitDestroy(ExitCache *cache);
-// All tensor pointers are on device. Each call enqueues work on the context's
-// stream. Receive publishes cache hits to values[leafIds] as each packet
+// All tensor pointers are on device. Begin, Seal, Gather and Finish use the
+// context stream. Receive publishes cache hits to values[leafIds] as each packet
 // arrives. It never needs future owners, their rows, or a teacher result.
 cudaError_t stsExitBegin(ExitCache *cache, const std::int64_t *scopes, float *values, int owners,
                          ExitCounts *counts);
 // A rule graph writes the row count on device. The same receive graph can
-// replay any number of times with changing packet sizes, including zero.
-cudaError_t stsExitReceive(ExitCache *cache, const float *features, const std::int64_t *leafIds,
-                           const int *rows, int capacity);
+// replay any number of times with changing packet sizes, including zero. Enqueue
+// directly on the rule producer's stream, including during capture. The caller
+// orders packets after Begin, before Seal, and with respect to each other.
+cudaError_t stsExitReceiveOnStream(ExitCache *cache, const float *features, const std::int64_t *leafIds,
+                                   const int *rows, int capacity, cudaStream_t producer);
 cudaError_t stsExitSeal(ExitCache *cache);
 // Destination has room for counts->misses rows of width floats.
 cudaError_t stsExitGather(ExitCache *cache, float *destination);

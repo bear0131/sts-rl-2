@@ -571,6 +571,7 @@ extern "C" __global__ void deck_anchor_inputs(unsigned char*arena,const int*jobs
 inline void deck_misc_card(const sts::CardInstance&card,float*out,int width){
  if(card.id==sts::CardId::RITUAL_DAGGER&&card.uniqueId>=0&&card.uniqueId<width)out[card.uniqueId]=float(card.specialData)/100.f;
 }
+#include "training/finished_exits.cuh"
 extern "C" __global__ void deck_context_misc(unsigned char*arena,const int*jobs,const int*roots,const float*initial,float*out,int count,int width){
  int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=count)return;
  const auto&b=*reinterpret_cast<const sts::BattleContext*>(packed_address(arena,jobs[row]));

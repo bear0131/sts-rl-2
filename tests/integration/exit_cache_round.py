@@ -21,7 +21,7 @@ class Native:
         p, i = ct.c_void_p, ct.c_int
         self.lib.stsExitCreate.argtypes = [ct.POINTER(p), i, i, i, ct.c_uint64, p]
         self.lib.stsExitBegin.argtypes = [p, p, p, i, p]
-        self.lib.stsExitReceive.argtypes = [p, p, p, p, i]
+        self.lib.stsExitReceiveOnStream.argtypes = [p, p, p, p, i, p]
         self.lib.stsExitSeal.argtypes = [p]
         self.lib.stsExitGather.argtypes = [p, p]
         self.lib.stsExitFinish.argtypes = [p, p]
@@ -61,12 +61,13 @@ class Native:
     def receive(self, features, leaf_ids):
         self.packet_count.fill_(len(features))
         self.check(
-            self.lib.stsExitReceive(
+            self.lib.stsExitReceiveOnStream(
                 self.handle,
                 features.data_ptr(),
                 leaf_ids.data_ptr(),
                 self.packet_count.data_ptr(),
                 len(features),
+                torch.cuda.current_stream().cuda_stream,
             )
         )
 
