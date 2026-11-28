@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from tools import monitor_snapshot
 class MonitorStub:
     def __init__(self, config, output, interval):
         self.config, self.output = config, output
+        self.stop = Event()
         self.state = json.loads(output.read_bytes()) if output.exists() else {"run_id": config["run_id"]}
         self.state["comparisons"] = [
             {"run_id": ref["run_id"], "rows": json.loads(Path(ref["history_file"]).read_bytes())}
@@ -62,6 +64,22 @@ class MonitorSnapshotTest(unittest.TestCase):
         with self.assertLogs(level="WARNING"):
             recovered = self.monitor(self.config, self.path, 30)
         self.assertEqual(recovered.state, m.state)
+
+    def test_transient_ssh_read_retries_only_the_failed_rank_once(self):
+        m = self.monitor(self.config, self.path, 30)
+        closed = {"rank": 1, "saved_round": 839, "connection_error": "SSH exit 255: Connection closed by host"}
+        okay = {"rank": 1, "saved_round": 840, "rows": [840], "connection_error": None}
+        denied = dict(closed, connection_error="SSH exit 255: Permission denied (publickey).")
+        for replies, expected in (([closed, okay], okay), ([closed, closed], closed), ([denied], denied), ([okay], okay)):
+            with self.subTest(replies=replies), patch.object(
+                MonitorStub, "read_rank", create=True, side_effect=replies
+            ) as read, patch.object(m.stop, "wait", return_value=False):
+                self.assertIs(m.read_rank(1), expected)
+                self.assertEqual([call.args for call in read.call_args_list], [(1,)] * len(replies))
+        m.stop.set()
+        with patch.object(MonitorStub, "read_rank", create=True, return_value=closed) as read:
+            self.assertIs(m.read_rank(1), closed)
+            read.assert_called_once_with(1)
 
     def test_failed_recovery_write_leaves_both_committed_files(self):
         m = self.monitor(self.config, self.path, 30)

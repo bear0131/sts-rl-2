@@ -81,6 +81,16 @@ def monitor_with_recovery(monitor_class, clean):
             super().__init__(config, latest, interval)
             self.output = output
 
+        def read_rank(self, rank):
+            result = super().read_rank(rank)
+            error = (result.get("connection_error") or "").lower()
+            if error.startswith("ssh exit 255:") and any(
+                reason in error for reason in ("connection closed", "connection reset", "connection timed out")
+            ):
+                if not self.stop.wait(1 + rank * 0.5):
+                    return super().read_rank(rank)
+            return result
+
         def save_locked(self):
             write_state(self.recovery_file, recovery_state(self.state, self.config), clean)
             try:
