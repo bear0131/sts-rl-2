@@ -371,7 +371,7 @@ class StreamingPool(ScoringPool):
     def root_result(self, root, plan, values, outcomes, stats):
         return aggregate([root], plan, values, outcomes, stats)[0]
 
-    def reap(self):
+    def reap(self, *, defer_cutoffs=False):
         if not self.pending:
             return {}
         done = self.root_done.cpu().numpy()
@@ -383,6 +383,17 @@ class StreamingPool(ScoringPool):
                 handles.append(h)
         if not handles:
             return {}
+        if defer_cutoffs:
+            # The rare depth-cutoff teacher readout originally sees every
+            # cutoff in one batch. Retain those pages until the final wave.
+            slots = self.upload([h.slot for h in handles], np.int64)
+            budgets = self.budgets[slots]
+            cols = torch.arange(self.budget_cap, device=slots.device)
+            outcomes = self.outcomes.view(self.m, self.budget_cap)[slots]
+            cut = ((cols < budgets[:, None]) & (outcomes == 0)).any(1).tolist()
+            handles = [h for h, keep in zip(handles, cut, strict=True) if not keep]
+            if not handles:
+                return {}
         anchored = [
             h
             for h in handles

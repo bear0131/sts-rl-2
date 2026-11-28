@@ -12,7 +12,7 @@ from .step_kernels import (
 )
 
 
-def compact(pool, active_limit=None):
+def compact(pool, active_limit=None, completed_budgets=None):
     n = pool.n if active_limit is None else active_limit
     b = 1024
     nb = triton.cdiv(n, b)
@@ -41,7 +41,9 @@ def compact(pool, active_limit=None):
         cb,
         *((pool.step_candidates, True) if active_limit is not None else ()),
     )
-    compact_finish[(1,)](pool.step_totals, pool.step_status, nb, cb)
+    notify = () if completed_budgets is None else (
+        pool.root_done, completed_budgets, pool.m, triton.next_power_of_2(pool.m))
+    compact_finish[(1,)](pool.step_totals, pool.step_status, nb, cb, *notify)
 
 
 def refresh(pool):
@@ -83,6 +85,7 @@ class StepPipeline(FramePipeline):
         self.loop_library = None
         self._draining = False
         self._drain_key = None
+        self.completed_budgets = None
         self.step_closed = False
         self.inference_stream = torch.cuda.Stream()
         super().__init__(*a, **kw)
@@ -129,6 +132,8 @@ class StepPipeline(FramePipeline):
             p.root_generation,
             p.root_done,
         )
+        if self.completed_budgets is not None:
+            extra += (self.completed_budgets,)
         if p.deck_consumer:
             extra += (
                 p.pcg,
@@ -224,19 +229,32 @@ class StepPipeline(FramePipeline):
         p.launch(kernel, args, grid=self.launch_rows)
         frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status,
                            p.decision_continuation if p.turn_workers else None, p.turn_work_counters)
-        compact(p, self.active_limit)
+        compact(p, self.active_limit, self.completed_budgets)
 
     def replay_step(self):
         self.step_graph.replay()
 
-    def drain(self):
+    def drain(self, after_wave=None):
         """Advance one fixed root batch synchronously, with no intervening weight update."""
         self._draining = True
+        self._return_completed = after_wave is not None
         try:
+            if after_wave is not None:
+                pool = self.pool
+                if self.completed_budgets is None:
+                    self.completed_budgets = torch.zeros_like(pool.budgets)
+                slots = [handle.slot for handle in pool.ledger.pending.values()]
+                ids = torch.as_tensor(slots, dtype=torch.long, device=pool.budgets.device)
+                self.completed_budgets[ids] = pool.budgets[ids]
             while self.pool.active_count:
                 self.pool.tick()
+                if after_wave is not None:
+                    after_wave()
         finally:
+            if after_wave is not None:
+                self.completed_budgets.zero_()
             self._draining = False
+            self._return_completed = False
             self._drain_key = None
 
     @torch.inference_mode()
@@ -388,7 +406,8 @@ class StepPipeline(FramePipeline):
                 raise RuntimeError("Step graph overflow retry budget exhausted")
             ticks = s[5] - before[5]
             assert 1 <= ticks <= target_ticks - before[5] and s[1] == 0 and s[4] == 0
-            assert s[5] == target_ticks or s[0] == 0 or s[27] or (use_loop and s[0] <= floor)
+            notified = getattr(self, "_return_completed", False) and s[5] == s[28]
+            assert s[5] == target_ticks or notified or s[0] == 0 or s[27] or (use_loop and s[0] <= floor)
             assert before[0] <= s[6] - before[6] <= before[0] * ticks
             delta = [x - y for x, y in zip(s, before)]
             fused = delta[29] + delta[31]

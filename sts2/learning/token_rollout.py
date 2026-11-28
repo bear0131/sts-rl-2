@@ -42,6 +42,22 @@ def sample_buttons(log_probabilities, draws):
     return actions, probabilities
 
 
+def advance_search_games(slots, buttons, games, observations, live_rows):
+    """Own the real transition and publish its observation while other roots are in flight."""
+    results = {}
+    deferred = {}
+    for slot, button in zip(slots, buttons, strict=True):
+        transition = games[slot].step(int(button), previous_observation=observations[slot], batch_combat=True)
+        results[slot] = transition
+        if transition[0] is None:
+            deferred[slot] = observations[slot]
+    if deferred:
+        live_rows.publish(list(deferred), games, deferred)
+        for slot, observation in deferred.items():
+            results[slot] = (observation, *results[slot][1:])
+    return results
+
+
 class TokenRollout:
     def __init__(self, sample, cfg, *, on_policy=True):
         self.on_policy = on_policy
@@ -221,6 +237,7 @@ def collect_tokens(
         advanced = {}
         draws = np.fromiter((r.random() for r in rng), np.float64) if upper_stream is not None else None
         early_actions = {}
+        published = []
         if search is not None:
             if overlap:
                 def advance_independent():
@@ -258,7 +275,36 @@ def collect_tokens(
                                 advanced[slot] = games[slot].step(
                                     button, previous_observation=observations[slot], batch_combat=True)
                         stats["overlapped_upper_choices"] += len(early_actions)
-                means, visits, counters = search_owner.sample_during(games, batch, advance_independent)
+                if upper_stream is not None and getattr(search_owner, "release_completed_roots", False):
+                    def advance_completed(slots, root_means, root_visits):
+                        features["search_mean"][slots] = root_means
+                        features["search_seen"][slots] = root_visits > 0
+                        input_buffers.update_fields(features, order)
+                        combat = np.flatnonzero(groups[order] == EXIT)
+                        part = {k: v[combat[0]:combat[-1] + 1] for k, v in inputs.items()}
+                        with torch.autocast(device.type, enabled=False):
+                            logits, _ = teacher._combat(part, prepared=ready.get(EXIT))
+                        # Keep both the combat group and the full rollout softmax at their original sizes.
+                        full = logits.new_zeros((cfg.slots, logits.shape[1]))
+                        full.index_copy_(0, torch.as_tensor(order[combat], device=device), logits)
+                        lp = full.float().log_softmax(1)[torch.as_tensor(slots, device=device)].cpu().numpy()
+                        buttons, _ = sample_buttons(lp, draws[slots])
+                        if not batch["combat_legal"][slots, buttons].all() or any(i in advanced for i in slots):
+                            raise RuntimeError("invalid completed-root action or duplicate real transition")
+                        buf.behavior[t, slots] = lp
+                        published.extend(slots)
+                        early_actions.update(zip(slots, buttons, strict=True))
+                        advanced.update(advance_search_games(slots, buttons, games, observations, live_rows))
+                        stats["released_search_actions"] += len(slots)
+
+                    def dispatch_completed(slots, root_means, root_visits):
+                        with torch.cuda.stream(upper_stream):
+                            advance_completed(slots, root_means, root_visits)
+
+                    means, visits, counters = search_owner.sample_during(
+                        games, batch, advance_independent, on_root_results=dispatch_completed)
+                else:
+                    means, visits, counters = search_owner.sample_during(games, batch, advance_independent)
                 stats["overlapped_upper_screens"] += len(ready) - int(EXIT in ready)
             else:
                 means, visits, counters = search(games, batch)
@@ -280,6 +326,8 @@ def collect_tokens(
         lp = logits.float().log_softmax(1)
         # Use independent persistent per-game random streams, including across checkpoints.
         host = lp.cpu().numpy()
+        if published and not np.array_equal(buf.behavior[t, published], host[published]):
+            raise RuntimeError("an early combat policy distribution differs from the recorded one")
         if draws is None:
             draws = np.fromiter((r.random() for r in rng), np.float64)
         actions, probs = sample_buttons(host, draws)

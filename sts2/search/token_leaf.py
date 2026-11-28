@@ -60,10 +60,8 @@ class ExitValues:
             )
         )
 
-    def finish(self, values):
-        if not self.rows:
-            return 0
-        features = torch.cat(self.features)
+    @staticmethod
+    def distinct(features):
         # Root identity covers the static state and keys. The remaining columns
         # contain every changing input read by the pre-reward value head,
         # including permanent card growth and the kind of exit.
@@ -76,7 +74,13 @@ class ExitValues:
         representatives.scatter_reduce_(
             0, inverse, torch.arange(len(inverse), device=inverse.device), "amin"
         )
-        values[torch.cat(self.rows)] = self.score_features(features[representatives])[inverse]
+        return features[representatives], inverse
+
+    def finish(self, values):
+        if not self.rows:
+            return 0
+        unique, inverse = self.distinct(torch.cat(self.features))
+        values[torch.cat(self.rows)] = self.score_features(unique)[inverse]
         return len(unique)
 
     def score_features(self, features):

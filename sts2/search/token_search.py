@@ -45,13 +45,15 @@ class TokenObservationKernels:
 
 
 class TokenSearch(PairedTokenRoots):
-    def __init__(self, agent, config, random, *, batch_completed_roots=False, step_batch=4):
+    def __init__(self, agent, config, random, *, batch_completed_roots=False, step_batch=4,
+                 release_completed_roots=False):
         import slaythespire as simulator
 
         self.agent, self.teacher, self.cfg, self.random = agent, agent.teacher, config, random
         if not 1 <= step_batch <= 8:
             raise ValueError("native search checks its state every 1 to 8 simulation ticks")
         self.batch_completed_roots = batch_completed_roots
+        self.release_completed_roots = release_completed_roots
         self.step_batch = step_batch
         self.pool_student_piles = agent.student.pool_piles
         self.steps = 0
@@ -223,13 +225,15 @@ class TokenSearch(PairedTokenRoots):
                 work[f"profile_frame_{phase}_{name}_ms"] = duration
         return means, visits, work
 
-    def sample_during(self, games, observation, host_work):
+    def sample_during(self, games, observation, host_work, *, on_root_results=None):
         """Offer work on independent real environments to one in-flight search batch."""
         self.idle_host_work = host_work
+        self._on_root_results = on_root_results
         try:
             return self.sample_with_timings(games, observation)
         finally:
             self.idle_host_work = None
+            self._on_root_results = None
 
     def close(self):
         self.release_frames()

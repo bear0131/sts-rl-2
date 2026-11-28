@@ -217,9 +217,53 @@ class PairedTokenRoots:
         self.values = torch.full((total,), torch.nan, dtype=torch.float32, device="cuda")
         # A root's hidden world and action assignments were fixed before scheduling.
         queue = RootQueue(self.pool.m)
+        on_ready = getattr(self, "_on_root_results", None)
+        delivery = None
+        if (on_ready is not None and self.entity_bank is not None and self.batch_completed_roots
+                and len(slots) <= self.pool.m):
+            from .completed_roots import CompletedRoots
+            delivery = CompletedRoots(self.exits, self.values, budgets)
 
         def send(command, rows):
             self.pool.submit(rows)
+
+        def accept(finished):
+            for result in finished.values():
+                self.counts.update(
+                    search_roots=1,
+                    search_leaves=result["simulations"],
+                    search_decisions=result["nonforced_decisions"],
+                    search_transitions=result["actual_transitions"],
+                    search_game_actions=result["atomic_decisions"],
+                )
+            queue.complete(finished, send)
+            if delivery is None or not finished:
+                return
+            from .root_totals import action_means
+            with self.teacher_precision():
+                ready = delivery.receive(finished)
+            if not len(ready):
+                return
+            owners, buttons, counts, scores = action_means(
+                self.values, [offsets[i] for i in ready], [all_buttons[i] for i in ready],
+                [budgets[i] for i in ready],
+            )
+            real_slots = np.asarray(slots)[ready]
+            indices = real_slots[owners], buttons
+            means[indices] = scores
+            visits[indices] = counts
+            if queue.outstanding:
+                real_means, real_visits = means[real_slots], visits[real_slots]
+                frame = self.pool.frame_pipeline
+                if self.pool.active_count and frame.host_work is None:
+                    # tick() submits the next device graph before servicing this
+                    # callback. The real game can advance while sibling rules run.
+                    frame.host_work = lambda: on_ready(real_slots, real_means, real_visits)
+                else:
+                    on_ready(real_slots, real_means, real_visits)
+
+        def completed_wave():
+            accept(self.pool.reap(defer_cutoffs=bool(self.pool.active_count)))
 
         queue.submit(requests, send)
         while queue.outstanding:
@@ -231,24 +275,20 @@ class PairedTokenRoots:
                     frame.host_work = getattr(self, "idle_host_work", None)
                     self.idle_host_work = None
                     try:
-                        frame.drain()
+                        if delivery is None:
+                            frame.drain()
+                        else:
+                            frame.drain(completed_wave)
                     finally:
                         frame.host_work = None
                 else:
                     while self.pool.active_count:
                         self.pool.tick()
-            finished = self.pool.receive()
-            for result in finished.values():
-                self.counts.update(
-                    search_roots=1,
-                    search_leaves=result["simulations"],
-                    search_decisions=result["nonforced_decisions"],
-                    search_transitions=result["actual_transitions"],
-                    search_game_actions=result["atomic_decisions"],
-                )
-            queue.complete(finished, send)
+            if queue.outstanding:
+                accept(self.pool.receive())
         with self.teacher_precision():
-            self.counts["search_distinct_exits"] = self.exits.finish(self.values)
+            self.counts["search_distinct_exits"] = (self.exits.finish(self.values) if delivery is None
+                                                    else delivery.finish())
         if self.audit_rows is not None:
             self.max_exit_error = max(
                 self.max_exit_error,
@@ -256,10 +296,11 @@ class PairedTokenRoots:
             )
             if self.max_exit_error > 0.002:
                 raise ValueError(f"cached exit differs from dense teacher by {self.max_exit_error}")
-        from .root_totals import action_means
-        owners, buttons, counts, scores = action_means(self.values, offsets, all_buttons, budgets)
-        indices = np.asarray(slots)[owners], buttons
-        means[indices] = scores
-        visits[indices] = counts
+        if delivery is None:
+            from .root_totals import action_means
+            owners, buttons, counts, scores = action_means(self.values, offsets, all_buttons, budgets)
+            indices = np.asarray(slots)[owners], buttons
+            means[indices] = scores
+            visits[indices] = counts
         self.counts["search_boss_roots"] = int(boss.sum())
         return means, visits, self.counts

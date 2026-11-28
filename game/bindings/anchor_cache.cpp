@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <list>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -66,6 +67,13 @@ public:
     std::size_t maxBytes() const { return limit_; }
 
     py::array_t<float> forwardArrays(py::dict observations,py::function callback) {
+        return readArrays(observations,callback,false);
+    }
+    py::array_t<float> probeArrays(py::dict observations) {
+        return readArrays(observations,py::none(),true);
+    }
+private:
+    py::array_t<float> readArrays(py::dict observations,py::object callback,bool probe) {
         if(!arrayThreads_) throw std::runtime_error("array values require the array cache constructor");
         if(busy_) throw std::runtime_error("finish pending upper inference before another submission");
         struct Guard { bool &flag;explicit Guard(bool &f):flag(f){flag=true;}~Guard(){flag=false;} } guard(busy_);
@@ -89,8 +97,10 @@ public:
             return values;
         };
         py::array_t<float> result(count);auto *out=result.mutable_data();
-        requests_+=count;
+        if(!probe) requests_+=count;
+        if(probe) std::fill_n(out,count,std::numeric_limits<float>::quiet_NaN());
         if(!limit_) {
+            if(probe) return result;
             misses_+=count;auto values=predict(observations,count);
             std::memcpy(out,values.data(),count*sizeof(float));forwardSeconds_+=elapsed(started);
             return result;
@@ -107,6 +117,7 @@ public:
             offsets.push_back(offsets.back()+a.nbytes()/count);
         }
         if(!arrayScopes_.count(schema)) {
+            if(probe) return result;
             if(arrayScopes_.size()>=64) {arrayScopes_.erase(arrayScopeOrder_.front());arrayScopeOrder_.pop_front();}
             arrayScopes_[schema]=nextScope_++;arrayScopeOrder_.push_back(schema);
         }
@@ -138,6 +149,7 @@ public:
                 for(auto &job:jobs) job.get();
             } else for(py::ssize_t i=0;i<count;++i) pack(i);
         }
+        if(probe) return result;
         std::vector<std::size_t> missing,source(count);
         std::unordered_map<std::string_view,std::size_t> pending;
         for(py::ssize_t i=0;i<count;++i) {
@@ -174,6 +186,7 @@ void bind_anchor_cache(py::module_ &module) {
     py::class_<UpperValueRuntime>(module,"UpperValueRuntime")
         .def(py::init<std::size_t,int>())
         .def("forward_arrays",&UpperValueRuntime::forwardArrays)
+        .def("probe_arrays",&UpperValueRuntime::probeArrays)
         .def("clear",&UpperValueRuntime::clear)
         .def_property_readonly("stats",&UpperValueRuntime::stats)
         .def_property_readonly("max_bytes",&UpperValueRuntime::maxBytes);
