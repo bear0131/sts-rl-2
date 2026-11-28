@@ -26,63 +26,40 @@ def restrict_cases(body, kind, names):
 
 
 def decision_enemy_moves(game, output):
-    """Lower whole, straight-line enemy moves. An unrecognized case stays in the native executor."""
-    source = (game / "src/combat/MonsterSpecific.cpp").read_text()
-    body = re.sub(r"//[^\n]*", "", definition(source, "Monster::takeTurn"))
-    labels = list(re.finditer(r"^        (?:case MMID::(\w+)|default):", body, re.M))
-    amount = r"\d+|asc(?:2|3|4|9|17|18|19) \? \d+ : \d+"
-    successor = re.compile(r"(setMove\(MMID::(\w+)\)|rollMove\(bc\)|"
-                           r"bc\.addToBot\(Actions::(?:SetMonsterMove\(idx, MMID::(\w+)\)|RollMove\(idx\))\))")
-    cases = []
-    for current, following in zip(labels, labels[1:]):
-        name = current[1]
-        if not name:
-            continue
-        lines = body[current.end():following.start()].strip().strip("{}").strip()
-        ops = [" ".join(op.split()).replace("( ", "(").replace(" )", ")") for op in lines.split(";") if op.strip()]
-        if not ops or ops.pop() != "break":
-            continue
-        no_op_roll = bool(ops and ops[-1] == "bc.noOpRollMove()")
-        if no_op_roll:
-            ops.pop()
-        next_move = successor.fullmatch(ops.pop()) if ops else None
-        if not next_move or len(ops) > 1:
-            continue
-        code = []
-        if ops:
-            attack = re.fullmatch(r"attackPlayerHelper\(bc, (" + amount + r")(?:, (\d+))?\)", ops[0])
-            block = re.fullmatch(r"addBlock\((" + amount + r")\)", ops[0])
-            buff = re.fullmatch(r"buff<MS::(\w+)>\((" + amount + r")\)", ops[0])
-            if attack:
-                # An immediate random intent may inspect the pre-damage player.
-                if next_move[0] == "rollMove(bc)":
-                    continue
-                code.append(f"if (!quietEnemyHits(bc, m, {attack[1]}, {attack[2] or 1})) return false;")
-            elif block or buff:
-                code.append("m." + ops[0] + ";")
-            else:
-                continue
-        fixed = next_move[2] or next_move[3]
-        deferred = next_move[0].startswith("bc.addToBot")
-        # Immediate no-op RNG precedes a queued roll, even for a fixed intent.
-        if no_op_roll and deferred:
-            code.append("bc.noOpRollMove();")
-        code.append(f"m.setMove(MMID::{fixed});" if fixed else "m.rollMove(bc);")
-        if deferred:
-            code.append("++bc.loopCount;")
-        if no_op_roll and not deferred:
-            code.append("bc.noOpRollMove();")
-        cases.append("    case MMID::" + name + ":\n        " + "\n        ".join(code) + "\n        return true;")
-    if not cases:
-        raise ValueError("No complete native enemy moves matched")
-    flags = "\n".join(f"    const bool asc{n} = bc.ascension >= {n};" for n in (2, 3, 4, 9, 17, 18, 19))
-    write(output / "decision_enemy_moves.h",
-          "inline bool advanceEnemyMove(BattleContext &bc, Monster &m) {\n" + flags +
-          "\n    switch (m.moveHistory[0]) {\n" + "\n".join(cases) +
-          "\n    default: return false;\n    }\n}\n")
+    """Give the turn kernel its own native move bodies, with no call to the full monster switch."""
+    path = Path("src/combat/MonsterSpecific.cpp")
+    labels = re.compile(r"^        (?:case MMID::(\w+)|default):", re.M)
+    switch = "    switch (moveHistory[0]) {"
+
+    def split(body):
+        marks = list(labels.finditer(body))
+        return {mark[1]: body[mark.end():following.start()] for mark, following in zip(marks, marks[1:]) if mark[1]}
+
+    native = split(re.sub(r"//[^\n]*", "", definition((game / path).read_text(), "Monster::takeTurn")))
+    # Admit only complete sequences of native attacks, statuses, intent changes
+    # and queued effects. Whole-body admission occurs before the first mutation.
+    operation = re.compile(r"(?:attackPlayerHelper|addBlock|buff<MS::\w+>|rollMove|setMove|bc\.noOpRollMove|"
+                           r"bc\.addTo(?:Bot|Top))\s*\([^;]*\)", re.S)
+    names = set()
+    for name, case in native.items():
+        statements = [s.strip() for s in case.strip().removeprefix("{").removesuffix("}").split(";") if s.strip()]
+        if len(statements) >= 2 and statements[-1] == "break" and all(operation.fullmatch(s) for s in statements[:-1]):
+            names.add(name)
+    if not {"ACID_SLIME_L_TACKLE", "ACID_SLIME_L_CORROSIVE_SPIT"} <= names:
+        raise ValueError("Missing straight-line enemy attack programs")
+    generated = (output / path).read_text()
+    body = definition(generated, "Monster::takeTurn")
+    cases = split(body)
+    head = body[:body.index(switch)].replace("void Monster::takeTurn(", "bool Monster::takeDecisionTurn(")
+    code = "".join(f"        case MMID::{name}:" + cases[name] for name in cases if name in names)
+    write(output / path, generated + "\n" + head + switch + "\n" + code + "        default: return false;\n    }\n    return true;\n}\n")
+    header = output / "combat/Monster.h"
+    prototype = "void takeTurn(BattleContext &bc);"
+    write(header, replace_once(header.read_text(), prototype, prototype + "\n        bool takeDecisionTurn(BattleContext &bc);"))
 
 
-def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False, owned_piles=False):
+def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False, owned_piles=False,
+         decision_batch=False):
     if owned_piles and (not flat or track_piles):
         raise ValueError("owned decision piles require flat rules with untracked card zones")
     if track_piles and not flat:
@@ -218,7 +195,7 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
         cases = "\n".join(f"    case {enum}::{name}:" for name in families[group])
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
-    effects, producers, rules, openings = emit_effects(game, output, families, flat)
+    effects, producers, rules, openings = emit_effects(game, output, families, flat, decision_batch)
     if flat:
         # All card IDs and enemy moves keep their native switch. Only the
         # representation and dispatch of the effects they produce change.
@@ -444,7 +421,7 @@ def pending_cards(actions, source):
     return actions, source
 
 
-def emit_effects(game, output, families, flat=False):
+def emit_effects(game, output, families, flat=False, decision_batch=False):
     from training_battle import transform
     headers = game / "include/combat"
     actions = (headers / "Actions.h").read_text()
@@ -480,6 +457,40 @@ def emit_effects(game, output, families, flat=False):
     hot = {i for i, name in enumerate(tags, 1) if name in families["effects"] or i > base_count}
     hot.update(i for i, _ in portable_rules.values())
     call = {i: (f"Actions::trainingEffect{i}" if i <= base_count else f"statusRule{i}") for i in range(1, len(tags) + 1)}
+    turn_dispatch = ""
+    if decision_batch:
+        # These families cover discard -> monster -> draw, including queued
+        # attacks and intent RNG. Less common effects remain at the queue head
+        # for the complete executor. Use the original handlers and operands.
+        turn_families = {
+            "ClearCardQueue", "DiscardAtEndOfTurn", "DiscardAtEndOfTurnHelper", "RestoreRetainedCards",
+            "UnnamedEndOfTurnAction", "EndTurnAction", "MonsterStartTurnAction", "DrawCards",
+            "EmptyDeckShuffle", "AttackPlayer", "RollMove", "SetMonsterMove", "NoOpRollMove",
+            "GainEnergy", "GainBlock", "MonsterGainBlock", "PlayerLoseHp", "DiscardNoTriggerCard",
+            "HexaghostActivateOrb", "HexaghostDeactivateOrbs", "RecordStolenGold", "DamageAllEnemy",
+            "DamageEnemy", "DamagePlayer", "ExhaustSpecificCardInHand", "CodexAction",
+        }
+        ids = {tags.index(name) + 1 for name in turn_families}
+        ids.update(range(base_count + 1, len(tags) + 1))
+        opening = [f"    case -1 - int(OpeningAction::{kind}): op = RuleOperands::make<{i}>({args}); break;"
+                   for kind, (i, args) in portable_rules.items() if i in ids]
+        numbered = [f"    case {i}: battle.actionQueue.consume(); {call[i]}(op.args, battle); return true;"
+                    for i in sorted(ids)]
+        turn_dispatch = """namespace training_battle {
+bool advanceTurnEffect(BattleContext &battle) {
+    auto op = battle.actionQueue.head();
+    const int a = op.args[0], b = op.args[1], c = op.args[2];
+    switch (op.id) {
+""" + "\n".join(opening) + """
+    default: break;
+    }
+    switch (op.id) {
+""" + "\n".join(numbered) + """
+    default: return false;
+    }
+}
+} // namespace training_battle
+"""
     # The uncommon numbered factory bodies stay in the complete translation
     # unit. Both dispatchers call the same definition for each admitted effect.
     helpers = re.split(r"(?=\nvoid Actions::trainingEffect\d+\()", definitions)
@@ -492,6 +503,8 @@ def emit_effects(game, output, families, flat=False):
     if len(helpers) != base_count + 1:
         raise ValueError("Unexpected number of rule definitions")
     hot_body.extend(status_rules)
+    if turn_dispatch:
+        hot_body.append(turn_dispatch)
     full += "\nnamespace training_battle { void applyHot(const sts::RuleOperands&, sts::BattleContext&); }\n"
     full += """void ProgramEffect::operator()(BattleContext &b) const {
     if (kind == Kind::callback) { callback(b); return; }

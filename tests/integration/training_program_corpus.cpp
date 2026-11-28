@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -38,21 +39,38 @@ static bool countActualRun = false;
 static int plainDecisions = 0;
 static int directTurns = 0, directDraws = 0;
 static int completeEnemyTurns = 0, partialEnemyTurns = 0, declinedEnemyTurns = 0, valueContinuations = 0;
-enum class GeneralEntry { none, card, otherAction, turn };
-static int turnsAfterGeneral = 0, completedAfterGeneral = 0, turnsAfterCard = 0, turnsAfterTurn = 0;
-#ifdef STS_PLAIN_DECISION
-// Before a forced successor, distinguish the original row that is already
-// running in the general worker. Test the same plain-card admission on a copy.
-static bool needsGeneralWorker(const sts::BattleContext &before, Action a) {
-    if (a.getActionType() != Type::CARD || before.inputState != sts::InputState::PLAYER_NORMAL ||
-        !before.cardQueue.isEmpty()) return true;
-    auto probe = before;
-    probe.cardQueue.pushBack(sts::CardQueueItem(probe.cards.hand[a.getSourceIdx()], a.getTargetIdx(), probe.player.energy));
-    probe.inputState = sts::InputState::EXECUTING_ACTIONS;
-    return !probe.tryPlainPlayerCard();
+static std::array<int, 4> turnDepth{};
+static int turnsAfterPlayer = 0, completedAfterPlayer = 0, successiveTurns = 0;
+static std::map<int, int> pendingTurnEffects, pendingEnemyMoves;
+static int pendingTurnCards = 0, otherTurnStops = 0;
+static Words saved(sts::BattleContext &state);
+#ifdef STS_FLAT_RULES
+static int playerActionType = -1;
+static std::map<int, int> playerTurnEntries, playerTurnCompletions;
+// A card choice can resume an interrupted enemy turn. Compare both executors
+// from the exact next native iteration while the original action is still open.
+void checkNativePlayerTurn(sts::BattleContext &b) {
+    using namespace sts;
+    if (playerActionType < 0 || !countActualRun || b.inputState != InputState::EXECUTING_ACTIONS ||
+        b.outcome != Outcome::UNDECIDED || b.loopCount >= 1000000 || b.turn > 500 ||
+        b.monsters.monstersAlive < 0 || !b.actionQueue.isEmpty() || !b.cardQueue.isEmpty() ||
+        b.monsters.areMonstersBasicallyDead() ||
+        (b.monsterTurnIdx >= b.monsters.monsterCount && !b.turnHasEnded && !b.endTurnQueued)) return;
+    const int type = playerActionType;
+    playerActionType = -1;
+    countActualRun = false;
+    auto direct = b, reference = b;
+    const auto stop = training_battle::advanceTurnDecision(direct);
+    training_battle::resumeTurnDecision(direct, stop);
+    reference.executeActions();
+    g_debug_bc = &b;
+    if (saved(direct) != saved(reference) || direct.loopCount != reference.loopCount)
+        throw std::runtime_error("turn inside an existing player action changed RNG, state or its loop count");
+    ++playerTurnEntries[type];
+    playerTurnCompletions[type] += int(stop == training_battle::TurnStop::settled);
+    countActualRun = true;
 }
 #endif
-static Words saved(sts::BattleContext &state);
 #ifdef STS_TRACK_PILES
 struct PileSnapshot {
     unsigned long long revision;
@@ -108,7 +126,7 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     committed = 0;
     int prefix = int(h[4]);
     Action a(h[6]);
-    GeneralEntry generalEntry = GeneralEntry::none;
+    Type previousType = a.getActionType();
     for (unsigned i = 0; i < h[3]; ++i) {
 #ifdef STS_TRACK_PILES
         const auto before = readPiles(b.cards);
@@ -117,37 +135,32 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
         if ((a.bits >> 29) == 7) prefix |= (int(a.bits & 0xffff) + 1) << 10;
         else if (a.getActionType() == sts::search::kSelectNext) prefix |= 1 << a.getSourceIdx();
         else {
-#ifdef STS_PLAIN_DECISION
-            if (countActualRun && generalEntry == GeneralEntry::none && i + 1 < h[3] &&
-                a.getActionType() != Type::END_TURN) {
-                countActualRun = false;
-                if (needsGeneralWorker(b, a))
-                    generalEntry = a.getActionType() == Type::CARD ? GeneralEntry::card : GeneralEntry::otherAction;
-                countActualRun = true;
-            }
-#endif
 #ifdef STS_FLAT_RULES
+            playerActionType = countActualRun && a.getActionType() != Type::END_TURN ? int(a.getActionType()) : -1;
             if (a.getActionType() == Type::END_TURN && countActualRun) {
                 auto direct = b;
                 countActualRun = false;
                 const bool accepted = training_battle::beginTurnDecision(direct);
-                const bool inGeneralWorker = generalEntry != GeneralEntry::none;
-                turnsAfterGeneral += int(inGeneralWorker);
-                turnsAfterCard += int(generalEntry == GeneralEntry::card);
-                turnsAfterTurn += int(generalEntry == GeneralEntry::turn);
+                ++turnDepth.at(i);
+                const bool afterPlayer = i && previousType != Type::END_TURN;
+                turnsAfterPlayer += int(afterPlayer);
+                successiveTurns += int(i && previousType == Type::END_TURN);
                 if (accepted) {
                     const auto stop = training_battle::advanceTurnDecision(direct);
-                    completedAfterGeneral += int(inGeneralWorker && stop == training_battle::TurnStop::settled);
+                    completedAfterPlayer += int(afterPlayer && stop == training_battle::TurnStop::settled);
                     if (stop == training_battle::TurnStop::settled) ++completeEnemyTurns;
                     else {
-                        if (!inGeneralWorker) generalEntry = GeneralEntry::turn;
                         ++partialEnemyTurns;
                         valueContinuations += stop == training_battle::TurnStop::valueEffects;
+                        if (!direct.actionQueue.isEmpty()) ++pendingTurnEffects[direct.actionQueue.head().id];
+                        else if (!direct.cardQueue.isEmpty()) ++pendingTurnCards;
+                        else if (direct.monsterTurnIdx < direct.monsters.monsterCount)
+                            ++pendingEnemyMoves[int(direct.monsters.arr[direct.monsterTurnIdx].moveHistory[0])];
+                        else ++otherTurnStops;
                         training_battle::resumeTurnDecision(direct, stop);
                     }
                 } else {
                     ++declinedEnemyTurns;
-                    if (!inGeneralWorker) generalEntry = GeneralEntry::turn;
                     if (saved(direct) != saved(b) || direct.loopCount != b.loopCount)
                         throw std::runtime_error("declined End Turn changed the branch");
                 }
@@ -160,8 +173,12 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
             if (a.getActionType() == sts::search::kSelectStop)
                 Action(Type::MULTI_CARD_SELECT, prefix & split_target::hand_mask).execute(b);
             else a.execute(b);
+#ifdef STS_FLAT_RULES
+            playerActionType = -1;
+#endif
             prefix &= split_target::mode;
         }
+        previousType = a.getActionType();
 #ifdef STS_TRACK_PILES
         const auto after = readPiles(b.cards);
         for (int j = 0; j < 3; ++j) {
@@ -329,6 +346,37 @@ static void checkEnemyBoundary(Words &pre) {
     root.monsterTurnIdx = root.monsters.monsterCount;
     root.actionQueue.clear();
     root.cardQueue.clear();
+    auto enemy = root;
+    enemy.monsters.monsterCount = enemy.monsters.monstersAlive = 1;
+    enemy.monsterTurnIdx = 0;
+    enemy.stopAfterEnemyTurn = true;
+    auto &m = enemy.monsters.arr[0];
+    m = Monster{};
+    m.id = MonsterId::ACID_SLIME_L;
+    m.idx = 0;
+    m.curHp = m.maxHp = 65;
+    m.isDyingB = false;
+    m.setMove(MMID::ACID_SLIME_L_SPLIT);
+    enemy.monsters.skipTurn.reset();
+    enemy.monsters.extraRollMoveOnTurn.reset();
+    const auto before = saved(enemy);
+    const int loops = enemy.loopCount;
+    if (training_battle::advanceTurnDecision(enemy) != training_battle::TurnStop::rules ||
+        saved(enemy) != before || enemy.loopCount != loops)
+        throw std::runtime_error("unsupported move consumed RNG, state or its loop iteration");
+    m.setMove(MMID::ACID_SLIME_L_TACKLE);
+    for (bool skip : {false, true}) {
+        for (bool extra : {false, true}) {
+            auto actual = enemy;
+            actual.monsters.skipTurn.set(0, skip);
+            actual.monsters.extraRollMoveOnTurn.set(0, extra);
+            auto expected = actual;
+            training_battle::resumeTurnDecision(actual, training_battle::advanceTurnDecision(actual));
+            expected.executeActions();
+            if (saved(actual) != saved(expected) || actual.loopCount != expected.loopCount)
+                throw std::runtime_error("skipped attack or extra intent roll crossed a queued effect");
+        }
+    }
     for (bool valueLeaf : {false, true}) {
         auto direct = root;
         direct.stopAfterEnemyTurn = valueLeaf;
@@ -565,12 +613,18 @@ int main(int argc, char **argv) {
 #ifdef STS_FLAT_RULES
     std::printf("complete_enemy_turns=%d partial_enemy_turns=%d declined_enemy_turns=%d value_continuations=%d\n",
                 completeEnemyTurns, partialEnemyTurns, declinedEnemyTurns, valueContinuations);
+    std::printf("turn_depth=%d,%d,%d,%d after_player=%d completed_after_player=%d consecutive=%d\n",
+                turnDepth[0], turnDepth[1], turnDepth[2], turnDepth[3], turnsAfterPlayer, completedAfterPlayer, successiveTurns);
+    for (auto [id, n] : pendingTurnEffects) std::printf(" effect_%d=%d", id, n);
+    for (auto [id, n] : pendingEnemyMoves) std::printf(" move_%d=%d", id, n);
+    std::printf(" pending_card=%d other_stop=%d\n", pendingTurnCards, otherTurnStops);
+    for (auto [type, n] : playerTurnEntries)
+        std::printf(" internal_turn_action_%d=%d internal_turn_completed_%d=%d", type, n, type, playerTurnCompletions[type]);
+    std::putchar('\n');
     std::printf("queued_cards=%lld single_with_pending_after=%lld direct_block=%lld direct_hit=%lld\n",
                 cardPaths[0], cardPaths[1], cardPaths[2], cardPaths[3]);
 #endif
 #ifdef STS_PLAIN_DECISION
-    std::printf("turns_after_general=%d completed_after_general=%d after_card=%d after_turn=%d\n",
-                turnsAfterGeneral, completedAfterGeneral, turnsAfterCard, turnsAfterTurn);
     std::printf("plain_decisions=%d\n", plainDecisions);
     if (!plainDecisions) return 1;
 #endif

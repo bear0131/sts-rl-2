@@ -6,38 +6,43 @@ import torch
 @unittest.skipUnless(torch.cuda.is_available(), "requires Triton on CUDA")
 class RuleRowTests(unittest.TestCase):
     def test_turn_work_is_scoped_to_a_successful_frame(self):
+        for counters in (2, 4):
+            with self.subTest(counters=counters):
+                self.check_turn_work(counters)
+
+    def check_turn_work(self, counters):
         from sts2.search.step_kernels import frame_commit, frame_prepare
 
         live = torch.arange(13, dtype=torch.int32, device="cuda")
         out_live, out_world = torch.empty_like(live), torch.empty_like(live)
         dispatch, summary = live.new_zeros(1), live.new_zeros(10)
-        control = torch.zeros(34, dtype=torch.int64, device="cuda")
+        control = torch.zeros(32 + counters, dtype=torch.int64, device="cuda")
         control[0], control[2], control[28] = 13, 1, 2
-        work = live.new_full((2 + 16,), -27)
+        work = live.new_full((counters + 16,), -27)
 
         def prepare():
-            frame_prepare[(1,)](live, live, out_live, out_world, dispatch, control, 8, 16, work)
-            self.assertEqual(work[:2].tolist(), [0, 0])
-            self.assertTrue((work[2:] == -27).all().item())
+            frame_prepare[(1,)](live, live, out_live, out_world, dispatch, control, 8, 16, work, counters)
+            self.assertEqual(work[:counters].tolist(), [0] * counters)
+            self.assertTrue((work[counters:] == -27).all().item())
 
         prepare()
         self.assertEqual(dispatch.item(), 8)
-        work[:2] = live.new_tensor([3, 7])
+        work[:counters] = live.new_tensor([7, 3, 2, 1][:counters])
         summary[2] = 1
-        frame_commit[(1,)](summary, dispatch, control, work)
-        self.assertEqual(control[32:].tolist(), [0, 0])
+        frame_commit[(1,)](summary, dispatch, control, work, counters)
+        self.assertEqual(control[32:].tolist(), [0] * counters)
         self.assertEqual(control[1].item(), 0)
         control[3], summary[2] = 0, 0
         prepare()
-        work[:2] = live.new_tensor([2, 6])
-        frame_commit[(1,)](summary, dispatch, control, work)
-        self.assertEqual(control[32:].tolist(), [2, 6])
+        work[:counters] = live.new_tensor([6, 2, 2, 0][:counters])
+        frame_commit[(1,)](summary, dispatch, control, work, counters)
+        self.assertEqual(control[32:].tolist(), [6, 2, 2, 0][:counters])
         prepare()
         self.assertEqual(dispatch.item(), 5)
         self.assertEqual(out_live[:5].tolist(), list(range(8, 13)))
-        work[:2] = live.new_tensor([1, 3])
-        frame_commit[(1,)](summary, dispatch, control, work)
-        self.assertEqual(control[32:].tolist(), [3, 9])
+        work[:counters] = live.new_tensor([3, 1, 0, 2][:counters])
+        frame_commit[(1,)](summary, dispatch, control, work, counters)
+        self.assertEqual(control[32:].tolist(), [9, 3, 2, 2][:counters])
 
     def test_wide_groups_keep_physical_lanes_and_metadata_together(self):
         from sts2.search.step_kernels import group_rule_rows

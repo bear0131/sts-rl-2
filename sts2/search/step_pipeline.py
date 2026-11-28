@@ -46,7 +46,7 @@ def compact(pool, active_limit=None):
 
 def refresh(pool):
     if not hasattr(pool, "step_status"):
-        status_width = 34 if pool.turn_workers else 32
+        status_width = 32 + pool.turn_work_counters
         pool.step_status = torch.zeros(status_width, device="cuda", dtype=torch.int64)
         pool.step_prefix = torch.empty(pool.n, device="cuda", dtype=torch.int32)
         pool.step_candidates = torch.empty_like(pool.step_prefix)
@@ -140,6 +140,8 @@ class StepPipeline(FramePipeline):
             )
         if p.decision_continuation is not None:
             extra += (p.decision_continuation,)
+        if p.rule_groups is not None:
+            extra += (p.rule_groups, p.grouped_live, p.grouped_meta)
         return super().fingerprint() + (
             tuple(x.data_ptr() for x in extra), self.rule_group_width, self.interleave_rule_rows
         )
@@ -166,6 +168,7 @@ class StepPipeline(FramePipeline):
             self.F,
             256,
             p.decision_continuation if p.turn_workers else None,
+            p.turn_work_counters,
         )
 
     def apply_frame(self):
@@ -196,14 +199,7 @@ class StepPipeline(FramePipeline):
             p.step_status,
         ]
         kernel = "packed_apply_dynamic"
-        if p.turn_workers and p.decision_continuation is not None:
-            p.launch("packed_route_decisions", args, grid=self.launch_rows)
-            p.launch("packed_settle_turns", args, grid=self.launch_rows)
-            kernel = "packed_finish_decisions"
-        elif p.decision_continuation is not None:
-            p.launch("packed_advance_decisions", args, grid=self.launch_rows)
-            kernel = "packed_resume_decisions"
-        elif p.rule_groups is not None:
+        if p.rule_groups is not None and (p.action_workers or p.decision_continuation is None):
             p.launch("packed_select_dynamic", args, grid=self.launch_rows)
             width = min(self.rule_group_width, max(256, triton.next_power_of_2(self.launch_rows)))
             group_rule_rows[(triton.cdiv(self.launch_rows, width),)](
@@ -212,9 +208,21 @@ class StepPipeline(FramePipeline):
             )
             args[1], args[5] = p.grouped_live, p.grouped_meta
             kernel = "packed_apply_selected"
+        if p.decision_continuation is not None:
+            if p.action_workers:
+                p.launch("packed_player_actions", args, grid=self.launch_rows)
+                p.launch("packed_turn_actions", args, grid=self.launch_rows)
+                kernel = "packed_resume_turns"
+            elif p.turn_workers:
+                p.launch("packed_route_decisions", args, grid=self.launch_rows)
+                p.launch("packed_settle_turns", args, grid=self.launch_rows)
+                kernel = "packed_finish_decisions"
+            else:
+                p.launch("packed_advance_decisions", args, grid=self.launch_rows)
+                kernel = "packed_resume_decisions"
         p.launch(kernel, args, grid=self.launch_rows)
         frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status,
-                           p.decision_continuation if p.turn_workers else None)
+                           p.decision_continuation if p.turn_workers else None, p.turn_work_counters)
         compact(p, self.active_limit)
 
     def replay_step(self):
@@ -409,6 +417,8 @@ class StepPipeline(FramePipeline):
             )
             if p.turn_workers and p.decision_continuation is not None:
                 p.step_counts.update(turn_worker_rows=delta[32], general_worker_rows=delta[33])
+                if p.action_workers:
+                    p.step_counts.update(turns_after_player_action=delta[34], consecutive_end_turns=delta[35])
             p.step_counts["context_pauses"] += int(bool(s[27]) and s[5] < target_ticks)
             p.step_last = s
             p.active_count = s[0]

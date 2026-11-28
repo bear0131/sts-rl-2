@@ -63,6 +63,9 @@ def profile_entity_frame(frame, phase="first"):
                 "packed_route_decisions": "advance_player_decision",
                 "packed_settle_turns": "settle_ordered_turn",
                 "packed_finish_decisions": "resume_general_rule",
+                "packed_player_actions": "settle_player_actions",
+                "packed_turn_actions": "settle_turn_actions",
+                "packed_resume_turns": "resume_turn_effects",
             }
             wrap(patches, frame.pool, "launch", rule_stages.get)
             wrap(patches, step_pipeline, "compact", "compact_survivors")

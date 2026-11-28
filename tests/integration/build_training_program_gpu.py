@@ -190,7 +190,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles, owned_piles=owned_piles)
+        emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles,
+             owned_piles=owned_piles, decision_batch=decision_batch)
     if owned_piles and sampler == "rules":
         write(program / "small_redeterminize.cuh", small_world((generated / "small_redeterminize.cuh").read_text()))
     if decision_batch:

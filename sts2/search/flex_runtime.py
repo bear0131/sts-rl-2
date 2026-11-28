@@ -80,16 +80,19 @@ class BattleModules:
                 )
                 self.funcs[name] = f
             if kind == "rules" and deck:
-                route = ptr()
-                status = lib.cuModuleGetFunction(ctypes.byref(route), handle, b"packed_route_decisions")
-                if status == 0:
-                    self.funcs["packed_route_decisions"] = route
-                    for name in ("packed_settle_turns", "packed_finish_decisions"):
+                for first, *rest in (("packed_player_actions", "packed_turn_actions", "packed_resume_turns"),
+                                     ("packed_route_decisions", "packed_settle_turns", "packed_finish_decisions")):
+                    worker = ptr()
+                    status = lib.cuModuleGetFunction(ctypes.byref(worker), handle, first.encode())
+                    if status == 500:
+                        continue
+                    check(status, first)
+                    self.funcs[first] = worker
+                    for name in rest:
                         worker = ptr()
                         check(lib.cuModuleGetFunction(ctypes.byref(worker), handle, name.encode()), name)
                         self.funcs[name] = worker
-                elif status != 500:
-                    check(status, "route battle decisions")
+                    break
                 advance, resume = ptr(), ptr()
                 status = lib.cuModuleGetFunction(ctypes.byref(advance), handle, b"packed_advance_decisions")
                 if status == 0:

@@ -3,39 +3,7 @@
 #pragma once
 namespace training_battle {
 using namespace sts;
-#include "training_producers.h"
-inline bool quietEnemyHits(BattleContext &b, Monster &m, int base, int hits) {
-    auto &p = b.player;
-    if (hits < 1 || m.isDeadOrEscaped() || p.block < 0 || p.hasStatus<PS::THORNS>() ||
-        p.hasStatus<PS::FLAME_BARRIER>() || m.hasStatus<MS::PAINFUL_STABS>() ||
-        p.hasRelic<R::CENTENNIAL_PUZZLE>() || p.hasRelic<R::RUNIC_CUBE>()) return false;
-    const int damage = m.calculateDamageToPlayer(b, base);
-    if (damage < 0 || static_cast<long long>(damage) * hits >= static_cast<long long>(p.curHp) + p.block)
-        return false;
-    // The source is live, HP remains positive and each hit has no queued
-    // reaction. All hits use the damage captured by attackPlayerHelper.
-    for (int i = 0; i < hits; ++i) p.attacked(b, m.idx, damage);
-    b.loopCount += hits;
-    return true;
-}
-#include "decision_enemy_moves.h"
-
-bool runQueuedEffect(BattleContext &b);
-inline bool advanceTurnEffect(BattleContext &b) {
-    const auto op = b.actionQueue.head();
-    const int arg = op.args[0];
-    if (op.id == emit_DrawCards(0).op.id || op.id == -1 - int(OpeningAction::Draw)) {
-        b.actionQueue.consume();
-        b.drawCards(arg);
-    } else if (op.id == emit_GainBlock(0).op.id || op.id == -1 - int(OpeningAction::Block)) {
-        b.actionQueue.consume();
-        b.player.gainBlock(b, arg);
-    } else if (op.id == emit_GainEnergy(0).op.id || op.id == -1 - int(OpeningAction::Energy)) {
-        b.actionQueue.consume();
-        b.player.gainEnergy(arg);
-    } else return runQueuedEffect(b);
-    return true;
-}
+bool advanceTurnEffect(BattleContext &battle);
 
 inline bool advanceTurnCard(BattleContext &b) {
     const auto &next = b.cardQueue.front();
@@ -82,11 +50,20 @@ inline TurnStop advanceTurnDecision(BattleContext &b) {
         } else if (b.monsterTurnIdx < b.monsters.monsterCount) {
             const int i = b.monsterTurnIdx;
             auto &m = b.monsters.arr[i];
-            // Extra rolls must occur before any queued intent or damage.
-            if (b.loopCount < 999900 && !b.monsters.extraRollMoveOnTurn.test(i) &&
-                !b.monsters.skipTurn[i] && m.id != MonsterId::INVALID && !m.isDying() && !m.isEscaping() &&
-                advanceEnemyMove(b, m)) ++b.monsterTurnIdx;
-            else b.monsters.doMonsterTurn(b);
+            if (m.id != MonsterId::INVALID && !m.isDying() && !m.isEscaping()) {
+                if (b.monsters.skipTurn[i]) b.monsters.skipTurn.set(i, false);
+                else if (!m.takeDecisionTurn(b)) {
+                    --b.loopCount;
+                    return TurnStop::rules;
+                }
+            }
+            // Native extra-roll bookkeeping follows the move and precedes its queued effects.
+            const int slot = b.monsterTurnIdx;
+            if (slot < int(b.monsters.extraRollMoveOnTurn.size()) && b.monsters.extraRollMoveOnTurn.test(slot)) {
+                b.noOpRollMove();
+                b.monsters.extraRollMoveOnTurn.set(slot, false);
+            }
+            ++b.monsterTurnIdx;
             continue;
         } else {
             b.monsters.skipTurn.reset();

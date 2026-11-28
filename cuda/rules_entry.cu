@@ -465,45 +465,35 @@ __device__ inline int rule_action_group(const sts::BattleContext& state, unsigne
     policy_seeds, temperatures, stats, alive, outcomes, values, \
     chosen, draws, root_boss, root_maximum, root_limits, job_generation, \
     root_generation, root_done, dispatch, summary, control FRAME_DECK_ARGS
-enum class RulePhase { fused, select, apply, route, turn, resume };
+enum class RulePhase { fused, select, apply, player, turn, resume };
 #ifdef STS_DECISION_BATCH
 #include "training/decision_turn.h"
 #include "training/decision_enemy.h"
 namespace training_battle {
-// Two counts followed by two lists of up to one ticket per frame row.
-// A row owns one sampled decision followed by at most three forced actions.
-// The original row indexes scores and metadata even after the order changes.
+// Four counters, then two lists of at most one ticket per grouped frame row.
+// A ticket carries the already selected action and its original forced depth.
 enum class Pending { action, turnRules, valueEffects };
 struct DecisionWork {
     int *data;
     int count;
     void submit(bool turn, int row, int step, Pending pending) {
         int queue = turn ? 0 : 1;
-        int slot = atomicAdd(data + queue, 1);
+        unsigned mask = __activemask();
+        int lane = threadIdx.x & 31, leader = __ffs(mask) - 1;
+        unsigned forced = __ballot_sync(mask, step != 0);
+        int base = 0;
+        if (lane == leader) {
+            base = atomicAdd(data + queue, __popc(mask));
+            if (turn && forced) atomicAdd(data + 2, __popc(forced));
+        }
+        int slot = __shfl_sync(mask, base, leader) + __popc(mask & ((1u << lane) - 1));
         device_state::require(slot < count);
-        data[2 + queue * count + slot] = row * 16 + int(pending) * 4 + step;
+        data[4 + queue * count + slot] = row * 16 + int(pending) * 4 + step;
     }
     int ticket(int queue, int worker) const {
-        return worker < data[queue] ? data[2 + queue * count + worker] : -1;
+        return worker < data[queue] ? data[4 + queue * count + worker] : -1;
     }
 };
-enum class Progress { selectedSource, settled, needsAction };
-inline Progress advancePlayerDecision(BattleContext &b, unsigned bits, int &prefix) {
-    if (deck_chain::select_source(bits, prefix)) return Progress::selectedSource;
-    const sts::search::Action action(bits);
-    const auto type = action.getActionType();
-    if (type != sts::search::ActionType::CARD || b.inputState != InputState::PLAYER_NORMAL ||
-        !b.cardQueue.isEmpty()) return Progress::needsAction;
-    const int source = action.getSourceIdx();
-    device_state::require(source >= 0 && source < b.cards.cardsInHand);
-    const CardQueueItem item(b.cards.hand[source], action.getTargetIdx(), b.player.energy);
-    QuietEffect effect;
-    if (!preparePlainCard(b, item, effect)) return Progress::needsAction;
-    b.cardQueue.pushBack(item);
-    settlePlainCard(b, effect);
-    prefix &= split_target::mode;
-    return Progress::settled;
-}
 }
 #endif
 template<RulePhase phase>
@@ -529,7 +519,7 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
  device_state::require(job_generation[i]==root_generation[root]);
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
  int na=meta[row*4],start=meta[row*4+2];device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&(s.outcome==sts::Outcome::UNDECIDED||finishingTurn));
- if constexpr (phase != RulePhase::apply && phase != RulePhase::turn && phase != RulePhase::resume) {
+ if constexpr (phase == RulePhase::fused || phase == RulePhase::select) {
   int pick=0;draws[i]=-1.;
   if(na>1){
 #ifdef STS_FULL480_DECK
@@ -557,28 +547,26 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
 #ifdef STS_FULL480_DECK
     bool changed;
 #ifdef STS_DECISION_BATCH
-    if constexpr (phase == RulePhase::route || phase == RulePhase::turn) {
-        using namespace training_battle;
+    if constexpr (phase == RulePhase::player) {
         if(sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN) {
-            if constexpr (phase==RulePhase::route) {
-                work.submit(true,row,step,Pending::action);
-                return;
-            } else {
-                if(!beginTurnDecision(s)) { work.submit(false,row,step,Pending::action); return; }
-                const TurnStop stop=advanceTurnDecision(s);
-                if(stop!=TurnStop::settled) {
-                    work.submit(false,row,step,stop==TurnStop::valueEffects ? Pending::valueEffects : Pending::turnRules);
-                    return;
-                }
-                prefix[i]&=split_target::mode;
-                changed=true;
-            }
-        } else {
-            const auto result=advancePlayerDecision(s,chosen[i],prefix[i]);
-            if(result==Progress::needsAction) { work.submit(false,row,step,Pending::action); return; }
-            changed=result==Progress::settled;
+            work.submit(true,row,step,Pending::action);
+            return;
         }
+        changed=deck_chain::execute(chosen[i],s,prefix[i]);
+    } else if constexpr (phase == RulePhase::turn) {
+        using namespace training_battle;
+        device_state::require(sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN);
+        if(step!=first) atomicAdd(work.data+3,1);
+        if(!beginTurnDecision(s)) { work.submit(false,row,step,Pending::action); return; }
+        const TurnStop stop=advanceTurnDecision(s);
+        if(stop!=TurnStop::settled) {
+            work.submit(false,row,step,stop==TurnStop::valueEffects ? Pending::valueEffects : Pending::turnRules);
+            return;
+        }
+        prefix[i]&=split_target::mode;
+        changed=true;
     } else if constexpr (phase == RulePhase::resume) {
+        if(step!=first) atomicAdd(work.data+3,1);
         if(step==first && finishingTurn) {
             training_battle::resumeTurnDecision(s, pending==Pending::valueEffects ?
                 training_battle::TurnStop::valueEffects : training_battle::TurnStop::rules);
@@ -635,13 +623,13 @@ extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
     run_rule_frame<RulePhase::apply>(FRAME_ARGS, nullptr);
 }
 #ifdef STS_DECISION_BATCH
-extern "C" __global__ void packed_route_decisions(FRAME_PARAMS, int* work) {
-    run_rule_frame<RulePhase::route>(FRAME_ARGS, work);
+extern "C" __global__ void packed_player_actions(FRAME_PARAMS, int* work) {
+    run_rule_frame<RulePhase::player>(FRAME_ARGS, work);
 }
-extern "C" __global__ void packed_settle_turns(FRAME_PARAMS, int* work) {
+extern "C" __global__ void packed_turn_actions(FRAME_PARAMS, int* work) {
     run_rule_frame<RulePhase::turn>(FRAME_ARGS, work);
 }
-extern "C" __global__ void packed_finish_decisions(FRAME_PARAMS, int* work) {
+extern "C" __global__ void packed_resume_turns(FRAME_PARAMS, int* work) {
     run_rule_frame<RulePhase::resume>(FRAME_ARGS, work);
 }
 #endif

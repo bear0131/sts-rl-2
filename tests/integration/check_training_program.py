@@ -52,11 +52,12 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
         (directory / name).symlink_to(ROOT / name)
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
-    emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles, owned_piles=owned_piles)
+    emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles,
+         owned_piles=owned_piles, decision_batch=flat)
     if owned_piles:
         shutil.copyfile(generated / "decision_state_codec.h", game / "include/state_codec.h")
     if flat:
-        decision_enemy_moves(game, game / "include")
+        decision_enemy_moves(game, generated)
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
     shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
     shutil.copytree(ROOT / "cuda/training", game / "include/training")
@@ -79,7 +80,10 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
             file.write_text(replace_once(code, needle, f"    {name}();\n" + needle))
     if flat:
         source = replace_once(battle.read_text(), "using namespace sts;",
-                              "using namespace sts;\nextern void countCardPath(int);")
+                              "using namespace sts;\nextern void countCardPath(int);\n"
+                              "extern void checkNativePlayerTurn(sts::BattleContext &);")
+        next_iteration = "        if (++loopCount > 1000000 || monsters.monstersAlive < 0 || turn > 500) {"
+        source = replace_once(source, next_iteration, "        checkNativePlayerTurn(*this);\n" + next_iteration)
         code = "    if (direct) {\n        ++loopCount;"
         battle.write_text(replace_once(source, code,
             "    countCardPath(!direct ? 0 : !quiet.ready ? 1 : quiet.target < 0 ? 2 : 3);\n" + code))

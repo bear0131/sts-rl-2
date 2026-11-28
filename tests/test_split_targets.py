@@ -345,3 +345,8 @@ class LiveCombat(unittest.TestCase):
             self.assertEqual(counts2[key], counts[key])
         self.assertGreater(grouped.pool.step_counts["fused_targets"], 0)
         self.assertGreater(grouped.pool.step_counts["fused_end_turns"], 0)
+        if grouped.pool.action_workers:
+            steps = grouped.pool.step_counts
+            self.assertEqual(steps["turns_after_player_action"] + steps["consecutive_end_turns"], steps["fused_end_turns"])
+            self.assertLessEqual(steps["turns_after_player_action"], steps["turn_worker_rows"])
+            self.assertLessEqual(steps["general_worker_rows"], steps["turn_worker_rows"])
