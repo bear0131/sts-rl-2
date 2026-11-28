@@ -29,14 +29,24 @@ def run(checkpoint, horizon, mode, policy="normal", chunks=None, labels=None):
     close = TokenSearch.close
     holder, evidence, released, final = {}, {}, {}, []
     searches = []
+    cross = mode in ("cross", "cross_hold", "wave")
+    hold = mode in ("hold", "cross_hold")
+    openings = None
 
     def initialize(search, *args, **kwargs):
+        nonlocal openings
         init(search, *args, **kwargs, release_completed_roots=mode != "ordinary")
+        if cross:
+            from sts2.search.decision import root_request
+            from sts2.search.successor_roots import SuccessorOpenings
+
+            openings = SuccessorOpenings(search, root_request, submit)
+            search.offer_successors = openings.offer
         searches.append(search)
 
     def submitted(pool, requests):
-        handles = submit(pool, requests)
-        if mode != "hold" or holder or evidence or len(handles) < 2:
+        handles = openings.admit(pool, requests) if cross else submit(pool, requests)
+        if not hold or holder or evidence or len(handles) < 2:
             return handles
         for key, handle in reversed(list(handles.items())):
             offset = handle.slot * pool.budget_cap
@@ -88,7 +98,7 @@ def run(checkpoint, horizon, mode, policy="normal", chunks=None, labels=None):
     def collecting(model, games, observations, *args, **kwargs):
         keys = list(observations[0])
         result = collect(model, games, observations, *args, **kwargs)
-        if mode == "hold":
+        if hold:
             assert evidence and not holder, "no real environment advanced before the held rule"
             step, slot = evidence["step"], evidence["completed_slot"]
             buf = result[0]
@@ -104,6 +114,9 @@ def run(checkpoint, horizon, mode, policy="normal", chunks=None, labels=None):
         return close(search)
 
     with ExitStack() as scope:
+        if mode == "wave":
+            from sts2.search.step_pipeline import StepPipeline
+            scope.enter_context(patch.object(StepPipeline, "one_completion_handoff", True))
         if mode != "ordinary" and not hasattr(simulator.UpperValueRuntime, "probe_arrays"):
             from sts_probe_cache import UpperValueRuntime
             scope.enter_context(patch.object(simulator, "UpperValueRuntime", UpperValueRuntime))
@@ -118,7 +131,7 @@ def run(checkpoint, horizon, mode, policy="normal", chunks=None, labels=None):
     output = {k: data[k] for k in ("hashes", "ends", "work", "real_actions", "optimizer_updates")}
     output["final_observations"] = final
     return dict(mode=mode, policy=policy, seconds=data["sample_seconds"], output=output,
-                held=evidence, released=released)
+                held=evidence, released=released, openings=openings.report() if cross else None)
 
 
 def main():
@@ -126,7 +139,7 @@ def main():
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--horizon", type=int, default=4)
-    parser.add_argument("--modes", nargs="+", choices=("ordinary", "hold", "ready"),
+    parser.add_argument("--modes", nargs="+", choices=("ordinary", "hold", "ready", "cross", "cross_hold", "wave"),
                         default=["ordinary", "hold", "ready"])
     parser.add_argument("--fixed", action="store_true")
     args = parser.parse_args()
@@ -154,10 +167,17 @@ def main():
     for mode in args.modes:
         record(run(cp, args.horizon, mode))
     if args.fixed:
-        for mode in ("ordinary", "ready"):
+        candidates = [mode for mode in ("cross", "wave") if mode in args.modes]
+        if candidates:
             chunks, labels = [], []
-            for policy in ("record", "replay", "replay"):
-                record(run(cp, args.horizon, mode, policy, chunks, labels))
+            record(run(cp, args.horizon, "ordinary", "record", chunks, labels))
+            for mode in ("ordinary", *candidates, *reversed(candidates), "ordinary"):
+                record(run(cp, args.horizon, mode, "replay", chunks, labels))
+        else:
+            for mode in ("ordinary", "ready"):
+                chunks, labels = [], []
+                for policy in ("record", "replay", "replay"):
+                    record(run(cp, args.horizon, mode, policy, chunks, labels))
 
 
 if __name__ == "__main__":

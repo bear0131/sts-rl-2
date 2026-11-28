@@ -19,8 +19,8 @@ from sts2.session import Session
 
 
 class PublicReader:
-    def __init__(self, binary, arena, codec):
-        self.module = Module(binary, ['live_public_layout', 'live_public_rows', 'live_root_choices'])
+    def __init__(self, binary, arena, codec, extra_kernels=()):
+        self.module = Module(binary, ['live_public_layout', 'live_public_rows', 'live_root_choices', *extra_kernels])
         self.decoder = codec.decoder
         self.cards = self.decoder.tables['card'].to(device='cuda', dtype=torch.int32)
         layout = torch.empty(6, device='cuda', dtype=torch.int32)
@@ -42,17 +42,24 @@ class PublicReader:
         self.keys = allocate(native_actions.AUTOREGRESSIVE_SIZE, torch.int64)
         self.meta = allocate(3, torch.int32)
 
-    def read(self, arena, slots, prefixes, opening):
-        n = len(slots)
-        indices = torch.as_tensor(slots, device='cuda', dtype=torch.int32)
-        device_prefix = torch.as_tensor(prefixes, device='cuda', dtype=torch.int32)
+    def publish(self, arena, indices, device_prefix):
+        n = indices.numel()
         arrays = [arena.arena, indices, device_prefix, self.cards, self.categorical, self.scalars,
                   self.piles, self.misc, self.bits, self.outcome]
         self.module.launch('live_public_rows', arrays, [encode.N_CARDS, int(encode.UPGRADE_SCALE), n],
                            grid=n, threads=8)
         self.module.launch('live_root_choices', [arena.arena, indices, self.bits, self.keys, self.meta],
                            [n], grid=n, threads=8)
-        c, f, piles, misc, bits, outcome = (v[:n].cpu() for v in arrays[4:])
+    def read(self, arena, slots, prefixes, opening):
+        indices = torch.as_tensor(slots, device='cuda', dtype=torch.int32)
+        device_prefix = torch.as_tensor(prefixes, device='cuda', dtype=torch.int32)
+        self.publish(arena, indices, device_prefix)
+        return self.decode(slots, prefixes, opening)
+
+    def decode(self, slots, prefixes, opening):
+        n = len(slots)
+        fields = (self.categorical, self.scalars, self.piles, self.misc, self.bits, self.outcome)
+        c, f, piles, misc, bits, outcome = (v[:n].cpu() for v in fields)
         keys = self.keys[:n].cpu().numpy().view(np.uint64)
         states = self.meta[:n].cpu().numpy()
         live = np.flatnonzero(outcome.numpy() == 0)

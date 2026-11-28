@@ -8,6 +8,53 @@
 #include "compact-observation-device.h"
 #include "split_targets.cuh"
 #include "training/permanent_state.cuh"
+#include "training/combat_choice.cuh"
+
+// One warp exponentiates a public distribution. Its ordered FP64 sum follows
+// the rollout's button order, including holes and the partial trailing sum.
+extern "C" __global__ void live_sample_button(const float* logp, const unsigned long long* random,
+                                              const int* slots, int* chosen, int rows) {
+    const int row = blockIdx.x, lane = threadIdx.x;
+    if (row >= rows) return;
+    const int slot = slots[row];
+    __shared__ double cdf[198];
+    for (int button = lane; button < 198; button += 32)
+        cdf[button] = exp(double(logp[198 * slot + button]));
+    __syncwarp();
+    if (lane != 0) return;
+    double sum = 0.;
+    for (int button = 0; button < 198; ++button) {
+        sum += cdf[button];
+        cdf[button] = sum;
+    }
+    const double ticket = (double(random[slot] >> 11) * 0x1.0p-53) * sum;
+    int button = 0;
+    while (button < 198 && cdf[button] <= ticket) ++button;
+    device_state::require(button < 198);
+    chosen[row] = button;
+}
+
+// Each admitted row names one exclusive, constructed real fight. The public
+// map and prefix come from that same fight on the current stream.
+extern "C" __global__ void live_apply_button(sts::BattleContext* states, const int* slots, int* prefixes,
+                                             const int* actionBits, const int* chosen, int* transitions,
+                                             unsigned long long* revisions, int rows) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= rows) return;
+    const int slot = slots[row], button = chosen[row];
+    device_state::require(button >= 0 && button < 198);
+    const unsigned bits = unsigned(actionBits[198 * row + button]);
+    device_state::require(bits != 0xffffffffu && states[slot].outcome == sts::Outcome::UNDECIDED);
+    int& prefix = prefixes[row];
+    if (deck_chain::select_source(bits, prefix)) {
+        transitions[row] = 0;
+        return;
+    }
+    deck_chain::resolve_choice(sts::search::Action(bits), prefix).execute(states[slot]);
+    prefix &= split_target::mode;
+    transitions[row] = 1;
+    ++revisions[slot];
+}
 
 extern "C" __global__ void live_public_layout(int* out) {
     out[0] = sizeof(sts::BattleContext);

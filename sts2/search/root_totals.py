@@ -29,8 +29,8 @@ def _mean(VALUES, PLAN, OUT, WIDTH: tl.constexpr, LOG_WIDTH: tl.constexpr):
     tl.store(OUT + action, (total / visits).to(tl.float32))
 
 
-def action_means(values, offsets, buttons, budgets):
-    """Return visited buttons and FP32 means, preserving a partial last world."""
+def action_layout(offsets, buttons, budgets):
+    """Derive the ordered leaf ranges and public columns when the roots are admitted."""
     counts = np.array([len(row) for row in buttons], np.int32)
     budgets = np.asarray(budgets, np.int32)
     visited = np.minimum(budgets, counts)
@@ -38,14 +38,23 @@ def action_means(values, offsets, buttons, budgets):
     local = np.arange(len(owners)) - np.repeat(np.cumsum(visited) - visited, visited)
     visits = (budgets[owners] - 1 - local) // counts[owners] + 1
     plan = np.column_stack((np.asarray(offsets)[owners] + local, counts[owners], visits)).astype(np.int32)
-    plan_gpu = torch.as_tensor(plan, device=values.device)
-    means = values.new_empty(len(owners))
+    ids = np.concatenate([row[:n] for row, n in zip(buttons, visited, strict=True)])
     width = triton.next_power_of_2(int(visits.max()))
-    _mean[(len(owners),)](values, plan_gpu, means, width, width.bit_length() - 1)
-    host = means.cpu().numpy()
+    return owners, ids, visits, plan, width
+
+
+def device_means(values, plan, width):
+    means = values.new_empty(plan.shape[0])
+    _mean[(plan.shape[0],)](values, plan, means, width, width.bit_length() - 1)
+    return means
+
+
+def action_means(values, offsets, buttons, budgets):
+    """Return visited buttons and FP32 means, preserving a partial last world."""
+    owners, ids, visits, plan, width = action_layout(offsets, buttons, budgets)
+    host = device_means(values, torch.as_tensor(plan, device=values.device), width).cpu().numpy()
     if not np.isfinite(host).all():
         raise ValueError("nonfinite token teacher search value")
-    ids = np.concatenate([row[:n] for row, n in zip(buttons, visited, strict=True)])
     return owners, ids, visits, host
 
 

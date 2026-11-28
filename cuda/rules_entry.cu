@@ -55,17 +55,8 @@ inline unsigned long long next(unsigned long long*s){
 }
 inline double uniform(unsigned long long*s){return double(next(s)>>11)*0x1.0p-53;}
 }
+#include "training/combat_choice.cuh"
 namespace deck_chain {
-inline bool select_source(unsigned bits,int&prefix){
- if((bits>>29)==7){
-  const unsigned group=bits&0xffff;
-  device_state::require(prefix==split_target::mode && group<15);
-  prefix|=int(group+1)<<10; return true;
- }
- const sts::search::Action action(bits);
- if(action.getActionType()==sts::search::kSelectNext){prefix|=1<<action.getSourceIdx();return true;}
- return false;
-}
 __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
  if(select_source(bits,prefix))return false;
  const sts::search::Action action(bits);
@@ -95,8 +86,7 @@ __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
  }
  turn.normal.upgrade_levels=0;
 #endif
- if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
- else action.execute(s);
+ resolve_choice(action,prefix).execute(s);
  prefix&=split_target::mode;return true;
 }
 inline void context_changed(const sts::BattleContext&s,int i,int root,unsigned long long*previous,int*dirty,const int*enabled){

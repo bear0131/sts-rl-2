@@ -1,6 +1,7 @@
 """One captured frame includes observation, model, apply, and final compaction."""
 
-import collections, time
+import collections
+import time
 from .frame_pipeline import FramePipeline, torch, triton
 from .step_kernels import (
     compact_local,
@@ -42,7 +43,7 @@ def compact(pool, active_limit=None, completed_budgets=None):
         *((pool.step_candidates, True) if active_limit is not None else ()),
     )
     notify = () if completed_budgets is None else (
-        pool.root_done, completed_budgets, pool.m, triton.next_power_of_2(pool.m))
+        pool.root_done, completed_budgets, pool.m, triton.next_power_of_2(pool.m), completed_budgets.numel() > pool.m)
     compact_finish[(1,)](pool.step_totals, pool.step_status, nb, cb, *notify)
 
 
@@ -71,6 +72,7 @@ def refresh(pool):
 
 
 class StepPipeline(FramePipeline):
+    one_completion_handoff = False
     device_tick_limit = 128
     active_limit = None
     interleave_rule_rows = False
@@ -238,18 +240,23 @@ class StepPipeline(FramePipeline):
         """Advance one fixed root batch synchronously, with no intervening weight update."""
         self._draining = True
         self._return_completed = after_wave is not None
+        one_handoff = after_wave is not None and self.one_completion_handoff
+        delivered = False
         try:
             if after_wave is not None:
                 pool = self.pool
-                if self.completed_budgets is None:
-                    self.completed_budgets = torch.zeros_like(pool.budgets)
+                size = pool.m + int(one_handoff)
+                if self.completed_budgets is None or self.completed_budgets.numel() != size:
+                    self.completed_budgets = pool.budgets.new_zeros(size)
                 slots = [handle.slot for handle in pool.ledger.pending.values()]
                 ids = torch.as_tensor(slots, dtype=torch.long, device=pool.budgets.device)
                 self.completed_budgets[ids] = pool.budgets[ids]
             while self.pool.active_count:
                 self.pool.tick()
-                if after_wave is not None:
+                if after_wave is not None and (not one_handoff or not self.pool.active_count or
+                                               (not delivered and self.completed_budgets[-1].item())):
                     after_wave()
+                    delivered = True
         finally:
             if after_wave is not None:
                 self.completed_budgets.zero_()

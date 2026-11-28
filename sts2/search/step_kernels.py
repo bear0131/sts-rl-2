@@ -73,7 +73,8 @@ def compact_scatter(
 
 @triton.jit
 def compact_finish(TOTALS, C, NB: tl.constexpr, CB: tl.constexpr,
-                   ROOT_DONE=None, DUE=None, ROOTS: tl.constexpr = 0, RB: tl.constexpr = 1):
+                   ROOT_DONE=None, DUE=None, ROOTS: tl.constexpr = 0, RB: tl.constexpr = 1,
+                   ONE_HANDOFF: tl.constexpr = False):
     if tl.load(C + 4):
         q = tl.arange(0, CB)
         n = tl.sum(tl.load(TOTALS + q, q < NB, 0), 0)
@@ -86,8 +87,18 @@ def compact_finish(TOTALS, C, NB: tl.constexpr, CB: tl.constexpr,
             budget = tl.load(DUE + owner, owner < ROOTS, 0)
             done = tl.load(ROOT_DONE + owner, owner < ROOTS, 0)
             ready = (budget > 0) & (budget == done)
-            if tl.sum(ready.to(tl.int32), 0):
-                tl.store(DUE + owner, 0, ready)
+            nready = tl.sum(ready.to(tl.int32), 0)
+            if ONE_HANDOFF:
+                ndue = tl.sum((budget > 0).to(tl.int32), 0)
+                notify = (nready > 0) & (nready * 2 >= ndue)
+            else:
+                notify = nready > 0
+            if notify:
+                if ONE_HANDOFF:
+                    tl.store(DUE + owner, 0, budget > 0)
+                    tl.store(DUE + ROOTS, 1)
+                else:
+                    tl.store(DUE + owner, 0, ready)
                 # The conditional graph checks this bound before its next frame.
                 tl.store(C + 28, tl.load(C + 5))
 

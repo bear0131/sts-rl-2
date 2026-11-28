@@ -238,6 +238,7 @@ def collect_tokens(
         draws = np.fromiter((r.random() for r in rng), np.float64) if upper_stream is not None else None
         early_actions = {}
         published = []
+        offer_successors = getattr(search_owner, "offer_successors", None)
         if search is not None:
             if overlap:
                 def advance_independent():
@@ -275,6 +276,8 @@ def collect_tokens(
                                 advanced[slot] = games[slot].step(
                                     button, previous_observation=observations[slot], batch_combat=True)
                         stats["overlapped_upper_choices"] += len(early_actions)
+                    if offer_successors is not None and t + 1 < cfg.horizon:
+                        offer_successors(games, advanced, observations, live_rows)
                 if upper_stream is not None and getattr(search_owner, "release_completed_roots", False):
                     def advance_completed(slots, root_means, root_visits):
                         features["search_mean"][slots] = root_means
@@ -296,6 +299,8 @@ def collect_tokens(
                         early_actions.update(zip(slots, buttons, strict=True))
                         advanced.update(advance_search_games(slots, buttons, games, observations, live_rows))
                         stats["released_search_actions"] += len(slots)
+                        if offer_successors is not None and t + 1 < cfg.horizon:
+                            offer_successors(games, advanced, observations, live_rows)
 
                     def dispatch_completed(slots, root_means, root_visits):
                         with torch.cuda.stream(upper_stream):
