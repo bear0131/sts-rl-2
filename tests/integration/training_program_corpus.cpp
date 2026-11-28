@@ -7,6 +7,10 @@
 #include "state_codec.h"
 #include "split_targets.cuh"
 #include "training/card_hooks.h"
+#include "training/decision_turn.h"
+#ifdef STS_FLAT_RULES
+#include "training/decision_enemy.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -33,6 +37,8 @@ static std::array<long long, 4> cardPaths{};
 static bool countActualRun = false;
 static int plainDecisions = 0;
 static int directTurns = 0, directDraws = 0;
+static int completeEnemyTurns = 0, partialEnemyTurns = 0, declinedEnemyTurns = 0;
+static Words saved(sts::BattleContext &state);
 #ifdef STS_TRACK_PILES
 struct PileSnapshot {
     unsigned long long revision;
@@ -96,6 +102,28 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
         if ((a.bits >> 29) == 7) prefix |= (int(a.bits & 0xffff) + 1) << 10;
         else if (a.getActionType() == sts::search::kSelectNext) prefix |= 1 << a.getSourceIdx();
         else {
+#ifdef STS_FLAT_RULES
+            if (a.getActionType() == Type::END_TURN && countActualRun) {
+                auto direct = b;
+                countActualRun = false;
+                const bool accepted = training_battle::beginEnemyPhase(direct);
+                if (accepted) {
+                    if (training_battle::advanceEnemyPhase(direct)) ++completeEnemyTurns;
+                    else {
+                        ++partialEnemyTurns;
+                        direct.executeActions();
+                    }
+                } else {
+                    ++declinedEnemyTurns;
+                    if (saved(direct) != saved(b) || direct.loopCount != b.loopCount)
+                        throw std::runtime_error("declined End Turn changed the branch");
+                }
+                countActualRun = true;
+                a.execute(b);
+                if (accepted && (saved(direct) != saved(b) || direct.loopCount != b.loopCount))
+                    throw std::runtime_error("enemy continuation differs from the original decision");
+            } else
+#endif
             if (a.getActionType() == sts::search::kSelectStop)
                 Action(Type::MULTI_CARD_SELECT, prefix & split_target::hand_mask).execute(b);
             else a.execute(b);
@@ -257,6 +285,32 @@ static void checkTransmutation(Words &pre) {
 }
 
 #ifdef STS_FLAT_RULES
+static void checkEnemyBoundary(Words &pre) {
+    using namespace sts;
+    BattleContext root{};
+    device_state::Archive<true> input{pre.data(), int(pre.size())};
+    input.field(root);
+    root.inputState = InputState::EXECUTING_ACTIONS;
+    root.turnHasEnded = true;
+    root.endTurnQueued = false;
+    root.monsterTurnIdx = root.monsters.monsterCount;
+    root.actionQueue.clear();
+    root.cardQueue.clear();
+    for (bool valueLeaf : {false, true}) {
+        auto direct = root;
+        direct.stopAfterEnemyTurn = valueLeaf;
+        direct.turn = 19;
+        direct.player.curHp = 1;
+        direct.player.setHasRelic<R::MARK_OF_THE_BLOOM>(true);
+        direct.setHeavenlyPunishment(true);
+        auto original = direct;
+        if (!training_battle::advanceEnemyPhase(direct)) direct.executeActions();
+        original.executeActions();
+        if ((!valueLeaf && direct.outcome != Outcome::PLAYER_LOSS) ||
+            saved(direct) != saved(original) || direct.loopCount != original.loopCount)
+            throw std::runtime_error("terminal or value-only turn continuation differs");
+    }
+}
 static void checkDirectTurns(Words &pre) {
 #ifdef STS_DIRECT_TURNS
     using namespace sts;
@@ -415,6 +469,7 @@ int main(int argc, char **argv) {
 #ifdef STS_FLAT_RULES
                 checkSingleEffectCards(pre);
                 checkDirectTurns(pre);
+                checkEnemyBoundary(pre);
 #endif
             }
             const auto before = cardPaths;
@@ -445,6 +500,8 @@ int main(int argc, char **argv) {
     std::printf(" native_actions=%lld direct_instructions=%lld promotions=%lld\n",
                 instructions[0], instructions[1], instructions[2]);
 #ifdef STS_FLAT_RULES
+    std::printf("complete_enemy_turns=%d partial_enemy_turns=%d declined_enemy_turns=%d\n",
+                completeEnemyTurns, partialEnemyTurns, declinedEnemyTurns);
     std::printf("queued_cards=%lld single_with_pending_after=%lld direct_block=%lld direct_hit=%lld\n",
                 cardPaths[0], cardPaths[1], cardPaths[2], cardPaths[3]);
 #endif

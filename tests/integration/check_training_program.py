@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from training_battle import replace_once
-from training_rule_program import emit
+from training_rule_program import decision_enemy_moves, emit
 
 
 PROBE = """
@@ -53,6 +53,8 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False):
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
     emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles)
+    if flat:
+        decision_enemy_moves(game, game / "include")
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
     shutil.copytree(generated / "src", game / "src", dirs_exist_ok=True)
     shutil.copytree(ROOT / "cuda/training", game / "include/training")

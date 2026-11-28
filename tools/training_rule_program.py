@@ -25,6 +25,63 @@ def restrict_cases(body, kind, names):
     return pattern.sub(lambda m: m[0] if m[2] in names else m[1], body)
 
 
+def decision_enemy_moves(game, output):
+    """Lower whole, straight-line enemy moves. An unrecognized case stays in the native executor."""
+    source = (game / "src/combat/MonsterSpecific.cpp").read_text()
+    body = re.sub(r"//[^\n]*", "", definition(source, "Monster::takeTurn"))
+    labels = list(re.finditer(r"^        (?:case MMID::(\w+)|default):", body, re.M))
+    amount = r"\d+|asc(?:2|3|4|9|17|18|19) \? \d+ : \d+"
+    successor = re.compile(r"(setMove\(MMID::(\w+)\)|rollMove\(bc\)|"
+                           r"bc\.addToBot\(Actions::(?:SetMonsterMove\(idx, MMID::(\w+)\)|RollMove\(idx\))\))")
+    cases = []
+    for current, following in zip(labels, labels[1:]):
+        name = current[1]
+        if not name:
+            continue
+        lines = body[current.end():following.start()].strip().strip("{}").strip()
+        ops = [" ".join(op.split()).replace("( ", "(").replace(" )", ")") for op in lines.split(";") if op.strip()]
+        if not ops or ops.pop() != "break":
+            continue
+        no_op_roll = bool(ops and ops[-1] == "bc.noOpRollMove()")
+        if no_op_roll:
+            ops.pop()
+        next_move = successor.fullmatch(ops.pop()) if ops else None
+        if not next_move or len(ops) > 1:
+            continue
+        code = []
+        if ops:
+            attack = re.fullmatch(r"attackPlayerHelper\(bc, (" + amount + r")(?:, (\d+))?\)", ops[0])
+            block = re.fullmatch(r"addBlock\((" + amount + r")\)", ops[0])
+            buff = re.fullmatch(r"buff<MS::(\w+)>\((" + amount + r")\)", ops[0])
+            if attack:
+                # An immediate random intent may inspect the pre-damage player.
+                if next_move[0] == "rollMove(bc)":
+                    continue
+                code.append(f"if (!quietEnemyHits(bc, m, {attack[1]}, {attack[2] or 1})) return false;")
+            elif block or buff:
+                code.append("m." + ops[0] + ";")
+            else:
+                continue
+        fixed = next_move[2] or next_move[3]
+        deferred = next_move[0].startswith("bc.addToBot")
+        # Immediate no-op RNG precedes a queued roll, even for a fixed intent.
+        if no_op_roll and deferred:
+            code.append("bc.noOpRollMove();")
+        code.append(f"m.setMove(MMID::{fixed});" if fixed else "m.rollMove(bc);")
+        if deferred:
+            code.append("++bc.loopCount;")
+        if no_op_roll and not deferred:
+            code.append("bc.noOpRollMove();")
+        cases.append("    case MMID::" + name + ":\n        " + "\n        ".join(code) + "\n        return true;")
+    if not cases:
+        raise ValueError("No complete native enemy moves matched")
+    flags = "\n".join(f"    const bool asc{n} = bc.ascension >= {n};" for n in (2, 3, 4, 9, 17, 18, 19))
+    write(output / "decision_enemy_moves.h",
+          "inline bool advanceEnemyMove(BattleContext &bc, Monster &m) {\n" + flags +
+          "\n    switch (m.moveHistory[0]) {\n" + "\n".join(cases) +
+          "\n    default: return false;\n    }\n}\n")
+
+
 def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False):
     if track_piles and not flat:
         raise ValueError("branch-owned pile inputs require the flat rule program")

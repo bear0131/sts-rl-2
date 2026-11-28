@@ -46,14 +46,19 @@ inline unsigned long long next(unsigned long long*s){
 inline double uniform(unsigned long long*s){return double(next(s)>>11)*0x1.0p-53;}
 }
 namespace deck_chain {
-__noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
+inline bool select_source(unsigned bits,int&prefix){
  if((bits>>29)==7){
   const unsigned group=bits&0xffff;
   device_state::require(prefix==split_target::mode && group<15);
-  prefix|=int(group+1)<<10; return false;
+  prefix|=int(group+1)<<10; return true;
  }
  const sts::search::Action action(bits);
- if(action.getActionType()==sts::search::kSelectNext){prefix|=1<<action.getSourceIdx();return false;}
+ if(action.getActionType()==sts::search::kSelectNext){prefix|=1<<action.getSourceIdx();return true;}
+ return false;
+}
+__noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
+ if(select_source(bits,prefix))return false;
+ const sts::search::Action action(bits);
  if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
  else action.execute(s);
  prefix&=split_target::mode;return true;
@@ -460,15 +465,56 @@ __device__ inline int rule_action_group(const sts::BattleContext& state, unsigne
     policy_seeds, temperatures, stats, alive, outcomes, values, \
     chosen, draws, root_boss, root_maximum, root_limits, job_generation, \
     root_generation, root_done, dispatch, summary, control FRAME_DECK_ARGS
-enum class RulePhase { fused, select, apply };
+enum class RulePhase { fused, select, apply, advance, resume };
+#ifdef STS_DECISION_BATCH
+#include "training/decision_turn.h"
+#include "training/decision_enemy.h"
+namespace training_battle {
+// A row owns at most one sampled action and three forced successors. An
+// enemy continuation has already consumed End Turn and owns its pending RNG.
+constexpr int rowFinished = -1, enemyContinuation = 4;
+enum class Progress { selectedSource, settled, needsAction, needsEnemy };
+inline Progress advanceDecision(BattleContext &b, unsigned bits, int &prefix) {
+    if (deck_chain::select_source(bits, prefix)) return Progress::selectedSource;
+    const sts::search::Action action(bits);
+    const auto type = action.getActionType();
+    if (type == sts::search::ActionType::END_TURN && beginEnemyPhase(b)) {
+        if (!advanceEnemyPhase(b)) return Progress::needsEnemy;
+        prefix &= split_target::mode;
+        return Progress::settled;
+    }
+    if (type != sts::search::ActionType::CARD || b.inputState != InputState::PLAYER_NORMAL ||
+        !b.cardQueue.isEmpty()) return Progress::needsAction;
+    const int source = action.getSourceIdx();
+    device_state::require(source >= 0 && source < b.cards.cardsInHand);
+    const CardQueueItem item(b.cards.hand[source], action.getTargetIdx(), b.player.energy);
+    QuietEffect effect;
+    if (!preparePlainCard(b, item, effect)) return Progress::needsAction;
+    b.cardQueue.pushBack(item);
+    settlePlainCard(b, effect);
+    prefix &= split_target::mode;
+    return Progress::settled;
+}
+}
+#endif
 template<RulePhase phase>
-__device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* groups) {
+__device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
  if(!control[2]||control[3]||summary[2])return;const int count=dispatch[0],base=0;
  int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=count)return;int i=live[base+row],root=job_roots[i];
+ int first=0;
+ bool finishingTurn=false;
+#ifdef STS_DECISION_BATCH
+ if constexpr (phase == RulePhase::advance) rows[row]=training_battle::rowFinished;
+ if constexpr (phase == RulePhase::resume) {
+    if (rows[row]==training_battle::rowFinished) return;
+    first=rows[row] % training_battle::enemyContinuation;
+    finishingTurn=rows[row]>=training_battle::enemyContinuation;
+ }
+#endif
  device_state::require(job_generation[i]==root_generation[root]);
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
- int na=meta[row*4],start=meta[row*4+2];device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&s.outcome==sts::Outcome::UNDECIDED);
- if constexpr (phase != RulePhase::apply) {
+ int na=meta[row*4],start=meta[row*4+2];device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&(s.outcome==sts::Outcome::UNDECIDED||finishingTurn));
+ if constexpr (phase != RulePhase::apply && phase != RulePhase::resume) {
   int pick=0;draws[i]=-1.;
   if(na>1){
 #ifdef STS_FULL480_DECK
@@ -488,44 +534,65 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* groups) {
  }
  if constexpr (phase == RulePhase::select) {
 #ifdef STS_FULL480_DECK
-    groups[row] = rule_action_group(s, chosen[i]);
+    rows[row] = rule_action_group(s, chosen[i]);
 #endif
     return;
  }
+ for(int step=first;;++step) {
 #ifdef STS_FULL480_DECK
- if(deck_chain::execute(chosen[i],s,prefix[i]))deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
- else ++st[11];
-#else
- sts::search::Action(chosen[i]).execute(s);
+    bool changed;
+#ifdef STS_DECISION_BATCH
+    if constexpr (phase == RulePhase::advance) {
+        const auto result=training_battle::advanceDecision(s,chosen[i],prefix[i]);
+        if(result==training_battle::Progress::needsAction || result==training_battle::Progress::needsEnemy) {
+            rows[row]=step+(result==training_battle::Progress::needsEnemy ? training_battle::enemyContinuation : 0);
+            return;
+        }
+        changed=result==training_battle::Progress::settled;
+    } else if constexpr (phase == RulePhase::resume) {
+        if(step==first && finishingTurn) {
+            s.executeActions();
+            prefix[i]&=split_target::mode;
+            changed=true;
+        } else changed=deck_chain::execute(chosen[i],s,prefix[i]);
+    } else
 #endif
- ++st[0];++st[na>1?1:2];++st[7];st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
- stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
+    changed=deck_chain::execute(chosen[i],s,prefix[i]);
+    if(changed) deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
+    else { device_state::require(step==0); ++st[11]; }
+#else
+    sts::search::Action(chosen[i]).execute(s);
+#endif
+    ++st[0]; ++st[7];
+    if(step==0) {
+        ++st[na>1?1:2];
+        st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
+    } else {
+        ++st[2];
+        const bool end=sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN;
+        atomicAdd(reinterpret_cast<unsigned long long*>(control+(end?31:29)),1ull);
+    }
+    stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
 #ifdef STS_FULL480_DECK
- // finish() above owns the decision-depth and turn boundary, even between
- // choosing a source and executing its single target. Forced actions draw no RNG.
- if(control[30]){
-  for(int extra=0;extra<3 && alive[i] && !context_dirty[i];++extra){
-   const int group=split_target::pending(prefix[i]);
-   using sts::search::ActionType;
-   if(group>=0){
-    const int target=deck_chain::only_target(s);
-    if(target<0)break;
-    chosen[i]=sts::search::Action(group<10?ActionType::CARD:ActionType::POTION,group<10?group:group-10,target).bits;
-   }else{
-    if(!deck_chain::forced_end_turn(s))break;
-    chosen[i]=sts::search::Action(ActionType::END_TURN).bits;
-   }
-   draws[i]=-1.;
-   device_state::require(deck_chain::execute(chosen[i],s,prefix[i]));
-   deck_chain::context_changed(s,i,root,context_hash,context_dirty,context_roots);
-   ++st[0];++st[2];++st[7];
-   atomicAdd(reinterpret_cast<unsigned long long*>(control+(group>=0?29:31)),1ull);
-   stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
-  }
+    if(!control[30] || step==3 || !alive[i] || context_dirty[i]) break;
+    // Test the depth/turn budget before consuming even a forced target.
+    const int group=split_target::pending(prefix[i]);
+    using sts::search::ActionType;
+    if(group>=0) {
+        const int target=deck_chain::only_target(s);
+        if(target<0)break;
+        chosen[i]=sts::search::Action(group<10?ActionType::CARD:ActionType::POTION,group<10?group:group-10,target).bits;
+    } else {
+        if(!deck_chain::forced_end_turn(s))break;
+        chosen[i]=sts::search::Action(ActionType::END_TURN).bits;
+    }
+    draws[i]=-1.;
+#else
+    break;
+#endif
  }
 #ifdef STS_NORMAL_TURNS
  training_battle::publish_turn(s,prefix[i],alive[i]);
-#endif
 #endif
 }
 extern "C" __global__ void packed_apply_dynamic(FRAME_PARAMS) {
@@ -537,6 +604,14 @@ extern "C" __global__ void packed_select_dynamic(FRAME_PARAMS, int* groups) {
 extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
     run_rule_frame<RulePhase::apply>(FRAME_ARGS, nullptr);
 }
+#ifdef STS_DECISION_BATCH
+extern "C" __global__ void packed_advance_decisions(FRAME_PARAMS, int* continuation) {
+    run_rule_frame<RulePhase::advance>(FRAME_ARGS, continuation);
+}
+extern "C" __global__ void packed_resume_decisions(FRAME_PARAMS, int* continuation) {
+    run_rule_frame<RulePhase::resume>(FRAME_ARGS, continuation);
+}
+#endif
 #undef FRAME_PARAMS
 #undef FRAME_ARGS
 #undef FRAME_DECK_ARGS

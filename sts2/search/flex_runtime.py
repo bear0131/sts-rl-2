@@ -80,6 +80,13 @@ class BattleModules:
                 )
                 self.funcs[name] = f
             if kind == "rules" and deck:
+                advance, resume = ptr(), ptr()
+                status = lib.cuModuleGetFunction(ctypes.byref(advance), handle, b"packed_advance_decisions")
+                if status == 0:
+                    check(lib.cuModuleGetFunction(ctypes.byref(resume), handle, b"packed_resume_decisions"), "resume pending decisions")
+                    self.funcs.update(packed_advance_decisions=advance, packed_resume_decisions=resume)
+                elif status != 500:
+                    check(status, "advance decisions")
                 select, apply = ptr(), ptr()
                 status = lib.cuModuleGetFunction(ctypes.byref(select), handle, b"packed_select_dynamic")
                 if status == 0:

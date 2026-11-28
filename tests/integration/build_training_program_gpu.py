@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_cuda import compile_nvrtc, queued_search_overlay, search_rule_overlay, sha
 from training_battle import replace_once, write
-from training_rule_program import emit
+from training_rule_program import decision_enemy_moves, emit
 
 
 def link(library, objects, output, lto, gpu_architecture="sm_120"):
@@ -138,7 +138,9 @@ def separate_battle_columns(header):
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
           columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False,
-          frame_selections=False, normal_turns=False):
+          frame_selections=False, normal_turns=False, decision_batch=False):
+    if decision_batch and not (flat and plain and sampler == "rules"):
+        raise ValueError("decision batches require --flat --plain --sampler rules")
     if scalar_buttons and (not flat or sampler != "observer"):
         raise ValueError("scalar buttons require --flat --sampler observer")
     if frame_selections and not scalar_buttons:
@@ -187,6 +189,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
         emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles)
+    if decision_batch:
+        decision_enemy_moves(game, program)
     if columns:
         header = program / "combat/BattleContext.h"
         write(header, separate_battle_columns(header.read_text()))
@@ -223,6 +227,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags.append("-DSTS_FRAME_SELECTIONS=1")
     if normal_turns:
         flags.append("-DSTS_NORMAL_TURNS=1")
+    if decision_batch:
+        flags.append("-DSTS_DECISION_BATCH=1")
     if lto:
         flags.append("--dlink-time-opt")
     if sampler:
@@ -305,9 +311,12 @@ if __name__ == "__main__":
                         help="keep long selection lists in the packed frame and 26 common entity vectors per branch")
     parser.add_argument("--normal-turns", action="store_true",
                         help="publish the next normal combat decision in the branch that settled its rules")
+    parser.add_argument("--decision-batch", action="store_true",
+                        help="advance common branch decisions separately from pending rule continuations")
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
           columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
-          scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns)
+          scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns,
+          decision_batch=opts.decision_batch)

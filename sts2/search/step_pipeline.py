@@ -137,6 +137,8 @@ class StepPipeline(FramePipeline):
                 p.context_roots,
                 p.root_stop_turn,
             )
+        if p.decision_continuation is not None:
+            extra += (p.decision_continuation,)
         return super().fingerprint() + (
             tuple(x.data_ptr() for x in extra), self.rule_group_width, self.interleave_rule_rows
         )
@@ -192,7 +194,10 @@ class StepPipeline(FramePipeline):
             p.step_status,
         ]
         kernel = "packed_apply_dynamic"
-        if p.rule_groups is not None:
+        if p.decision_continuation is not None:
+            p.launch("packed_advance_decisions", args, grid=self.launch_rows)
+            kernel = "packed_resume_decisions"
+        elif p.rule_groups is not None:
             p.launch("packed_select_dynamic", args, grid=self.launch_rows)
             width = min(self.rule_group_width, max(256, triton.next_power_of_2(self.launch_rows)))
             group_rule_rows[(triton.cdiv(self.launch_rows, width),)](
