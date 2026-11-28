@@ -103,6 +103,11 @@ if __name__ == "__main__":
     # The deployment supplies the directory containing the existing 8773 app.
     sys.path.insert(0, str(Path.cwd()))
     from apps import training_monitor
+    if __package__:
+        from .token_trajectories import token_feed
+    else:
+        from token_trajectories import token_feed
 
     training_monitor.Monitor = monitor_with_recovery(training_monitor.Monitor, training_monitor.clean)
+    training_monitor.TrajectoryFeed = token_feed(training_monitor.TrajectoryFeed)
     training_monitor.main()
