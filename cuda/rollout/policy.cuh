@@ -1,5 +1,5 @@
 #pragma once
-#include "random.h"
+#include "mailbox.cuh"
 
 namespace sts::rollout {
 // model_row addresses this inference packet; game addresses the live arena.
@@ -22,16 +22,11 @@ __device__ inline U64 stamp(U64 ordinal, Stage stage) {
 // kernel retire. Other streams can acquire that game independently. The
 // mailbox is durable; an unsuccessful claim leaves it for its producer.
 __device__ inline bool claim(U64* mailbox, U64 ordinal, Stage expected, Stage acquired) {
-    U64 prior;
-    const U64 from = stamp(ordinal, expected), to = stamp(ordinal, acquired);
-    asm volatile("atom.acq_rel.gpu.global.cas.b64 %0, [%1], %2, %3;"
-                 : "=l"(prior) : "l"(mailbox), "l"(from), "l"(to) : "memory");
-    return prior == from;
+    return exchangeEpoch(mailbox, stamp(ordinal, expected), stamp(ordinal, acquired));
 }
 
 __device__ inline void publish(U64* mailbox, U64 ordinal, Stage stage) {
-    const U64 value = stamp(ordinal, stage);
-    asm volatile("st.release.gpu.global.u64 [%0], %1;" :: "l"(mailbox), "l"(value) : "memory");
+    storeEpoch(mailbox, stamp(ordinal, stage));
 }
 
 // One warp handles one log-probability row. Summation in public-button order

@@ -34,16 +34,3 @@ extern "C" __global__ void rollout_real_tickets(const sts::rollout::Decision* de
         tickets[game] = sts::rollout::ticket(decisions[game], sts::rollout::Draw::RealAction);
     }
 }
-
-// The upstream device producer publishes a contiguous ready list. Its GPU
-// dependency event orders this launch. No root-count readback is needed.
-extern "C" __global__ void rollout_ready_roots(const sts::rollout::ReadyRoot* ready, const int* count,
-                                               sts::rollout::RootTables tables) {
-    constexpr int warps = 4;
-    if (blockDim.x != warps * 32) asm volatile("trap;");
-    const int warp = threadIdx.x >> 5;
-    const int input = blockIdx.x * warps + warp;
-    if (input >= *count) return;
-    __shared__ int buttons[warps][sts::rollout::public_buttons];
-    sts::rollout::publishRoot(ready[input], tables, buttons[warp]);
-}

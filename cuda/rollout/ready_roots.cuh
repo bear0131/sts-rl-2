@@ -2,8 +2,8 @@
 #include "random.h"
 
 namespace sts::rollout {
-// A producer owns this physical arena slot until its search retires. It can
-// submit independent games at different ordinals in the same dispatch.
+// Issued by the device allocator. The physical slot belongs to this request
+// until retirement. One packet can contain games at different ordinals.
 struct ReadyRoot {
     Decision decision;
     int game;
