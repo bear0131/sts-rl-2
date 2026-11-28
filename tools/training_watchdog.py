@@ -214,16 +214,25 @@ def assess(config, page, state, now):
 def volumes(path, now, ranks):
     try:
         data = path if isinstance(path, dict) else json.loads(path.read_bytes())
-        if now - data["checked_at"] > 300 or len(data["ranks"]) != ranks:
-            return {"disk_monitor": "disk measurements are stale or incomplete"}
+        unavailable = {"disk_monitor": "disk measurements are stale or incomplete"}
+        if now - data["checked_at"] > 300:
+            return unavailable
+        machines = [m for m in data["ranks"] if not m.get("connection_error")]
+        complete = len(machines) == ranks and len({m["rank"] for m in machines}) == ranks
         low = []
-        for machine in data["ranks"]:
+        for machine in machines:
             for name in ("system", "data"):
-                v = machine["volumes"][name]
-                if v["free"] * 4 < v["total"]:
-                    low.append([machine["rank"], name, round(v["free"] / v["total"] * 100, 3)])
-        return {"disk": low} if low else {}
-    except (OSError, ValueError, KeyError, TypeError):
+                v = (machine.get("volumes") or {}).get(name) or {}
+                free, total = v.get("free"), v.get("total")
+                if free is None or not total or not 0 <= free <= total:
+                    complete = False
+                elif free * 4 < total:
+                    low.append([machine["rank"], name, round(free / total * 100, 3)])
+        issues = {} if complete else unavailable
+        if low:
+            issues["disk"] = low
+        return issues
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
         return {"disk_monitor": "disk measurements are unavailable"}
 
 
@@ -236,6 +245,9 @@ def debounce(issues, state, now, grace):
             notified.remove("trend")
         state["trend_event_end"] = end
     for key in list(since):
+        if key == "disk" and "disk_monitor" in issues:
+            # The last known shortage ends only after all disks have fresh readings.
+            continue
         if key not in issues and ("monitor" not in issues or key in {"monitor", "disk", "disk_monitor"}):
             del since[key]
     notified[:] = [key for key in notified if key in since]

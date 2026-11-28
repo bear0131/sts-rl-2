@@ -281,6 +281,34 @@ class TrainingWatchdogTest(unittest.TestCase):
         row["global_timesteps"] = 999
         self.assertEqual(set(assess(c, page, {}, 20)), {"trainer"})
 
+    def test_disk_alert_rearms_only_after_a_complete_healthy_sample(self):
+        def machine(rank, free):
+            return dict(rank=rank, volumes={v: dict(total=100, free=free) for v in ("system", "data")})
+
+        def read(machines, checked_at=100):
+            return volumes(dict(checked_at=checked_at, ranks=machines), 101, 2)
+
+        low, healthy = machine(0, 24), machine(1, 25)
+        warning = read([low, healthy])
+        state = {}
+        self.assertEqual(debounce(warning, state, 100, 120), warning)
+        state["notified"].append("disk")
+        disconnected = dict(machine(0, 30), connection_error="SSH closed")
+        missing_volume = dict(rank=0, volumes={"system": {"total": 100, "free": 30}})
+        for unknown in (read([disconnected, healthy]), read([healthy]), read([healthy, healthy]),
+                        read([missing_volume, healthy]), read([machine(0, 30), healthy], checked_at=-300)):
+            self.assertIn("disk_monitor", unknown)
+            debounce(unknown, state, 101, 120)
+            self.assertIn("disk", state["notified"])
+            self.assertNotIn("disk", debounce(warning, state, 102, 120))
+        for unavailable in (disconnected, dict(rank=0, volumes=None), dict(rank=0, volumes={"data": None})):
+            partial = read([unavailable, machine(1, 20)])
+            self.assertEqual(partial["disk"], [[1, "system", 20.0], [1, "data", 20.0]])
+            self.assertIn("disk_monitor", partial)
+        debounce(read([machine(0, 25), healthy]), state, 103, 120)
+        self.assertNotIn("disk", state["notified"])
+        self.assertEqual(debounce(warning, state, 104, 120), warning)
+
     def test_low_disk_reaches_waiter_without_invoking_an_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
