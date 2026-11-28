@@ -34,6 +34,7 @@ template<bool Read>struct Archive {
  unsigned long long*words;int capacity;int at=0;unsigned long long max_vector=0;
  static constexpr bool reading=Read;
  bool portable=true;
+ bool settled_battle=false;
  void word(unsigned long long&v){require(at<capacity);if constexpr(Read)v=words[at++];else words[at++]=v;}
  template<class T>void field(T&v);
  template<class...T>void fields(T&...v){(field(v),...);}
@@ -60,7 +61,9 @@ template<class A,class T,int N>void visit(A&a,sts::fixed_list<T,N>&v){
  for(int i=0;i<n;++i)a.field(v[i]);
 }
 template<class A,int N>void visit(A&a,sts::ActionQueue<N>&q){
- int n=q.size;a.field(n);require(n>=0&&n<=8192);
+ int n=q.size;
+ if constexpr(!A::reading){if(a.settled_battle)n=0;}
+ a.field(n);require(n>=0&&n<=8192);
  if constexpr(A::reading)q.clear();
  for(int i=0;i<n;++i){
   sts::OpeningAction pending{};bool clear=true;

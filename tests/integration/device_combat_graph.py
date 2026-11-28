@@ -15,7 +15,7 @@ import benchmark_sampling_without_forward as bench
 from check_live_arena import PublicReader
 from sts2.decision.upper_tokens import EXIT
 from sts2.game import native_actions
-from sts2.learning.device_combat import CombatActor, CombatTurn, pcg_words
+from device_combat_reference import CombatActor, CombatTurn, pcg_words
 from sts2.learning.live_combat_rows import LiveCombatRows
 from sts2.learning.token_rollout import stacked
 from sts2.search import root_totals
@@ -35,12 +35,48 @@ def same(actual, expected, label):
         raise AssertionError((label, actual.shape, expected.shape, actual.dtype.name, expected.dtype.name))
 
 
+class CombatCommitCheck(CombatActor):
+    """Feed an independent recorded policy to the native per-game commit stage."""
+
+    def __init__(self, arena, reader, states):
+        super().__init__(arena, reader, states)
+        self.cursors = torch.zeros((len(states), 2), device=self.device, dtype=torch.int64)
+        self.mailboxes = torch.zeros_like(self.cursors[:, 1]).contiguous()
+        self.moved = torch.zeros(len(states), device=self.device, dtype=torch.int32)
+        self.outcomes = torch.zeros_like(self.moved)
+        self.step = 0
+
+    def advance(self, logp, slots, index, actions, transitions, *, draw=True):
+        # The checkpoint oracle uses its original PCG tickets for this rule comparison.
+        if draw:
+            self.draw()
+        self.reader.module.launch("live_sample_button", [logp, self.draws, self.all_slots, actions],
+                                  [self.capacity], grid=32*self.capacity, threads=32)
+        n = slots.numel()
+        if n:
+            reverse = index.flip((0,))
+            jobs = torch.stack((torch.full_like(reverse, self.step), reverse), dim=1)
+            count = torch.full((1,), n, device=self.device, dtype=torch.int32)
+            self.mailboxes.index_fill_(0, index, (self.step << 3) | 3)
+            self.reader.module.launch("rollout_commit_combat", [
+                jobs, count, self.arena.arena, self.cursors, self.prefix, self.bits, actions,
+                self.arena.revisions, self.moved, self.outcomes, self.mailboxes], grid=n, threads=2)
+            transitions.copy_(self.moved.index_select(0, index))
+            self.reader.publish(self.arena, slots, self.prefix.index_select(0, index))
+            self.bits.index_copy_(0, index, self.reader.bits[:n])
+        # This fixture supplies the upper-room transitions from the archived
+        # whole-game reference. They count as public actions in their own lanes.
+        upper = torch.ones(self.capacity, device=self.device, dtype=torch.int64)
+        upper.index_fill_(0, index, 0)
+        self.cursors[:, 1].add_(upper)
+
+
 class CheckCombat:
     def __init__(self, cp, binary):
         n = len(cp["games"])
         self.arena = BattleArena(n, deck=True)
-        self.reader = PublicReader(binary, self.arena, LiveCombatRows(), ("live_sample_button", "live_apply_button"))
-        self.actor = CombatActor(self.arena, self.reader, cp["rng"][:n])
+        self.reader = PublicReader(binary, self.arena, LiveCombatRows(), ("live_sample_button", "rollout_commit_combat"))
+        self.actor = CombatCommitCheck(self.arena, self.reader, cp["rng"][:n])
         self.fights, self.openings = {}, {}
         self.ready = {}
         self.pending = None
@@ -55,6 +91,11 @@ class CheckCombat:
             return
         turn, graph, slots, expected_q, expected_visits, graph_lp, graph_value = self.pending
         self.pending = None
+        completed = len(self.steps) + 1
+        assert (self.actor.cursors[:, 1].cpu().numpy() == completed).all()
+        status = self.actor.mailboxes.cpu().numpy()[slots]
+        outcomes = self.actor.outcomes.cpu().numpy()[slots]
+        assert np.array_equal(status, (completed << 3) | np.where(outcomes == 0, 5, 6))
         index = turn.combat.cpu().numpy()
         same(turn.q.cpu().numpy(), expected_q[index], "search_mean")
         same(turn.visits.cpu().numpy(), expected_visits[index], "visit counts")
@@ -101,8 +142,7 @@ class CheckCombat:
             if s not in self.fights:
                 record = bridge.State(battle).snapshot()
                 if not record["portable"] or record["input_state"] not in (1, 2):
-                    self.counts["unrepresented_entries"] += 1
-                    continue
+                    raise ValueError(f"cannot import archived battle at slot {s}")
                 entries[s], initial[s] = record, prefix(games[s].env)
                 self.fights[s] = battle
                 self.openings[s] = {k:v[s].copy() for k,v in observation.items()}
@@ -115,6 +155,7 @@ class CheckCombat:
     @torch.no_grad()
     def search_step(self, search, games, observation, host_work, **kwargs):
         self.complete_step(games, observation)
+        self.actor.step = len(self.steps)
         combat, owned = self.admission(games, observation)
         teacher = search.teacher
         root_preparation = search.prepare_roots

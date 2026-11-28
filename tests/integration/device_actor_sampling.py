@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from functools import partial
+import dis
 import hashlib
 import inspect
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 from textwrap import dedent
+from types import CodeType
 from unittest.mock import patch
 
 import numpy as np
@@ -19,14 +21,18 @@ import perf569_owner_worker as owner
 from check_live_arena import PublicReader
 from sts2.checkpoint import observation_digest
 from sts2.decision.upper_tokens import EXIT
-from sts2.learning.device_combat import CombatActor, CombatTurn
+from device_combat_reference import CombatActor, CombatTurn, ResidentCombat
 from sts2.game.vocab import RELIC_VOCAB_INDEX
 from sts2.search.paired_roots import PairedTokenRoots
 from sts2.search.device_root_order import DeviceRootOrder
 from sts2.search.token_search import TokenSearch
 
 
-class JoinedGames(owner.ResidentGames):
+class JoinedGames(ResidentCombat):
+    def __init__(self, search, games, binary):
+        reader = partial(PublicReader, binary, extra_kernels=("live_sample_button", "live_apply_button", "live_export_battles"))
+        super().__init__(search, games, reader)
+
     def bind_rng(self, rng, search, gpu_order):
         self.rng = rng
         self.actor = CombatActor(self.arena, self.reader, [g.bit_generator.state for g in rng])
@@ -56,25 +62,9 @@ class JoinedGames(owner.ResidentGames):
         return int(budget), int(nonce), self.button_order[slot,:n].astype(np.int64)
 
     def prepare(self, observations):
-        old = set(self.slots)
         super().prepare(observations)
-        entering = [s for s in self.slots if s not in old]
-        if entering:
-            index = torch.tensor(entering, device=self.actor.device)
-            prefix = torch.tensor([self.slots[i]["prefix"] for i in entering], device=index.device, dtype=torch.int32)
-            self.actor.prefix.index_copy_(0, index, prefix)
-            self.actor.bits.index_copy_(0, index, self.reader.bits[:len(entering)])
         self.actor.draw()
         self.turn = None
-
-    def early_upper(self, slots, logp):
-        upper = torch.as_tensor(slots, dtype=torch.int32, device=logp.device)
-        full = logp.new_zeros((self.actor.capacity, logp.shape[1]))
-        full.index_copy_(0, upper.long(), logp)
-        actions = torch.empty_like(upper)
-        self.reader.module.launch("live_sample_button", [full, self.actor.draws, upper, actions],
-                                  [len(slots)], grid=32*len(slots), threads=32)
-        return actions
 
     @torch.inference_mode(False)
     @torch.no_grad()
@@ -102,18 +92,6 @@ class JoinedGames(owner.ResidentGames):
             raise RuntimeError("CP568 resident comparison requires a searched combat decision")
         return self.lp.cpu().numpy(), self.value, self.turn.actions.cpu().numpy()
 
-    def accept_versions(self, complete):
-        for slot, (epoch, revision, _) in complete.items():
-            self.arena.versions[slot] = (epoch, revision + 1)
-
-    def published(self, ids):
-        rows,bits,keys,meta = self.reader.decode(ids,[self.slots[s]["prefix"] for s in ids],
-                                                [self.slots[s]["opening"] for s in ids])
-        for row,slot in enumerate(ids):
-            if slot in rows:
-                self.inputs[slot] = bits[row],keys[row],meta[row]
-        return rows,{s:int(meta[row,1]) for row,s in enumerate(ids)}
-
     def finish(self):
         for rng, words in zip(self.rng, self.actor.random.cpu().numpy().view(np.uint64), strict=True):
             state = rng.bit_generator.state
@@ -136,6 +114,16 @@ def edit(fn, changes):
     return scope[fn.__name__]
 
 
+def verify_device_calls(fn, forbidden):
+    pending = [fn.__code__]
+    while pending:
+        code = pending.pop()
+        for ins in dis.get_instructions(code):
+            if ins.opname in ("LOAD_METHOD", "LOAD_ATTR", "LOAD_GLOBAL") and ins.argval in forbidden:
+                raise AssertionError(f"device sampler can invoke {ins.argval} in {code.co_name}")
+        pending.extend(item for item in code.co_consts if isinstance(item, CodeType))
+
+
 def installed(scope, gpu_order):
     # These interception points belong to the archived resident collector. The ordinary run
     # sees the identical source and compiled rules, including settlement and checkpoint restore.
@@ -143,24 +131,32 @@ def installed(scope, gpu_order):
     code = inspect.getsource(inspect.unwrap(collect))
     start = code.index("            if grouped_upload:\n                input_buffers.update_fields(features, order)")
     end = code.index("        if any(actions[slot]", start)
+    early = code.index("                    for slot in np.flatnonzero(")
+    search_call = code.index("                means, visits, counters = search_owner.sample_during", early)
+    apply = code.index("            if reuse_target_observation:", code.index("        advanced.update(resident.advance"))
+    counted = code.index('            stats["transitions"]', apply)
+    replay = code.index("        if replay_actions is not None:", end)
+    legality = code.index('        if not batch["combat_legal"]', replay)
+    publish_upper = code.index("                            if upper_scores:")
     changes = [
         ("    search_owner.resident = resident",
+         "    if not overlap or not grouped_upload or replay_actions is not None:\n"
+         "        raise RuntimeError('device collection requires native search and on-policy actions')\n"
          f"    resident.bind_rng(rng, search_owner, {gpu_order})\n    search_owner.resident = resident"),
-        ("early_host = torch.empty(buf.behavior.shape[1:], dtype=torch.float32, pin_memory=True)",
-         "early_host = torch.empty(cfg.slots, dtype=torch.int32, pin_memory=True)"),
+        (code[code.index("    if upper_stream is not None:\n        early_host"):code.index("    prepare_combat =")], ""),
         ("        draws = np.fromiter((r.random() for r in rng), np.float64) if upper_stream is not None else None",
          "        resident.context = teacher, inputs, order, groups, ready, upper_stream"
          + ("\n        resident.order_roots(inputs, inverse)" if gpu_order else "")),
-        ("early_host[:len(upper_slots)].copy_(scores, non_blocking=True)",
-         "early_host[:len(upper_slots)].copy_(resident.early_upper(upper_slots, scores), non_blocking=True)"),
-        ("choices, _ = sample_buttons(early_host[:len(upper_slots)].numpy(), draws[upper_slots])",
-         "choices = early_host[:len(upper_slots)].numpy()"),
-        ("                means, visits, counters = search_owner.sample_during",
-         "                    resident.prepare_turn()\n                means, visits, counters = search_owner.sample_during"),
+        (code[publish_upper:search_call], "                    resident.prepare_turn()\n"),
+        (code[apply:counted], '            obs, reward, term, trunc, info = advanced[i]\n'
+         '            stats["target_observations_reused"] += int(info.get("reused_target_observation", False))\n'),
+        (code[replay:legality], ""),
+        ("                obs = game.reset(None)", '                raise RuntimeError("missing GPU episode reset")'),
         (code[start:end],"        batch.update(features)\n        host, values, actions = resident.behavior()\n"
          "        probs = np.exp(host.astype(np.float64))\n"),
     ]
     candidate = edit(collect,changes)
+    verify_device_calls(candidate, {"step", "reset", "sample_buttons"})
     reduce = inspect.getsource(inspect.unwrap(PairedTokenRoots.__call__))
     start = reduce.index("        from .root_totals import action_means")
     end = reduce.index('        self.counts["search_boss_roots"]', start)
@@ -180,14 +176,13 @@ def installed(scope, gpu_order):
         begin = method.index("        budget = self.cfg.boss_budget")
         finish = method.index("        public_row =",begin)
         search_changes.append((method[begin:finish], "        budget, nonce, buttons = self.resident.choice_order(slot)\n"))
+    method = dedent(reduce)
+    begin = method.index('        resident = getattr(self, "resident", None)')
+    end = method.index('        ', method.index('include_inventory=self.entity_bank is None)',begin) +
+                       len('include_inventory=self.entity_bank is None)'))
+    search_changes.append((method[begin:end], "        plan = self.resident.request(slot, public_row, nonce, budget, bool(boss[owner]), buttons)\n"))
     search = edit(PairedTokenRoots.__call__, search_changes)
-    advance = edit(owner.ResidentGames.advance, [
-        ("self.arena.step(complete)", "self.accept_versions(complete)"),
-        ("successors,outcomes=self.observe(ids)", "successors,outcomes=self.published(ids)"),
-    ])
-    scope.enter_context(patch.object(owner,"PublicReader",partial(PublicReader,
-        extra_kernels=("live_sample_button","live_apply_button"))))
-    scope.enter_context(patch.object(JoinedGames,"advance",advance))
+    verify_device_calls(search, {"root_request"})
     scope.enter_context(patch.object(owner,"ResidentGames",JoinedGames))
     scope.enter_context(patch.object(PairedTokenRoots,"__call__",search))
     scope.enter_context(patch.object(bench,"collect_tokens",candidate))
@@ -195,6 +190,8 @@ def installed(scope, gpu_order):
 
 
 def run(cp, horizon, mode, policy, chunks, labels):
+    if mode not in ("ordinary", "joined", "ordered"):
+        raise ValueError(f"unknown checkpoint comparison mode {mode!r}")
     pending, final, rngs, checks = {}, {}, [], {}
     root_order = hashlib.sha256()
     rank_rng = []
@@ -213,7 +210,7 @@ def run(cp, horizon, mode, policy, chunks, labels):
             return closing(search)
         def capture(model, games, observations, *args, **kwargs):
             data = collect(model,games,observations,*args,**kwargs)
-            checks.update({k:v for k,v in data[1].items() if k.startswith("joined_") or k=="device_ordered_roots"})
+            checks.update({k:v for k,v in data[1].items() if k.startswith(("joined_", "upper_", "resident_")) or k=="device_ordered_roots"})
             rngs.extend(g.bit_generator.state for g in args[5])
             pending.update((id(game),(i,obs)) for i,(game,obs) in enumerate(zip(games,observations,strict=True)))
             return data

@@ -37,6 +37,7 @@ class UpperValueRuntime {
     std::size_t limit_,bytes_=0,peak_=0,requests_=0,misses_=0,hits_=0,duplicates_=0,evictions_=0;
     double keySeconds_=0,forwardSeconds_=0;
     bool busy_=false;
+    static std::size_t entryCost(std::size_t rowBytes) { return rowBytes + sizeof(float) + 512; }
     void insert(std::string key,float value,std::size_t cost) {
         if(cost>limit_) return;
         while(!entries_.empty() && bytes_+cost>limit_) {
@@ -65,6 +66,96 @@ public:
             "peak_bytes"_a=peak_,"key_seconds"_a=keySeconds_,"forward_seconds"_a=forwardSeconds_);
     }
     std::size_t maxBytes() const { return limit_; }
+
+    // A miss can take a different FP32 matrix shape after a restart. Persist
+    // the exact values, schema IDs and LRU order for an in-flight frozen model.
+    py::bytes checkpoint(const std::string &model) const {
+        if (busy_ || model.empty()) throw std::invalid_argument("cache checkpoint requires an idle named model");
+        std::string data("STSEXIT1", 8);
+        auto word = [&](std::uint64_t value) {
+            for (unsigned i=0; i<8; ++i) data.push_back(char(value >> (8*i)));
+        };
+        auto field = [&](const std::string &value) { word(value.size()); data.append(value); };
+        field(model);
+        word(limit_);
+        word(nextScope_);
+        word(arrayScopeOrder_.size());
+        for (const auto &schema : arrayScopeOrder_) {
+            field(schema);
+            word(arrayScopes_.at(schema));
+        }
+        word(entries_.size());
+        for (const auto &entry : entries_) {
+            field(entry.key);
+            std::uint32_t bits;
+            static_assert(sizeof(bits) == sizeof(entry.value));
+            std::memcpy(&bits, &entry.value, sizeof(bits));
+            word(bits);
+        }
+        return py::bytes(data);
+    }
+
+    void restore(const py::bytes &saved, const std::string &model) {
+        if (busy_ || model.empty()) throw std::invalid_argument("cache restore requires an idle named model");
+        char *bytes;
+        Py_ssize_t size;
+        if (PyBytes_AsStringAndSize(saved.ptr(), &bytes, &size) != 0) throw py::error_already_set();
+        std::string_view left(bytes, std::size_t(size));
+        auto take = [&](std::uint64_t n) {
+            if (n > left.size()) throw std::invalid_argument("truncated exit cache checkpoint");
+            auto value = left.substr(0, std::size_t(n));
+            left.remove_prefix(std::size_t(n));
+            return value;
+        };
+        auto word = [&]() {
+            const auto encoded = take(8);
+            std::uint64_t value = 0;
+            for (unsigned i=0; i<8; ++i) value |= std::uint64_t(static_cast<unsigned char>(encoded[i])) << (8*i);
+            return value;
+        };
+        auto field = [&]() { return take(word()); };
+        if (take(8) != "STSEXIT1" || field() != model || word() != limit_)
+            throw std::invalid_argument("exit cache model, version or capacity differs");
+        UpperValueRuntime restored(limit_, arrayThreads_);
+        restored.nextScope_ = word();
+        const auto schemas = word();
+        if (schemas > 64) throw std::invalid_argument("invalid exit cache schema count");
+        std::unordered_set<std::uint64_t> scopeIds;
+        for (std::uint64_t i=0; i<schemas; ++i) {
+            std::string schema(field());
+            const auto id = word();
+            if (id >= restored.nextScope_ || !scopeIds.insert(id).second ||
+                !restored.arrayScopes_.emplace(schema, id).second)
+                throw std::invalid_argument("invalid exit cache schema");
+            restored.arrayScopeOrder_.push_back(std::move(schema));
+        }
+        const auto entries = word();
+        for (std::uint64_t i=0; i<entries; ++i) {
+            const auto key = field();
+            const auto value = word();
+            if (key.size() < sizeof(std::uint64_t) || value > UINT32_MAX || restored.index_.count(key))
+                throw std::invalid_argument("invalid exit cache entry");
+            std::uint64_t scope;
+            std::memcpy(&scope, key.data(), sizeof(scope));
+            const auto cost = entryCost(key.size() - sizeof(scope));
+            if (scope >= restored.nextScope_ || cost > limit_ - restored.bytes_)
+                throw std::invalid_argument("invalid exit cache entry size or scope");
+            const auto bits = std::uint32_t(value);
+            float score;
+            std::memcpy(&score, &bits, sizeof(score));
+            restored.insert(std::string(key), score, cost);
+        }
+        if (!left.empty()) throw std::invalid_argument("trailing exit cache checkpoint data");
+        // Nodes stay at the same addresses across list::swap. Swap the index
+        // with its nodes only once the entire checkpoint has been validated.
+        entries_.swap(restored.entries_);
+        index_.swap(restored.index_);
+        arrayScopes_.swap(restored.arrayScopes_);
+        arrayScopeOrder_.swap(restored.arrayScopeOrder_);
+        nextScope_ = restored.nextScope_;
+        bytes_ = restored.bytes_;
+        peak_ = std::max(peak_, bytes_);
+    }
 
     py::array_t<float> forwardArrays(py::dict observations,py::function callback) {
         return readArrays(observations,callback,false);
@@ -122,7 +213,7 @@ private:
             arrayScopes_[schema]=nextScope_++;arrayScopeOrder_.push_back(schema);
         }
         const auto header=arrayScopes_.at(schema);
-        const std::size_t prefix=sizeof(header),cost=offsets.back()+sizeof(float)+512;
+        const std::size_t prefix=sizeof(header),cost=entryCost(offsets.back());
         std::vector<std::string> keys(count);
         std::vector<Entries::iterator> found(count,entries_.end());
         // Workers only read the original index. LRU touches and insertions
@@ -187,6 +278,8 @@ void bind_anchor_cache(py::module_ &module) {
         .def(py::init<std::size_t,int>())
         .def("forward_arrays",&UpperValueRuntime::forwardArrays)
         .def("probe_arrays",&UpperValueRuntime::probeArrays)
+        .def("checkpoint",&UpperValueRuntime::checkpoint)
+        .def("restore",&UpperValueRuntime::restore)
         .def("clear",&UpperValueRuntime::clear)
         .def_property_readonly("stats",&UpperValueRuntime::stats)
         .def_property_readonly("max_bytes",&UpperValueRuntime::maxBytes);

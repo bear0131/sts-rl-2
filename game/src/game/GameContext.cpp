@@ -20,16 +20,12 @@
 
 using namespace sts;
 
-const GameContextAction returnToMapAction = [](auto &gs) {
-    gs.screenState = ScreenState::MAP_SCREEN;
-    gs.regainControlAction = nullptr;
-};
+constexpr auto returnToMapAction = GameContextAction::Kind::ReturnToMap;
 
 GameContext GameContext::clone() const {
     GameContext result(*this);
     if (map) result.map = std::make_shared<Map>(*map);
-    // Deck/shop/rewards/RNGs are value members. Continuations capture values
-    // and receive the target GameContext explicitly; no callback captures this.
+    // Deck, shops, rewards, continuations and RNGs are value members.
     // combatEntryState is deliberately shared const, never mutated by a fork.
     return result;
 }
@@ -280,9 +276,7 @@ void GameContext::initFromSave(const SaveFile &s) {
 
     map = std::make_shared<Map>(Map::fromSeed(seed, ascension, act, true));
 
-    regainControlAction = [](GameContext &gc) {
-        gc.afterBattle();
-    };
+    regainControlAction = GameContextAction::Kind::AfterBattle;
     enterBattle(encounter);
 }
 
@@ -860,9 +854,7 @@ void GameContext::transitionToMapNode(int mapNodeX) {
     shuffleRng = r;
     cardRandomRng = r;
 
-    regainControlAction = [](auto &gs) {
-        gs.screenState = ScreenState::MAP_SCREEN;
-    };
+    regainControlAction = GameContextAction::Kind::ShowMap;
 
     if (curMapNodeY == 15) {
         curRoom = Room::BOSS;
@@ -896,27 +888,21 @@ void GameContext::transitionToMapNode(int mapNodeX) {
         }
 
         case Room::BOSS: {
-            regainControlAction = [](GameContext &gc) {
-                gc.afterBattle();
-            };
+            regainControlAction = GameContextAction::Kind::AfterBattle;
             enterBattle(boss);
             break;
         }
 
         case Room::ELITE: {
             auto encounter = getEliteForRoomCreation();
-            regainControlAction = [](GameContext &gc) {
-                gc.afterBattle();
-            };
+            regainControlAction = GameContextAction::Kind::AfterBattle;
             enterBattle(encounter);
             break;
         }
 
         case Room::MONSTER: {
             auto encounter = getMonsterForRoomCreation();
-            regainControlAction = [](GameContext &gc) {
-                gc.afterBattle();
-            };
+            regainControlAction = GameContextAction::Kind::AfterBattle;
             enterBattle(encounter);
             break;
         }
@@ -1202,9 +1188,7 @@ void GameContext::enterBossTreasureRoom() {
         info.bossRelics[i] = returnRandomRelic(RelicTier::BOSS);
     }
 
-    regainControlAction = [](GameContext &gc) {
-        gc.transitionToAct(gc.act+1);
-    };
+    regainControlAction = GameContextAction::Kind::NextAct;
 }
 
 void GameContext::enterAct3VictoryRoom() {
@@ -1300,9 +1284,7 @@ void GameContext::afterBattle() {
 
         case Room::BOSS:
             if (act == 1 || act == 2) {
-                regainControlAction = [](GameContext &gc) {
-                    gc.enterBossTreasureRoom();
-                };
+                regainControlAction = GameContextAction::Kind::BossTreasure;
                 openCombatRewardScreen(createBossCombatReward());
 
             } else if (act == 3) {
@@ -1316,14 +1298,12 @@ void GameContext::afterBattle() {
                     cardRandomRng = r;
                     relicsOnEnterRoom(curRoom);
 
-                    regainControlAction = [](GameContext &gc) {
-                        gc.afterBattle();
-                    };
+                    regainControlAction = GameContextAction::Kind::AfterBattle;
                     enterBattle(secondBoss);
 
                 } else {
                     // go to next act
-                    regainControlAction = [](GameContext &gc) { gc.transitionToAct(gc.act + 1); };
+                    regainControlAction = GameContextAction::Kind::NextAct;
                     enterAct3VictoryRoom();
                 }
 
@@ -2482,12 +2462,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
     }
 
     if (o.d == Neow::Drawback::CURSE) {
-        regainControlAction = [](auto &gc) {
-            int roll = gc.cardRng.random(static_cast<int>(9));
-            gc.deck.obtain(gc, curseCardPool[roll]);
-            gc.screenState = ScreenState::MAP_SCREEN;
-            gc.regainControlAction = returnToMapAction;
-        };
+        regainControlAction = GameContextAction::Kind::NeowCurse;
     } else {
         regainControlAction = returnToMapAction;
     }
@@ -2679,10 +2654,6 @@ void GameContext::chooseEventOption(int idx) {
         remember.before = std::make_shared<GameContext>(clone());
         remember.before->combatEntryState.reset();
     }
-//    regainControlAction = [](auto &gs) {
-//        gs.screenState = ScreenState::MAP_SCREEN;
-//        gs.regainControlAction = nullptr;
-//    };
     const bool unfavorable = ascension >= 15;
 
     switch (curEvent) {
@@ -2798,13 +2769,7 @@ void GameContext::chooseEventOption(int idx) {
 
         case Event::COLOSSEUM:
             if (info.eventData == 0 && idx == 0) {
-                regainControlAction = [](GameContext &gc) {
-                    Rewards hidden;
-                    gc.addPotionRewards(hidden);
-                    gc.info.eventData = 1;
-                    gc.screenState = ScreenState::EVENT_SCREEN;
-                    gc.regainControlAction = returnToMapAction;
-                };
+                regainControlAction = GameContextAction::Kind::ColosseumFirstFight;
                 enterBattle(MonsterEncounter::COLOSSEUM_EVENT_SLAVERS);
             } else if (info.eventData == 1 && idx == 0) {
                 info.eventData = 2;
@@ -2817,13 +2782,7 @@ void GameContext::chooseEventOption(int idx) {
                 preset.addRelic(returnRandomRelic(RelicTier::UNCOMMON));
                 preset.addGold(combatGoldWithIdol(*this, 100));
                 info.eventData = 2;
-                regainControlAction = [preset](GameContext &gc) {
-                    Rewards reward = preset;
-                    gc.addPotionRewards(reward);
-                    reward.addCardReward(gc.createCardReward(Room::EVENT));
-                    gc.openCombatRewardScreen(reward);
-                    gc.regainControlAction = returnToMapAction;
-                };
+                regainControlAction = GameContextAction::eventReward(preset);
                 enterBattle(MonsterEncounter::COLOSSEUM_EVENT_NOBS);
             } else {
                 throw std::invalid_argument("illegal Colosseum phase/option");
@@ -2904,17 +2863,7 @@ void GameContext::chooseEventOption(int idx) {
                     // AbstractRoom merges the remaining 30 gold into the same
                     // reward and recalculates its bonus from the combined base.
                     goldAmt = combatGoldWithIdol(*this, goldAmt);
-                    regainControlAction = [goldAmt, addRelic, combatRewardRelic](GameContext &gc) {
-                        Rewards reward;
-                        reward.addGold(goldAmt);
-                        if (addRelic) {
-                            reward.addRelic(combatRewardRelic);
-                        }
-                        gc.addPotionRewards(reward);
-                        reward.addCardReward(gc.createCardReward(Room::EVENT));
-                        gc.openCombatRewardScreen(reward);
-                        gc.regainControlAction = returnToMapAction;
-                    };
+                    regainControlAction = GameContextAction::eventReward(goldAmt, addRelic ? combatRewardRelic : RelicId::INVALID);
                     enterBattle(info.encounter);
 
                 } else {
@@ -2968,10 +2917,7 @@ void GameContext::chooseEventOption(int idx) {
 
                 case 4:
                     loseGold(unfavorable ? 110 : 90);
-                    regainControlAction = [](GameContext &gc) {
-                        gc.deck.upgradeRandomCards(gc.miscRng, 1);
-                        returnToMapAction(gc);
-                    };
+                    regainControlAction = GameContextAction::Kind::UpgradeThenMap;
                     openCardSelectScreen(CardSelectScreenType::REMOVE, 1);
                     break;
 
@@ -3291,15 +3237,7 @@ void GameContext::chooseEventOption(int idx) {
             } else if (idx == 1) {
                 const int goldAmt = combatGoldWithIdol(*this, miscRng.random(25, 35));
                 const auto mask = hasRelic(RelicId::RED_MASK) ? RelicId::CIRCLET : RelicId::RED_MASK;
-                regainControlAction = [goldAmt, mask](auto &gc) {
-                    Rewards reward;
-                    reward.addGold(goldAmt);
-                    reward.addRelic(mask);
-                    gc.addPotionRewards(reward);
-                    reward.addCardReward(gc.createCardReward(Room::EVENT));
-                    gc.openCombatRewardScreen(reward);
-                    gc.regainControlAction = returnToMapAction;
-                };
+                regainControlAction = GameContextAction::eventReward(goldAmt, mask);
                 enterBattle(MonsterEncounter::MASKED_BANDITS_EVENT);
 
             } else {
@@ -3325,15 +3263,7 @@ void GameContext::chooseEventOption(int idx) {
 
                     const int goldAmt = combatGoldWithIdol(*this, ascension >= 13 ? 25 : 50);
                     const RelicId rareRelic = returnRandomRelic(RelicTier::RARE);
-                    regainControlAction = [goldAmt, rareRelic](GameContext &gc) {
-                        Rewards reward;
-                        reward.addGold(goldAmt);
-                        reward.addRelic(rareRelic);
-                        gc.addPotionRewards(reward);
-                        reward.addCardReward(gc.createCardReward(Room::EVENT));
-                        gc.openCombatRewardScreen(reward);
-                        gc.regainControlAction = returnToMapAction;
-                    };
+                    regainControlAction = GameContextAction::eventReward(goldAmt, rareRelic);
                     enterBattle(bosses[0]);
                     break;
                 }
@@ -3371,15 +3301,7 @@ void GameContext::chooseEventOption(int idx) {
             if (idx == 0) {
                 const int goldAmt = combatGoldWithIdol(*this, miscRng.random(20, 30));
                 const auto mushroom = hasRelic(RelicId::ODD_MUSHROOM) ? RelicId::CIRCLET : RelicId::ODD_MUSHROOM;
-                regainControlAction = [goldAmt, mushroom](GameContext &gc) {
-                    Rewards reward;
-                    reward.addGold(goldAmt);
-                    reward.addRelic(mushroom);
-                    gc.addPotionRewards(reward);
-                    reward.addCardReward(gc.createCardReward(Room::EVENT));
-                    gc.openCombatRewardScreen(reward);
-                    gc.regainControlAction = returnToMapAction;
-                };
+                regainControlAction = GameContextAction::eventReward(goldAmt, mushroom);
                 enterBattle(MonsterEncounter::MUSHROOMS_EVENT);
 
             } else if (idx == 1) {
@@ -3402,9 +3324,7 @@ void GameContext::chooseEventOption(int idx) {
                 const RelicId rareRelic = returnRandomScreenlessRelic(RelicTier::RARE);
                 info.bossRelics[0] = rareRelic;
                 info.gold = goldAmt;
-                regainControlAction = [](GameContext &gc) {
-                    gc.afterBattle();
-                };
+                regainControlAction = GameContextAction::Kind::AfterBattle;
                 enterBattle(MonsterEncounter::MYSTERIOUS_SPHERE_EVENT);
 
             } else if (idx == 1) {
@@ -4136,10 +4056,6 @@ void GameContext::openCardSelectScreen(CardSelectScreenType type, int selectCoun
 }
 
 void GameContext::regainControl() {
-    if (regainControlAction == nullptr) {
-        std::cerr << "regain control lambda was null" << "\n";
-//        assert(false);
-    }
     regainControlAction(*this);
 }
 

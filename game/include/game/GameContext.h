@@ -26,6 +26,7 @@
 #include "game/RelicContainer.h"
 #include "game/Card.h"
 #include "game/Rewards.h"
+#include "game/RunContinuation.h"
 #include "game/Deck.h"
 #include "game/Shop.h"
 
@@ -139,7 +140,6 @@ namespace sts {
 
 
     class GameContext;
-    typedef std::function<void(GameContext&)> GameContextAction;
 
     class BattleContext;
     class SaveFile;
@@ -237,7 +237,7 @@ namespace sts {
         bool greenKey = false;
         bool redKey = false;
 
-        GameContextAction regainControlAction = nullptr;
+        GameContextAction regainControlAction;
 
         // Immutable pre-decision state for event combats whose unrevealed loot
         // was sampled before entering the fight. Search replays that decision

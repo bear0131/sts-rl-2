@@ -358,13 +358,8 @@ void executeRewardsAction(GameContext &gc, const search::GameAction a) {
             const auto relic = r.relics[a.getIdx1()];
             r.removeRelicReward(a.getIdx1());
             if (takesSapphireRelic) r.sapphireKey = false;
-            const auto remaining = r;
             const auto saved = gc.regainControlAction;
-            gc.regainControlAction = [remaining, saved](GameContext &g) {
-                g.info.rewardsContainer = remaining;
-                g.screenState = ScreenState::REWARDS;
-                g.regainControlAction = saved;
-            };
+            gc.regainControlAction.returnToRewards(r);
             const bool opened = gc.obtainRelic(relic);
             if (!opened) gc.regainControlAction = saved;
             break;

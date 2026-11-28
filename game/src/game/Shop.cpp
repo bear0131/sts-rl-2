@@ -123,12 +123,8 @@ void Shop::buyRelic(GameContext &gc, int idx) {
 
     bool openedScreen = gc.obtainRelic(r);
     if (openedScreen) {
-        gc.regainControlAction = [](GameContext &gc) {
-            gc.screenState = ScreenState::SHOP_ROOM;
-            gc.regainControlAction = [] (auto &gc) {
-                gc.screenState = ScreenState::MAP_SCREEN;
-            };
-        };
+        gc.regainControlAction = GameContextAction::Kind::ShowMap;
+        gc.regainControlAction.returnToShop();
     }
 
     gc.loseGold(relicPrice(idx), true);
@@ -179,10 +175,7 @@ void Shop::buyCardRemove(GameContext &gc) {
     removeCost = -1;
     ++gc.shopRemoveCount;
 
-    gc.regainControlAction = [=](GameContext &g) {
-        g.screenState = ScreenState::SHOP_ROOM;
-        g.regainControlAction = gc.regainControlAction;
-    };
+    gc.regainControlAction.returnToShop();
 
     gc.openCardSelectScreen(CardSelectScreenType::REMOVE, 1);
 }
