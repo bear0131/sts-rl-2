@@ -84,7 +84,7 @@ def compact_finish(TOTALS, C, NB: tl.constexpr, CB: tl.constexpr):
 
 @triton.jit
 def frame_prepare(
-    LIVE, WORLDS, OUT_LIVE, OUT_WORLDS, DISPATCH, C, F: tl.constexpr, B: tl.constexpr
+    LIVE, WORLDS, OUT_LIVE, OUT_WORLDS, DISPATCH, C, F: tl.constexpr, B: tl.constexpr, WORK=None
 ):
     active = tl.load(C)
     cursor = tl.load(C + 1)
@@ -103,10 +103,12 @@ def frame_prepare(
     tl.store(OUT_WORLDS + i, world, i < F)
     if tl.program_id(0) == 0:
         tl.store(DISPATCH, count)
+        if WORK is not None:
+            tl.store(WORK + tl.arange(0, 2), 0)
 
 
 @triton.jit
-def frame_commit(SUMMARY, DISPATCH, C):
+def frame_commit(SUMMARY, DISPATCH, C, WORK=None):
     n = tl.load(DISPATCH).to(tl.int64)
     if (tl.load(C + 2) != 0) & (tl.load(C + 3) == 0) & (n > 0):
         flags = tl.load(SUMMARY + 2)
@@ -125,6 +127,9 @@ def frame_commit(SUMMARY, DISPATCH, C):
             tl.store(C + 7, tl.load(C + 7) + real)
             tl.store(C + 8, tl.load(C + 8) + n - real)
             tl.store(C + 14, tl.load(C + 14) + 1)
+            if WORK is not None:
+                j = tl.arange(0, 2)
+                tl.store(C + 32 + j, tl.load(C + 32 + j) + tl.load(WORK + j))
             if real > 0:
                 tl.store(C + 9, tl.load(C + 9) + 1)
                 tl.store(C + 10, tl.load(C + 10) + tl.load(SUMMARY + 5))

@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_cuda import compile_nvrtc, queued_search_overlay, search_rule_overlay, sha
-from training_battle import replace_once, write
+from training_battle import replace_once, small_world, write
 from training_rule_program import decision_enemy_moves, emit
 
 
@@ -138,7 +138,9 @@ def separate_battle_columns(header):
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
           columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False,
-          frame_selections=False, normal_turns=False, decision_batch=False):
+          frame_selections=False, normal_turns=False, decision_batch=False, owned_piles=False):
+    if owned_piles and (reference or not flat or not sampler):
+        raise ValueError("owned decision piles require a flat sampler rules/observer pair")
     if decision_batch and not (flat and plain and sampler == "rules"):
         raise ValueError("decision batches require --flat --plain --sampler rules")
     if scalar_buttons and (not flat or sampler != "observer"):
@@ -188,7 +190,9 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         shutil.copy(overlay / "src/combat/BattleContext.cpp", game / "src/combat")
         shutil.copy(overlay / "include/combat/ActionQueue.h", game / "include/combat")
     if not reference:
-        emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles)
+        emit(game, program, flat=flat, plain=plain, turns=turns, track_piles=track_piles, owned_piles=owned_piles)
+    if owned_piles and sampler == "rules":
+        write(program / "small_redeterminize.cuh", small_world((generated / "small_redeterminize.cuh").read_text()))
     if decision_batch:
         decision_enemy_moves(game, program)
     if columns:
@@ -239,8 +243,9 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
                   "extern bool advanceKnown(sts::BattleContext &);\n" + needle +
                   "\n    if (advanceKnown(*this)) return;"))
         codec = "training_state_codec.h" if sampler == "rules" else "state_codec.h"
+        logical = "decision_state_codec.h" if owned_piles else "native/include/state_codec.h"
         full = replace_once((cuda / (sampler + "_entry.cu")).read_text(), '#include "' + codec + '"',
-                            '#include "native/include/state_codec.h"')
+                            '#include "' + logical + '"')
         if compact_containers and sampler == "observer":
             full += '\n#include "training_container_regression.cuh"\n'
     elif successors_only:
@@ -313,10 +318,12 @@ if __name__ == "__main__":
                         help="publish the next normal combat decision in the branch that settled its rules")
     parser.add_argument("--decision-batch", action="store_true",
                         help="advance common branch decisions separately from pending rule continuations")
+    parser.add_argument("--owned-piles", action="store_true",
+                        help="use one private card store per battle in both sampler modules")
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
           columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
           scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns,
-          decision_batch=opts.decision_batch)
+          decision_batch=opts.decision_batch, owned_piles=opts.owned_piles)

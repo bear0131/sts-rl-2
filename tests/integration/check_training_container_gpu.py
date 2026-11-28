@@ -18,7 +18,7 @@ from training_container_storage import install
 from training_rule_program import emit
 
 
-def run(inputs, nvrtc):
+def run(inputs, nvrtc, *, owned_piles=False):
     cuda = ROOT / "cuda"
     for name, expected in json.loads((cuda / "inputs.json").read_text()).items():
         if sha(inputs / name) != expected:
@@ -53,13 +53,19 @@ extern "C" __global__ void layout(int *out) {
     out[2] = sizeof(sts::Action);
 }
 """
-        for variant in ("regular", "compact"):
+        candidate = "owned" if owned_piles else "compact"
+        for variant in ("regular", candidate):
+            probe = ""
             if variant == "compact":
                 install(program, game, flex)
-            source.write_text(layout + ('#include "training_container_regression.cuh"\n' if variant == "compact" else ""))
+                probe = '#include "training_container_regression.cuh"\n'
+            elif variant == "owned":
+                emit(game, program, flat=True, plain=True, owned_piles=True)
+                probe = '#include "owned_piles_gpu.cuh"\n'
+            source.write_text(layout + probe)
             binary = path / (variant + ".cubin")
             compile_nvrtc(ctypes.CDLL(str(nvrtc)), source, flags, binary)
-            names = ["layout", "check_container_growth"] if variant == "compact" else ["layout"]
+            names = ["layout", "check_container_growth"] if probe else ["layout"]
             module = Module(binary, names)
             try:
                 def launch(name, cells, blocks):
@@ -67,15 +73,19 @@ extern "C" __global__ void layout(int *out) {
                     module.launch(name, [result], grid=blocks, threads=1)
                     return result.tolist()
                 report[variant] = dict(layout=launch("layout", 3, 1), binary=sha(binary))
-                if variant == "compact":
+                if probe:
                     errors = launch("check_container_growth", 6, 6)
                     if any(errors):
-                        raise AssertionError(("action/card/relic/power/count/bomb", errors))
+                        raise AssertionError((variant, errors))
                     report["growth"] = errors
             finally:
                 module.close()
-    old, new = (report[name]["layout"] for name in ("regular", "compact"))
-    assert 0 < new[0] < old[0] and 0 < new[1] < old[1] and new[2] == old[2]
+    old, new = (report[name]["layout"] for name in ("regular", candidate))
+    assert 0 < new[0] < old[0] and new[2] == old[2]
+    if owned_piles:
+        assert new[1] == old[1]
+    else:
+        assert 0 < new[1] < old[1]
     return report
 
 
@@ -84,8 +94,9 @@ if __name__ == "__main__":
     p.add_argument("inputs", type=Path)
     p.add_argument("nvrtc", type=Path)
     p.add_argument("--output", type=Path)
+    p.add_argument("--owned-piles", action="store_true", help="check branch-owned card zones across spills and forks")
     a = p.parse_args()
-    result = json.dumps(run(a.inputs.resolve(), a.nvrtc.resolve()), indent=2)
+    result = json.dumps(run(a.inputs.resolve(), a.nvrtc.resolve(), owned_piles=a.owned_piles), indent=2)
     if a.output:
         a.output.write_text(result + "\n")
     print(result)

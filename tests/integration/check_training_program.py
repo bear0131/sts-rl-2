@@ -44,7 +44,7 @@ bool runTrainingRules(sts::BattleContext &b) {
 """
 
 
-def build(directory, flat=False, plain=False, turns=False, track_piles=False):
+def build(directory, flat=False, plain=False, turns=False, track_piles=False, owned_piles=False):
     game = directory / "game"
     for name in ("src", "include"):
         shutil.copytree(ROOT / "game" / name, game / name)
@@ -52,7 +52,9 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False):
         (directory / name).symlink_to(ROOT / name)
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
-    emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles)
+    emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles, owned_piles=owned_piles)
+    if owned_piles:
+        shutil.copyfile(generated / "decision_state_codec.h", game / "include/state_codec.h")
     if flat:
         decision_enemy_moves(game, game / "include")
     shutil.copytree(generated / "combat", game / "include/combat", dirs_exist_ok=True)
@@ -108,8 +110,8 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False):
     return exe
 
 
-def check(directory, inputs, flat=False, groups=None, plain=False, turns=False, track_piles=False):
-    exe = build(directory, flat, plain, turns, track_piles)
+def check(directory, inputs, flat=False, groups=None, plain=False, turns=False, track_piles=False, owned_piles=False):
+    exe = build(directory, flat, plain, turns, track_piles, owned_piles)
     for path in inputs:
         print(path, flush=True)
         with gzip.open(path, "rb") as data, subprocess.Popen([exe, *([groups] if groups else [])], stdin=subprocess.PIPE) as proc:
@@ -129,9 +131,10 @@ if __name__ == "__main__":
     parser.add_argument("--track-piles", action="store_true", help="verify the simulator that reports writes to the student's piles")
     parser.add_argument("--plain", action="store_true", help="allow ordinary cards to finish the complete decision")
     parser.add_argument("--turns", action="store_true", help="check direct end-turn and draw phases")
+    parser.add_argument("--owned-piles", action="store_true", help="use one private card store per battle")
     parser.add_argument("--card-groups", type=Path, help="write one path-class byte per verified frame")
     args = parser.parse_args()
     if args.card_groups and (len(args.corpora) != 1 or not args.flat or args.plain):
         parser.error("--card-groups needs --flat and one input corpus")
     with tempfile.TemporaryDirectory() as temp:
-        check(Path(temp), args.corpora, args.flat, args.card_groups, args.plain, args.turns, args.track_piles)
+        check(Path(temp), args.corpora, args.flat, args.card_groups, args.plain, args.turns, args.track_piles, args.owned_piles)

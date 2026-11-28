@@ -5,6 +5,40 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available(), "requires Triton on CUDA")
 class RuleRowTests(unittest.TestCase):
+    def test_turn_work_is_scoped_to_a_successful_frame(self):
+        from sts2.search.step_kernels import frame_commit, frame_prepare
+
+        live = torch.arange(13, dtype=torch.int32, device="cuda")
+        out_live, out_world = torch.empty_like(live), torch.empty_like(live)
+        dispatch, summary = live.new_zeros(1), live.new_zeros(10)
+        control = torch.zeros(34, dtype=torch.int64, device="cuda")
+        control[0], control[2], control[28] = 13, 1, 2
+        work = live.new_full((2 + 16,), -27)
+
+        def prepare():
+            frame_prepare[(1,)](live, live, out_live, out_world, dispatch, control, 8, 16, work)
+            self.assertEqual(work[:2].tolist(), [0, 0])
+            self.assertTrue((work[2:] == -27).all().item())
+
+        prepare()
+        self.assertEqual(dispatch.item(), 8)
+        work[:2] = live.new_tensor([3, 7])
+        summary[2] = 1
+        frame_commit[(1,)](summary, dispatch, control, work)
+        self.assertEqual(control[32:].tolist(), [0, 0])
+        self.assertEqual(control[1].item(), 0)
+        control[3], summary[2] = 0, 0
+        prepare()
+        work[:2] = live.new_tensor([2, 6])
+        frame_commit[(1,)](summary, dispatch, control, work)
+        self.assertEqual(control[32:].tolist(), [2, 6])
+        prepare()
+        self.assertEqual(dispatch.item(), 5)
+        self.assertEqual(out_live[:5].tolist(), list(range(8, 13)))
+        work[:2] = live.new_tensor([1, 3])
+        frame_commit[(1,)](summary, dispatch, control, work)
+        self.assertEqual(control[32:].tolist(), [3, 9])
+
     def test_wide_groups_keep_physical_lanes_and_metadata_together(self):
         from sts2.search.step_kernels import group_rule_rows
 

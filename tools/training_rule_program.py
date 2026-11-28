@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import re
 
-from training_battle import replace_once, write
+from training_battle import card_manager, logical_codec, replace_once, write
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,7 +82,9 @@ def decision_enemy_moves(game, output):
           "\n    default: return false;\n    }\n}\n")
 
 
-def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False):
+def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=False, owned_piles=False):
+    if owned_piles and (not flat or track_piles):
+        raise ValueError("owned decision piles require flat rules with untracked card zones")
     if track_piles and not flat:
         raise ValueError("branch-owned pile inputs require the flat rule program")
     if turns and not flat:
@@ -117,6 +119,15 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
                 header = replace_once(header, prototype[0], prototype[0] + "\n" + prototype[0].replace(op, alternate))
             body = definition(source, owner + "::" + op)
             original = body
+            if flat and op == "enterPostEnemyTurnBoundary":
+                # The full and staged executors share the native drain and
+                # projection. Resuming a rare callback must not emit the
+                # end-of-round powers a second time or start the next draw.
+                for marker, name in (("    // Round-end powers can append", "drainPostEnemyTurnBoundary"),
+                                     ("    if (outcome != Outcome::UNDECIDED || inputState != InputState::EXECUTING_ACTIONS)",
+                                      "finishPostEnemyTurnBoundary")):
+                    body = replace_once(body, marker, f"    {name}();\n}}\n\nvoid BattleContext::{name}() {{\n" + marker)
+                    header = replace_once(header, prototype[0], prototype[0] + f"\n        void {name}();")
             if turns and op == "onTurnEnding":
                 body = replace_once(body, "BattleContext::onTurnEnding()", "BattleContext::onTurnEnding(bool settleNow)")
                 after_powers = "    player.applyEndOfTurnPowers(*this);"
@@ -262,6 +273,11 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
                 if count not in (1, 2):
                     raise ValueError(f"unexpected training storage for {name}")
             write(path, header)
+        if owned_piles:
+            header = output / "combat/CardManager.h"
+            original = header if header.is_file() else game / "include/combat/CardManager.h"
+            write(header, card_manager(original.read_text()))
+            write(output / "decision_state_codec.h", logical_codec((ROOT / "cuda/native/include/state_codec.h").read_text()))
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
               lower_producers(effects, rules, openings))

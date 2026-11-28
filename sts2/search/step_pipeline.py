@@ -46,7 +46,8 @@ def compact(pool, active_limit=None):
 
 def refresh(pool):
     if not hasattr(pool, "step_status"):
-        pool.step_status = torch.zeros(32, device="cuda", dtype=torch.int64)
+        status_width = 34 if pool.turn_workers else 32
+        pool.step_status = torch.zeros(status_width, device="cuda", dtype=torch.int64)
         pool.step_prefix = torch.empty(pool.n, device="cuda", dtype=torch.int32)
         pool.step_candidates = torch.empty_like(pool.step_prefix)
         pool.step_totals = torch.empty(
@@ -55,7 +56,7 @@ def refresh(pool):
         pool.live = torch.zeros(pool.n, device="cuda", dtype=torch.int32)
         pool.logical_ids = torch.zeros(pool.n, device="cuda", dtype=torch.int32)
         pool.step_counts = collections.Counter()
-        pool.step_last = [0] * 32
+        pool.step_last = [0] * status_width
     else:
         assert pool.step_last[1] == 0 and pool.step_last[3] == 0, (
             "refresh during unfinished frame"
@@ -164,6 +165,7 @@ class StepPipeline(FramePipeline):
             p.step_status,
             self.F,
             256,
+            p.decision_continuation if p.turn_workers else None,
         )
 
     def apply_frame(self):
@@ -194,7 +196,11 @@ class StepPipeline(FramePipeline):
             p.step_status,
         ]
         kernel = "packed_apply_dynamic"
-        if p.decision_continuation is not None:
+        if p.turn_workers and p.decision_continuation is not None:
+            p.launch("packed_route_decisions", args, grid=self.launch_rows)
+            p.launch("packed_settle_turns", args, grid=self.launch_rows)
+            kernel = "packed_finish_decisions"
+        elif p.decision_continuation is not None:
             p.launch("packed_advance_decisions", args, grid=self.launch_rows)
             kernel = "packed_resume_decisions"
         elif p.rule_groups is not None:
@@ -207,7 +213,8 @@ class StepPipeline(FramePipeline):
             args[1], args[5] = p.grouped_live, p.grouped_meta
             kernel = "packed_apply_selected"
         p.launch(kernel, args, grid=self.launch_rows)
-        frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status)
+        frame_commit[(1,)](w["summary"], w["dispatch"], p.step_status,
+                           p.decision_continuation if p.turn_workers else None)
         compact(p, self.active_limit)
 
     def replay_step(self):
@@ -400,6 +407,8 @@ class StepPipeline(FramePipeline):
                 overflow_frames=delta[15],
                 ticks=ticks,
             )
+            if p.turn_workers and p.decision_continuation is not None:
+                p.step_counts.update(turn_worker_rows=delta[32], general_worker_rows=delta[33])
             p.step_counts["context_pauses"] += int(bool(s[27]) and s[5] < target_ticks)
             p.step_last = s
             p.active_count = s[0]

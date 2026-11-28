@@ -54,8 +54,17 @@ def profile_entity_frame(frame, phase="first"):
             wrap(patches, shared_policy, "finish", "sharing")
             wrap(patches, frame.model, "launch", model_stage)
             wrap(patches, frame, "apply_frame", "apply_compact")
-            wrap(patches, frame.pool, "launch",
-                 lambda name: "select_and_apply_rules" if name == "packed_apply_dynamic" else None)
+            rule_stages = {
+                "packed_apply_dynamic": "select_and_apply_rules",
+                "packed_select_dynamic": "select_rule",
+                "packed_apply_selected": "apply_selected_rule",
+                "packed_advance_decisions": "advance_decision",
+                "packed_resume_decisions": "resume_decision",
+                "packed_route_decisions": "advance_player_decision",
+                "packed_settle_turns": "settle_ordered_turn",
+                "packed_finish_decisions": "resume_general_rule",
+            }
+            wrap(patches, frame.pool, "launch", rule_stages.get)
             wrap(patches, step_pipeline, "compact", "compact_survivors")
             with torch.cuda.graph(graph):
                 frame.execute_step()

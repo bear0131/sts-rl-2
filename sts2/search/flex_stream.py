@@ -138,9 +138,12 @@ class StreamingPool(ScoringPool):
         F = self.frame_cap
         self.state = arr((F, 32), torch.float32)
         self.meta = arr((F, 4))
-        self.decision_continuation = (
-            arr((F,)) if self.deck_consumer and "packed_advance_decisions" in self.funcs else None
-        )
+        self.turn_workers = self.deck_consumer and "packed_route_decisions" in self.funcs
+        self.decision_continuation = None
+        if self.turn_workers:
+            self.decision_continuation = arr((2 + 2 * F,))
+        elif self.deck_consumer and "packed_advance_decisions" in self.funcs:
+            self.decision_continuation = arr((F,))
         self.rule_groups = self.grouped_live = self.grouped_meta = None
         if (self.decision_continuation is None and self.deck_consumer and "packed_apply_selected" in self.funcs
                 and torch.cuda.get_device_name() == "NVIDIA GeForce RTX 5090"):
@@ -205,7 +208,8 @@ class StreamingPool(ScoringPool):
                     self.context_roots,
                 ]
             elif name in ("packed_begin", "packed_apply", "packed_apply_dynamic", "packed_select_dynamic",
-                          "packed_apply_selected", "packed_advance_decisions", "packed_resume_decisions"):
+                          "packed_apply_selected", "packed_advance_decisions", "packed_resume_decisions",
+                          "packed_route_decisions", "packed_settle_turns", "packed_finish_decisions"):
                 tensors = tensors + [
                     self.pcg,
                     self.selection_prefix,
@@ -216,9 +220,11 @@ class StreamingPool(ScoringPool):
                 ]
         if name == "packed_select_dynamic":
             tensors = tensors + [self.rule_groups]
-        if name in ("packed_advance_decisions", "packed_resume_decisions"):
+        if name in ("packed_advance_decisions", "packed_resume_decisions", "packed_route_decisions",
+                    "packed_settle_turns", "packed_finish_decisions"):
             tensors = tensors + [self.decision_continuation]
-        threads = self.rule_apply_threads if name in ("packed_apply_dynamic", "packed_apply_selected", "packed_resume_decisions") else 32
+        threads = self.rule_apply_threads if name in ("packed_apply_dynamic", "packed_apply_selected", "packed_resume_decisions",
+                                                       "packed_settle_turns", "packed_finish_decisions") else 32
         return ScoringPool.launch(
             self, name, tensors, ints, wide, grid, threads=threads
         )
