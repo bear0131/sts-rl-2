@@ -10,7 +10,7 @@ import torch
 from sts2.learning.token_ppo import evaluate_screen, EXIT
 from sts2.learning.token_rollout import TokenRollout
 from tests import test_token_distillation as fixtures
-from tools.token_monitor import combine, dashboard_html
+from tools.token_monitor import combine, completed_rows, dashboard_html, initialise
 from sts2.token_train import recovery_round
 
 
@@ -975,6 +975,8 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertEqual(result.count("anchor/hp_mean_delta"), 1)
             self.assertIn("specs.splice(2,0,", result)
             self.assertIn("清零首个非零跨战斗遗物计数", result)
+            self.assertEqual(result.count('"PPO 总 loss"'), 1)
+            self.assertIn('["pure_rl/total_loss", "token/joint_total_loss"]', result)
             self.assertIn("keys[0].startsWith('anchor/')", result)
             self.assertEqual(dashboard_html(result), result)
             old_series = '["搜索链学生蒸馏", ["token/student_kl"], ["实战大策略到学生的 KL · 多选战斗根"], false]'
@@ -1005,6 +1007,34 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertIn("plot('raw',sets,[key])", updated)
         self.assertIn("renderRawMetric(sets,runs);", updated)
         self.assertEqual(dashboard_html(updated), updated)
+
+    def test_ppo_history_matches_the_source_and_its_recorded_training_rows(self):
+        import gzip
+        import json
+
+        original = dict(rollout_round=1, training_source="parent", **{
+            "pure_rl/policy_loss": -.1, "pure_rl/value_loss": .4,
+            "game/round_completed_wins": 0, "game/round_completed_games": 2,
+        })
+        fields = dict(optimizer_rows=10, policy_sum=-1., mse_sum=4., entropy_upper=3.5,
+                      entropy_lower=2., entropy_anchor=0., distill_sum=2.5, joint=True)
+        source = {"weights": {"value": .75, "entropy": .03}, "rounds": {"1": fields}}
+        with TemporaryDirectory() as folder:
+            history = Path(folder) / "loss.json.gz"
+            history.write_bytes(gzip.compress(json.dumps({"sources": {"parent": source}}).encode()))
+            cfg = dict(run_id="current", ports=[1], iteration_steps=10,
+                       token_parent=dict(run_id="parent", round=1), token_loss_history=str(history))
+            other = dict(original, training_source="other")
+            parent = dict(original)
+            state = dict(rows=[], comparisons=[dict(run_id="parent", rows=[parent]),
+                                               dict(run_id="other", rows=[other])])
+            initialise(state, cfg)
+            self.assertAlmostEqual(state["rows"][0]["pure_rl/total_loss"], (-1 + .75*4 - .03*5.5)/10)
+            self.assertAlmostEqual(parent["token/joint_total_loss"], parent["pure_rl/total_loss"]+.25)
+            self.assertNotIn("pure_rl/total_loss", other)
+            parent["pure_rl/value_loss"] = .6
+            with self.assertRaisesRegex(ValueError, "PPO history differs"):
+                initialise(state, cfg)
 
     def test_metrics_merge_by_real_denominators(self):
         def rank(i):
@@ -1039,6 +1069,40 @@ function renderCurves(runs){renderRawMetric(sets);}
             )
 
         row = combine([rank(0), rank(1)])
+        self.assertNotIn("pure_rl/total_loss", row)
+        reports = [rank(0), rank(1)]
+        weights = {"value": .25, "entropy": .12}
+        for i, report in enumerate(reports, 1):
+            report["ppo_loss_weights"] = weights
+            report["train"].update(policy_sum=-i, mse_sum=10*i, distill_sum=4*i,
+                                   entropy_lower=2*i, entropy_upper=3*i, entropy_anchor=0,
+                                   choices_lower=i, choices_upper=10*i)
+        totals = combine(reports)
+        expected = (-3 + .25*30 - .12*15) / 400
+        self.assertAlmostEqual(totals["pure_rl/total_loss"], expected)
+        self.assertAlmostEqual(totals["token/joint_total_loss"], expected + 12/400)
+        with self.assertRaisesRegex(ValueError, "inconsistent PPO loss weights"):
+            combine([reports[0], dict(reports[1], ppo_loss_weights={"value": .5, "entropy": .12})])
+        incomplete = dict(reports[0]["train"])
+        del incomplete["entropy_upper"]
+        with self.assertRaisesRegex(ValueError, "incomplete PPO objective"):
+            combine([dict(reports[0], train=incomplete), reports[1]])
+
+        # Restart with a saved row and one rank already reporting the following round.
+        # The historical runner had no coefficients in the report itself.
+        for report in reports:
+            del report["ppo_loss_weights"]
+        state = dict(run_id="fresh", rows=[dict(row)], ranks=[dict(rank=i, cursor={"round": 1+i}) for i in range(2)],
+                     mainline_pending={"2": {"1": dict(reports[1], round=2)}})
+        initialise(state, dict(run_id="fresh", iteration_steps=200, ports=[1, 2], token_loss_weights=weights))
+        self.assertEqual([s["cursor"]["round"] for s in state["ranks"]], [0, 0])
+        self.assertEqual(completed_rows(state, [dict(rank=1, token_reports=[reports[1]])]), [])
+        new = completed_rows(state, [dict(rank=0, token_reports=[reports[0], dict(reports[0], round=2)])])
+        self.assertAlmostEqual(state["rows"][0]["pure_rl/total_loss"], expected)
+        self.assertEqual([r["rollout_round"] for r in new], [2])
+        self.assertAlmostEqual(new[0]["token/joint_total_loss"], expected + 12/400)
+        self.assertNotIn("token_loss_replay_from", state)
+        self.assertEqual(state["mainline_pending"], {})
         separate = [rank(0), rank(1)]
         for i, report in enumerate(separate):
             report["student_update"] = dict(batch=3, epochs=2, from_round=1)
@@ -1050,6 +1114,11 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertEqual(measured["token/student_kl"], .5)
         self.assertEqual(measured["token/student_pass2_kl"], .25)
         self.assertEqual(measured["token/student_optimizer_steps"], 2)
+        for report in separate:
+            report["train"].update(policy_sum=1, mse_sum=2, entropy_lower=1)
+        separate_totals = combine(separate, weights)
+        self.assertAlmostEqual(separate_totals["pure_rl/total_loss"], (2 + .25*4 - .12*2) / 400)
+        self.assertNotIn("token/joint_total_loss", separate_totals)
         separate[0]["train"]["student_pass2_rows"] = 0
         with self.assertRaisesRegex(ValueError, "cover local"):
             combine(separate)

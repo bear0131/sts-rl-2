@@ -1,8 +1,10 @@
 """8773 lineage provider for fresh token-policy checkpoints and their real per-rank reports."""
 
 from collections import Counter
+import gzip
 import inspect
 import json
+import math
 from pathlib import Path
 import runpy
 import shlex
@@ -47,6 +49,12 @@ def dashboard_html(html):
             "搜索链学生蒸馏",
             ["token/student_kl", "token/student_pass2_kl"],
             ["实战大策略到学生的 KL · 原训练或第一遍", "第二遍"],
+            False,
+        ],
+        [
+            "PPO 总 loss",
+            ["pure_rl/total_loss", "token/joint_total_loss"],
+            ["教师 PPO（策略＋加权价值－熵奖励）", "联合反传（含学生蒸馏）"],
             False,
         ],
         [
@@ -130,6 +138,8 @@ def dashboard_html(html):
         "visible.length===1&&keys[0].endsWith('/explained_variance')",
         "visible.length===1&&(keys[0].endsWith('/explained_variance')||keys[0].startsWith('anchor/'))",
     )
+    html = html.replace("||keys[0].startsWith('anchor/'))",
+                        "||keys[0].startsWith('anchor/')||keys[0].endsWith('/total_loss'))")
     # Explicit defaults belong to the active experiment. An old checkbox choice
     # for the same checkpoint must not hide a newly requested reference.
     html = html.replace("curveKey:JSON.stringify([root,origin.run_id])",
@@ -193,6 +203,35 @@ def initialise(state, config):
         row["game/round_win_rate"] = ratio(
             row["game/round_completed_wins"], row["game/round_completed_games"]
         )
+    weights = config.get("token_loss_weights")
+    if config.get("token_loss_history"):
+        with gzip.open(config["token_loss_history"], "rt", encoding="utf8") as stream:
+            sources = json.load(stream)["sources"]
+        for history in [*state.get("comparisons", []), state]:
+            for row in history["rows"]:
+                source = sources.get(row.get("training_source"))
+                if source is None:
+                    continue
+                sums = source["rounds"].get(str(row["rollout_round"]))
+                if sums is None:
+                    continue
+                for key, part in (("pure_rl/policy_loss", "policy_sum"), ("pure_rl/value_loss", "mse_sum")):
+                    if not math.isclose(row[key], sums[part] / sums["optimizer_rows"], abs_tol=1e-12, rel_tol=1e-12):
+                        raise ValueError(f"PPO history differs at {row['training_source']} round {row['rollout_round']}")
+                row.update(ppo_losses(sums, source["weights"], sums["joint"]))
+        if config["run_id"] in sources:
+            weights = sources[config["run_id"]]["weights"]
+    state["token_loss_weights"] = weights
+    # An old monitor can save another round between the historical export and restart.
+    # Read that tail through the usual rank cursors, including a partially received next round.
+    if weights:
+        first_missing = next((r["rollout_round"] for r in state["rows"]
+                              if r["rollout_round"] > boundary and "pure_rl/total_loss" not in r), None)
+        if first_missing is not None:
+            state["token_loss_replay_from"] = first_missing
+            for machine in state.get("ranks", []):
+                cursor = machine.setdefault("cursor", {})
+                cursor["round"] = min(cursor.get("round", 0), first_missing - 1)
 
 
 def read_rank(root, name, rank, after, step_size):
@@ -259,7 +298,20 @@ def ratio(a, b):
     return a / b if b else None
 
 
-def combine(reports):
+def ppo_losses(sums, weights, joint):
+    """Each term is summed over the same successful PPO rows on all ranks and epochs."""
+    rows = sums["optimizer_rows"]
+    if not rows:
+        return {}
+    entropy = sum(sums.get("entropy_" + scope, 0.0) for scope in ("lower", "upper", "anchor"))
+    objective = sums["policy_sum"] + weights["value"] * sums["mse_sum"] - weights["entropy"] * entropy
+    values = {"pure_rl/total_loss": objective / rows}
+    if joint:
+        values["token/joint_total_loss"] = (objective + sums["distill_sum"]) / rows
+    return values
+
+
+def combine(reports, loss_weights=None):
     first = reports[0]
     n, world, name = first["round"], first["world"], first["run_id"]
     if (
@@ -338,6 +390,20 @@ def combine(reports):
     schedule = first.get("student_update")
     if any(r.get("student_update") != schedule for r in reports):
         raise ValueError("inconsistent student schedule")
+    weights = first.get("ppo_loss_weights", loss_weights)
+    if any(r.get("ppo_loss_weights", loss_weights) != weights for r in reports):
+        raise ValueError("inconsistent PPO loss weights")
+    if weights is not None:
+        for report in reports:
+            sums = report["train"]
+            required = {"policy_sum", "mse_sum", "optimizer_rows"}
+            required.update("entropy_" + s for s in ("upper", "lower", "anchor") if "choices_" + s in sums)
+            if not schedule:
+                required.add("distill_sum")
+            if sums.get("optimizer_rows", 0) and (not required.issubset(sums) or
+                    not any("entropy_" + s in sums for s in ("upper", "lower", "anchor"))):
+                raise ValueError("incomplete PPO objective in rank report")
+        row.update(ppo_losses(losses, weights, not schedule))
     if schedule:
         rows_per_pass = losses["student_pass1_rows"]
         batches = (rows_per_pass + schedule["batch"] - 1) // schedule["batch"]
@@ -491,16 +557,29 @@ def combine(reports):
 def completed_rows(state, ranks):
     pending = state.setdefault("mainline_pending", {})
     last = state["rows"][-1]["rollout_round"] if state["rows"] else 0
+    number = state.get("token_loss_replay_from", last + 1)
     for r in ranks:
         for report in r.pop("token_reports", []):
             if (
-                report["round"] > last
+                report["round"] >= number
                 and report["run_id"] == state["run_id"]
                 and report["rank"] == r["rank"]
             ):
                 pending.setdefault(str(report["round"]), {})[str(r["rank"])] = report
     results = []
-    while len(pending.get(str(last + 1), {})) == state["original_rank_count"]:
-        last += 1
-        results.append(combine(list(pending.pop(str(last)).values())))
+    while len(pending.get(str(number), {})) == state["original_rank_count"]:
+        row = combine(list(pending[str(number)].values()), state.get("token_loss_weights"))
+        if number <= last:
+            existing = state["rows"][number - 1]
+            if any(existing[k] != row[k] for k in ("training_source", "rollout_round", "global_timesteps")):
+                raise ValueError("PPO loss replay belongs to a different round")
+            existing.update({k: row[k] for k in ("pure_rl/total_loss", "token/joint_total_loss") if k in row})
+            if number == last:
+                state.pop("token_loss_replay_from", None)
+            else:
+                state["token_loss_replay_from"] = number + 1
+        else:
+            results.append(row)
+        del pending[str(number)]
+        number += 1
     return results

@@ -380,6 +380,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             weight_sha256=digest,
             search_runtime=search_runtime,
             learning_rate=learning_rate,
+            ppo_loss_weights={"value": cfg.value_weight, "entropy": cfg.entropy},
             muon_learning_rate=muon.param_groups[0]["lr"] if muon is not None else None,
             normal_budget=cfg.normal_budget,
             boss_budget=cfg.boss_budget,
