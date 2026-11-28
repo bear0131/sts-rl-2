@@ -29,6 +29,8 @@ def branch_layout(native_bytes, words):
         return dict(chain_step_version=1, normal_turn_bytes=0)
     if words == [2, native_bytes, 16]:
         return dict(chain_step_version=2, normal_turn_bytes=16)
+    if words == [3, native_bytes, 96]:
+        return dict(chain_step_version=3, normal_turn_bytes=96)
     raise ValueError(f"unsupported native branch layout {words} for a {native_bytes}-byte battle")
 
 

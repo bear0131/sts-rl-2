@@ -9,6 +9,7 @@
 #include "training/card_hooks.h"
 #include "training/decision_turn.h"
 #ifdef STS_FLAT_RULES
+#include "training/advance.h"
 #include "training/decision_enemy.h"
 #include "training/decision_events.h"
 #endif
@@ -22,7 +23,11 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
+#if defined(STS_FLAT_RULES) && defined(STS_PLAIN_DECISION)
+#include "policy_turn_check.h"
+#endif
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -70,6 +75,29 @@ static int pendingTurnCards = 0, otherTurnStops = 0;
 static Words saved(sts::BattleContext &state);
 #ifdef STS_FLAT_RULES
 static int playerActionType = -1;
+static bool tracingEndTurn = false;
+static std::array<long long, 11> endTurnPhases{};
+static std::map<int, long long> endTurnEffects;
+static long long tracedIterations = 0, otherEndTurnIterations = 0;
+
+static void recordEndPhase(training_battle::Phase phase) {
+    ++endTurnPhases.at(static_cast<int>(phase));
+    ++tracedIterations;
+}
+
+void recordEndTurnEffect(int code) {
+    if (tracingEndTurn) {
+        recordEndPhase(training_battle::Phase::effect);
+        ++endTurnEffects[code];
+    }
+}
+
+void recordEndTurnBoundary(sts::BattleContext &b) {
+    if (!tracingEndTurn) return;
+    if (b.actionQueue.isEmpty()) recordEndPhase(training_battle::Phase::card);
+    else recordEndTurnEffect(b.actionQueue.head().id);
+}
+
 static std::map<int, int> playerTurnEntries, playerTurnCompletions;
 static std::map<int, std::array<int, 5>> playerProgramStops;
 static std::map<int, int> firstPlayerEffects, firstPlayerCards;
@@ -96,6 +124,10 @@ static void runPlayerProgram(sts::BattleContext &b, Action a) {
 // from the exact next native iteration while the original action is still open.
 void checkNativePlayerTurn(sts::BattleContext &b) {
     using namespace sts;
+    if (tracingEndTurn) {
+        const auto phase = training_battle::phase(b);
+        if (phase != training_battle::Phase::effect) recordEndPhase(phase);
+    }
     if (playerActionType < 0 || !countActualRun || b.inputState != InputState::EXECUTING_ACTIONS ||
         b.outcome != Outcome::UNDECIDED || b.loopCount >= 1000000 || b.turn > 500 ||
         b.monsters.monstersAlive < 0 || !b.actionQueue.isEmpty() || !b.cardQueue.isEmpty() ||
@@ -161,7 +193,15 @@ static Action forced(sts::BattleContext &b, int prefix) {
     return Action(group < 10 ? Type::CARD : Type::POTION, group < 10 ? group : group - 10, target);
 }
 
-static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
+struct ActionCost {
+    std::int32_t iterations = 0;
+    std::uint16_t source = 0;
+    std::uint8_t type = 255, enemies = 0;
+};
+static_assert(sizeof(ActionCost) == 8);
+using ActionCosts = std::array<ActionCost,4>;
+
+static int replay(const unsigned *h, Words &pre, const Words &post, int stop, ActionCosts* costs = nullptr) {
     sts::BattleContext b{};
     device_state::Archive<true> input{pre.data(), int(pre.size())};
     input.field(b);
@@ -170,6 +210,11 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
     countActualRun = stop == std::numeric_limits<int>::max();
     committed = 0;
     int prefix = int(h[4]);
+#if defined(STS_FLAT_RULES) && defined(STS_PLAIN_DECISION)
+    CheckPolicyTurn policy;
+    policy.count = countActualRun;
+    policy.settled(b,prefix,false);
+#endif
     Action a(h[6]);
     Type previousType = a.getActionType();
     for (unsigned i = 0; i < h[3]; ++i) {
@@ -177,6 +222,17 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
         const auto before = readPiles(b.cards);
 #endif
         if (i) a = forced(b, prefix);
+        const int loop_before = b.loopCount;
+        if (costs) {
+            auto& item = costs->at(i);
+            item.type = static_cast<std::uint8_t>(a.getActionType());
+            item.enemies = static_cast<std::uint8_t>(b.monsters.monstersAlive);
+            if (a.getActionType() == Type::CARD) item.source = static_cast<std::uint16_t>(b.cards.hand[a.getSourceIdx()].id);
+            if (a.getActionType() == Type::POTION) item.source = static_cast<std::uint16_t>(b.potions[a.getSourceIdx()]);
+        }
+#if defined(STS_FLAT_RULES) && defined(STS_PLAIN_DECISION)
+        policy.selected(b,a);
+#endif
         if ((a.bits >> 29) == 7) prefix |= (int(a.bits & 0xffff) + 1) << 10;
         else if (a.getActionType() == sts::search::kSelectNext) prefix |= 1 << a.getSourceIdx();
         else {
@@ -221,7 +277,13 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
                         throw std::runtime_error("declined End Turn changed the branch");
                 }
                 countActualRun = true;
+                const auto previousTrace = tracedIterations;
+                tracingEndTurn = costs != nullptr;
                 a.execute(b);
+                tracingEndTurn = false;
+                const auto unseen = b.loopCount - loop_before - (tracedIterations - previousTrace);
+                if (costs && unseen < 0) throw std::runtime_error("end-turn phase counted twice");
+                if (costs) otherEndTurnIterations += unseen;
                 if (accepted && (saved(direct) != saved(b) || direct.loopCount != b.loopCount))
                     throw std::runtime_error("enemy continuation differs from the original decision");
             } else
@@ -237,7 +299,14 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
 #endif
             prefix &= split_target::mode;
         }
+        if (costs) {
+            costs->at(i).iterations = b.loopCount - loop_before;
+            if (costs->at(i).iterations < 0) throw std::runtime_error("native loop count decreased within an action");
+        }
         previousType = a.getActionType();
+#if defined(STS_FLAT_RULES) && defined(STS_PLAIN_DECISION)
+        policy.settled(b,prefix,(a.bits >> 29) != 7 && a.getActionType() != sts::search::kSelectNext);
+#endif
 #ifdef STS_TRACK_PILES
         const auto after = readPiles(b.cards);
         for (int j = 0; j < 3; ++j) {
@@ -575,6 +644,28 @@ static void checkSingleEffectCards(Words &pre) {
     int target = 0;
     while (target < root.monsters.monsterCount && !root.monsters.arr[target].isTargetable()) ++target;
     if (target == root.monsters.monsterCount) throw std::runtime_error("missing card-test target");
+#ifdef STS_PLAIN_DECISION
+    {
+        auto b = root;
+        b.player = Player{};
+        b.player.energy = 1;
+        b.turnHasEnded = false;
+        b.inputState = InputState::PLAYER_NORMAL;
+        for (auto id : {CardId::DEFEND_RED, CardId::CLASH, CardId::STRIKE_RED})
+            b.cards.moveToHand(CardInstance(id));
+        CheckPolicyTurn check;
+        check.settled(b, split_target::mode, false);
+        if ((check.turn.normal.playable() & 7) != 5)
+            throw std::runtime_error("expected Clash to be blocked by the last skill");
+        b.cards.removeFromHandAtIdx(0);
+        b.player.useEnergy(1);
+        check.turn.after_quiet_card(b, 0);
+        check.settled(b, split_target::mode, false);
+        if ((check.turn.normal.playable() & 3) != 1 || !(check.turn.normal.targeted() & 1))
+            throw std::runtime_error("zero-energy hand must admit Clash and exclude Strike");
+        check.settled(b, split_target::mode | (1 << 10), false);
+    }
+#endif
     for (auto id : {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::CLEAVE, CardId::HAVOC, CardId::PURITY,
                     CardId::BASH, CardId::TWIN_STRIKE, CardId::SHRUG_IT_OFF}) {
         for (int condition = 0; condition < 9; ++condition) {
@@ -666,10 +757,13 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 1;
 #endif
-    std::ofstream groups;
+    std::ofstream groups, action_costs;
     if (argc == 2) {
         groups.open(argv[1], std::ios::binary);
         if (!groups) return 2;
+    } else if (argc == 3 && std::string(argv[1]) == "--action-costs") {
+        action_costs.open(argv[2], std::ios::binary);
+        if (!action_costs) return 2;
     } else if (argc != 1) return 2;
     unsigned h[10];
     int frames = 0;
@@ -698,7 +792,10 @@ int main(int argc, char **argv) {
 #endif
             }
             const auto before = cardPaths;
-            const int length = replay(h, pre, post, std::numeric_limits<int>::max());
+            ActionCosts costs{};
+            const int length = replay(h, pre, post, std::numeric_limits<int>::max(), action_costs.is_open() ? &costs : nullptr);
+            if (action_costs.is_open() && !action_costs.write(reinterpret_cast<const char*>(costs.data()), sizeof(costs)))
+                return 2;
             if (groups.is_open()) {
                 // One byte per verified frame. Bit 0 means an in-place block/hit
                 // occurred, bit 1 means another card required ordered effects.
@@ -721,10 +818,26 @@ int main(int argc, char **argv) {
         return 1;
     }
     std::printf("frames=%d cuts=%lld complete=%d fallback=%d phases=", frames, boundaries, completed, unsupported);
+#if defined(STS_FLAT_RULES) && defined(STS_PLAIN_DECISION)
+    std::fprintf(stderr,"policy_paid=%lld policy_rebuilt=%lld policy_prefix=%lld\n",
+                 CheckPolicyTurn::paid,CheckPolicyTurn::rebuilt,CheckPolicyTurn::prefixes);
+    for (size_t i = 0; i < CheckPolicyTurn::by_action.size(); ++i) {
+        const auto& row = CheckPolicyTurn::by_action[i];
+        if (row[0] || row[1] || row[2])
+            std::fprintf(stderr, "post_action_%zu=%lld,%lld,%lld\n", i, row[0], row[1], row[2]);
+    }
+#endif
     for (auto n : phases) std::printf(" %lld", n);
     std::printf(" native_actions=%lld direct_instructions=%lld promotions=%lld\n",
                 instructions[0], instructions[1], instructions[2]);
 #ifdef STS_FLAT_RULES
+    if (action_costs.is_open()) {
+        std::printf("end_turn_phases=");
+        for (size_t i = 0; i < endTurnPhases.size(); ++i) std::printf("%s%lld", i ? "," : "", endTurnPhases[i]);
+        std::printf(" end_turn_unclassified=%lld\n", otherEndTurnIterations);
+        for (const auto& [op, count] : endTurnEffects) std::printf(" end_turn_effect_%d=%lld", op, count);
+        std::putchar('\n');
+    }
     std::printf("complete_enemy_turns=%d partial_enemy_turns=%d declined_enemy_turns=%d value_continuations=%d\n",
                 completeEnemyTurns, partialEnemyTurns, declinedEnemyTurns, valueContinuations);
     std::printf("turn_depth=%d,%d,%d,%d after_player=%d completed_after_player=%d consecutive=%d\n",

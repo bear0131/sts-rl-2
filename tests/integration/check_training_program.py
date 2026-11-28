@@ -82,12 +82,21 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
     if flat:
         source = replace_once(battle.read_text(), "using namespace sts;",
                               "using namespace sts;\nextern void countCardPath(int);\n"
-                              "extern void checkNativePlayerTurn(sts::BattleContext &);")
+                              "extern void checkNativePlayerTurn(sts::BattleContext &);\n"
+                              "extern void recordEndTurnEffect(int);\n"
+                              "extern void recordEndTurnBoundary(sts::BattleContext &);")
         next_iteration = "        if (++loopCount > 1000000 || monsters.monstersAlive < 0 || turn > 500) {"
         from training_rule_program import definition
         native = definition(source, "BattleContext::executeActions")
-        source = replace_once(source, native, replace_once(native, next_iteration,
-                              "        checkNativePlayerTurn(*this);\n" + next_iteration))
+        measured = replace_once(native, next_iteration, "        checkNativePlayerTurn(*this);\n" + next_iteration)
+        queue_dispatch = "if (!training_battle::runQueuedEffect(*this))"
+        measured = replace_once(measured, queue_dispatch,
+                                "recordEndTurnEffect(actionQueue.head().id);\n                " + queue_dispatch)
+        source = replace_once(source, native, measured)
+        drain = definition(source, "BattleContext::drainPostEnemyTurnBoundary")
+        drain_step = "        if (++loopCount > 1000000)"
+        source = replace_once(source, drain, replace_once(drain, drain_step,
+                              "        recordEndTurnBoundary(*this);\n" + drain_step))
         code = "    if (direct) {\n        ++loopCount;"
         battle.write_text(replace_once(source, code,
             "    countCardPath(!direct ? 0 : !quiet.ready ? 1 : quiet.target < 0 ? 2 : 3);\n" + code))

@@ -2,6 +2,9 @@
 // the student and its selection RNG. Special selections use the full codec.
 #pragma once
 #include "training/normal_turn.cuh"
+#ifdef STS_POLICY_TURNS
+#include "training/policy_turn.cuh"
+#endif
 namespace training_battle {
 inline void write_normal_turn(const sts::BattleContext& battle, const NormalTurn& turn, int prefix,
         const unsigned long long* weights, unsigned* bits, int* buttons, int* meta, int* allocator,
@@ -101,3 +104,57 @@ extern "C" __global__ void branch_turn_decision(unsigned char* arena, const int*
                 selected, remaining, slots, capacity);
     }
 }
+
+#ifdef STS_POLICY_TURNS
+namespace training_battle {
+struct PolicySources {
+    static constexpr bool active = true, indexed = false;
+    const PolicyTurn& turn;
+    bool normal;
+    int pending;
+
+    bool owns(int slot) const {
+        return normal && ((slot >= 1 && slot <= 10) || (slot >= 16 && slot <= 20) ||
+                          (slot == 25 && pending >= 0));
+    }
+    template<class Scalars, class Categories>
+    float channel(const sts::BattleContext&, const unsigned long long* w, Scalars, Categories,
+                  const float*, const int*, const float*, int prefix, int slot, int dim) const {
+        const int source = slot == 25 ? split_target::source(pending) : slot;
+        const int role = slot == 25 ? 9 : source <= 10 ? 1 : 3;
+        const float value = deck_input::roles(w)[role*64+dim];
+        if (source <= 10) {
+            const PolicyCard c = turn.hand[source-1];
+            return deck_input::hand_input(w,value,deck_input::card(w)[c.id],c.upgrade,
+                float(c.upgrade)/deck_input::UPGRADE_SCALE,deck_input::scaled_cost(c.cost),
+                (prefix>>(source-1))&1,dim);
+        }
+        const int id = deck_input::potion(w)[turn.potions[source-16]];
+        return value+deck_input::potion_token(w)[id*64+dim];
+    }
+};
+}
+
+extern "C" __global__ void branch_policy_vectors(unsigned char* arena, const int* live, const int* worlds,
+        const int* prefixes, const unsigned long long* weights, const int* meta, int* allocator,
+        const float* raw, const int* cat, int* legal, const int* relics, const float* counters,
+        const float* inputs, const int* count, const int* mode, const unsigned* masks, float* features,
+        long long* symbols, long long* slots, bool* present, long long* queries, int* blocks1, int* blocks2,
+        int* owners, long long* starts, long long* lengths, int* query_map, float* scores, int* totals,
+        int roots, int tokens, int query_capacity, int first_blocks, int second_blocks) {
+    if (allocator[2] & 3) return;
+    __shared__ training_battle::RowScratch scratch;
+    for (int row = blockIdx.x; row < *count; row += gridDim.x) {
+        const int lane = live[row], root = worlds[row] % roots, prefix = prefixes[lane];
+        const auto& b = *reinterpret_cast<const sts::BattleContext*>(packed_address(arena,lane));
+        const auto& turn = training_battle::policy_turn(b);
+        training_battle::PolicySources sources{turn,!*mode && turn.normal.upgrade_levels != 0,
+                                               split_target::pending(prefix)};
+        training_battle::write_row(training_battle::Block{},scratch,b,row,prefix,*mode!=0,weights,
+            meta,allocator,raw,cat,legal,relics+root*deck_input::RELIC_WIDTH,counters+root*deck_input::RELIC_WIDTH,
+            inputs+lane*68,masks,features,symbols,slots,present,queries,blocks1,blocks2,owners,starts,lengths,
+            query_map,scores,totals,tokens,query_capacity,first_blocks,second_blocks,sources);
+        __syncthreads();
+    }
+}
+#endif

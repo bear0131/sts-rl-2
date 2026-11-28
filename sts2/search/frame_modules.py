@@ -161,6 +161,14 @@ class FrameModules:
             self.functions.pop("branch_turn_decision", None)
         else:
             check(status, "branch_turn_decision")
+        vectors = ptr()
+        status = lib.cuModuleGetFunction(ctypes.byref(vectors), handle, b"branch_policy_vectors")
+        if status == 0:
+            self.functions["branch_policy_vectors"] = vectors
+        elif status == 500:
+            self.functions.pop("branch_policy_vectors", None)
+        else:
+            check(status, "branch_policy_vectors")
         for name in (layout_kernel, "branch_live_size", "branch_live_decision", vector_kernel):
             fn = ptr()
             check(lib.cuModuleGetFunction(ctypes.byref(fn), handle, name.encode()), name)

@@ -126,12 +126,17 @@ class FramePipeline:
             p.flat.head_weight.data_ptr(),
             tuple(t.data_ptr() for t in p.net.parameters()),
             self.uses_normal_turns(),
+            self.uses_policy_sources(),
             self.branch_owner() if "branch_live_decision" in self.modules.functions else None,
         )
 
     def uses_normal_turns(self):
         return ("branch_turn_decision" in self.modules.functions and
-                self.pool.modules.identity["rules"].get("normal_turn_bytes", 0) == 16)
+                self.pool.modules.identity["rules"].get("normal_turn_bytes", 0) in (16, 96))
+
+    def uses_policy_sources(self):
+        return (self.uses_normal_turns() and "branch_policy_vectors" in self.modules.functions and
+                self.pool.modules.identity["rules"].get("chain_step_version") == 3)
 
     def branch_owner(self):
         p = self.pool
@@ -467,9 +472,14 @@ class FramePipeline:
                 [p.m], min(rows * 4, self.model.sms * 16), threads=128,
             )
             return
+        vector_writer = "training_policy_inputs"
+        if not roots and self.uses_policy_sources():
+            vector_writer = "branch_policy_vectors"
+            self.counts["policy_source_builds"] += 1
+        elif owned is not None:
+            vector_writer = "branch_live_input_view" if "branch_legal" in w else "branch_live_vectors"
         self.modules.launch(
-            ("training_policy_inputs" if owned is None else
-             "branch_live_input_view" if "branch_legal" in w else "branch_live_vectors"),
+            vector_writer,
             [arena, w["live"], w["worlds"], prefix, weights, p.meta, p.allocator,
              w["raw"], w["cat"], w["legal"], p.root_relics, p.root_counters,
              p.root_inputs if roots else p.chain_inputs, w["dispatch"], p.value_mode,

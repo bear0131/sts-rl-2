@@ -34,6 +34,16 @@ constexpr int POLICY_STATS=12;
 #include "training/permanent_state.cuh"
 #ifdef STS_NORMAL_TURNS
 #include "training/normal_turn.cuh"
+#ifdef STS_POLICY_TURNS
+#include "training/policy_turn.cuh"
+#endif
+inline void publish_branch_turn(sts::BattleContext& b, int prefix, bool alive) {
+#ifdef STS_POLICY_TURNS
+ training_battle::policy_turn(b).publish(b,prefix,alive);
+#else
+ training_battle::publish_turn(b,prefix,alive);
+#endif
+}
 #endif
 namespace paired_pcg {
 inline unsigned long long next(unsigned long long*s){
@@ -59,6 +69,32 @@ inline bool select_source(unsigned bits,int&prefix){
 __noinline__ bool execute(unsigned bits,sts::BattleContext&s,int&prefix){
  if(select_source(bits,prefix))return false;
  const sts::search::Action action(bits);
+#ifdef STS_POLICY_TURNS
+ auto& turn=training_battle::policy_turn(s);
+ if (turn.normal.upgrade_levels && action.getActionType()==sts::search::ActionType::CARD) {
+    const int source=action.getSourceIdx(), before=s.cards.cardsInHand;
+    device_state::require(source>=0 && source<before);
+    const sts::CardQueueItem item(s.cards.hand[source],action.getTargetIdx(),s.player.energy);
+    s.addToBotCard(item);
+    s.inputState=sts::InputState::EXECUTING_ACTIONS;
+    training_battle::QuietEffect effect;
+    if (s.cardQueue.size==1 && training_battle::preparePlainCard(s,s.cardQueue.front(),effect)) {
+        // The engine removes the first matching instance ID. On restored
+        // hands with duplicate IDs its removal can differ from this source.
+        bool same_source=true;
+        for (int j=0;j<source;++j) same_source &= s.cards.hand[j].uniqueId!=item.card.uniqueId;
+        training_battle::settlePlainCard(s,effect);
+        if (same_source && s.cards.cardsInHand==before-1) turn.after_quiet_card(s,source);
+        else turn.normal.upgrade_levels=0;
+    } else {
+        turn.normal.upgrade_levels=0;
+        s.executeRemainingRules();
+    }
+    prefix&=split_target::mode;
+    return true;
+ }
+ turn.normal.upgrade_levels=0;
+#endif
  if(action.getActionType()==sts::search::kSelectStop)sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix&split_target::hand_mask).execute(s);
  else action.execute(s);
  prefix&=split_target::mode;return true;
@@ -313,7 +349,11 @@ template<bool SharedWorld> inline void start_paired_branches(unsigned char*roots
  }
  auto&s=*dest;if(!SharedWorld || j%na)constructed[i]=1;alive[i]=1;
 #ifdef STS_NORMAL_TURNS
+#ifdef STS_POLICY_TURNS
+ new (&s + 1) training_battle::PolicyTurn{};
+#else
  new (&s + 1) training_battle::NormalTurn{};
+#endif
 #endif
  auto*st=stats+i*POLICY_STATS;for(int x=0;x<POLICY_STATS;++x)st[x]=0;
  job_generation[i]=root_generation[r];
@@ -375,7 +415,7 @@ extern "C" __global__ void packed_begin(unsigned char*arena,int*root_ids,int*bud
 #endif
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[r],root_maximum[r],root_limits[r],root_done+r DECK_HORIZON(r));
 #ifdef STS_NORMAL_TURNS
- training_battle::publish_turn(s,prefix[i],alive[i]);
+ publish_branch_turn(s,prefix[i],alive[i]);
 #endif
 }
 
@@ -425,7 +465,7 @@ extern "C" __global__ void packed_apply(unsigned char*arena,int*live,int*job_roo
  ++st[0];++st[na>1?1:2];++st[7];st[8]=st[8]>static_cast<unsigned long long>(na)?st[8]:na;
  stream_search::finish(s,st,alive[i],outcomes[i],values[i],root_boss[root],root_maximum[root],root_limits[root],root_done+root DECK_HORIZON(root));
 #ifdef STS_NORMAL_TURNS
- training_battle::publish_turn(s,prefix[i],alive[i]);
+ publish_branch_turn(s,prefix[i],alive[i]);
 #endif
 }
 
@@ -674,7 +714,7 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
 #endif
  }
 #ifdef STS_NORMAL_TURNS
- training_battle::publish_turn(s,prefix[i],alive[i]);
+ publish_branch_turn(s,prefix[i],alive[i]);
 #endif
 }
 extern "C" __global__ void packed_apply_dynamic(FRAME_PARAMS) {
@@ -706,7 +746,10 @@ extern "C" __global__ void packed_resume_turns(FRAME_PARAMS, int* work) {
 extern "C" __global__ void chain_step_layout(unsigned long long* x) {
     if (!blockIdx.x && !threadIdx.x) {
         x[1] = sizeof(sts::BattleContext);
-#ifdef STS_NORMAL_TURNS
+#if defined(STS_POLICY_TURNS)
+        x[0] = 3;
+        x[2] = sizeof(training_battle::PolicyTurn);
+#elif defined(STS_NORMAL_TURNS)
         x[0] = 2;
         x[2] = sizeof(training_battle::NormalTurn);
 #else

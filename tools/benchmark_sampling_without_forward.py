@@ -527,6 +527,7 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
                                 if observer is not None else 0),
             branch_input_sha256=(observer.identity.get("branch_inputs", {}).get("sha256") if observer else None),
             normal_turn_builds=(search.pool.frame_pipeline.counts["normal_turn_builds"] if observer else 0),
+            policy_source_builds=(search.pool.frame_pipeline.counts["policy_source_builds"] if observer else 0),
             decision_workers=decision_workers,
             wall_seconds=seconds,
             transfer_seconds=tape.io_seconds if tape else 0.0,

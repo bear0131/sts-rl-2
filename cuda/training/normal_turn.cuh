@@ -2,6 +2,13 @@
 // this branch's native state. Roots and logical game saves keep their old ABI.
 #pragma once
 namespace training_battle {
+struct NativeSources {
+    bool card(const sts::BattleContext& b, int i, unsigned, bool may_play) const {
+        return may_play && b.cards.hand[i].canUseOnAnyTarget(b);
+    }
+    void potion(int, sts::Potion) const {}
+};
+
 struct NormalTurn {
     unsigned source_masks, enemies, visible;
     int upgrade_levels;  // Zero delegates exceptional or suspended states to the full codec.
@@ -9,7 +16,7 @@ struct NormalTurn {
     unsigned playable() const { return source_masks & 0x7fffu; }
     unsigned targeted() const { return source_masks >> 16; }
 
-    static NormalTurn read(const sts::BattleContext& b, int prefix, bool alive) {
+    template<class Sources> static NormalTurn read(const sts::BattleContext& b, int prefix, bool alive, Sources& sources) {
         using namespace sts;
         NormalTurn turn{};
         if (!alive || b.inputState != InputState::PLAYER_NORMAL || (prefix & split_target::hand_mask))
@@ -37,16 +44,22 @@ struct NormalTurn {
             const auto& c = b.cards.hand[i];
             turn.visible |= 1u << (1 + i);
             turn.upgrade_levels = max(turn.upgrade_levels, c.getUpgradeCount() + 1);
-            if (may_play && c.canUseOnAnyTarget(b))
+            if (sources.card(b, i, turn.enemies, may_play))
                 source(i, c.requiresTarget());
         }
         for (int i = 0; i < b.potionCapacity; ++i) {
             const auto p = b.potions[i];
+            sources.potion(i, p);
             if (int(p) > 1) turn.visible |= 1u << (16 + i);
             if (!capped && p != Potion::INVALID && p != Potion::EMPTY_POTION_SLOT && b.canDrinkPotion(i))
                 source(10 + i, potionRequiresTarget(p));
         }
         return turn;
+    }
+
+    static NormalTurn read(const sts::BattleContext& b, int prefix, bool alive) {
+        NativeSources sources;
+        return read(b, prefix, alive, sources);
     }
 
     int action_count(int prefix) const {

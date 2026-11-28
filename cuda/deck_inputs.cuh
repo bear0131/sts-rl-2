@@ -337,6 +337,14 @@ inline float pile_value(const PackedPiles&b,const unsigned long long*w,int slot,
  }
  return ((base+upgrade)+magnitude*pile_magnitude(w)[dim])/float(max(1,count))+log1pf(float(count))*pile_count(w)[dim]+pile_bias(w)[dim];
 }
+inline float hand_input(const unsigned long long*w,float role,int id,int level,float up,float cost,
+                        int selected,int dim){
+ const int levels=upgrade_levels(w)[0];device_state::require(level>=0&&level<levels);
+ const float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
+ const float*v=hand_weight(w)+dim*4;
+ const float extra=hand_bias(w)[dim]+cost*v[0]+damage(w)[id*levels+level]/DMG_SCALE*v[1]+block(w)[id*levels+level]/BLOCK_SCALE*v[2]+float(selected)*v[3];
+ return role+(card_value+extra);
+}
 // warp_features requires every lane in a full warp to own the same token,
 // with dim % 32 equal to the lane index. Scalar callers retain the default.
 template<bool warp_features=false,class Piles,class Scalars,class Categories> inline float token(const Piles&b,const unsigned long long*w,Scalars s,Categories c,
@@ -370,14 +378,9 @@ template<bool warp_features=false,class Piles,class Scalars,class Categories> in
  if((slot>=1&&slot<=10)||slot>=25){
   bool hand=slot<=10;int j=hand?slot-1:slot-25;
   int id=card(w)[c[(hand?0:31)+j]];float up=s[hand?HAND+2*j:PICK+4+j]/UPGRADE_SCALE;
-  float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
   float cost=scaled_cost(s[hand?HAND+2*j+1:PICK+100+j]);
-  if(hand){
-   int level=int(s[HAND+2*j]),levels=upgrade_levels(w)[0];device_state::require(level>=0&&level<levels);
-   const float*v=hand_weight(w)+dim*4;
-   float extra=hand_bias(w)[dim]+cost*v[0]+damage(w)[id*levels+level]/DMG_SCALE*v[1]+block(w)[id*levels+level]/BLOCK_SCALE*v[2]+float((prefix>>j)&1)*v[3];
-   return value+(card_value+extra);
-  }
+  if(hand)return hand_input(w,value,id,int(s[HAND+2*j]),up,cost,(prefix>>j)&1,dim);
+  float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
   float extra=choice_bias(w)[dim]+cost*choice_weight(w)[dim*2]+float(c[127+j]>0&&id==0)*choice_weight(w)[dim*2+1];
   return value+((card_value+extra)+zone(w)[c[223]*64+dim]);
  }

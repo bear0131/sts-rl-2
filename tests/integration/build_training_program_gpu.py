@@ -138,7 +138,9 @@ def separate_battle_columns(header):
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
           columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False,
-          frame_selections=False, normal_turns=False, decision_batch=False, owned_piles=False):
+          frame_selections=False, normal_turns=False, decision_batch=False, owned_piles=False, policy_turns=False):
+    if policy_turns and (not normal_turns or not plain or decision_batch):
+        raise ValueError("policy turns use the flat plain rules and their normal-turn observer")
     if owned_piles and (reference or not flat or not sampler):
         raise ValueError("owned decision piles require a flat sampler rules/observer pair")
     if decision_batch and not (flat and plain and sampler == "rules"):
@@ -199,7 +201,7 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
     if columns:
         header = program / "combat/BattleContext.h"
         write(header, separate_battle_columns(header.read_text()))
-    if plain and not sampler:
+    if plain and (not sampler or (policy_turns and sampler == "rules")):
         # Expose the same remaining rules to a separate kernel. A declined row
         # must not repeat admission when it enters the wide-dispatch comparison.
         header = program / "combat/BattleContext.h"
@@ -232,6 +234,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags.append("-DSTS_FRAME_SELECTIONS=1")
     if normal_turns:
         flags.append("-DSTS_NORMAL_TURNS=1")
+    if policy_turns:
+        flags.append("-DSTS_POLICY_TURNS=1")
     if decision_batch:
         flags.append("-DSTS_DECISION_BATCH=1")
     if lto:
@@ -319,6 +323,8 @@ if __name__ == "__main__":
                         help="publish the next normal combat decision in the branch that settled its rules")
     parser.add_argument("--decision-batch", action="store_true",
                         help="advance common branch decisions separately from pending rule continuations")
+    parser.add_argument("--policy-turns", action="store_true",
+                        help="maintain policy sources from one settled player action to the next")
     parser.add_argument("--owned-piles", action="store_true",
                         help="use one private card store per battle in both sampler modules")
     opts = parser.parse_args()
@@ -327,4 +333,4 @@ if __name__ == "__main__":
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
           columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
           scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns,
-          decision_batch=opts.decision_batch, owned_piles=opts.owned_piles)
+          decision_batch=opts.decision_batch, owned_piles=opts.owned_piles, policy_turns=opts.policy_turns)

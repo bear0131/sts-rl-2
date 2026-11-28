@@ -19,14 +19,17 @@ class FirstSearch(unittest.TestCase):
         frame = FramePipeline.__new__(FramePipeline)
         frame.pool = SimpleNamespace(modules=SimpleNamespace(identity={}))
         frame.modules = SimpleNamespace(functions={})
-        for version, width in ((1, 8), (2, 16)):
+        for version, width in ((1, 8), (2, 16), (3, 96)):
             info = branch_layout(13008, [version, 13008, width])
             frame.pool.modules.identity["rules"] = info
-            self.assertEqual(info["normal_turn_bytes"], 0 if version == 1 else 16)
+            self.assertEqual(info["normal_turn_bytes"], 0 if version == 1 else width)
             for reader in (False, True):
                 frame.modules.functions = {"branch_turn_decision": object()} if reader else {}
-                self.assertEqual(frame.uses_normal_turns(), version == 2 and reader)
-        for words in ([1, 13008, 16], [2, 13008, 8], [2, 13024, 16], [3, 13008, 16]):
+                self.assertEqual(frame.uses_normal_turns(), version >= 2 and reader)
+                self.assertFalse(frame.uses_policy_sources())
+                frame.modules.functions["branch_policy_vectors"] = object()
+                self.assertEqual(frame.uses_policy_sources(), version == 3 and reader)
+        for words in ([1, 13008, 16], [2, 13008, 8], [2, 13024, 16], [3, 13008, 16], [3, 13008, 88]):
             with self.assertRaisesRegex(ValueError, "unsupported native branch layout"):
                 branch_layout(13008, words)
 

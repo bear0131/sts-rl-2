@@ -46,7 +46,8 @@ def profile_entity_frame(frame, phase="first"):
                 if name.startswith(("pack_", "packed_")) or name == "training_plan_inputs":
                     return "pack"
                 if name in ("normal_features", "deck_mask_features", "training_policy_inputs",
-                            "training_encode_tokens", "branch_live_vectors", "branch_live_input_view"):
+                            "training_encode_tokens", "branch_live_vectors", "branch_live_input_view",
+                            "branch_policy_vectors"):
                     return "embedding"
                 return "observation"
             wrap(patches, frame.modules, "launch", native_stage)
@@ -201,7 +202,7 @@ def measure_search_stages(engine, games, observation):
         # Keep the original first-frame aggregate for existing dashboards.
         if phase == "first":
             profile["native_frame_ms"] = {k: v for k, v in times.items() if k not in ("embedding", "observation")}
-            profile["native_frame_ms"]["observe"] = times["embedding"] + times["observation"]
+            profile["native_frame_ms"]["observe"] = times.get("embedding", 0.0) + times.get("observation", 0.0)
             profile["native_frame_shape"] = shape.tolist()
         profile.setdefault("native_phases", {})[phase] = dict(ms=times, shape=shape.tolist())
     return result, profile
