@@ -139,8 +139,9 @@ class StreamingPool(ScoringPool):
         self.state = arr((F, 32), torch.float32)
         self.meta = arr((F, 4))
         self.action_workers = self.deck_consumer and "packed_player_actions" in self.funcs
+        self.event_workers = self.action_workers and "packed_select_events" in self.funcs
         self.turn_workers = self.action_workers or (self.deck_consumer and "packed_route_decisions" in self.funcs)
-        self.turn_work_counters = 4 if self.action_workers else 2 if self.turn_workers else 0
+        self.turn_work_counters = 8 if self.event_workers else 4 if self.action_workers else 2 if self.turn_workers else 0
         self.decision_continuation = None
         if self.turn_workers:
             self.decision_continuation = arr((self.turn_work_counters + 2 * F,))
@@ -209,7 +210,7 @@ class StreamingPool(ScoringPool):
                     self.context_dirty,
                     self.context_roots,
                 ]
-            elif name in ("packed_begin", "packed_apply", "packed_apply_dynamic", "packed_select_dynamic",
+            elif name in ("packed_begin", "packed_apply", "packed_apply_dynamic", "packed_select_dynamic", "packed_select_events",
                           "packed_apply_selected", "packed_advance_decisions", "packed_resume_decisions",
                           "packed_route_decisions", "packed_settle_turns", "packed_finish_decisions",
                           "packed_player_actions", "packed_turn_actions", "packed_resume_turns"):
@@ -221,7 +222,7 @@ class StreamingPool(ScoringPool):
                     self.context_roots,
                     self.root_stop_turn,
                 ]
-        if name == "packed_select_dynamic":
+        if name in ("packed_select_dynamic", "packed_select_events"):
             tensors = tensors + [self.rule_groups]
         if name in ("packed_advance_decisions", "packed_resume_decisions", "packed_route_decisions",
                     "packed_settle_turns", "packed_finish_decisions", "packed_player_actions",

@@ -10,6 +10,7 @@
 #include "training/decision_turn.h"
 #ifdef STS_FLAT_RULES
 #include "training/decision_enemy.h"
+#include "training/decision_events.h"
 #endif
 #include <algorithm>
 #include <array>
@@ -25,6 +26,29 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#endif
+
+#ifdef STS_FLAT_RULES
+namespace player_program_test {
+using namespace sts;
+#include "training_producers.h"
+#include "decision_status_producers.h"
+
+void checkOpeningInstructions() {
+    using O = OpeningAction;
+    for (auto op : {O{O::AfterCardUsed}, O{O::Block, 3}, O{O::Cleanse}, O{O::DamageAll, 2}, O{O::Draw, 2},
+                    O{O::Duality}, O{O::Energy, 1}, O{O::EnemyDamage, 1, 3}, O{O::PlayerBuff, int(PS::DEXTERITY), 1},
+                    O{O::PlayerDamage, 2}, O{O::PlayerHpLoss, 1, 1}, O{O::PlayerRemove, int(PS::VIGOR)},
+                    O{O::RandomDamage, 4}, O{O::TargetVulnerable, 1, 2}, O{O::TargetWeak, 0, 1, 1},
+                    O{O::TempDraw, int(CardId::DAZED), 1, 1}, O{O::VoidEnergy}}) {
+        const auto event = training_battle::decisionOpening(op.kind, op.a, op.b, op.c);
+        const auto &a = event.op.args;
+        if (event.op.id != -1 - int(op.kind) || a[0] != op.a || a[1] != op.b || a[2] != op.c ||
+            event.clears != op.materialize().clearOnCombatVictory)
+            throw std::runtime_error("player effect operands or victory lifetime differ from native rule");
+    }
+}
+}
 #endif
 
 using Word = unsigned long long;
@@ -47,6 +71,27 @@ static Words saved(sts::BattleContext &state);
 #ifdef STS_FLAT_RULES
 static int playerActionType = -1;
 static std::map<int, int> playerTurnEntries, playerTurnCompletions;
+static std::map<int, std::array<int, 5>> playerProgramStops;
+static std::map<int, int> firstPlayerEffects, firstPlayerCards;
+static int otherPlayerStops = 0;
+
+static void runPlayerProgram(sts::BattleContext &b, Action a) {
+    using namespace training_battle;
+    auto &counts = playerProgramStops[int(a.getActionType())];
+    if (!beginPolicyAction(a, b)) { ++counts[0]; return; }
+    const auto stop = advancePlayerEvents(b);
+    if (stop == PlayerStop::settled) { ++counts[1]; return; }
+    if (stop == PlayerStop::native) {
+        ++counts[2];
+        if (!b.actionQueue.isEmpty()) ++firstPlayerEffects[b.actionQueue.head().id];
+        else if (!b.cardQueue.isEmpty()) ++firstPlayerCards[int(b.cardQueue.front().card.id)];
+        else ++otherPlayerStops;
+        if (settleNativePlayer(b)) return;
+        ++counts[3];
+    } else ++counts[4];
+    const auto turn = advanceTurnDecision(b);
+    resumeTurnDecision(b, turn);
+}
 // A card choice can resume an interrupted enemy turn. Compare both executors
 // from the exact next native iteration while the original action is still open.
 void checkNativePlayerTurn(sts::BattleContext &b) {
@@ -136,6 +181,17 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
         else if (a.getActionType() == sts::search::kSelectNext) prefix |= 1 << a.getSourceIdx();
         else {
 #ifdef STS_FLAT_RULES
+            const bool compare = countActualRun;
+            std::unique_ptr<sts::BattleContext> eventResult;
+            if (compare) {
+                countActualRun = false;
+                eventResult = std::make_unique<sts::BattleContext>(b);
+                auto selected = a.getActionType() == sts::search::kSelectStop ?
+                    Action(Type::MULTI_CARD_SELECT, prefix & split_target::hand_mask) : a;
+                runPlayerProgram(*eventResult, selected);
+                countActualRun = true;
+                sts::g_debug_bc = &b;
+            }
             playerActionType = countActualRun && a.getActionType() != Type::END_TURN ? int(a.getActionType()) : -1;
             if (a.getActionType() == Type::END_TURN && countActualRun) {
                 auto direct = b;
@@ -175,6 +231,9 @@ static int replay(const unsigned *h, Words &pre, const Words &post, int stop) {
             else a.execute(b);
 #ifdef STS_FLAT_RULES
             playerActionType = -1;
+            if (compare && (saved(*eventResult) != saved(b) || eventResult->loopCount != b.loopCount))
+                throw std::runtime_error("player program changed logical state, RNG or native iterations on action " +
+                                         std::to_string(a.bits));
 #endif
             prefix &= split_target::mode;
         }
@@ -335,6 +394,39 @@ static void checkTransmutation(Words &pre) {
 }
 
 #ifdef STS_FLAT_RULES
+static void checkPartialPlayerChoice(Words &pre) {
+    using namespace sts;
+    BattleContext events{};
+    device_state::Archive<true> reader{pre.data(), int(pre.size())};
+    reader.field(events);
+    events.cardQueue.clear();
+    events.actionQueue.clear();
+    events.actionQueue.pushBack(OpeningAction::create(OpeningAction::Energy, 1));
+    const int first = int(events.cards.discardPile.size());
+    for (auto id : {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::SHRUG_IT_OFF})
+        events.cards.createTempCardInDiscard(CardInstance(id));
+    events.openSimpleCardSelectScreen(CardSelectTask::LIQUID_MEMORIES_POTION, 2);
+    events.cardSelectInfo.setOrigin(SelectOrigin::Potion, int(Potion::LIQUID_MEMORIES));
+    auto native = events;
+    for (int pick = 0; pick < 2; ++pick) {
+        const ::Action choice(Type::SINGLE_CARD_SELECT, first + pick);
+        choice.execute(native);
+        const bool opened = training_battle::beginPolicyAction(choice, events);
+        if (opened != bool(pick) || opened != (events.inputState == InputState::EXECUTING_ACTIONS))
+            throw std::runtime_error("partial GRID selection opened the rule queue at the wrong pick");
+        if (opened) {
+            const auto stop = training_battle::advancePlayerEvents(events);
+            if (stop == training_battle::PlayerStop::turn ||
+                (stop == training_battle::PlayerStop::native && !training_battle::settleNativePlayer(events))) {
+                const auto turn = training_battle::advanceTurnDecision(events);
+                training_battle::resumeTurnDecision(events, turn);
+            }
+        }
+        if (saved(native) != saved(events) || native.loopCount != events.loopCount)
+            throw std::runtime_error("partial GRID choice changed state, queued work or search depth");
+    }
+}
+
 static void checkEnemyBoundary(Words &pre) {
     using namespace sts;
     BattleContext root{};
@@ -483,8 +575,9 @@ static void checkSingleEffectCards(Words &pre) {
     int target = 0;
     while (target < root.monsters.monsterCount && !root.monsters.arr[target].isTargetable()) ++target;
     if (target == root.monsters.monsterCount) throw std::runtime_error("missing card-test target");
-    for (auto id : {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::CLEAVE, CardId::HAVOC, CardId::PURITY}) {
-        for (int condition = 0; condition < 8; ++condition) {
+    for (auto id : {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::CLEAVE, CardId::HAVOC, CardId::PURITY,
+                    CardId::BASH, CardId::TWIN_STRIKE, CardId::SHRUG_IT_OFF}) {
+        for (int condition = 0; condition < 9; ++condition) {
             auto actual = root;
             auto &monster = actual.monsters.arr[target];
             CardInstance c(id);
@@ -496,7 +589,23 @@ static void checkSingleEffectCards(Words &pre) {
             if (condition == 5) { monster.block = 5; actual.player.setHasRelic<R::THE_BOOT>(true); }
             if (condition == 6) actual.player.buff<PS::CORRUPTION>(1);
             if (condition == 7) actual.player.buff<PS::DOUBLE_TAP>(1);
+            if (condition == 8) {
+                actual.onUseRelicOrder.push_back(R::INK_BOTTLE);
+                actual.player.inkBottleCounter = 9;
+            }
             CardQueueItem item(c, target, actual.player.energy);
+            auto events = actual;
+            events.cardQueue.pushBack(item);
+            auto native = events;
+            native.executeActions();
+            const auto stop = training_battle::advancePlayerEvents(events);
+            if (stop == training_battle::PlayerStop::turn ||
+                (stop == training_battle::PlayerStop::native && !training_battle::settleNativePlayer(events))) {
+                const auto turn = training_battle::advanceTurnDecision(events);
+                training_battle::resumeTurnDecision(events, turn);
+            }
+            if (saved(events) != saved(native) || events.loopCount != native.loopCount)
+                throw std::runtime_error("multi-effect card, relic trigger or partial player continuation differs");
 #ifdef STS_PLAIN_DECISION
             auto batch = actual;
 #endif
@@ -540,6 +649,9 @@ static void checkFlatInterruptions() {
         ++ran;
         s.outcome = Outcome::PLAYER_LOSS;
     }));
+    if (training_battle::advancePlayerEvents(b) != training_battle::PlayerStop::native ||
+        ran || b.loopCount || b.actionQueue.size != 2)
+        throw std::runtime_error("unsupported player event consumed before native continuation");
     b.executeActions();
     if (ran != 1 || b.actionQueue.size != 1 || b.loopCount != 2)
         throw std::runtime_error("drained across a decision");
@@ -566,6 +678,7 @@ int main(int argc, char **argv) {
         checkInstructionQueue();
         checkListenerChanges();
 #ifdef STS_FLAT_RULES
+        player_program_test::checkOpeningInstructions();
         checkFlatInterruptions();
 #endif
         while (auto got = std::fread(h, 1, sizeof(h), stdin)) {
@@ -578,6 +691,7 @@ int main(int argc, char **argv) {
             if (frames == 0) {
                 checkTransmutation(pre);
 #ifdef STS_FLAT_RULES
+                checkPartialPlayerChoice(pre);
                 checkSingleEffectCards(pre);
                 checkDirectTurns(pre);
                 checkEnemyBoundary(pre);
@@ -621,6 +735,11 @@ int main(int argc, char **argv) {
     for (auto [type, n] : playerTurnEntries)
         std::printf(" internal_turn_action_%d=%d internal_turn_completed_%d=%d", type, n, type, playerTurnCompletions[type]);
     std::putchar('\n');
+    for (const auto &[type, n] : playerProgramStops)
+        std::printf("player_program_%d=%d,%d,%d,%d,%d\n", type, n[0], n[1], n[2], n[3], n[4]);
+    for (auto [id, n] : firstPlayerEffects) std::printf(" player_effect_%d=%d", id, n);
+    for (auto [id, n] : firstPlayerCards) std::printf(" player_card_%d=%d", id, n);
+    std::printf(" other_player_stop=%d\n", otherPlayerStops);
     std::printf("queued_cards=%lld single_with_pending_after=%lld direct_block=%lld direct_hit=%lld\n",
                 cardPaths[0], cardPaths[1], cardPaths[2], cardPaths[3]);
 #endif

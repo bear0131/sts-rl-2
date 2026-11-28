@@ -73,9 +73,11 @@ python -m sts2.gpu_replay runs/local/kernels tests/warcry_gpu.json
 
 同一份动作编码供 CPU 和 GPU 使用。要在 CPU 上检查传给 GPU 的战斗状态，在上文 Python 构建命令加上 `-DSTS_FULL480=ON -DSTS_CUDA_INPUTS="$PWD/runs/local/cuda-input"`，编译后运行 `ctest --test-dir build --output-on-failure`。测试把游戏中的局面转成 GPU 输入，逐字比对参照，包括选牌途中剩下的效果。
 
-训练用规则模块的实验构建入口是 `tests/integration/build_training_program_gpu.py`。使用 `--flat --plain --sampler rules --decision-batch` 时，策略先选择一次动作，再按来源对行分组。`packed_player_actions` 结算出牌、药水和选目标，遇到第一个 `END_TURN` 动作时将行号和动作深度交给 `packed_turn_actions`。策略选中的结束回合和出牌后强制触发的结束回合使用同一个入口。该入口按原顺序执行敌方招式、效果、抽牌和仅估值的回合边界。遇到尚未处理的招式或效果时，`packed_resume_turns` 从该事件继续。若出牌或选牌在动作内部恢复了已开始的敌方回合，这段仍由玩家动作入口内的原规则执行。每个分支保留自己的随机流，每个动作只结算一次搜索深度和终局，强制动作链结束后发布公开观测。使用正常回合记录时，规则和观测构建均带 `--normal-turns`。
+训练用规则模块的实验构建入口是 `tests/integration/build_training_program_gpu.py`。使用 `--flat --plain --sampler rules --decision-batch` 时，`packed_select_events` 只抽取一次策略动作，从动作开始前的状态生成分组键，并打开选牌或药水动作。`packed_player_actions` 从原牌的规则生成有序指令，直接结算已支持的牌、监听效果、伤害、抽牌和移牌。每次写入前核对队列容量，未识别的效果及其操作数保留在队首。
 
-采样回执中的 `turn_worker_rows` 统计进入换回合队列的行数，`turns_after_player_action` 是其中由玩家动作触发的行数。`general_worker_rows` 统计需要完整规则接续的行数，`consecutive_end_turns` 统计同一行第一次换回合之后再次触发的结束回合。换回合中途转给完整规则的一行会进入两个队列。容量不足重试时只计成功提交的帧。加载器也能读取此前两种执行入口的二进制。
+分支进入敌方回合时，`packed_turn_actions` 接手原动作和原生循环位置。显式或强制的结束回合在这里开始，选牌内部恢复的回合从尚未执行的事件继续。`packed_resume_turns` 处理需要完整引擎的效果与敌方招式。各入口共享同一分支的状态、随机流和动作深度，每个策略动作只计量一次。遇到真正的下一次选择、搜索边界或终局后才发布结果。观察正常回合的规则和观测构建均带 `--normal-turns`。旧模块由各自导出的入口选择对应队列布局。
+
+采样回执中的 `turn_worker_rows`、`general_worker_rows` 分别计入进入敌方回合队列、完整规则队列的行数。同一行可以先后进入两个队列。`player_to_turn` 统计在已选玩家动作内部进入敌方回合的行，`player_to_general` 统计玩家执行器直接转给完整规则的行。后者在原生玩家事件中遇到敌方回合时另计 `native_player_to_turn`。`turns_after_player_action` 和 `consecutive_end_turns` 按前一个动作统计强制结束回合，两者之和等于 `fused_end_turns`。`forced_ends_in_cold` 是其中在完整规则入口内触发的次数。上述计数只在一帧成功提交后累计。
 
 规则和观测构建同时加 `--owned-piles` 后，一条分支的抽牌、弃牌和消耗堆共用该分支私有的 64 个牌位。牌位用满后，对应牌堆可继续扩容。根、兄弟分支和恢复出的存档各自拥有可写的牌和牌序。存档保留三个牌堆的逻辑顺序，载入器在启动采样前核对规则和观测模块报告的实际布局。
 

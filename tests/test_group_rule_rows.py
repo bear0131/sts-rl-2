@@ -6,7 +6,7 @@ import torch
 @unittest.skipUnless(torch.cuda.is_available(), "requires Triton on CUDA")
 class RuleRowTests(unittest.TestCase):
     def test_turn_work_is_scoped_to_a_successful_frame(self):
-        for counters in (2, 4):
+        for counters in (2, 4, 8):
             with self.subTest(counters=counters):
                 self.check_turn_work(counters)
 
@@ -27,22 +27,22 @@ class RuleRowTests(unittest.TestCase):
 
         prepare()
         self.assertEqual(dispatch.item(), 8)
-        work[:counters] = live.new_tensor([7, 3, 2, 1][:counters])
+        work[:counters] = live.new_tensor([7, 3, 2, 1, 1, 2, 0, 1][:counters])
         summary[2] = 1
         frame_commit[(1,)](summary, dispatch, control, work, counters)
         self.assertEqual(control[32:].tolist(), [0] * counters)
         self.assertEqual(control[1].item(), 0)
         control[3], summary[2] = 0, 0
         prepare()
-        work[:counters] = live.new_tensor([6, 2, 2, 0][:counters])
+        work[:counters] = live.new_tensor([6, 2, 2, 0, 1, 1, 0, 1][:counters])
         frame_commit[(1,)](summary, dispatch, control, work, counters)
-        self.assertEqual(control[32:].tolist(), [6, 2, 2, 0][:counters])
+        self.assertEqual(control[32:].tolist(), [6, 2, 2, 0, 1, 1, 0, 1][:counters])
         prepare()
         self.assertEqual(dispatch.item(), 5)
         self.assertEqual(out_live[:5].tolist(), list(range(8, 13)))
-        work[:counters] = live.new_tensor([3, 1, 0, 2][:counters])
+        work[:counters] = live.new_tensor([3, 1, 0, 2, 0, 1, 2, 0][:counters])
         frame_commit[(1,)](summary, dispatch, control, work, counters)
-        self.assertEqual(control[32:].tolist(), [9, 3, 2, 2][:counters])
+        self.assertEqual(control[32:].tolist(), [9, 3, 2, 2, 1, 2, 2, 1][:counters])
 
     def test_wide_groups_keep_physical_lanes_and_metadata_together(self):
         from sts2.search.step_kernels import group_rule_rows

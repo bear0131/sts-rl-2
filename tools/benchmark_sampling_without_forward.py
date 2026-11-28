@@ -481,6 +481,8 @@ def run(checkpoint, horizon, mode, chunks, labels, chunk_steps, profile_load):
             fields = ("applied", "fused_targets", "fused_end_turns", "turn_worker_rows", "general_worker_rows")
             if search.pool.action_workers:
                 fields += ("turns_after_player_action", "consecutive_end_turns")
+            if search.pool.event_workers:
+                fields += ("player_to_turn", "player_to_general", "forced_ends_in_cold", "native_player_to_turn")
             decision_workers = {key: search.pool.step_counts[key] for key in fields}
         if mode != "rules" and observer is not None and "chain_relics" in observer.identity and not observer.carried_input_builds:
             raise ValueError("replay did not use branch-owned inputs")

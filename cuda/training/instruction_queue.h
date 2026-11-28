@@ -89,6 +89,18 @@ class ActionQueue {
     }
 public:
     int size = 0;
+    // The decision executor admits a complete producer before its first write.
+    // These operations never materialize, copy or destroy a native callable.
+    bool hasProgramRoom(int entries) const { return !callbacks && entries <= width - size; }
+    const PendingInstruction *programHead() const {
+        return !callbacks && size && instructions[first].op.id ? &instructions[first] : nullptr;
+    }
+    void programBack(PendingInstruction entry) { assert(entry.op.id && hasProgramRoom(1)); put<false>(entry); }
+    void programFront(PendingInstruction entry) { assert(entry.op.id && hasProgramRoom(1)); put<true>(entry); }
+    void consumeProgramHead() {
+        assert(programHead());
+        first = --size ? index(1) : 0;
+    }
     ActionQueue() = default;
     ActionQueue(const ActionQueue &src) { *this = src; }
     ActionQueue &operator=(const ActionQueue &src) {

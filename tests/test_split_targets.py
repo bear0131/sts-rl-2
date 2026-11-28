@@ -348,5 +348,5 @@ class LiveCombat(unittest.TestCase):
         if grouped.pool.action_workers:
             steps = grouped.pool.step_counts
             self.assertEqual(steps["turns_after_player_action"] + steps["consecutive_end_turns"], steps["fused_end_turns"])
-            self.assertLessEqual(steps["turns_after_player_action"], steps["turn_worker_rows"])
-            self.assertLessEqual(steps["general_worker_rows"], steps["turn_worker_rows"])
+            self.assertLessEqual(steps["turns_after_player_action"], steps["turn_worker_rows"] + steps.get("forced_ends_in_cold", 0))
+            self.assertLessEqual(steps["general_worker_rows"] - steps.get("player_to_general", 0), steps["turn_worker_rows"])

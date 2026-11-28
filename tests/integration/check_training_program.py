@@ -63,6 +63,7 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
     shutil.copytree(ROOT / "cuda/training", game / "include/training")
     if flat:
         shutil.copy(generated / "training_producers.h", game / "include")
+        shutil.copy(generated / "decision_status_producers.h", game / "include")
     tape = game / "include/training/instruction_queue.h"
     source = replace_once(tape.read_text(), "namespace sts {", "extern void countInstruction(int);\nnamespace sts {")
     for method, counter in (("append<true>(a)", 0), ("append<false>(a)", 0),
@@ -83,7 +84,10 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
                               "using namespace sts;\nextern void countCardPath(int);\n"
                               "extern void checkNativePlayerTurn(sts::BattleContext &);")
         next_iteration = "        if (++loopCount > 1000000 || monsters.monstersAlive < 0 || turn > 500) {"
-        source = replace_once(source, next_iteration, "        checkNativePlayerTurn(*this);\n" + next_iteration)
+        from training_rule_program import definition
+        native = definition(source, "BattleContext::executeActions")
+        source = replace_once(source, native, replace_once(native, next_iteration,
+                              "        checkNativePlayerTurn(*this);\n" + next_iteration))
         code = "    if (direct) {\n        ++loopCount;"
         battle.write_text(replace_once(source, code,
             "    countCardPath(!direct ? 0 : !quiet.ready ? 1 : quiet.target < 0 ? 2 : 3);\n" + code))

@@ -57,6 +57,7 @@ def profile_entity_frame(frame, phase="first"):
             rule_stages = {
                 "packed_apply_dynamic": "select_and_apply_rules",
                 "packed_select_dynamic": "select_rule",
+                "packed_select_events": "select_and_begin_choices",
                 "packed_apply_selected": "apply_selected_rule",
                 "packed_advance_decisions": "advance_decision",
                 "packed_resume_decisions": "resume_decision",
@@ -65,7 +66,7 @@ def profile_entity_frame(frame, phase="first"):
                 "packed_finish_decisions": "resume_general_rule",
                 "packed_player_actions": "settle_player_actions",
                 "packed_turn_actions": "settle_turn_actions",
-                "packed_resume_turns": "resume_turn_effects",
+                "packed_resume_turns": "resume_player_or_turn" if frame.pool.event_workers else "resume_turn_effects",
             }
             wrap(patches, frame.pool, "launch", rule_stages.get)
             wrap(patches, step_pipeline, "compact", "compact_survivors")

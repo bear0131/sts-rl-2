@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def definition(source, name):
     match = re.search(r"^(?:__noinline__ )?(?:void|static int) " + re.escape(name) +
-                      r"\([^\n]*?\)\s*\{.*?^\}", source, re.M | re.S)
+                      r"\([^\n]*?\)(?: const)?\s*\{.*?^\}", source, re.M | re.S)
     if not match:
         raise ValueError(f"Missing rule definition {name}")
     return match.group().removeprefix("__noinline__ ")
@@ -195,7 +195,7 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
         cases = "\n".join(f"    case {enum}::{name}:" for name in families[group])
         guards.append(f"static bool admits_{group}({enum} id) {{\n    switch (id) {{\n"
                       + cases + "\n        return true;\n    default: return false;\n    }\n}")
-    effects, producers, rules, openings = emit_effects(game, output, families, flat, decision_batch)
+    effects, producers, rules, openings, tags = emit_effects(game, output, families, flat, decision_batch)
     if flat:
         # All card IDs and enemy moves keep their native switch. Only the
         # representation and dispatch of the effects they produce change.
@@ -258,6 +258,9 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
         actions = output / "src/combat/Actions.cpp"
         write(actions, actions.read_text() + '\n#include "training_producers.h"\n' +
               lower_producers(effects, rules, openings))
+        if decision_batch:
+            from training_decision_program import install
+            install(game, output, rules, families["status_effects"], tags, openings)
         return
     program = ('#include "combat/BattleContext.h"\n#include "training/card_hooks.h"\n#include "game/Game.h"\n'
                '#ifndef __CUDACC_RTC__\n#include "game/GameContext.h"\n#endif\nusing namespace sts;\n' +
@@ -505,6 +508,11 @@ bool advanceTurnEffect(BattleContext &battle) {
     hot_body.extend(status_rules)
     if turn_dispatch:
         hot_body.append(turn_dispatch)
+        player_status = {"BuffEnemy", "BuffPlayer", "DebuffPlayer", "DecrementStatus", "RemoveStatus"}
+        cases = [f"    case {i}: battle.actionQueue.consumeProgramHead(); {call[i]}(op.args, battle); return true;"
+                 for i, tag in enumerate(tags, 1) if i > base_count and tag.rsplit("_", 1)[0] in player_status]
+        hot_body.append("namespace training_battle {\nbool consumeDecisionStatus(BattleContext &battle, RuleOperands op) {\n"
+                        "    switch (op.id) {\n" + "\n".join(cases) + "\n    default: return false;\n    }\n}\n}\n")
     full += "\nnamespace training_battle { void applyHot(const sts::RuleOperands&, sts::BattleContext&); }\n"
     full += """void ProgramEffect::operator()(BattleContext &b) const {
     if (kind == Kind::callback) { callback(b); return; }
@@ -552,4 +560,4 @@ static bool runQueuedEffect(BattleContext &battle) {
     if flat:
         dispatch = replace_once(dispatch, "    ++battle.loopCount;\n", "")
         dispatch = replace_once(dispatch, "static bool runQueuedEffect(", "bool runQueuedEffect(")
-    return dispatch, producers, set(tags[:base_count]), set(portable_rules)
+    return dispatch, producers, set(tags[:base_count]), set(portable_rules), tags

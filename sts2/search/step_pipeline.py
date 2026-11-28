@@ -200,7 +200,8 @@ class StepPipeline(FramePipeline):
         ]
         kernel = "packed_apply_dynamic"
         if p.rule_groups is not None and (p.action_workers or p.decision_continuation is None):
-            p.launch("packed_select_dynamic", args, grid=self.launch_rows)
+            select = "packed_select_events" if p.event_workers and p.decision_continuation is not None else "packed_select_dynamic"
+            p.launch(select, args, grid=self.launch_rows)
             width = min(self.rule_group_width, max(256, triton.next_power_of_2(self.launch_rows)))
             group_rule_rows[(triton.cdiv(self.launch_rows, width),)](
                 p.rule_groups, w["live"], p.meta, p.grouped_live, p.grouped_meta,
@@ -419,6 +420,9 @@ class StepPipeline(FramePipeline):
                 p.step_counts.update(turn_worker_rows=delta[32], general_worker_rows=delta[33])
                 if p.action_workers:
                     p.step_counts.update(turns_after_player_action=delta[34], consecutive_end_turns=delta[35])
+                if p.event_workers:
+                    p.step_counts.update(player_to_turn=delta[36], player_to_general=delta[37],
+                                         forced_ends_in_cold=delta[38], native_player_to_turn=delta[39])
             p.step_counts["context_pauses"] += int(bool(s[27]) and s[5] < target_ticks)
             p.step_last = s
             p.active_count = s[0]

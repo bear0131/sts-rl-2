@@ -93,6 +93,13 @@ class BattleModules:
                         check(lib.cuModuleGetFunction(ctypes.byref(worker), handle, name.encode()), name)
                         self.funcs[name] = worker
                     break
+                if "packed_player_actions" in self.funcs:
+                    prepare = ptr()
+                    status = lib.cuModuleGetFunction(ctypes.byref(prepare), handle, b"packed_select_events")
+                    if status == 0:
+                        self.funcs["packed_select_events"] = prepare
+                    elif status != 500:
+                        check(status, "select player events")
                 advance, resume = ptr(), ptr()
                 status = lib.cuModuleGetFunction(ctypes.byref(advance), handle, b"packed_advance_decisions")
                 if status == 0:

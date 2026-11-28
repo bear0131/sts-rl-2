@@ -465,35 +465,42 @@ __device__ inline int rule_action_group(const sts::BattleContext& state, unsigne
     policy_seeds, temperatures, stats, alive, outcomes, values, \
     chosen, draws, root_boss, root_maximum, root_limits, job_generation, \
     root_generation, root_done, dispatch, summary, control FRAME_DECK_ARGS
-enum class RulePhase { fused, select, apply, player, turn, resume };
+enum class RulePhase { fused, select, prepare, apply, player, turn, resume };
 #ifdef STS_DECISION_BATCH
+#include "training/decision_events.h"
 #include "training/decision_turn.h"
 #include "training/decision_enemy.h"
 namespace training_battle {
-// Four counters, then two lists of at most one ticket per grouped frame row.
-// A ticket carries the already selected action and its original forced depth.
-enum class Pending { action, turnRules, valueEffects };
+// Both workers refer to the same resident battle, chosen action and forced
+// depth. A continuation owns the uncharged native event at the queue head.
+enum class Pending { action, turnRules, valueEffects, playerRules };
 struct DecisionWork {
+    enum Counter { turnRows, generalRows, afterPlayer, consecutiveEnds, playerToTurn,
+                   playerToGeneral, forcedInCold, nativePlayerToTurn, counters };
     int *data;
     int count;
+    void record(Counter counter) { atomicAdd(data + counter, 1); }
     void submit(bool turn, int row, int step, Pending pending) {
-        int queue = turn ? 0 : 1;
+        int queue = turn ? turnRows : generalRows;
         unsigned mask = __activemask();
         int lane = threadIdx.x & 31, leader = __ffs(mask) - 1;
-        unsigned forced = __ballot_sync(mask, step != 0);
         int base = 0;
-        if (lane == leader) {
-            base = atomicAdd(data + queue, __popc(mask));
-            if (turn && forced) atomicAdd(data + 2, __popc(forced));
-        }
+        if (lane == leader) base = atomicAdd(data + queue, __popc(mask));
         int slot = __shfl_sync(mask, base, leader) + __popc(mask & ((1u << lane) - 1));
         device_state::require(slot < count);
-        data[4 + queue * count + slot] = row * 16 + int(pending) * 4 + step;
+        data[counters + queue * count + slot] = row * 16 + int(pending) * 4 + step;
     }
     int ticket(int queue, int worker) const {
-        return worker < data[queue] ? data[4 + queue * count + worker] : -1;
+        return worker < data[queue] ? data[counters + queue * count + worker] : -1;
     }
 };
+
+inline bool preparesChoice(unsigned bits) {
+    const auto kind = sts::search::Action(bits).getActionType();
+    using sts::search::ActionType;
+    return (bits >> 29) != 7 && (kind == ActionType::POTION || kind == ActionType::SINGLE_CARD_SELECT ||
+           kind == ActionType::MULTI_CARD_SELECT || kind == sts::search::kSelectStop);
+}
 }
 #endif
 template<RulePhase phase>
@@ -518,8 +525,12 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
  int i=live[base+row],root=job_roots[i];
  device_state::require(job_generation[i]==root_generation[root]);
  auto&s=*reinterpret_cast<sts::BattleContext*>(packed_address(arena,i));auto*st=stats+i*POLICY_STATS;
- int na=meta[row*4],start=meta[row*4+2];device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&(s.outcome==sts::Outcome::UNDECIDED||finishingTurn));
- if constexpr (phase == RulePhase::fused || phase == RulePhase::select) {
+ int na=meta[row*4],start=meta[row*4+2];
+#ifdef STS_DECISION_BATCH
+ if constexpr (phase==RulePhase::player) finishingTurn=training_battle::preparesChoice(chosen[i]);
+#endif
+ device_state::require(meta[row*4+3]&&na>0&&na<=2048&&alive[i]&&(s.outcome==sts::Outcome::UNDECIDED||finishingTurn));
+ if constexpr (phase == RulePhase::fused || phase == RulePhase::select || phase == RulePhase::prepare) {
   int pick=0;draws[i]=-1.;
   if(na>1){
 #ifdef STS_FULL480_DECK
@@ -537,9 +548,19 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
   }
   chosen[i]=bits[start+pick];
  }
- if constexpr (phase == RulePhase::select) {
+ if constexpr (phase == RulePhase::select || phase == RulePhase::prepare) {
 #ifdef STS_FULL480_DECK
     rows[row] = rule_action_group(s, chosen[i]);
+#ifdef STS_DECISION_BATCH
+    if constexpr (phase == RulePhase::prepare) {
+        if (training_battle::preparesChoice(chosen[i])) {
+            auto action=sts::search::Action(chosen[i]);
+            if (action.getActionType()==sts::search::kSelectStop)
+                action=sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,prefix[i]&split_target::hand_mask);
+            training_battle::beginPolicyAction(action,s);
+        }
+    }
+#endif
 #endif
     return;
  }
@@ -548,16 +569,44 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
     bool changed;
 #ifdef STS_DECISION_BATCH
     if constexpr (phase == RulePhase::player) {
-        if(sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN) {
+        using namespace training_battle;
+        using sts::search::ActionType;
+        const sts::search::Action action(chosen[i]);
+        if (action.getActionType()==ActionType::END_TURN) {
             work.submit(true,row,step,Pending::action);
             return;
         }
-        changed=deck_chain::execute(chosen[i],s,prefix[i]);
+        changed=!deck_chain::select_source(chosen[i],prefix[i]);
+        if (changed) {
+            if (action.getActionType()==ActionType::CARD) {
+                s.addToBotCard(sts::CardQueueItem(s.cards.hand[action.getSourceIdx()],action.getTargetIdx(),s.player.energy));
+                s.inputState=sts::InputState::EXECUTING_ACTIONS;
+            } else if (step) {
+                work.record(DecisionWork::playerToGeneral);
+                work.submit(false,row,step,Pending::action);
+                return;
+            }
+            if (s.inputState==sts::InputState::EXECUTING_ACTIONS) {
+                const auto stop=advancePlayerEvents(s);
+                if (stop==PlayerStop::turn) {
+                    work.record(DecisionWork::playerToTurn);
+                    work.submit(true,row,step,Pending::turnRules);
+                    return;
+                }
+                if (stop==PlayerStop::native) {
+                    work.record(DecisionWork::playerToGeneral);
+                    work.submit(false,row,step,Pending::playerRules);
+                    return;
+                }
+            }
+            prefix[i]&=split_target::mode;
+        }
     } else if constexpr (phase == RulePhase::turn) {
         using namespace training_battle;
-        device_state::require(sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN);
-        if(step!=first) atomicAdd(work.data+3,1);
-        if(!beginTurnDecision(s)) { work.submit(false,row,step,Pending::action); return; }
+        if (step!=first || pending==Pending::action) {
+            device_state::require(sts::search::Action(chosen[i]).getActionType()==sts::search::ActionType::END_TURN);
+            if (!beginTurnDecision(s)) { work.submit(false,row,step,Pending::action); return; }
+        }
         const TurnStop stop=advanceTurnDecision(s);
         if(stop!=TurnStop::settled) {
             work.submit(false,row,step,stop==TurnStop::valueEffects ? Pending::valueEffects : Pending::turnRules);
@@ -566,8 +615,15 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
         prefix[i]&=split_target::mode;
         changed=true;
     } else if constexpr (phase == RulePhase::resume) {
-        if(step!=first) atomicAdd(work.data+3,1);
-        if(step==first && finishingTurn) {
+        if (step==first && pending==Pending::playerRules) {
+            if (!training_battle::settleNativePlayer(s)) {
+                work.record(training_battle::DecisionWork::nativePlayerToTurn);
+                const auto stop=training_battle::advanceTurnDecision(s);
+                training_battle::resumeTurnDecision(s,stop);
+            }
+            prefix[i]&=split_target::mode;
+            changed=true;
+        } else if(step==first && finishingTurn) {
             training_battle::resumeTurnDecision(s, pending==Pending::valueEffects ?
                 training_battle::TurnStop::valueEffects : training_battle::TurnStop::rules);
             prefix[i]&=split_target::mode;
@@ -602,6 +658,14 @@ __device__ __forceinline__ void run_rule_frame(FRAME_PARAMS, int* rows) {
         chosen[i]=sts::search::Action(group<10?ActionType::CARD:ActionType::POTION,group<10?group:group-10,target).bits;
     } else {
         if(!deck_chain::forced_end_turn(s))break;
+#ifdef STS_DECISION_BATCH
+        if constexpr (phase==RulePhase::player || phase==RulePhase::turn || phase==RulePhase::resume) {
+            using training_battle::DecisionWork;
+            const bool consecutive=sts::search::Action(chosen[i]).getActionType()==ActionType::END_TURN;
+            work.record(consecutive ? DecisionWork::consecutiveEnds : DecisionWork::afterPlayer);
+            if constexpr (phase==RulePhase::resume) work.record(DecisionWork::forcedInCold);
+        }
+#endif
         chosen[i]=sts::search::Action(ActionType::END_TURN).bits;
     }
     draws[i]=-1.;
@@ -623,6 +687,9 @@ extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
     run_rule_frame<RulePhase::apply>(FRAME_ARGS, nullptr);
 }
 #ifdef STS_DECISION_BATCH
+extern "C" __global__ void packed_select_events(FRAME_PARAMS, int* groups) {
+    run_rule_frame<RulePhase::prepare>(FRAME_ARGS, groups);
+}
 extern "C" __global__ void packed_player_actions(FRAME_PARAMS, int* work) {
     run_rule_frame<RulePhase::player>(FRAME_ARGS, work);
 }

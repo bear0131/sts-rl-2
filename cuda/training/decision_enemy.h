@@ -7,7 +7,12 @@ bool advanceTurnEffect(BattleContext &battle);
 
 inline bool advanceTurnCard(BattleContext &b) {
     const auto &next = b.cardQueue.front();
-    if (next.triggerOnUse || next.isEndTurn || next.randomTarget) return false;
+    if (next.isEndTurn) {
+        b.curCardQueueItem = b.cardQueue.popFront();
+        b.callEndOfTurnActions();
+        return true;
+    }
+    if (next.triggerOnUse || next.randomTarget) return false;
     b.curCardQueueItem = b.cardQueue.popFront();
     b.useNoTriggerCard();
     return true;
