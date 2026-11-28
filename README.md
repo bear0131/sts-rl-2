@@ -83,6 +83,8 @@ python -m sts2.gpu_replay runs/local/kernels tests/warcry_gpu.json
 
 用 `python tests/integration/check_training_container_gpu.py <冻结输入目录> <NVRTC 库> --owned-piles` 可在当前 GPU 上验证牌堆扩容、引用同堆牌插入、复制和兄弟分支独立性，覆盖 1 至 257 张牌。
 
+用 `python tools/sampler_timeline.py trace.sqlite sampler_steps_65_80` 读取 Nsight Systems 导出的同名 NVTX 窗口。`--device` 选择设备，默认 0。占用时间按被跟踪进程在该设备各流上的内核、传输和清零区间取并集，裁到窗口边界。规则与后继输入的联合占比以 GPU 活跃时间为分母，所有流空闲的占比以窗口墙钟为分母。`--host-range` 可重复指定主机区间，输出期间与 GPU 活跃、空闲的重叠时间。输出逐个保留内核名称和用时，学生内核单列。实模型与固定分数回放分别采集，独立保存同窗未开分析器的墙钟和原轨迹的字段、终局及工作量。
+
 ## 用 501 的真实局面检查整次搜索
 
 在 5090 上使用 Python 3.11、PyTorch 2.12.0+cu132 和 Triton 3.7.0，加载上文构建的原生模块及三个内核。也可以从任意一台保管机器取回完整的转换产物。
