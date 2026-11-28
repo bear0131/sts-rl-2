@@ -726,6 +726,9 @@ extern "C" __global__ void packed_select_dynamic(FRAME_PARAMS, int* groups) {
 extern "C" __global__ void packed_apply_selected(FRAME_PARAMS) {
     run_rule_frame<RulePhase::apply>(FRAME_ARGS, nullptr);
 }
+#ifdef STS_READY_RULES
+#include "training/ready_rules.cuh"
+#endif
 #ifdef STS_DECISION_BATCH
 extern "C" __global__ void packed_select_events(FRAME_PARAMS, int* groups) {
     run_rule_frame<RulePhase::prepare>(FRAME_ARGS, groups);

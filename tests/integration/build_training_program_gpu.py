@@ -138,7 +138,10 @@ def separate_battle_columns(header):
 def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler=None, flat=False, plain=False,
           turns=False, successors_only=False, phases=False, track_piles=False, live_observations=False,
           columns=False, compact_containers=False, gpu_architecture="sm_120", scalar_buttons=False,
-          frame_selections=False, normal_turns=False, decision_batch=False, owned_piles=False, policy_turns=False):
+          frame_selections=False, normal_turns=False, decision_batch=False, owned_piles=False, policy_turns=False,
+          ready_rules=False):
+    if ready_rules and not (flat and plain and sampler == "rules"):
+        raise ValueError("branch publication requires --flat --plain --sampler rules")
     if policy_turns and (not normal_turns or not plain or decision_batch):
         raise ValueError("policy turns use the flat plain rules and their normal-turn observer")
     if owned_piles and (reference or not flat or not sampler):
@@ -236,6 +239,8 @@ def build(inputs, out, nvrtc, jitlink, reference, lto, boundaries=False, sampler
         flags.append("-DSTS_NORMAL_TURNS=1")
     if policy_turns:
         flags.append("-DSTS_POLICY_TURNS=1")
+    if ready_rules:
+        flags.append("-DSTS_READY_RULES=1")
     if decision_batch:
         flags.append("-DSTS_DECISION_BATCH=1")
     if lto:
@@ -327,10 +332,13 @@ if __name__ == "__main__":
                         help="maintain policy sources from one settled player action to the next")
     parser.add_argument("--owned-piles", action="store_true",
                         help="use one private card store per battle in both sampler modules")
+    parser.add_argument("--ready-rules", action="store_true",
+                        help="expose each settled search branch to a concurrent consumer")
     opts = parser.parse_args()
     build(opts.inputs.resolve(), opts.out.resolve(), opts.nvrtc, opts.jitlink, opts.reference, opts.lto,
           opts.boundaries, opts.sampler, opts.flat, opts.plain, opts.turns, opts.successors_only,
           phases=opts.phases, track_piles=opts.track_piles, live_observations=opts.live_observations,
           columns=opts.columns, compact_containers=opts.compact_containers, gpu_architecture=opts.gpu_architecture,
           scalar_buttons=opts.scalar_buttons, frame_selections=opts.frame_selections, normal_turns=opts.normal_turns,
-          decision_batch=opts.decision_batch, owned_piles=opts.owned_piles, policy_turns=opts.policy_turns)
+          decision_batch=opts.decision_batch, owned_piles=opts.owned_piles, policy_turns=opts.policy_turns,
+          ready_rules=opts.ready_rules)
