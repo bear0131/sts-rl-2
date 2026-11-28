@@ -119,7 +119,12 @@ AUDIT_API int make_admission_check(void** out, int games, int slots, RootRequest
     TRY(run->allocate(scratch.action_count,slots)); TRY(run->allocate(scratch.nonce,slots));
     TRY(run->allocate(scratch.public_order,slots*public_buttons)); TRY(run->allocate(scratch.native_order,slots*public_buttons));
     TRY(run->allocate(scratch.worlds,size_t(slots)*stable.budget_capacity*5));
-    rollout_open_root_pool<<<(games+127)/128,128,0,stream>>>(pool);
+    const auto leaves = size_t(slots)*stable.budget_capacity;
+    TRY(run->allocate(pool.results.leaf_ticket,leaves)); TRY(run->allocate(pool.results.value,leaves));
+    TRY(run->allocate(pool.results.remaining,slots)); TRY(run->allocate(pool.results.ready,games));
+    TRY(run->allocate(pool.results.available,(games+31)/32));
+    TRY(run->allocate(pool.results.mean,games*public_buttons)); TRY(run->allocate(pool.results.visits,games*public_buttons));
+    rollout_open_root_pool<<<(games+127)/128,128,0,stream>>>(pool,stable.budget_capacity);
     TRY(cudaGetLastError());
     TRY(cudaGraphCreate(&run->graph,0));
     cudaGraphConditionalHandle h;

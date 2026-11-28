@@ -15,6 +15,16 @@ struct RootLease {
 };
 static_assert(sizeof(RootRequest) == 24 && sizeof(RootLease) == 16);
 
+struct RootResults {
+    U64* leaf_ticket;  // [slot, leaf], initialized to zero when the pool opens
+    float* value;      // [slot, leaf]
+    int* remaining;    // [slot]
+    float* mean;       // [real game, public button]
+    int* visits;       // [real game, public button]
+    U64* ready;        // [real game], result sequence and reader ownership
+    U32* available;    // one bit per real game, for the policy's ready queue
+};
+
 // The arena represents concurrent searches; the game table represents every
 // real environment. No game owns a permanent search slot. Each allocation
 // packet has its own output storage. A single allocation stream assigns slots
@@ -29,6 +39,7 @@ struct RootAdmission {
     int* next_game;     // rotate which pending game gets the next available slot
     int games;
     int slots;
+    RootResults results;
 };
 
 enum class RootPhase : U64 { Idle, Posting, Pending, Assigned, Ready };
@@ -57,6 +68,7 @@ __device__ inline void postRoot(RootAdmission pool, RootRequest job) {
     const U64 old = loadEpoch(state);
     const U64 epoch = (job.decision.ordinal + 1) << 3;
     if (old >= epoch) return;  // duplicate or stale submission, including after retirement
+    if (loadEpoch(pool.results.ready + job.game)) asm volatile("trap;");
     if ((old & 7) != U64(RootPhase::Idle)) asm volatile("trap;");
     if (!exchangeEpoch(state, old, epoch | U64(RootPhase::Posting))) return;
     pool.requests[job.game] = job;
@@ -79,9 +91,8 @@ __device__ inline void retireRoot(RootAdmission pool, RootLease lease) {
 }
 }
 
-extern "C" __global__ void rollout_open_root_pool(sts::rollout::RootAdmission);
+extern "C" __global__ void rollout_open_root_pool(sts::rollout::RootAdmission, int budget_capacity);
 extern "C" __global__ void rollout_post_roots(sts::rollout::RootAdmission, const sts::rollout::RootRequest*, const int*);
-extern "C" __global__ void rollout_retire_roots(sts::rollout::RootAdmission, const sts::rollout::RootLease*, const int*);
 extern "C" __global__ void rollout_assign_roots(sts::rollout::RootAdmission, sts::rollout::ReadyRoot*, int*);
 extern "C" __global__ void rollout_prepare_roots(sts::rollout::RootAdmission, const sts::rollout::ReadyRoot*, const int*,
                                                 sts::rollout::RootTables);

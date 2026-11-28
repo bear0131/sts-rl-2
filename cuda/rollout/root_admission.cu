@@ -1,13 +1,15 @@
-#include "root_admission.cuh"
+#include "root_results.cuh"
 
 using namespace sts::rollout;
 
-extern "C" __global__ void rollout_open_root_pool(RootAdmission pool) {
+extern "C" __global__ void rollout_open_root_pool(RootAdmission pool, int budget_capacity) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i == 0) *pool.next_game = 0;
-    if (i < pool.games) pool.game_state[i] = 0;
+    if (i < pool.games) { pool.game_state[i] = 0; pool.results.ready[i] = 0; }
+    for (U64 leaf=i; leaf<U64(pool.slots)*budget_capacity; leaf+=U64(gridDim.x)*blockDim.x)
+        pool.results.leaf_ticket[leaf] = 0;
     if (i < pool.slots) pool.slot_state[i] = 0;
-    if (i < (pool.games + 31)/32) pool.pending[i] = 0;
+    if (i < (pool.games + 31)/32) { pool.pending[i] = 0; pool.results.available[i] = 0; }
     if (i < (pool.slots + 31)/32) {
         const int left = pool.slots - 32*i;
         pool.free_slots[i] = left >= 32 ? ~0u : (1u << left) - 1;
@@ -17,11 +19,6 @@ extern "C" __global__ void rollout_open_root_pool(RootAdmission pool) {
 extern "C" __global__ void rollout_post_roots(RootAdmission pool, const RootRequest* jobs, const int* count) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < *count) postRoot(pool, jobs[i]);
-}
-
-extern "C" __global__ void rollout_retire_roots(RootAdmission pool, const RootLease* completed, const int* count) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < *count) retireRoot(pool, completed[i]);
 }
 
 // One warp matches at most min(real environments, arena slots) pairs; the
@@ -97,10 +94,13 @@ extern "C" __global__ void rollout_prepare_roots(RootAdmission pool, const Ready
     __shared__ int buttons[warps][public_buttons];
     const auto job = assigned[i];
     publishRoot(job, tables, buttons[warp]);
-    __syncwarp();
-    if (!(threadIdx.x & 31)) {
-        const U64 epoch = (job.decision.ordinal+1) << 3;
-        if (!exchangeEpoch(pool.game_state + job.game, epoch | U64(RootPhase::Assigned), epoch | U64(RootPhase::Ready)))
-            asm volatile("trap;");
-    }
+    armRootResults(pool, job, tables.budget_capacity);
+}
+
+extern "C" __global__ void rollout_accept_scored(RootAdmission pool, RootTables tables, const LeafPacket* packets,
+                                                 const int* count, const ScoredLeaf* leaves) {
+    if (blockIdx.x >= *count) return;
+    if (blockDim.x % 32 || blockDim.x > 1024) asm volatile("trap;");
+    const auto packet = packets[blockIdx.x];
+    acceptScoredLeaves(pool, tables, packet.lease, leaves + packet.first, packet.size);
 }
