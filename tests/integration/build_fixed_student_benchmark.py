@@ -51,8 +51,8 @@ def build(source, configured, out):
             if (mode == "direct") {
                 probe.runOn(s, "fixed_ready_choices", (batch + 127) / 128, 128, queues.student,
                             queues.rules, progress, pageButtons, real.window.position,
-                            tape, cap, leaves, real.window.limit, batch);
-                probe.runOn(s, "fixed_retire_choices", 1, 1, queues.student, work, batch);
+                            tape, cap, leaves, real.window.limit, work);
+                probe.runOn(s, "fixed_retire_choices", 1, 1, queues.student, work);
                 return;
             }
     """

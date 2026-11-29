@@ -13,9 +13,9 @@
 extern "C" __global__ void fixed_ready_choices(sts::train::StudentReady ready,
         sts::train::ReadyPages rules, sts::train::SearchLeaf *progress,
         const deck_input::ProjectedButtons *buttons, const int *position, unsigned char *tape,
-        int cap, int leaves, int horizon, int batch) {
+        int cap, int leaves, int horizon, const int *admitted) {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
-    if (index >= sts::train::studentCount(ready, batch)) return;
+    if (index >= *admitted) return;
     const int task = sts::train::studentTask(ready, index);
     auto &leaf = progress[task];
     const int step = position[task / cap];
@@ -28,13 +28,10 @@ extern "C" __global__ void fixed_ready_choices(sts::train::StudentReady ready,
     paired_pcg::uniform(leaf.rng);
     leaf.chosen = publicMoves.by_id[pick];
     ++leaf.draws;
-    leaf.stage = 1;
     sts::train::publishPage(rules, leaf.page);
 }
-extern "C" __global__ void fixed_retire_choices(sts::train::StudentReady ready, int *counts, int batch) {
-    const int n = sts::train::studentCount(ready, batch);
-    ready.cursor->head += n;
-    counts[0] = n;
+extern "C" __global__ void fixed_retire_choices(sts::train::StudentReady ready, const int *counts) {
+    ready.cursor->head += counts[0];
 }
 extern "C" __global__ void count_target_choices(const int *tasks, const int *counts,
         const sts::train::SearchLeaf *leaves, const int *position, const unsigned char *tape,

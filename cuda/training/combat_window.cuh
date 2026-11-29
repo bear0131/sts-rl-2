@@ -5,7 +5,7 @@
 extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, sts::train::ScoreWork scores,
                                                    const sts::BattleContext *games,
                                                    int *leases, sts::train::SearchLeaf *progress,
-                                                   const successor_branches::FirstAction *first, int *worlds,
+                                                   const int *firstMoves, int *worlds,
                                                 const int *budgets, int cap, int *remaining,
                                                 const sts::train::RunInventory *inventory, sts::train::ExitRow *exits,
                                                 sts::train::UpperLane *upper) {
@@ -52,7 +52,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
         device_state::require(leases[task] == 1 && leaf.page==-1 && leaf.depth == 1 + leaf.draws + leaf.forced &&
                               leaf.transitions <= leaf.depth &&
                               (leaf.depth == 200 || leaf.outcome != int(sts::Outcome::UNDECIDED)));
-        totals[0] += first[task].moved;
+        totals[0] += firstMoves[task];
         totals[1] += leaf.depth;
         totals[2] += leaf.transitions;
         totals[3] += leaf.draws;

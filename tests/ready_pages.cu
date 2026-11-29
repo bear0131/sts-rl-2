@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 #include "training/ready_pages.cuh"
+#include "training/student_admission.cuh"
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -8,10 +9,15 @@
 using namespace sts::train;
 namespace {
 constexpr int pageCount = 97, tile = 13;
+constexpr int games = 3, cap = 64;
 struct Fixture {
-    unsigned ruleWords[4], studentWords[4], counts[2];
-    int owners[pageCount], claimed[2][pageCount], fifo[128], taken[pageCount + tile];
+    unsigned ruleWords[4][4], studentWords[4], counts[2][4];
+    int owners[pageCount], claimed[2][4][pageCount], fifo[128], taken[pageCount + tile];
     StudentCursor cursor;
+    unsigned freeWords[4], unseeded[games], seeded[games * cap];
+    int occupants[pageCount];
+    StudentCharges charges[studentAdmissionThreads];
+    int admitted;
 };
 void check(cudaError_t result) {
     if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
@@ -27,6 +33,76 @@ __global__ void publishReused(ReadyPages pages, const int *taken) {
     pages.tasks[page] = pageCount + page;
     publishPage(pages, page);
 }
+__global__ void publishRules(ReadyPages actions, ReadyPages effects, ReadyPages normal, ReadyPages decisions, int parity) {
+    const int page = 2 * int(threadIdx.x) + parity;
+    if (page >= actions.count) return;
+    const ReadyPages stages[] = {actions, effects, normal, decisions};
+    actions.tasks[page] = page;
+    publishPage(stages[page % 4], page);
+}
+__global__ void seed(BattlePages pool, Fixture *f) {
+    const int page = blockIdx.x * blockDim.x + threadIdx.x;
+    const int task = assignWorld(pool, page, cap);
+    if (task < 0) return;
+    if (page >= pool.count || task >= games * cap || atomicCAS(f->occupants + page, 0, task + 1) != 0)
+        asm volatile("trap;");
+    atomicAdd(f->seeded + task, 1u);
+}
+__global__ void recycle(BattlePages pool, Fixture *f) {
+    const int page = blockIdx.x * blockDim.x + threadIdx.x;
+    if (page < pool.count && f->occupants[page]) {
+        f->occupants[page] = 0;
+        publishBits(pool.freeWords + page / 32, 1u << (page % 32));
+    }
+}
+void checkWorlds(Fixture &f, cudaStream_t a, cudaStream_t b) {
+    const unsigned free[] = {0x0f0f0f0fu, 0x11001100u, 0x80000001u, 1u};
+    std::copy(free, free + 4, f.freeWords);
+    BattlePages pool{f.freeWords, f.unseeded, pageCount, games};
+    for (const auto &budgets : {std::vector<unsigned>{33, 60, 16}, std::vector<unsigned>{0, 1, 64}}) {
+        std::copy(budgets.begin(), budgets.end(), f.unseeded);
+        std::fill(f.seeded, f.seeded + games * cap, 0u);
+        for (int turn = 0; turn < games * cap; ++turn) {
+            seed<<<4,32,0,a>>>(pool, &f);
+            seed<<<4,32,0,b>>>(pool, &f);
+            check(cudaDeviceSynchronize());
+            recycle<<<4,32,0,a>>>(pool, &f);
+            check(cudaStreamSynchronize(a));
+            if (!std::any_of(f.unseeded, f.unseeded + games, [](unsigned n){ return n != 0; })) break;
+        }
+        if (!std::equal(free, free + 4, f.freeWords)) throw std::runtime_error("lost or fabricated a battle page");
+        for (int game = 0; game < games; ++game)
+            for (int leaf = 0; leaf < cap; ++leaf)
+                if (f.seeded[game * cap + leaf] != unsigned(unsigned(leaf) < budgets[game]))
+                    throw std::runtime_error("wrong leaf multiplicity after reserving worlds");
+    }
+}
+void checkAdmission(Fixture &f, cudaStream_t stream) {
+    StudentReady ready{{nullptr, nullptr, studentPacketRows}, nullptr, &f.cursor, 0};
+    struct Limits { int rows, tokens, variants; bool selection, growth; };
+    const Limits cases[] = {{0, 121, 1, false, false}, {1, 121, 1, true, true},
+                            {16384, 26 * 16384, 2048, false, false}, {16384, 26 * 16384, 2048, true, false},
+                            {16384, 26 * 16384, 2048, false, true}, {1031, 26 * 1024, 119, true, true},
+                            {65, 26 * 32, 32, false, false}};
+    for (const auto shape : cases) {
+        std::fill(f.charges, f.charges + studentAdmissionThreads, StudentCharges{});
+        int expected = 0, tokens = 0, variants = 0;
+        for (int i = 0; i < shape.rows; ++i) {
+            const bool selection = shape.selection && (i % 5 != 2), growing = shape.growth && (i % 3 != 1);
+            if (selection) f.charges[i / 32].selections |= 1u << (i % 32);
+            if (growing) f.charges[i / 32].growing |= 1u << (i % 32);
+            tokens += selection ? selectionStudentTokens : normalStudentTokens;
+            variants += growing;
+            expected += tokens <= shape.tokens && variants <= shape.variants;
+        }
+        f.cursor.head = 0xfffffff7ull;
+        f.cursor.tail = f.cursor.head + shape.rows;
+        rollout_admit_student_packet<<<1,studentAdmissionThreads,0,stream>>>(ready, f.charges, studentPacketRows,
+                                                                            shape.tokens, shape.variants, &f.admitted);
+        check(cudaStreamSynchronize(stream));
+        if (f.admitted != expected) throw std::runtime_error("device admitted the wrong student FIFO prefix");
+    }
+}
 __global__ void consume(StudentReady queue, int expected, int *taken) {
     const int n = studentCount(queue, blockDim.x);
     if (n != expected) asm volatile("trap;");
@@ -41,21 +117,33 @@ void checkPages(std::vector<int> ids) {
         if (ids[i] != i) throw std::runtime_error("page duplicated or stale");
 }
 void exercise(Fixture &f, cudaStream_t a, cudaStream_t b) {
-    ReadyPages rules{f.ruleWords, f.owners, pageCount};
+    ReadyPages stages[4];
+    for (int i = 0; i < 4; ++i) stages[i] = {f.ruleWords[i], f.owners, pageCount};
     StudentReady student{{f.studentWords, f.owners, pageCount}, f.fifo, &f.cursor, 127};
-    RuleBatch first{&f.counts[0], f.claimed[0]}, second{&f.counts[1], f.claimed[1]};
-    publishParity<<<1,64,0,a>>>(rules, 0);
-    publishParity<<<1,64,0,b>>>(rules, 1);
-    rollout_collect_rules<<<1,128,0,a>>>(rules, first);
-    rollout_collect_rules<<<1,128,0,b>>>(rules, second);
+    auto collect = [&](int service, cudaStream_t stream) {
+        auto batch = [&](int i) { return RuleBatch{&f.counts[service][i], f.claimed[service][i]}; };
+        RuleBatches out{batch(0), batch(1), batch(2), batch(3)};
+        rollout_collect_rule_stages<<<1,128,0,stream>>>(stages[0], stages[1], stages[2], stages[3], out);
+    };
+    publishRules<<<1,64,0,a>>>(stages[0], stages[1], stages[2], stages[3], 0);
+    publishRules<<<1,64,0,b>>>(stages[0], stages[1], stages[2], stages[3], 1);
+    collect(0, a);
+    collect(1, b);
     check(cudaDeviceSynchronize());
     // A publication after a word was scanned may legitimately appear one pass later.
-    rollout_collect_rules<<<1,128,0,a>>>(rules, first);
+    collect(0, a);
     check(cudaStreamSynchronize(a));
     std::vector<int> ids;
-    for (int i = 0; i < 2; ++i) {
-        if (f.counts[i] > pageCount) throw std::runtime_error("rule batch overflow");
-        ids.insert(ids.end(), f.claimed[i], f.claimed[i] + f.counts[i]);
+    for (int service = 0; service < 2; ++service) {
+        for (int stage = 0; stage < 4; ++stage) {
+            auto count = f.counts[service][stage];
+            if (count > pageCount) throw std::runtime_error("rule batch overflow");
+            for (unsigned i = 0; i < count; ++i) {
+                const int page = f.claimed[service][stage][i];
+                if (page % 4 != stage) throw std::runtime_error("page entered the wrong rule stage");
+                ids.push_back(page);
+            }
+        }
     }
     checkPages(ids);
 
@@ -78,6 +166,8 @@ void exercise(Fixture &f, cudaStream_t a, cudaStream_t b) {
     std::sort(expected.begin(), expected.end());
     std::sort(reused.begin(), reused.end());
     if (reused != expected) throw std::runtime_error("reused pages overtook waiting students");
+    checkWorlds(f, a, b);
+    checkAdmission(f, a);
 }
 }
 int main() {

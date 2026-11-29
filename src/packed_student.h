@@ -31,7 +31,7 @@ class PackedStudentModel {
     }
 public:
     PackedStudent frame{};
-    PackedStudentModel(Arena &mem, int capacity, const std::filesystem::path &directory,
+    PackedStudentModel(Arena &mem, int capacity, int tokenCapacity, const std::filesystem::path &directory,
                        std::map<std::string, at::Tensor> bound) : weights(std::move(bound)) {
         std::ifstream manifest(directory / "launch.txt");
         std::string version, key, symbol;
@@ -60,7 +60,8 @@ public:
         auto alloc = [&]<class T>(T *&p, size_t n) { p = reinterpret_cast<T *>(mem.allocate(n * sizeof(T), false)); };
         auto &f = frame;
         f.capacity = capacity;
-        const size_t rows = capacity, nt = rows * studentSlots, na = rows * studentButtons;
+        f.tokenCapacity = tokenCapacity;
+        const size_t rows = capacity, nt = tokenCapacity, na = rows * studentButtons;
         const size_t nb = rows * ((studentSlots + 15) / 16);
         alloc(f.totals, 6); alloc(f.meta, 4 * rows); alloc(f.keys, na); alloc(f.actionOwners, na);
         alloc(f.queryMap, 161 * rows); alloc(f.blocks1, 2 * nb); alloc(f.blocks2, 2 * nb);

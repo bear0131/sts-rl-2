@@ -44,7 +44,7 @@ extern "C" __global__ void room_next_student_tile(unsigned long long flag, sts::
     work->offsets[group] += rows;
     cudaGraphSetConditional(flag, work->offsets[group] < work->sizes[group]);
 }
-extern "C" __global__ void room_student_delivery(unsigned long long outer, unsigned long long dispatch,
+extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
         sts::train::StudentWork *work) {
     const int n = work->counts[0];
     work->packets += n > 0;
@@ -54,5 +54,5 @@ extern "C" __global__ void room_student_delivery(unsigned long long outer, unsig
     const bool collect = !n || ++work->wave >= 8;
     if (collect) work->wave = 0;
     cudaGraphSetConditional(dispatch, collect);
-    cudaGraphSetConditional(outer, 1);
+    cudaGraphSetConditional(drain, n != 0);
 }

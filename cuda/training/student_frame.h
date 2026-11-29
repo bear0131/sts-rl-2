@@ -12,13 +12,8 @@ struct StudentRow {
     int misc[sts::Deck::MAX_SIZE], changed;
 };
 
-struct BattlePages {
-    unsigned long long *freeHeads, *newHeads;
-    int *freeNext;
-    int count, shards;
-};
 struct SearchQueues {
-    ReadyPages rules;
+    ReadyPages rules, effects, normal, decisions;
     StudentReady student;
     int shards;
     BattlePages pages;

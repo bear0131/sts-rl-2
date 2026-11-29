@@ -5,6 +5,7 @@
 #include "training/exit_row.h"
 #include "training/student_frame.h"
 #include "training/ready_pages.cuh"
+#include "training/normal_projection.h"
 #include "rollout/root_results.cuh"
 
 namespace successor_branches {
@@ -13,11 +14,6 @@ struct ActionOrder {
     int count;
     unsigned bits[public_buttons];
     U64 semantic[public_buttons];
-};
-struct FirstAction {
-    unsigned executed;
-    int prefix;
-    int moved;
 };
 __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleContext *states,
                                    const int *prefixes, const int *budgets, ActionOrder *input,
@@ -83,9 +79,8 @@ __device__ inline U64 worldSeed(Decision cursor, int world) {
 
 // Return from world construction before entering a rule handler. These call
 // frames contain unrelated large temporaries and must not nest on the GPU.
-__device__ __noinline__ void prepare(sts::BattleContext *dest, const sts::BattleContext &state, int j,
-                                     const ActionOrder &order, Decision cursor, int prefix,
-                                     FirstAction &result) {
+__device__ __noinline__ unsigned prepare(sts::BattleContext *dest, const sts::BattleContext &state, int j,
+                                         const ActionOrder &order, Decision cursor, int prefix) {
     auto &battle = *new (dest) sts::BattleContext(state);
     sts::search::noslRedeterminize(battle, worldSeed(cursor, j / order.count));
     unsigned bits = order.bits[j % order.count];
@@ -96,8 +91,7 @@ __device__ __noinline__ void prepare(sts::BattleContext *dest, const sts::Battle
                                                                      prefix & split_target::hand_mask));
     else
         bits = battle_actions::resolve(battle, bits, order.semantic[j % order.count]);
-    const bool moved = !deck_chain::select_source(bits, prefix);
-    result = {bits, prefix, int(moved)};
+    return bits;
 }
 } // namespace successor_branches
 
@@ -107,14 +101,12 @@ __device__ inline void release_battle_page(sts::train::BattlePages pool, sts::Ba
     device_state::require(unsigned(page)<unsigned(pool.count));
     storage[page].~BattleContext();
     leaf.page=-1;
-    successor_branches::pushRange(pool.freeHeads+page%pool.shards,pool.freeNext,page,page);
+    sts::train::publishBits(pool.freeWords + page / 32, 1u << (page % 32));
 }
 extern "C" __global__ void rollout_open_pages(sts::train::BattlePages pool) {
-    const int page=blockIdx.x*blockDim.x+threadIdx.x;
-    if(page>=pool.count)return;
-    const int next=page+pool.shards;
-    pool.freeNext[page]=next<pool.count ? next+1 : 0;
-    if(page<pool.shards)pool.freeHeads[page]=page+1;
+    const int word = blockIdx.x * blockDim.x + threadIdx.x;
+    const int left = pool.count - 32 * word;
+    if (left > 0) pool.freeWords[word] = left >= 32 ? ~0u : (1u << left) - 1;
 }
 
 // Policy output and real transition each release their own reference.
@@ -152,7 +144,7 @@ __device__ inline void accept_leaf_value(sts::train::ScoreWork work, int game, i
 
 extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[0] = sizeof(successor_branches::ActionOrder);
-    sizes[1] = sizeof(successor_branches::FirstAction);
+    sizes[1] = sizeof(int);
     sizes[2] = sizeof(sts::BattleContext);
     sizes[3] = sizeof(sts::train::RunInventory);
     sizes[4] = sizeof(sts::train::ExitRow);
@@ -177,130 +169,193 @@ __device__ __noinline__ unsigned search_buttons(const sts::BattleContext &b, int
     return ~0u;
 }
 
-// A root publishes its own leaves as soon as its legal choices are ready.
-// remaining counts unadmitted roots and unfinished leaves, including items
-// currently owned by another lane. Empty queues alone cannot end the phase.
-extern "C" __global__ void
-rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts::BattleContext *states,
-                          const int *prefixes, const int *budgets, successor_branches::ActionOrder *order,
-                          int *worlds, sts::BattleContext *storage, int *ownership,
-                          successor_branches::FirstAction *first, int *remaining,
-                          sts::train::RuleBatch runnable, int *next, int shards, int cap,
-                          const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
-                          sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
-                          sts::train::RealWork real, sts::train::ScoreWork scores,
-                          deck_input::ProjectedButtons *buttons) {
+// The root keeps its outstanding ticket until its leaves or policy have taken ownership.
+extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decision *cursors,
+        sts::BattleContext *states, const int *prefixes, const int *budgets,
+        successor_branches::ActionOrder *order, int *worlds, int cap, int *remaining,
+        sts::train::BattlePages pool, sts::train::RealWork real, sts::train::ScoreWork scores) {
     using namespace successor_branches;
-    const int lane = blockIdx.x * blockDim.x + threadIdx.x;
-    const int shard = lane % shards;
-    const int ready = *runnable.count;
-    // All resident rows have already been claimed. Index straight into them;
-    // only newly admitted leaves need a lease from the physical page pool.
-    for (int row = lane, fresh = 0; row < ready || fresh < 16; row += gridDim.x * blockDim.x) {
-        int task = -1;
-        if (row < ready) {
-            task = runnable.tasks[row];
-        } else {
-            ++fresh;
-            const int g = popTask(real.window.open, real.window.openNext);
-            if (g >= 0) {
-                admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
-                if (!worlds[g]) {
-                    pushRange(scores.policyHead, scores.policyNext, g, g);
-                    continue;
-                }
-                const int budget = budgets[g];
-                device_state::require(budget > 0 && budget <= cap);
-                atomicAdd(remaining, budget);
-                pushRange(queues.pages.newHeads + g % shards, next, g * cap, g * cap + budget - 1);
-                atomicSub(remaining, 1);
-                continue;
-            }
-            for (int k = 0; k < shards && task < 0; ++k) {
-                auto *waiting = queues.pages.newHeads + (shard + k) % shards;
-                if (!unsigned(loadEpoch(waiting))) continue;
-                int page = -1;
-                for (int i = 0; i < shards && page < 0; ++i)
-                    page = popTask(queues.pages.freeHeads + (shard + i) % shards, queues.pages.freeNext);
-                if (page < 0) return;
-                task = popTask(waiting, next);
-                if (task >= 0) {
-                    progress[task].page = page;
-                    queues.rules.tasks[page] = task;
-                } else {
-                    pushRange(queues.pages.freeHeads + page % shards, queues.pages.freeNext, page, page);
-                }
-            }
-            if (task < 0) return;
+    const int g = popTask(real.window.open, real.window.openNext);
+    if (g < 0) return;
+    admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
+    if (!worlds[g]) {
+        pushRange(scores.policyHead, scores.policyNext, g, g);
+        return;
+    }
+    const int budget = budgets[g];
+    device_state::require(budget > 0 && budget <= cap);
+    atomicAdd(remaining, budget);
+    sts::train::publishWorlds(pool, g, budget);
+    atomicSub(remaining, 1);
+}
+
+// Only the first visit to a leaf constructs a battle and redeterminizes its world.
+extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cursors,
+        const sts::BattleContext *states, const int *prefixes, const successor_branches::ActionOrder *order,
+        int cap, sts::BattleContext *storage, int *ownership, sts::train::SearchLeaf *progress,
+        sts::train::SearchQueues queues) {
+    using namespace successor_branches;
+    const auto pool = queues.pages;
+    const int page = blockIdx.x * blockDim.x + threadIdx.x;
+    const int task = sts::train::assignWorld(pool, page, cap);
+    if (task < 0) return;
+    const int g = task / cap, j = task % cap;
+    auto &leaf = progress[task];
+    device_state::require(!leaf.depth && changeOwner(ownership + task, 0, -1));
+    leaf.page = page;
+    queues.rules.tasks[page] = task;
+    leaf.prefix = prefixes[g];
+    leaf.chosen = prepare(storage + page, states[g], j, order[g], cursors[g], leaf.prefix);
+    U64 world[5];
+    writeWorld(cursors[g], j / order[g].count, world);
+    for (int i = 0; i < 4; ++i) leaf.rng[i] = world[i + 1];
+    sts::train::publishPage(queues.rules, page);
+}
+
+__device__ inline void publishSettledDecision(sts::train::SearchQueues queues,
+        const sts::train::SearchLeaf &leaf, const sts::BattleContext &battle) {
+    const bool normal = leaf.depth < 200 && battle.outcome == sts::Outcome::UNDECIDED
+                        && battle.inputState == sts::InputState::PLAYER_NORMAL;
+    publishPage(normal ? queues.normal : queues.decisions, leaf.page);
+}
+// Every selected button, including the first button of a new world, enters here once.
+// Complex cards retain their enqueued item. Only their outstanding effects transfer.
+extern "C" __global__ void rollout_start_search_actions(sts::train::RuleBatch batch,
+        sts::BattleContext *storage, sts::train::SearchLeaf *progress, int *firstMoves,
+        sts::train::SearchQueues queues) {
+    using namespace successor_branches;
+    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= *batch.count) return;
+    const int task = batch.tasks[row];
+    auto &leaf = progress[task];
+    const bool moved = !deck_chain::select_source(leaf.chosen, leaf.prefix);
+    if (!leaf.depth) firstMoves[task] = moved;
+    ++leaf.depth;
+    auto &battle = storage[leaf.page];
+    if (!moved) {
+        publishSettledDecision(queues, leaf, battle);
+        return;
+    }
+    ++leaf.transitions;
+    const auto native = deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix);
+    leaf.prefix &= split_target::mode;
+    if (native.getActionType() == sts::search::ActionType::CARD) {
+        enqueuePlayerCard(battle, native);
+        if (battle.tryPlainPlayerCard()) {
+            publishSettledDecision(queues, leaf, battle);
+            return;
         }
-        const int g = task / cap, j = task % cap;
-        const int page = progress[task].page;
-        auto &b = storage[page];
-        auto &result = first[task];
-        auto &leaf = progress[task];
-        bool again = true;
-        if (!leaf.depth) {
-            device_state::require(changeOwner(ownership + task, 0, -1));
-            prepare(&b, states[g], j, order[g], cursors[g], prefixes[g], result);
-            U64 world[5];
-            writeWorld(cursors[g], j / order[g].count, world);
-            for (int k = 0; k < 4; ++k) leaf.rng[k] = world[k + 1];
-            leaf.depth = 1;
-            leaf.transitions = result.moved;
-            again = result.moved;
-            if (again) {
-                const auto action =
-                    deck_chain::resolve_choice(sts::search::Action(result.executed), result.prefix);
-                again = begin(b, action);
-                result.prefix &= split_target::mode;
-            }
-            leaf.prefix = result.prefix;
+        leaf.beginEffect = false;
+    } else {
+        leaf.chosen = native.bits;
+        leaf.beginEffect = true;
+    }
+    publishPage(queues.effects, leaf.page);
+}
+
+extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
+        sts::BattleContext *storage, sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
+    using namespace successor_branches;
+    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= *batch.count) return;
+    auto &leaf = progress[batch.tasks[row]];
+    auto &battle = storage[leaf.page];
+    bool pending = true;
+    if (leaf.beginEffect) {
+        leaf.beginEffect = false;
+        pending = begin(battle, sts::search::Action(leaf.chosen));
+    }
+    for (int i = 0; i < 4 && pending; ++i) pending = step(battle);
+    if (pending) publishPage(queues.effects, leaf.page);
+    else publishSettledDecision(queues, leaf, battle);
+}
+
+// One warp owns one settled hand. Lanes enumerate card and potion sources in
+// parallel and ballot directly into the mask consumed by the student.
+extern "C" __global__ void rollout_normal_search_decisions(sts::train::RuleBatch batch,
+        const sts::BattleContext *storage, sts::train::SearchLeaf *progress,
+        deck_input::ProjectedButtons *buttons, sts::train::SearchQueues queues) {
+    const unsigned lane = threadIdx.x & 31, first = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const unsigned count = *batch.count;
+    for (unsigned row = first; row < count; row += gridDim.x * (blockDim.x / 32)) {
+        auto &leaf = progress[batch.tasks[row]];
+        const int page = leaf.page, prefix = leaf.prefix, pending = split_target::pending(prefix);
+        const auto &battle = storage[page];
+        auto &out = buttons[page];
+        device_state::require(!(prefix & split_target::hand_mask) && unsigned(battle.monsters.monsterCount) <= 5
+                              && unsigned(battle.potionCapacity) <= 5 && unsigned(battle.cards.cardsInHand) <= 10);
+        const unsigned enemies = __ballot_sync(~0u, lane < unsigned(battle.monsters.monsterCount)
+                                                    && battle.monsters.arr[lane].isTargetable());
+        const unsigned group = lane < 15 ? sts::train::normalGroup(battle, lane, enemies, prefix, out) : 0;
+        if (!lane && pending < 0) out.by_id[0] = sts::search::Action(sts::search::ActionType::END_TURN).bits;
+        const int n = int(pending < 0) + __reduce_add_sync(~0u, __popc(group));
+        for (int word = 0; word < 3; ++word) {
+            const int id = 32 * word + lane;
+            const int owner = pending >= 0 ? pending : (id ? (id - 1) / 6 : 0);
+            const unsigned choices = __shfl_sync(~0u, group, owner);
+            const bool legal = !id ? pending < 0 :
+                id <= (pending >= 0 ? 5 : 90) && (choices & (1u << ((id - 1) % 6)));
+            const unsigned bits = __ballot_sync(~0u, legal);
+            if (lane == unsigned(word)) out.mask.words[word] = bits;
         }
-        int effects = 4, choices = 4;
-        for (;;) {
-            if (leaf.stage == 1) {
-                leaf.stage = 0;
-                ++leaf.depth;
-                again = !deck_chain::select_source(leaf.chosen, leaf.prefix);
-                if (again) {
-                    ++leaf.transitions;
-                    again = begin(b, deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix));
-                    leaf.prefix &= split_target::mode;
-                }
+        if (lane >= 3 && lane < 7) out.mask.words[lane] = 0;
+        __syncwarp();
+        if (!lane) {
+            device_state::require(n > 0);
+            out.count = n;
+            if (n == 1) {
+                // End Turn is always available until a target is pending.
+                leaf.chosen = out.by_id[__ffs(out.mask.words[0]) - 1];
+                ++leaf.forced;
+                publishPage(queues.rules, page);
+            } else {
+                leaf.selectionScreen = false;
+                publishPage(queues.student.pages, page);
             }
-            while (effects && again) {
-                --effects;
-                again = step(b);
-            }
-            if (again || b.outcome != sts::Outcome::UNDECIDED || leaf.depth == 200) break;
-            const unsigned forced = search_buttons(b, leaf.prefix, buttons[page]);
-            if (buttons[page].count > 1) break;
+        }
+    }
+}
+
+// Enumeration and terminal capture operate on settled states. Neither the common
+// card kernel nor the effect worker carries the legal-action enumerator's frame.
+extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
+        sts::BattleContext *storage, sts::train::SearchLeaf *progress, int *ownership,
+        deck_input::ProjectedButtons *buttons, const sts::train::RunInventory *inventory,
+        sts::train::ExitRow *exits, int *exitCount, int anchorCount, int cap, const int *budgets,
+        int *remaining, sts::train::SearchQueues queues, sts::train::ScoreWork scores) {
+    using namespace successor_branches;
+    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= *batch.count) return;
+    const int task = batch.tasks[row], g = task / cap;
+    auto &leaf = progress[task];
+    const int page = leaf.page;
+    auto &battle = storage[page];
+    if (battle.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
+        const unsigned forced = search_buttons(battle, leaf.prefix, buttons[page]);
+        if (buttons[page].count == 1) {
             leaf.chosen = forced;
             ++leaf.forced;
-            leaf.stage = 1;
-            if (!--choices) break;
-        }
-        if (again || leaf.stage == 1)
-            sts::train::publishPage(queues.rules, page);
-        else if (b.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
-            sts::train::publishPage(queues.student.pages, page);
+            publishPage(queues.rules, page);
         } else {
-            leaf.outcome = int(b.outcome);
-            device_state::require(changeOwner(ownership + task, -1, 1));
-            if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE) {
-                atomicAdd(exitCount,1);
-                const int index = real.window.anchorCount + task;
-                sts::train::writeExit(b, inventory[g], g, task, exits[index]);
-                release_battle_page(queues.pages,storage,leaf);
-                pushRange(scores.exitHeads + shard, scores.exitNext, index, index);
-            } else if (b.outcome == sts::Outcome::PLAYER_LOSS) {
-                release_battle_page(queues.pages,storage,leaf);
-                accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
-            } else {
-                device_state::require(b.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
-                pushRange(scores.cutHead, scores.cutNext, task, task);
-            }
+            leaf.selectionScreen = true;
+            publishPage(queues.student.pages, page);
         }
+        return;
+    }
+    leaf.outcome = int(battle.outcome);
+    device_state::require(changeOwner(ownership + task, -1, 1));
+    if (battle.outcome == sts::Outcome::PLAYER_VICTORY || battle.outcome == sts::Outcome::PLAYER_ESCAPE) {
+        atomicAdd(exitCount, 1);
+        const int index = anchorCount + task;
+        sts::train::writeExit(battle, inventory[g], g, task, exits[index]);
+        release_battle_page(queues.pages, storage, leaf);
+        pushRange(scores.exitHeads + task % queues.shards, scores.exitNext, index, index);
+    } else if (battle.outcome == sts::Outcome::PLAYER_LOSS) {
+        release_battle_page(queues.pages, storage, leaf);
+        accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
+    } else {
+        device_state::require(battle.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
+        pushRange(scores.cutHead, scores.cutNext, task, task);
     }
 }
 

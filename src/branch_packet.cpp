@@ -33,11 +33,6 @@ namespace {
 const auto started = std::chrono::steady_clock::now();
 using Word = unsigned long long;
 constexpr int maxWords = 8192;
-struct Played {
-    unsigned executed;
-    int prefix, moved;
-};
-static_assert(sizeof(Played) == 12);
 
 using namespace sts::train::driver;
 using Roots = sts::train::CombatSnapshot;
@@ -154,7 +149,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     auto abi = mem.allocate(8 * sizeof(int));
     live.run("rollout_successor_layout", 1, 1, abi);
     auto layout = readback<int>(abi, 8);
-    require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0 &&
+    require(layout[0] > 0 && layout[1] == sizeof(int) && layout[2] > 0 &&
                 layout[3] == sizeof(sts::train::RunInventory) && layout[4] == sizeof(sts::train::ExitRow) &&
                 layout[5] == sizeof(sts::train::RoomResult) && layout[6] == sizeof(sts::train::RoomNotice) &&
                 layout[7] == sizeof(sts::train::RoomFlow),
@@ -241,10 +236,9 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(physicalPages > 0, "insufficient memory for a search battle");
     const auto storage = mem.allocate(std::size_t(physicalPages) * layout[2], false);
     const auto leases = mem.allocate(leaves * sizeof(int));
-    const auto played = mem.allocate(leaves * sizeof(Played));
+    const auto played = mem.allocate(leaves * sizeof(int));
     constexpr int shards = 16;
     const auto remaining = mem.upload(std::vector<int>{count});
-    const auto next = mem.allocate(leaves * sizeof(int), false);
     const int capacity = int(leaves + packet.anchors.size() + count);
     const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
     const sts::train::ScoreWork scores{epochs(shards), epochs(1),       ints(capacity), ints(count),
@@ -270,7 +264,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     }
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
-                         worlds, storage, leases, played, remaining, next, inventory, exits, exitCount,
+                         worlds, storage, leases, played, remaining, inventory, exits, exitCount,
                          real, scores, rooms, made, cp, bank, physicalPages, studentLayout);
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);

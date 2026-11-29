@@ -7,14 +7,19 @@ namespace successor_branches {
 #else
 #define STS_BRANCH_FUNCTION inline
 #endif
+inline void enqueuePlayerCard(sts::BattleContext &b, sts::search::Action a) {
+    b.addToBotCard(sts::CardQueueItem(b.cards.hand[a.getSourceIdx()], a.getTargetIdx(), b.player.energy));
+    b.inputState = sts::InputState::EXECUTING_ACTIONS;
+}
+
 // Start the native button but leave its pending effects in the branch. In
 // particular, a partial grid pick returns control without draining that queue.
 STS_BRANCH_FUNCTION bool begin(sts::BattleContext &b, sts::search::Action a) {
     using Kind = sts::search::ActionType;
     switch (a.getActionType()) {
     case Kind::CARD:
-        b.addToBotCard(sts::CardQueueItem(b.cards.hand[a.getSourceIdx()], a.getTargetIdx(), b.player.energy));
-        break;
+        enqueuePlayerCard(b, a);
+        return true;
     case Kind::POTION:
         if (a.getTargetIdx() > 5)
             b.discardPotion(a.getSourceIdx());

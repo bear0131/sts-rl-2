@@ -4,7 +4,8 @@ namespace sts::train {
 // record together with the corresponding battle page.
 struct SearchLeaf {
     unsigned long long rng[4];
-    int depth, transitions, draws, forced, prefix, stage;
+    int depth, transitions, draws, forced, prefix;
+    bool beginEffect, selectionScreen;
     unsigned chosen;
     int outcome, page;
 };

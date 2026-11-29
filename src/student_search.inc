@@ -13,7 +13,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               const Roots &packet, int count, int cap, int shards, CUdeviceptr lanes,
                               CUdeviceptr states, CUdeviceptr prefix, CUdeviceptr budgets, CUdeviceptr order,
                               CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
-                              CUdeviceptr remaining, CUdeviceptr next, CUdeviceptr inventory,
+                              CUdeviceptr remaining, CUdeviceptr inventory,
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
                               const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
@@ -21,7 +21,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     using namespace sts::train;
     const auto &rooms = resident.module;
     const auto roomStates = resident.states;
-    const int leaves = count * cap, batch = std::min(leaves, 2048);
+    static_assert(selectionStudentTokens == studentSlots);
+    const int leaves = count * cap, batch = std::min(physicalPages, studentPacketRows);
+    const int tokenCapacity = std::max(studentSlots, batch * normalStudentTokens);
+    const int variantCapacity = std::min(2048, batch);
     for (int p : packet.prefixes)
         require((p & (1 << 15)) != 0, "checkpoint requires the split-target action contract");
     const auto pageButtons = mem.allocate(std::size_t(physicalPages) * sizes[11], false);
@@ -42,11 +45,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const StudentReady studentReady{
         readyPages(), reinterpret_cast<int *>(mem.allocate(ringSlots * sizeof(int), false)),
         reinterpret_cast<StudentCursor *>(mem.allocate(sizeof(StudentCursor))), ringSlots - 1};
-    const BattlePages pool{reinterpret_cast<Word *>(mem.allocate(shards * sizeof(Word))),
-                           reinterpret_cast<Word *>(mem.allocate(shards * sizeof(Word))),
-                           reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false)),
-                           physicalPages, shards};
-    const SearchQueues queues{readyPages(), studentReady, shards, pool};
+    const BattlePages pool{reinterpret_cast<unsigned *>(mem.allocate(pageWords * sizeof(unsigned), false)),
+                           reinterpret_cast<unsigned *>(mem.allocate(count * sizeof(unsigned))),
+                           physicalPages, count};
+    const SearchQueues queues{readyPages(), readyPages(), readyPages(), readyPages(), studentReady, shards, pool};
     const auto progress = mem.allocate(leaves * sizeof(SearchLeaf));
     constexpr int exitBatch = 1024, slotsPerOwner = 512;
     const auto memo = allocateExitMemo(mem, count, exitBatch, slotsPerOwner);
@@ -111,8 +113,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const auto weights = data(bindings);
     const auto work = mem.allocate(sizeof(StudentWork));
     constexpr int variantsPerOwner = 4;
-    model.prepareStudentBank(count, count * variantsPerOwner + batch);
-    PackedStudentModel packed(mem, batch, std::filesystem::path(live.filename).parent_path() / "packed-student",
+    model.prepareStudentBank(count, count * variantsPerOwner + variantCapacity);
+    const auto charges = mem.allocate(std::size_t((batch + 31) / 32) * sizeof(StudentCharges), false);
+    PackedStudentModel packed(mem, batch, tokenCapacity, std::filesystem::path(live.filename).parent_path() / "packed-student",
                               model.packedStudentWeights());
     const auto frame = packed.frame;
     auto variantRows = [&](int n, bool clear = false) {
@@ -121,7 +124,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     PrefixVariant warm{};
     warm.destination = count;
     const VariantCache variants{variantRows(batch), variantRows(count * variantsPerOwner, true),
-        variantRows(batch), reinterpret_cast<PrefixVariant *>(mem.upload(std::vector<PrefixVariant>{warm})),
+        variantRows(variantCapacity), reinterpret_cast<PrefixVariant *>(mem.upload(std::vector<PrefixVariant>{warm})),
         reinterpret_cast<int *>(mem.allocate(batch * sizeof(int), false)), count, variantsPerOwner};
 
     auto observeBattles = [&](CUdeviceptr owners, int length, int step, bool bootstrap = false) {
@@ -181,13 +184,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 }
         }
     };
-    constexpr int threads = 32;
-    const int blocks = std::min((leaves + threads - 1) / threads + count,
-                                live.workerBlocks("rollout_run_first_actions", threads));
     live.run("rollout_open_games", 1, 1, real.window, int(packet.games.size()));
-    live.run("rollout_open_pages", (physicalPages + 127) / 128, 128, pool);
+    live.run("rollout_open_pages", (pageWords + 127) / 128, 128, pool);
     const auto previousDelivery = mem.allocate(sizeof(int));
-    auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag) {
+    auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag, CUgraphConditionalHandle drain) {
         live.runOn(stream, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
         check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), stream), "clear packet counts");
         live.runOn(stream, "rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
@@ -207,41 +207,94 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         live.runOn(stream, "rollout_remaining", 1, 1, remaining, totals, real.rooms.published);
         rooms.runOn(stream, "room_prepare", (count + 7) / 8, 8, roomStates, upper, upperRows, dispatch, entryOwners,
                   entranceRows, count, remaining, real.rooms.clock, expired, expiryRows);
-        rooms.runOn(stream, "room_packet_condition", 1, 1, flag, totals, dispatch, previousDelivery);
+        rooms.runOn(stream, "room_packet_condition", 1, 1, flag, drain, totals, dispatch, previousDelivery);
         check(cuMemcpyDtoDAsync(totals + offsetof(DispatchCounts, studentPackets),
                                work + offsetof(StudentWork, packets), 2 * sizeof(Word), stream),
               "publish cumulative device student counts");
     };
-    auto ruleBatch = [&] {
-        return RuleBatch{reinterpret_cast<unsigned *>(mem.allocate(sizeof(unsigned))),
-                         reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false))};
+    auto ruleBatches = [&] {
+        auto *counts = reinterpret_cast<unsigned *>(mem.allocate(4 * sizeof(unsigned)));
+        auto tasks = [&] { return reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false)); };
+        return RuleBatches{{counts, tasks()}, {counts + 1, tasks()}, {counts + 2, tasks()}, {counts + 3, tasks()}};
     };
-    const auto independentRules = ruleBatch(), packetRules = ruleBatch();
-    auto runRules = [&](CUstream stream, RuleBatch runnable) {
-        check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(runnable.count), 0, 1, stream), "clear rule batch");
-        live.runOn(stream, "rollout_collect_rules", (physicalPages + 127) / 128, 128, queues.rules, runnable);
-        live.runOn(stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets,
-                   order, worlds, storage, leases, played, remaining, runnable, next, shards, cap, inventory,
-                   exits, exitCount, progress, queues, real, scores, pageButtons);
+    const auto independentRules = ruleBatches(), packetRules = ruleBatches();
+    const int pageBlocks = (physicalPages + 127) / 128;
+    const int normalBlocks = std::min((physicalPages + 3) / 4, live.residentBlocks("rollout_normal_search_decisions", 128));
+    const int inputBlocks = std::min(batch, live.residentBlocks("rollout_student_inputs", 128));
+    auto runRules = [&](GraphBody &body, RuleBatches batches) {
+        const auto roots = body.condition(), seeds = body.condition(), actions = body.condition();
+        const auto effects = body.condition(), normal = body.condition(), decisions = body.condition();
+        body.kernels([&](CUstream s) {
+            check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(batches.actions.count), 0, 4, s),
+                  "clear rule batches");
+            live.runOn(s, "rollout_collect_rule_stages", pageBlocks, 128, queues.rules, queues.effects,
+                       queues.normal, queues.decisions, batches);
+            rooms.runOn(s, "room_select_rule_stages", 1, 32, roots, seeds, actions, effects, normal, decisions,
+                        real.window.open, pool, batches);
+        });
+        // The service phases own disjoint work. Fork each from the same snapshot.
+        auto job = [&](CUgraphConditionalHandle flag, auto launch) {
+            auto parent = body;
+            auto child = parent.branch(flag, CU_GRAPH_COND_TYPE_IF);
+            child.kernels(launch);
+            return parent.last;
+        };
+        const auto opened = job(roots, [&](CUstream s) {
+            live.runOn(s, "rollout_open_search_roots", (count + 31) / 32, 32, lanes, states, prefix, budgets,
+                       order, worlds, cap, remaining, pool, real, scores);
+        });
+        const auto seeded = job(seeds, [&](CUstream s) {
+            live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
+                       order, cap, storage, leases, progress, queues);
+        });
+        const auto started = job(actions, [&](CUstream s) {
+            live.runOn(s, "rollout_start_search_actions", pageBlocks, 128, batches.actions, storage, progress,
+                       played, queues);
+        });
+        const auto settled = job(effects, [&](CUstream s) {
+            live.runOn(s, "rollout_continue_effects", (physicalPages + 31) / 32, 32, batches.effects,
+                       storage, progress, queues);
+        });
+        const auto observed = job(decisions, [&](CUstream s) {
+            live.runOn(s, "rollout_search_decisions", (physicalPages + 31) / 32, 32, batches.decisions, storage,
+                       progress, leases, pageButtons, inventory, exits, exitCount, real.window.anchorCount, cap,
+                       budgets, remaining, queues, scores);
+        });
+        const auto hands = job(normal, [&](CUstream s) {
+            live.runOn(s, "rollout_normal_search_decisions", normalBlocks, 128, batches.normal, storage,
+                       progress, pageButtons, queues);
+        });
+        body.join({opened, seeded, started, settled, hands, observed});
     };
-    auto ruleCondition = [&](CUstream stream, CUgraphConditionalHandle flag) {
-        rooms.runOn(stream, "room_rule_pages_condition", 1, 32, flag, real.window.open,
-                    queues.rules.words, pageWords, queues.pages.newHeads, queues.pages.freeHeads, queues.shards);
-    };
-    QueueGraph ruleGraph(ruleCondition, [&](CUstream stream, CUgraphConditionalHandle flag) {
-        runRules(stream, independentRules);
-        ruleCondition(stream, flag);
+    StudentDeviceGraph ruleGraph([&](GraphBody &root, StudentDeviceGraph &) {
+        const auto flag = root.condition();
+        auto condition = [&](CUstream s) {
+            rooms.runOn(s, "room_rule_service_condition", 1, 32, flag, real.window.open, queues.rules.words,
+                        queues.effects.words, queues.normal.words, queues.decisions.words, pageWords, pool);
+        };
+        root.kernels(condition);
+        auto sweep = root.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
+        runRules(sweep, independentRules);
+        sweep.kernels(condition);
     });
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
         const auto outer = root.condition(1);
-        auto pass = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
-        auto rulesPass = pass;
-        rulesPass.kernels([&](CUstream s) { runRules(s, packetRules); });
+        auto epoch = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
+        auto ruleSweep = epoch;
+        runRules(ruleSweep, packetRules);
+        // Drain model packets while the sibling rule sweep can still be running.
+        const auto drain = epoch.condition();
+        epoch.kernels([&](CUstream s) { rooms.runOn(s, "room_begin_student_drain", 1, 1, drain); });
+        auto pass = epoch.branch(drain, CU_GRAPH_COND_TYPE_WHILE);
         pass.kernels([&](CUstream s) {
             check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student dispatch");
             check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "clear student frame");
             live.runOn(s, "rollout_collect_students", (physicalPages + 127) / 128, 128, studentReady);
-            live.runOn(s, "rollout_student_inputs", batch, 128, queues, progress, storage, weights, inventory,
+            live.runOn(s, "rollout_student_charges", (batch + 127) / 128, 128, studentReady, progress, growing,
+                       cap, batch, charges);
+            live.runOn(s, "rollout_admit_student_packet", 1, studentAdmissionThreads, studentReady, charges, batch,
+                       tokenCapacity, variantCapacity, work);
+            live.runOn(s, "rollout_student_inputs", inputBlocks, 128, queues, progress, storage, weights, inventory,
                        inputs, growing, cap, frame, work, raw, cat, pageInputs, real.window.position, pageButtons, variants);
             live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes, studentReady);
         });
@@ -259,13 +312,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             packed.forward(s, pageInputs);
             live.runOn(s, "rollout_student_choose", (batch + 31) / 32, 32, queues, progress, frame, pageButtons);
         });
-        // The packet loop still waits for both branches before its next pass.
-        // The standalone rule stream owns a separate claim buffer and can continue.
-        pass.join({rulesPass.last, pass.last});
         const auto deliver = pass.condition();
-        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, outer, deliver, work); });
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, work); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);
-        harvest.kernels([&](CUstream s) { preparePacket(s, outer); });
+        harvest.kernels([&](CUstream s) { preparePacket(s, outer, drain); });
     });
     RuleStream rules;
     SearchTotals result;

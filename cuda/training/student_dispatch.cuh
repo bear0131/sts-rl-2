@@ -11,7 +11,6 @@ using namespace sts::train;
 using namespace successor_branches;
 inline void returnChoice(SearchQueues queues, SearchLeaf &leaf, unsigned bits) {
     leaf.chosen = bits;
-    leaf.stage = 1;
     publishPage(queues.rules, leaf.page);
 }
 } // namespace student_dispatch
@@ -35,6 +34,21 @@ extern "C" __global__ void rollout_remaining(int *remaining, int *counts, const 
 }
 #include "training/packed_student.h"
 #include "training/policy_writer.cuh"
+#include "training/student_admission.cuh"
+
+extern "C" __global__ void rollout_student_charges(sts::train::StudentReady queue,
+        const sts::train::SearchLeaf *leaves, const int *growing, int cap, int rowLimit,
+        sts::train::StudentCharges *charges) {
+    using namespace sts::train;
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    const int available = studentCount(queue, rowLimit);
+    if ((row & ~31) >= available) return;
+    const bool live = row < available;
+    const int task = live ? studentTask(queue, row) : 0;
+    const unsigned selections = __ballot_sync(~0u, live && leaves[task].selectionScreen);
+    const unsigned growth = __ballot_sync(~0u, live && growing[task / cap]);
+    if (!(threadIdx.x & 31)) charges[row / 32] = {selections, growth};
+}
 
 extern "C" __global__ void
 rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *progress,
@@ -46,60 +60,61 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                        const deck_input::ProjectedButtons *buttons, sts::train::VariantCache variants) {
     using namespace student_dispatch;
     static_assert(deck_input::TOKENS == studentSlots);
-    const int row = blockIdx.x;
-    if (row >= studentCount(queues.student, frame.capacity)) return;
-    const int task = studentTask(queues.student, row);
     __shared__ int actionStart, allocator[5], legal[7];
     __shared__ unsigned bits[studentButtons];
     __shared__ training_battle::RowScratch scratch;
     const int tid = threadIdx.x;
-    const auto &leaf = progress[task];
-    const int g = task / cap, page = leaf.page;
-    const auto &b = pages[page];
-    const auto &inv = inventory[g];
-    auto &cached = cache[page];
-    if (!tid) {
-        for (auto &value : allocator) value = 0;
-        const auto &moves = buttons[page];
-        device_state::require(moves.count > 1);
-        actionStart = atomicAdd(frame.totals + 5, moves.count);
-        deck_input::prepare_projected<true, true, true>(
-            b, moves.by_id, moves.mask, moves.count, 0, leaf.prefix, weights, bits, frame.keys + actionStart,
-            nullptr, nullptr, nullptr, nullptr, nullptr, frame.meta + row * 4, nullptr, allocator, studentButtons, 0,
-            rawSpace + row * deck_input::RAW, catSpace + row * deck_input::CAT, legal,
-            frame.selected + row * 10, frame.remaining + row, false, frame.masks + row * 8);
-        device_state::require(!allocator[2] && frame.meta[row * 4 + 3]);
-        frame.meta[row * 4 + 2] = actionStart;
-        for (int i = 0; i < 7; ++i) frame.legal[row * 7 + i] = legal[i];
-        frame.identity[row] = row;
-        frame.tasks[row] = task;
-        frame.prefixOwners[row] = g;
-        if (growth[g]) {
-            auto &v = variants.current[row];
-            v.owner = g;
-            for (int j = 0; j < sts::Deck::MAX_SIZE; ++j) v.misc[j] = j < inv.deckCount ? inv.misc[j] : 0;
-            readGrowth(b, v.misc, inv.deckCount);
-            bool changed = false;
-            for (int j = 0; j < inv.deckCount; ++j) changed |= v.misc[j] != inv.misc[j];
-            if (changed) variants.changed[atomicAdd(work->counts + 2, 1)] = row;
+    for (int row = blockIdx.x; row < work->counts[0]; row += gridDim.x) {
+        const int task = studentTask(queues.student, row);
+        const auto &leaf = progress[task];
+        const int g = task / cap, page = leaf.page;
+        const auto &b = pages[page];
+        const auto &inv = inventory[g];
+        auto &cached = cache[page];
+        if (!tid) {
+            for (auto &value : allocator) value = 0;
+            const auto &moves = buttons[page];
+            device_state::require(moves.count > 1);
+            actionStart = atomicAdd(frame.totals + 5, moves.count);
+            deck_input::prepare_projected<true, true, true>(
+                b, moves.by_id, moves.mask, moves.count, 0, leaf.prefix, weights, bits, frame.keys + actionStart,
+                nullptr, nullptr, nullptr, nullptr, nullptr, frame.meta + row * 4, nullptr, allocator, studentButtons, 0,
+                rawSpace + row * deck_input::RAW, catSpace + row * deck_input::CAT, legal,
+                frame.selected + row * 10, frame.remaining + row, false, frame.masks + row * 8);
+            device_state::require(!allocator[2] && frame.meta[row * 4 + 3]);
+            frame.meta[row * 4 + 2] = actionStart;
+            for (int i = 0; i < 7; ++i) frame.legal[row * 7 + i] = legal[i];
+            frame.identity[row] = row;
+            frame.tasks[row] = task;
+            frame.prefixOwners[row] = g;
+            if (growth[g]) {
+                auto &v = variants.current[row];
+                v.owner = g;
+                for (int j = 0; j < sts::Deck::MAX_SIZE; ++j) v.misc[j] = j < inv.deckCount ? inv.misc[j] : 0;
+                readGrowth(b, v.misc, inv.deckCount);
+                bool changed = false;
+                for (int j = 0; j < inv.deckCount; ++j) changed |= v.misc[j] != inv.misc[j];
+                if (changed) variants.changed[atomicAdd(work->counts + 2, 1)] = row;
+            }
+            const auto generation = (static_cast<unsigned long long>(positions[g]) << 32) | unsigned(task);
+            training_battle::follow_rules(cached, b, g, generation, leaf.transitions, leaf.prefix, 0);
         }
-        const auto generation = (static_cast<unsigned long long>(positions[g]) << 32) | unsigned(task);
-        training_battle::follow_rules(cached, b, g, generation, leaf.transitions, leaf.prefix, 0);
-    }
-    __syncthreads();
-    const int nt = frame.capacity * studentSlots, nb = frame.capacity * ((studentSlots + 15) / 16);
-    const long long offset = static_cast<long long>(page) * (sizeof(cached) / sizeof(float));
-    training_battle::LiveVectors carried{{&cached.row, 0}, offset, &cached};
-    training_battle::write_row<false, false, true>(training_battle::Block{}, scratch, b, row, leaf.prefix, false,
-        weights, frame.meta, allocator, rawSpace, catSpace, frame.legal, inv.relics, inv.initialCounters,
-        contexts + g * 68, frame.masks, frame.features, frame.symbols, frame.slots, frame.present, frame.queries,
-        frame.blocks1, frame.blocks2, frame.actionOwners, frame.starts, frame.lengths, frame.queryMap, frame.scores,
-        frame.totals, nt, nt, nb, nb, carried);
-    __syncthreads();
-    if (!tid) {
-        device_state::require(!allocator[2]);
-        const auto *slots = frame.masks + row * 8;
-        cached.row.valid[0] |= (slots[0] | slots[4]) & ((1u << training_battle::BranchInputs::cached_slots) - 1);
+        __syncthreads();
+        const int nt = frame.tokenCapacity, nb = frame.capacity * ((studentSlots + 15) / 16);
+        const long long offset = static_cast<long long>(page) * (sizeof(cached) / sizeof(float));
+        training_battle::LiveVectors carried{{&cached.row, 0}, offset, &cached};
+        training_battle::write_row<false, false, true>(training_battle::Block{}, scratch, b, row, leaf.prefix, false,
+            weights, frame.meta, allocator, rawSpace, catSpace, frame.legal, inv.relics, inv.initialCounters,
+            contexts + g * 68, frame.masks, frame.features, frame.symbols, frame.slots, frame.present, frame.queries,
+            frame.blocks1, frame.blocks2, frame.actionOwners, frame.starts, frame.lengths, frame.queryMap, frame.scores,
+            frame.totals, nt, nt, nb, nb, carried);
+        __syncthreads();
+        if (!tid) {
+            device_state::require(!allocator[2]);
+            const auto *slots = frame.masks + row * 8;
+            cached.row.valid[0] |= (slots[0] | slots[4]) & ((1u << training_battle::BranchInputs::cached_slots) - 1);
+        }
+        __syncthreads();
     }
 }
 
@@ -114,10 +129,10 @@ extern "C" __global__ void rollout_student_variants(sts::train::PackedStudent fr
                                                     sts::train::VariantCache v, const int *scopes,
                                                     sts::train::StudentReady ready) {
     using namespace student_dispatch;
-    const int n = studentCount(ready, frame.capacity);
+    const int n = work->counts[0];
     ready.cursor->head += n;
-    work->sizes[0] = work->counts[0] = n;
-    int pending = 0;
+    work->sizes[0] = n;
+    int pending = 0, temporary = 0;
     // Changes to a permanent card inside a search are rare. One issuer owns
     // bank allocation and publishes a complete prefix before any reader runs.
     for (int i = 0; i < work->counts[2]; ++i) {
@@ -136,7 +151,7 @@ extern "C" __global__ void rollout_student_variants(sts::train::PackedStudent fr
                 if (sameVariant(v.pending[j], key)) { dest = v.pending[j].destination; break; }
         }
         if (dest < 0) {
-            dest = v.owners + (free >= 0 ? free : v.owners * v.perOwner + row);
+            dest = v.owners + (free >= 0 ? free : v.owners * v.perOwner + temporary++);
             key.destination = dest;
             if (free >= 0) v.slots[free] = key;
             v.pending[pending++] = key;
@@ -180,7 +195,6 @@ extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queue
         device_state::require(moves.count > 0);
         if (moves.count > 1) {
             leaf.chosen = chosen;
-            leaf.stage = 0;
             publishPage(queues.student.pages, leaf.page);
             return;
         }

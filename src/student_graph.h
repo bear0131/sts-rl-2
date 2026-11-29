@@ -92,6 +92,6 @@ public:
     }
     StudentDeviceGraph(const StudentDeviceGraph &) = delete;
     ~StudentDeviceGraph() { if (exec) cuGraphExecDestroy(exec); }
-    void launch() const { check(cuGraphLaunch(exec, nullptr), "launch device student/teacher dispatch"); }
+    void launch(CUstream stream = nullptr) const { check(cuGraphLaunch(exec, stream), "launch device work graph"); }
 };
 }

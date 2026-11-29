@@ -42,13 +42,12 @@ struct Module {
     }
     Module(const Module &) = delete;
     ~Module() { cuModuleUnload(handle); }
-    int workerBlocks(const char *name, int threads) const {
-        auto fn = functions.at(name);
+    int residentBlocks(const char *name, int threads) const {
         CUdevice device;
         int sms, active;
         check(cuCtxGetDevice(&device), "current GPU");
         check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device), "SM count");
-        check(cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, fn, threads, 0), "worker occupancy");
+        check(cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, functions.at(name), threads, 0), "worker occupancy");
         require(active > 0, "worker block cannot reside on the GPU");
         return sms * active;
     }
@@ -60,65 +59,6 @@ struct Module {
     }
     template <class... T> void run(const char *name, int blocks, int threads, T... values) const {
         runOn(nullptr, name, blocks, threads, values...);
-    }
-};
-// The entry sets the condition once. Each pass publishes its own decision to
-// continue, so no host thread has to retire or resubmit a rule wave.
-class QueueGraph {
-    CUgraphExec exec{};
-    template <class Build>
-    static void capture(CUstream stream, CUgraph target, Build build, CUgraphConditionalHandle flag) {
-        check(cuStreamBeginCaptureToGraph(stream, target, nullptr, nullptr, 0, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL),
-              "capture GPU queue work");
-        CUgraph result{};
-        try {
-            build(stream, flag);
-        } catch (...) {
-            cuStreamEndCapture(stream, &result);
-            throw;
-        }
-        check(cuStreamEndCapture(stream, &result), "finish GPU queue capture");
-    }
-
-  public:
-    template <class Entry, class Body> QueueGraph(Entry entry, Body body) {
-        CUcontext context{};
-        CUgraph graph{}, first{};
-        CUstream stream{};
-        try {
-            check(cuCtxGetCurrent(&context), "get queue graph context");
-            check(cuGraphCreate(&graph, 0), "create queue graph");
-            check(cuGraphCreate(&first, 0), "create queue graph entry");
-            check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create queue capture stream");
-            CUgraphConditionalHandle flag{};
-            check(cuGraphConditionalHandleCreate(&flag, graph, context, 0, CU_GRAPH_COND_ASSIGN_DEFAULT),
-                  "create queue loop condition");
-            capture(stream, first, entry, flag);
-            CUgraphNode begin{}, loop{};
-            check(cuGraphAddChildGraphNode(&begin, graph, nullptr, 0, first), "attach queue entry");
-            CUgraphNodeParams params{};
-            params.type = CU_GRAPH_NODE_TYPE_CONDITIONAL;
-            params.conditional.type = CU_GRAPH_COND_TYPE_WHILE;
-            params.conditional.ctx = context;
-            params.conditional.handle = flag;
-            params.conditional.size = 1;
-            check(cuGraphAddNode(&loop, graph, &begin, 1, &params), "add device-controlled queue loop");
-            capture(stream, params.conditional.phGraph_out[0], body, flag);
-            check(cuGraphInstantiateWithFlags(&exec, graph, 0), "instantiate GPU queue graph");
-        } catch (...) {
-            if (stream) cuStreamDestroy(stream);
-            if (first) cuGraphDestroy(first);
-            if (graph) cuGraphDestroy(graph);
-            throw;
-        }
-        cuStreamDestroy(stream);
-        cuGraphDestroy(first);
-        cuGraphDestroy(graph);
-    }
-    QueueGraph(const QueueGraph &) = delete;
-    ~QueueGraph() { cuGraphExecDestroy(exec); }
-    void launch(CUstream stream) const {
-        check(cuGraphLaunch(exec, stream), "launch GPU queue graph");
     }
 };
 class RuleStream {
@@ -141,7 +81,7 @@ class RuleStream {
         cuEventDestroy(published);
         cuStreamDestroy(stream);
     }
-    void submit(const QueueGraph &rules) {
+    template <class Graph> void submit(const Graph &rules) {
         check(cuEventRecord(published, nullptr), "publish queued model results");
         check(cuStreamWaitEvent(stream, published, 0), "acquire model results on rule stream");
         rules.launch(stream);

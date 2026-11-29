@@ -2,13 +2,68 @@
 #include "training/ready_pages.h"
 
 namespace sts::train {
-__device__ inline void publishPage(ReadyPages pages, int page) {
-    const unsigned bit = 1u << (page % 32);
+__device__ inline void publishBits(unsigned *word, unsigned bits) {
     unsigned old;
     // RMWs on one word may publish pages from several unrelated rule CTAs.
     asm volatile("atom.acq_rel.gpu.global.or.b32 %0, [%1], %2;"
-                 : "=r"(old) : "l"(pages.words + page / 32), "r"(bit) : "memory");
-    if (old & bit) asm volatile("trap;");
+                 : "=r"(old) : "l"(word), "r"(bits) : "memory");
+    if (old & bits) asm volatile("trap;");
+}
+__device__ inline void publishPage(ReadyPages pages, int page) {
+    publishBits(pages.words + page / 32, 1u << (page % 32));
+}
+__device__ inline unsigned takeBits(unsigned *word) {
+    unsigned bits;
+    asm volatile("atom.acq_rel.gpu.global.exch.b32 %0, [%1], %2;"
+                 : "=r"(bits) : "l"(word), "r"(0u) : "memory");
+    return bits;
+}
+__device__ inline void publishWorlds(BattlePages pool, int game, unsigned budget) {
+    asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(pool.unseeded + game), "r"(budget) : "memory");
+}
+// A root owns the contiguous leaf numbers [0, unseeded). Reserve the high end.
+// A successful claim pins the root until every claimed leaf has returned its score.
+__device__ inline unsigned claimWorlds(unsigned *left, unsigned limit, unsigned &first) {
+    unsigned before;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(before) : "l"(left) : "memory");
+    while (before) {
+        const unsigned n = before < limit ? before : limit;
+        unsigned seen;
+        asm volatile("atom.acq_rel.gpu.global.cas.b32 %0, [%1], %2, %3;"
+                     : "=r"(seen) : "l"(left), "r"(before), "r"(before - n) : "memory");
+        if (seen == before) {
+            first = before - n;
+            return n;
+        }
+        before = seen;
+    }
+    return 0;
+}
+// All 32 lanes enter, including the padding lanes of the last physical page word.
+__device__ inline int assignWorld(BattlePages pool, unsigned page, int cap) {
+    const unsigned word = page / 32, lane = page % 32;
+    unsigned bits = lane == 0 ? takeBits(pool.freeWords + word) : 0;
+    bits = __shfl_sync(~0u, bits, 0);
+    if (!bits) return -1;
+    unsigned n = 0, first = 0;
+    int game = word % pool.games;
+    if (!lane) {
+        const unsigned available = __popc(bits);
+        for (int tried = 0; tried < pool.games; ++tried) {
+            n = claimWorlds(pool.unseeded + game, available, first);
+            if (n) break;
+            if (++game == pool.games) game = 0;
+        }
+    }
+    n = __shfl_sync(~0u, n, 0);
+    first = __shfl_sync(~0u, first, 0);
+    game = __shfl_sync(~0u, game, 0);
+    const unsigned bit = 1u << lane, index = __popc(bits & (bit - 1));
+    const bool unused = (bits & bit) && index >= n;
+    const unsigned returned = __ballot_sync(~0u, unused);
+    if (!lane && returned) publishBits(pool.freeWords + word, returned);
+    __syncwarp();
+    return (bits & bit) && index < n ? game * cap + int(first + index) : -1;
 }
 
 __device__ inline int studentCount(StudentReady queue, int capacity) {
@@ -29,8 +84,7 @@ __device__ inline void collectPages(ReadyPages pages, Counter *tail, int *output
     if (word * 32 >= static_cast<unsigned>(pages.count)) return;
     unsigned bits = 0, start = 0;
     if (!lane) {
-        asm volatile("atom.acq_rel.gpu.global.exch.b32 %0, [%1], %2;"
-                     : "=r"(bits) : "l"(pages.words + word), "r"(0u) : "memory");
+        bits = takeBits(pages.words + word);
         if (bits)
             start = static_cast<unsigned>(atomicAdd(tail, static_cast<Counter>(__popc(bits))));
     }
@@ -49,6 +103,11 @@ extern "C" __global__ void rollout_collect_students(sts::train::StudentReady que
     sts::train::collectPages(queue.pages, &queue.cursor->tail, queue.fifo, queue.ringMask);
 }
 
-extern "C" __global__ void rollout_collect_rules(sts::train::ReadyPages pages, sts::train::RuleBatch batch) {
-    sts::train::collectPages(pages, batch.count, batch.tasks, ~0u);
+extern "C" __global__ void rollout_collect_rule_stages(sts::train::ReadyPages actions,
+        sts::train::ReadyPages effects, sts::train::ReadyPages normal, sts::train::ReadyPages decisions,
+        sts::train::RuleBatches out) {
+    sts::train::collectPages(actions, out.actions.count, out.actions.tasks, ~0u);
+    sts::train::collectPages(effects, out.effects.count, out.effects.tasks, ~0u);
+    sts::train::collectPages(normal, out.normal.count, out.normal.tasks, ~0u);
+    sts::train::collectPages(decisions, out.decisions.count, out.decisions.tasks, ~0u);
 }

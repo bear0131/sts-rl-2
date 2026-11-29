@@ -1,6 +1,10 @@
 #pragma once
 
 namespace sts::train {
+struct BattlePages {
+    unsigned *freeWords, *unseeded;
+    int count, games;
+};
 struct ReadyPages {
     unsigned *words;
     int *tasks;
@@ -10,6 +14,9 @@ struct ReadyPages {
 struct RuleBatch {
     unsigned *count;
     int *tasks;
+};
+struct RuleBatches {
+    RuleBatch actions, effects, normal, decisions;
 };
 
 struct StudentCursor {
