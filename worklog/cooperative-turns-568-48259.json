@@ -1,0 +1,2634 @@
+{
+  "hardware": "RTX 5090, dedicated port 48259",
+  "checkpoint": 568,
+  "rank": 2,
+  "environments": 128,
+  "leaf_budgets": {
+    "normal": 256,
+    "boss": 1024
+  },
+  "reference": "06e83cd",
+  "candidate_branch": "codex/cooperative-turns-568",
+  "remote": "/root/autodl-tmp/sts-coop-turn-OndW81",
+  "resources": {
+    "before": {
+      "rollout_normal_search_decisions": {
+        "REG": 55,
+        "STACK": 32,
+        "LOCAL": 0
+      },
+      "rollout_student_inputs": {
+        "REG": 84,
+        "STACK": 2648,
+        "LOCAL": 0
+      },
+      "rollout_search_decisions": {
+        "REG": 40,
+        "STACK": 8,
+        "LOCAL": 0
+      },
+      "rollout_continue_effects": {
+        "REG": 192,
+        "STACK": 1280,
+        "LOCAL": 0
+      },
+      "battle_bytes": 12720
+    },
+    "after": {
+      "rollout_normal_search_decisions": {
+        "REG": 255,
+        "STACK": 1296,
+        "LOCAL": 0
+      },
+      "rollout_student_inputs": {
+        "REG": 84,
+        "STACK": 2648,
+        "LOCAL": 0
+      },
+      "rollout_search_decisions": {
+        "REG": 40,
+        "STACK": 8,
+        "LOCAL": 0
+      },
+      "rollout_continue_effects": {
+        "REG": 186,
+        "STACK": 1280,
+        "LOCAL": 0
+      },
+      "battle_bytes": 12720
+    }
+  },
+  "medians_seconds": {
+    "control": {
+      "base": 1.1209,
+      "new": 0.9825425000000001
+    },
+    "direct": {
+      "base": 0.84916,
+      "new": 0.702813
+    },
+    "real": {
+      "base": 20.1797,
+      "new": 20.0797
+    }
+  },
+  "windows": [
+    {
+      "mode": "control",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.26829,
+      "wall": 2.9187149051576853,
+      "queue": 1.07976,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2654,
+        "student_decisions_during_teacher_receipts": 1439306,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 3029,
+        "host_receipts": 94
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 584,
+              "max_abs": 4.76837158203125e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 976,
+              "max_abs": 0.00011157989501953125
+            },
+            "values": {
+              "elements": 349,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 179,
+              "max_abs": 5.0067901611328125e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "new",
+      "steps": 4,
+      "sample": 2.1256,
+      "wall": 2.7691283747553825,
+      "queue": 0.969269,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 1947,
+        "student_decisions_during_teacher_receipts": 1388165,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 2328,
+        "host_receipts": 97
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 561,
+              "max_abs": 6.854534149169922e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 972,
+              "max_abs": 0.000152587890625
+            },
+            "values": {
+              "elements": 342,
+              "max_abs": 7.748603820800781e-07
+            },
+            "logp": {
+              "elements": 178,
+              "max_abs": 8.0108642578125e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "new",
+      "steps": 4,
+      "sample": 2.23599,
+      "wall": 2.8701278045773506,
+      "queue": 0.995816,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2093,
+        "student_decisions_during_teacher_receipts": 1520168,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 2413,
+        "host_receipts": 95
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 602,
+              "max_abs": 4.76837158203125e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 967,
+              "max_abs": 0.00016546249389648438
+            },
+            "values": {
+              "elements": 347,
+              "max_abs": 1.2218952178955078e-06
+            },
+            "logp": {
+              "elements": 176,
+              "max_abs": 5.793571472167969e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.31992,
+      "wall": 2.968797445297241,
+      "queue": 1.16204,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2730,
+        "student_decisions_during_teacher_receipts": 1408455,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 3130,
+        "host_receipts": 96
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 594,
+              "max_abs": 7.152557373046875e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 1006,
+              "max_abs": 0.00016999244689941406
+            },
+            "values": {
+              "elements": 358,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 184,
+              "max_abs": 7.939338684082031e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "base",
+      "steps": 4,
+      "sample": 1.96662,
+      "wall": 2.6183668561279774,
+      "queue": 0.829114,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3632,
+        "student_decisions_during_teacher_receipts": 1755103,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 3811,
+        "host_receipts": 102
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 591,
+              "max_abs": 7.152557373046875e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 1003,
+              "max_abs": 0.0001289844512939453
+            },
+            "values": {
+              "elements": 365,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 185,
+              "max_abs": 3.1828880310058594e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "new",
+      "steps": 4,
+      "sample": 1.81617,
+      "wall": 2.468190871179104,
+      "queue": 0.651719,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 6983,
+        "student_decisions_during_teacher_receipts": 1749384,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 7310,
+        "host_receipts": 97
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 603,
+              "max_abs": 4.172325134277344e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 1006,
+              "max_abs": 0.0001895427703857422
+            },
+            "values": {
+              "elements": 366,
+              "max_abs": 1.1026859283447266e-06
+            },
+            "logp": {
+              "elements": 186,
+              "max_abs": 0.00014531612396240234
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "new",
+      "steps": 4,
+      "sample": 1.91302,
+      "wall": 2.617861893028021,
+      "queue": 0.753907,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 6888,
+        "student_decisions_during_teacher_receipts": 1760082,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 7148,
+        "host_receipts": 96
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 605,
+              "max_abs": 4.172325134277344e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 1008,
+              "max_abs": 0.00011944770812988281
+            },
+            "values": {
+              "elements": 355,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 182,
+              "max_abs": 5.936622619628906e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.02664,
+      "wall": 2.668123310431838,
+      "queue": 0.869206,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3616,
+        "student_decisions_during_teacher_receipts": 1762893,
+        "real_successors_before_teacher": 91,
+        "device_student_packets": 3753,
+        "host_receipts": 96
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 595,
+              "max_abs": 5.066394805908203e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 986,
+              "max_abs": 0.00012969970703125
+            },
+            "values": {
+              "elements": 354,
+              "max_abs": 1.2516975402832031e-06
+            },
+            "logp": {
+              "elements": 179,
+              "max_abs": 7.522106170654297e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "base",
+      "steps": 96,
+      "sample": 20.082,
+      "wall": 20.744544444605708,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 33277,
+        "student_decisions_during_teacher_receipts": 28192053,
+        "real_successors_before_teacher": 2979,
+        "device_student_packets": 47783,
+        "host_receipts": 2854
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8868,
+        "search_roots": 6061,
+        "search_leaves": 2876416,
+        "search_game_actions": 76647687,
+        "search_decisions": 46018271,
+        "search_cutoff": 0,
+        "search_exit": 2333022,
+        "search_transitions": 52399938,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "reference": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "new",
+      "steps": 96,
+      "sample": 20.051,
+      "wall": 20.651350984349847,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 32185,
+        "student_decisions_during_teacher_receipts": 28128319,
+        "real_successors_before_teacher": 2982,
+        "device_student_packets": 47221,
+        "host_receipts": 2643
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681380,
+        "search_decisions": 46051146,
+        "search_cutoff": 0,
+        "search_exit": 2333225,
+        "search_transitions": 52435651,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "transitions": [
+          8867,
+          8868
+        ],
+        "search_roots": [
+          6063,
+          6061
+        ],
+        "search_leaves": [
+          2878464,
+          2876416
+        ],
+        "search_game_actions": [
+          76681380,
+          76647687
+        ],
+        "search_decisions": [
+          46051146,
+          46018271
+        ],
+        "search_exit": [
+          2333225,
+          2333022
+        ],
+        "search_transitions": [
+          52435651,
+          52399938
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "phase": {
+              "elements": 5,
+              "max_abs": 7.0
+            },
+            "arg_step": {
+              "elements": 18,
+              "max_abs": 1.0
+            },
+            "gold": {
+              "elements": 4,
+              "max_abs": 0.09509508311748505
+            },
+            "run_hp": {
+              "elements": 64,
+              "max_abs": 0.260869562625885
+            },
+            "deck_ids": {
+              "elements": 2,
+              "max_abs": 119.0
+            },
+            "deck_upgrades": {
+              "elements": 2,
+              "max_abs": 0.20000000298023224
+            },
+            "potions": {
+              "elements": 3,
+              "max_abs": 4.0
+            },
+            "offer_card_ids": {
+              "elements": 3,
+              "max_abs": 189.0
+            },
+            "offer_card_upgrades": {
+              "elements": 2,
+              "max_abs": 0.20000000298023224
+            },
+            "reward_potion_ids": {
+              "elements": 1,
+              "max_abs": 4.0
+            },
+            "reward_gold": {
+              "elements": 1,
+              "max_abs": 0.09509509801864624
+            },
+            "boss_relic_ids": {
+              "elements": 3,
+              "max_abs": 109.0
+            },
+            "combat_legal": {
+              "elements": 151,
+              "max_abs": 1.0
+            },
+            "floor": {
+              "elements": 1,
+              "max_abs": 0.017857134342193604
+            },
+            "reward_stage": {
+              "elements": 4,
+              "max_abs": 1.0
+            },
+            "combat_exit_anchor": {
+              "elements": 2,
+              "max_abs": 1.0
+            },
+            "pending_card_slot": {
+              "elements": 22,
+              "max_abs": 5.0
+            },
+            "player_scalars": {
+              "elements": 148,
+              "max_abs": 0.5333333611488342
+            },
+            "player_buffs": {
+              "elements": 113,
+              "max_abs": 0.5333333611488342
+            },
+            "combat_counters": {
+              "elements": 153,
+              "max_abs": 1.5000000596046448
+            },
+            "combat_is_boss": {
+              "elements": 5,
+              "max_abs": 1.0
+            },
+            "monster_id": {
+              "elements": 5,
+              "max_abs": 58.0
+            },
+            "monster_move": {
+              "elements": 14,
+              "max_abs": 168.0
+            },
+            "monster_intent_cat": {
+              "elements": 12,
+              "max_abs": 3.0
+            },
+            "monster_scalars": {
+              "elements": 120,
+              "max_abs": 1.0
+            },
+            "monster_buffs": {
+              "elements": 89,
+              "max_abs": 0.3333333432674408
+            },
+            "hand_ids": {
+              "elements": 200,
+              "max_abs": 349.0
+            },
+            "hand_upgrades": {
+              "elements": 126,
+              "max_abs": 0.20000000298023224
+            },
+            "hand_costs": {
+              "elements": 140,
+              "max_abs": 0.20000000298023224
+            },
+            "hand_damage": {
+              "elements": 149,
+              "max_abs": 0.2199999988079071
+            },
+            "hand_block": {
+              "elements": 117,
+              "max_abs": 0.1599999964237213
+            },
+            "draw_counts": {
+              "elements": 328,
+              "max_abs": 2.0
+            },
+            "discard_counts": {
+              "elements": 267,
+              "max_abs": 2.0
+            },
+            "exhaust_counts": {
+              "elements": 377,
+              "max_abs": 1.0
+            },
+            "pile_upgraded_counts": {
+              "elements": 719,
+              "max_abs": 2.0
+            },
+            "pile_upgrade_sums": {
+              "elements": 719,
+              "max_abs": 0.4000000059604645
+            },
+            "search_mean": {
+              "elements": 17268,
+              "max_abs": 0.8263473510742188
+            },
+            "search_seen": {
+              "elements": 128,
+              "max_abs": 1.0
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "actions": {
+              "elements": 44,
+              "max_abs": 178.0
+            },
+            "behavior": {
+              "elements": 27806,
+              "max_abs": Infinity
+            },
+            "values": {
+              "elements": 9742,
+              "max_abs": 0.04089754819869995
+            },
+            "logp": {
+              "elements": 4759,
+              "max_abs": 3.851945161819458
+            },
+            "rewards": {
+              "elements": 1,
+              "max_abs": 0.0020000000949949026
+            },
+            "environment_reward": {
+              "elements": 1,
+              "max_abs": 0.002
+            },
+            "end_act": {
+              "elements": 5,
+              "max_abs": 2.0
+            },
+            "end_floor": {
+              "elements": 5,
+              "max_abs": 34.0
+            }
+          }
+        },
+        "boundary_equal": false,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "new",
+      "steps": 96,
+      "sample": 20.1084,
+      "wall": 20.842199617996812,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 35095,
+        "student_decisions_during_teacher_receipts": 29411071,
+        "real_successors_before_teacher": 2982,
+        "device_student_packets": 48505,
+        "host_receipts": 2552
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681336,
+        "search_decisions": 46051102,
+        "search_cutoff": 0,
+        "search_exit": 2333225,
+        "search_transitions": 52435605,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "transitions": [
+          8867,
+          8868
+        ],
+        "search_roots": [
+          6063,
+          6061
+        ],
+        "search_leaves": [
+          2878464,
+          2876416
+        ],
+        "search_game_actions": [
+          76681336,
+          76647687
+        ],
+        "search_decisions": [
+          46051102,
+          46018271
+        ],
+        "search_exit": [
+          2333225,
+          2333022
+        ],
+        "search_transitions": [
+          52435605,
+          52399938
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "phase": {
+              "elements": 5,
+              "max_abs": 7.0
+            },
+            "arg_step": {
+              "elements": 18,
+              "max_abs": 1.0
+            },
+            "gold": {
+              "elements": 4,
+              "max_abs": 0.09509508311748505
+            },
+            "run_hp": {
+              "elements": 64,
+              "max_abs": 0.260869562625885
+            },
+            "deck_ids": {
+              "elements": 2,
+              "max_abs": 119.0
+            },
+            "deck_upgrades": {
+              "elements": 2,
+              "max_abs": 0.20000000298023224
+            },
+            "potions": {
+              "elements": 3,
+              "max_abs": 4.0
+            },
+            "offer_card_ids": {
+              "elements": 3,
+              "max_abs": 189.0
+            },
+            "offer_card_upgrades": {
+              "elements": 2,
+              "max_abs": 0.20000000298023224
+            },
+            "reward_potion_ids": {
+              "elements": 1,
+              "max_abs": 4.0
+            },
+            "reward_gold": {
+              "elements": 1,
+              "max_abs": 0.09509509801864624
+            },
+            "boss_relic_ids": {
+              "elements": 3,
+              "max_abs": 109.0
+            },
+            "combat_legal": {
+              "elements": 151,
+              "max_abs": 1.0
+            },
+            "floor": {
+              "elements": 1,
+              "max_abs": 0.017857134342193604
+            },
+            "reward_stage": {
+              "elements": 4,
+              "max_abs": 1.0
+            },
+            "combat_exit_anchor": {
+              "elements": 2,
+              "max_abs": 1.0
+            },
+            "pending_card_slot": {
+              "elements": 22,
+              "max_abs": 5.0
+            },
+            "player_scalars": {
+              "elements": 148,
+              "max_abs": 0.5333333611488342
+            },
+            "player_buffs": {
+              "elements": 113,
+              "max_abs": 0.5333333611488342
+            },
+            "combat_counters": {
+              "elements": 153,
+              "max_abs": 1.5000000596046448
+            },
+            "combat_is_boss": {
+              "elements": 5,
+              "max_abs": 1.0
+            },
+            "monster_id": {
+              "elements": 5,
+              "max_abs": 58.0
+            },
+            "monster_move": {
+              "elements": 14,
+              "max_abs": 168.0
+            },
+            "monster_intent_cat": {
+              "elements": 12,
+              "max_abs": 3.0
+            },
+            "monster_scalars": {
+              "elements": 120,
+              "max_abs": 1.0
+            },
+            "monster_buffs": {
+              "elements": 89,
+              "max_abs": 0.3333333432674408
+            },
+            "hand_ids": {
+              "elements": 200,
+              "max_abs": 349.0
+            },
+            "hand_upgrades": {
+              "elements": 126,
+              "max_abs": 0.20000000298023224
+            },
+            "hand_costs": {
+              "elements": 140,
+              "max_abs": 0.20000000298023224
+            },
+            "hand_damage": {
+              "elements": 149,
+              "max_abs": 0.2199999988079071
+            },
+            "hand_block": {
+              "elements": 117,
+              "max_abs": 0.1599999964237213
+            },
+            "draw_counts": {
+              "elements": 328,
+              "max_abs": 2.0
+            },
+            "discard_counts": {
+              "elements": 267,
+              "max_abs": 2.0
+            },
+            "exhaust_counts": {
+              "elements": 377,
+              "max_abs": 1.0
+            },
+            "pile_upgraded_counts": {
+              "elements": 719,
+              "max_abs": 2.0
+            },
+            "pile_upgrade_sums": {
+              "elements": 719,
+              "max_abs": 0.4000000059604645
+            },
+            "search_mean": {
+              "elements": 16301,
+              "max_abs": 0.8263473510742188
+            },
+            "search_seen": {
+              "elements": 128,
+              "max_abs": 1.0
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "actions": {
+              "elements": 44,
+              "max_abs": 178.0
+            },
+            "behavior": {
+              "elements": 27410,
+              "max_abs": Infinity
+            },
+            "values": {
+              "elements": 9697,
+              "max_abs": 0.04089772701263428
+            },
+            "logp": {
+              "elements": 4714,
+              "max_abs": 3.8519351482391357
+            },
+            "rewards": {
+              "elements": 1,
+              "max_abs": 0.0020000000949949026
+            },
+            "environment_reward": {
+              "elements": 1,
+              "max_abs": 0.002
+            },
+            "end_act": {
+              "elements": 5,
+              "max_abs": 2.0
+            },
+            "end_floor": {
+              "elements": 5,
+              "max_abs": 34.0
+            }
+          }
+        },
+        "boundary_equal": false,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "base",
+      "steps": 96,
+      "sample": 20.2774,
+      "wall": 20.897342024371028,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 30799,
+        "student_decisions_during_teacher_receipts": 26941545,
+        "real_successors_before_teacher": 2983,
+        "device_student_packets": 46876,
+        "host_receipts": 3058
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6062,
+        "search_leaves": 2878208,
+        "search_game_actions": 76676054,
+        "search_decisions": 46045185,
+        "search_cutoff": 0,
+        "search_exit": 2332458,
+        "search_transitions": 52432655,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "transitions": [
+          8867,
+          8868
+        ],
+        "search_roots": [
+          6062,
+          6061
+        ],
+        "search_leaves": [
+          2878208,
+          2876416
+        ],
+        "search_game_actions": [
+          76676054,
+          76647687
+        ],
+        "search_decisions": [
+          46045185,
+          46018271
+        ],
+        "search_exit": [
+          2332458,
+          2333022
+        ],
+        "search_transitions": [
+          52432655,
+          52399938
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "phase": {
+              "elements": 10,
+              "max_abs": 7.0
+            },
+            "arg_step": {
+              "elements": 24,
+              "max_abs": 2.0
+            },
+            "next_boss": {
+              "elements": 1,
+              "max_abs": 17.0
+            },
+            "select_zone": {
+              "elements": 2,
+              "max_abs": 6.0
+            },
+            "select_context": {
+              "elements": 2,
+              "max_abs": 22.0
+            },
+            "gold": {
+              "elements": 5,
+              "max_abs": 0.10110109858214855
+            },
+            "run_hp": {
+              "elements": 66,
+              "max_abs": 0.9411764703691006
+            },
+            "deck_ids": {
+              "elements": 24,
+              "max_abs": 280.0
+            },
+            "deck_upgrades": {
+              "elements": 8,
+              "max_abs": 0.20000000298023224
+            },
+            "relics": {
+              "elements": 1,
+              "max_abs": 134.0
+            },
+            "relic_counters": {
+              "elements": 17,
+              "max_abs": 0.10000000149011612
+            },
+            "potions": {
+              "elements": 4,
+              "max_abs": 25.0
+            },
+            "map_full_rooms": {
+              "elements": 63,
+              "max_abs": 6.0
+            },
+            "map_full_features": {
+              "elements": 326,
+              "max_abs": 1.0
+            },
+            "map_node_rooms": {
+              "elements": 10,
+              "max_abs": 2.0
+            },
+            "map_node_x": {
+              "elements": 9,
+              "max_abs": 0.3333333432674408
+            },
+            "offer_card_ids": {
+              "elements": 9,
+              "max_abs": 189.0
+            },
+            "offer_card_upgrades": {
+              "elements": 6,
+              "max_abs": 0.20000000298023224
+            },
+            "reward_potion_ids": {
+              "elements": 3,
+              "max_abs": 25.0
+            },
+            "reward_gold": {
+              "elements": 3,
+              "max_abs": 0.1011011004447937
+            },
+            "boss_relic_ids": {
+              "elements": 9,
+              "max_abs": 135.0
+            },
+            "select_card_ids": {
+              "elements": 88,
+              "max_abs": 349.0
+            },
+            "select_card_upgrades": {
+              "elements": 32,
+              "max_abs": 0.20000000298023224
+            },
+            "selected_card_ids": {
+              "elements": 5,
+              "max_abs": 269.0
+            },
+            "combat_legal": {
+              "elements": 271,
+              "max_abs": 1.0
+            },
+            "act": {
+              "elements": 1,
+              "max_abs": 0.25
+            },
+            "floor": {
+              "elements": 3,
+              "max_abs": 0.017857134342193604
+            },
+            "pick_remaining": {
+              "elements": 4,
+              "max_abs": 0.30000001192092896
+            },
+            "reward_stage": {
+              "elements": 12,
+              "max_abs": 1.0
+            },
+            "combat_exit_anchor": {
+              "elements": 4,
+              "max_abs": 1.0
+            },
+            "select_native_indices": {
+              "elements": 52,
+              "max_abs": 26.0
+            },
+            "pending_card_slot": {
+              "elements": 35,
+              "max_abs": 5.0
+            },
+            "player_scalars": {
+              "elements": 185,
+              "max_abs": 1.0
+            },
+            "player_buffs": {
+              "elements": 116,
+              "max_abs": 0.5333333611488342
+            },
+            "combat_counters": {
+              "elements": 183,
+              "max_abs": 1.5000000596046448
+            },
+            "combat_is_boss": {
+              "elements": 6,
+              "max_abs": 1.0
+            },
+            "monster_id": {
+              "elements": 11,
+              "max_abs": 58.0
+            },
+            "monster_move": {
+              "elements": 24,
+              "max_abs": 168.0
+            },
+            "monster_intent_cat": {
+              "elements": 21,
+              "max_abs": 3.0
+            },
+            "monster_scalars": {
+              "elements": 213,
+              "max_abs": 1.0
+            },
+            "monster_buffs": {
+              "elements": 166,
+              "max_abs": 0.4000000059604645
+            },
+            "hand_ids": {
+              "elements": 276,
+              "max_abs": 349.0
+            },
+            "hand_upgrades": {
+              "elements": 161,
+              "max_abs": 0.20000000298023224
+            },
+            "hand_costs": {
+              "elements": 201,
+              "max_abs": 0.4000000059604645
+            },
+            "hand_damage": {
+              "elements": 222,
+              "max_abs": 0.2199999988079071
+            },
+            "hand_block": {
+              "elements": 144,
+              "max_abs": 0.30000001192092896
+            },
+            "draw_counts": {
+              "elements": 456,
+              "max_abs": 2.0
+            },
+            "discard_counts": {
+              "elements": 355,
+              "max_abs": 2.0
+            },
+            "exhaust_counts": {
+              "elements": 386,
+              "max_abs": 3.0
+            },
+            "pile_upgraded_counts": {
+              "elements": 828,
+              "max_abs": 2.0
+            },
+            "pile_upgrade_sums": {
+              "elements": 828,
+              "max_abs": 0.4000000059604645
+            },
+            "search_mean": {
+              "elements": 16925,
+              "max_abs": 0.9649311900138855
+            },
+            "search_seen": {
+              "elements": 158,
+              "max_abs": 1.0
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "actions": {
+              "elements": 69,
+              "max_abs": 178.0
+            },
+            "behavior": {
+              "elements": 27745,
+              "max_abs": Infinity
+            },
+            "values": {
+              "elements": 9776,
+              "max_abs": 0.15360373258590698
+            },
+            "logp": {
+              "elements": 4732,
+              "max_abs": 3.851985216140747
+            },
+            "rewards": {
+              "elements": 6,
+              "max_abs": 0.20000000298023224
+            },
+            "environment_reward": {
+              "elements": 6,
+              "max_abs": 0.2
+            },
+            "end_act": {
+              "elements": 8,
+              "max_abs": 3.0
+            },
+            "end_floor": {
+              "elements": 9,
+              "max_abs": 35.0
+            }
+          }
+        },
+        "boundary_equal": false,
+        "episode_starts_equal": true
+      }
+    }
+  ],
+  "protocol": "ABBA within each mode, using the same rank-2 boundary and budgets. Four steps use the recorded branch actions. Control keeps student encoding/inference; direct omits both. Four-step medians use queue wall time after initialization. 96-step medians use natural real-model collection including initialization and trajectory output. No optimizer updates.",
+  "cpu_differential": "10 end turns and 16 drained effect queues match (102265 bytes of observations)",
+  "historical_context": {
+    "historic_rank2_real_seconds": [
+      128.766898419708,
+      123.36447045113891
+    ],
+    "historic_rank2_real_work": {
+      "transitions": 71293,
+      "search_roots": 47443,
+      "search_leaves": 20787712,
+      "search_transitions": 373287597,
+      "search_game_actions": 548326642,
+      "search_decisions": 325228455,
+      "search_cutoff": 3,
+      "search_exit": 17025083
+    },
+    "native_parent_768": {
+      "rollout_sec": 129.677,
+      "real_actions": 98304,
+      "transitions": 71409,
+      "search_roots": 48703,
+      "search_leaves": 21094912,
+      "search_game_actions": 555001993,
+      "search_decisions": 331216429,
+      "search_cutoff": 135,
+      "search_exit": 17357577,
+      "search_transitions": 379946663,
+      "battle_pages": 32768,
+      "optimizer_updates": 0
+    },
+    "historic_ablation": {
+      "file": "skipped-actions-568-20261128.json.gz",
+      "protocol": "CP568 step 65, two independent frames per physical RTX 5090. For each fixed mask, the median is over seven launch-order-shuffled CUDA-event measurements. Sums of four frame medians are reported separately for each experiment. Omitted poststates are repaired off the timed stream interval before the next native substep. The pair control preserves every active row, substep, tile, input, transition, grid and block occupancy. The entire original successor is checked at every pass. Native loop counts include decision and exit checks. CPU replay and the actual on-device loop member agree on every substep of every row.",
+      "work": {
+        "0": {
+          "count": 69010,
+          "iterations": 351449,
+          "p0_p50_p90_p99_p100": [
+            3.0,
+            4.0,
+            6.0,
+            21.0,
+            43.0
+          ]
+        },
+        "1": {
+          "count": 872,
+          "iterations": 2580,
+          "p0_p50_p90_p99_p100": [
+            2.0,
+            2.0,
+            3.0,
+            18.0,
+            18.0
+          ]
+        },
+        "2": {
+          "count": 445,
+          "iterations": 5506,
+          "p0_p50_p90_p99_p100": [
+            1.0,
+            11.0,
+            25.0,
+            25.0,
+            25.0
+          ]
+        },
+        "4": {
+          "count": 14588,
+          "iterations": 263894,
+          "p0_p50_p90_p99_p100": [
+            3.0,
+            18.0,
+            23.0,
+            26.0,
+            29.0
+          ]
+        }
+      },
+      "all_rules_ms": 3.7530879881232977,
+      "skip_end_turn_ms": 2.5479040034115314
+    }
+  },
+  "cubin_sha256": "9887001caf49d877d302d99ee94c267d75982238a8fe3de9d72920f88de63685",
+  "historical_comparison": {
+    "columns": 96,
+    "matched": [
+      "ascension",
+      "character",
+      "deck_latent_context",
+      "post_enemy_turn_boundary",
+      "upper_public_context"
+    ],
+    "candidate_endings": 132,
+    "reference_endings": 129,
+    "all_endings_match": false,
+    "reference_work": {
+      "transitions": 71293,
+      "search_roots": 47443,
+      "search_leaves": 20787712,
+      "search_transitions": 373287597,
+      "search_game_actions": 548326642,
+      "search_decisions": 325228455,
+      "search_cutoff": 3,
+      "search_exit": 17025083
+    }
+  },
+  "full_real": {
+    "mode": "real-768",
+    "side": "new",
+    "steps": 768,
+    "free_before": 14286757888,
+    "median_96": {
+      "base": 20.1797,
+      "new": 20.0797
+    },
+    "process_wall": 132.6813623327762,
+    "returncode": 0,
+    "dispatch": {
+      "device_student_packets": 313251,
+      "host_receipts": 18019,
+      "student_packets_during_teacher_receipts": 217108,
+      "student_decisions_during_teacher_receipts": 204197727,
+      "real_successors_before_teacher": 23173
+    },
+    "queue": null,
+    "collection": {
+      "rollout_sec": 131.936,
+      "real_actions": 98304,
+      "transitions": 71416,
+      "search_roots": 48867,
+      "search_leaves": 21126912,
+      "search_game_actions": 555107998,
+      "search_decisions": 331445317,
+      "search_cutoff": 135,
+      "search_exit": 17388238,
+      "search_transitions": 380100409,
+      "battle_pages": 32768,
+      "optimizer_updates": 0
+    },
+    "schema": {
+      "format": "sts-native-rollout-v2",
+      "rank": 2,
+      "weight_round": 568,
+      "checkpoint_sha256": "2a871ab6db983a389d09c3b1913a4a6f98e427375dcef9b196903c2ceb120368",
+      "horizon": 768,
+      "normal_budget": 256,
+      "boss_budget": 1024,
+      "score_source": "model"
+    },
+    "slots": 128,
+    "trajectory_directory": "/root/autodl-tmp/sts-coop-turn-OndW81/full-real/trajectory",
+    "raw_audit": {
+      "hashes": {
+        "phase": "048d2fc05fe171f9f7d5baacbbbd6fefa85986f7ed22b1539abd977faaac9609",
+        "arg_step": "bb3a781628fa00ce835d1b9810e4103b27edf5fee7556580e3c51ce69c9a9f4a",
+        "character": "fe9543d916071cd64b88c00e69ba2618390a3f44993d332c23428b23f229de04",
+        "next_boss": "825a646d009f62d04ffee81428d1cb26697f61def6aee6c30192d0b58b8b5bcd",
+        "event_id": "060aea661c11a142f483f10a931617033c22ca6b5a0b42adc19c0a211c20fa47",
+        "select_zone": "fa30b20ed5dd1e5d929b90b971614a67aced5850d3c19459fcd3de8cc929f72c",
+        "select_context": "bb0dae1add11befd71ff57d5fe2a94c4cba749900b013a0bbc77a9c6df92a19a",
+        "gold": "364c02cda1a1c67d531ecda94bb22e9851192854d010f220e177b399faf8bf14",
+        "run_keys": "36ce996c0a336aabbbfb268c068f30003e7e438d0dbac16e3069cbfc60d02961",
+        "run_hp": "14cbaaa2716a15d837a74a7617a91ec29569045c9cc43ecb98724e97dbd09725",
+        "deck_ids": "efa017300801914f1132d701cd9f2212bac205e65d272a48474710ba85ffa60d",
+        "deck_upgrades": "d4a7bfe4c3ff1b6f7491120518758b609f8702fa44d55a7e4c0e2c772f9b743f",
+        "outer_deck_misc": "8c24227b0d67b90e08cd57461aef3756c073851de8495305ef0cbe0c9cf26ba1",
+        "relics": "c814700e0203ce53db006f4de56b7eef0cd7eccf4222b3158a8424bc527fc92c",
+        "relic_counters": "21e31560da780cca20c74c0033ee716d99a8b0fe15850648430388b5efd81cd9",
+        "potions": "aa35bb2004b0e9f2c4b395a988bfb179cf80403c129ddc8cea5a0d32a7343d5d",
+        "map_full_rooms": "7f77b1d91a8c06e92ab5f9d7d8ca69fc6391f3a09cf5de8febdf50e49798318a",
+        "map_full_features": "e19d2ccabd710713615bf274142c5eca57842c8e61adc5913f623c8f961947f8",
+        "map_node_rooms": "cbdb6d05035fd4511b40a13f35554d9b3eab0ea0248f5da4a15875194fb9d8db",
+        "map_node_x": "4774b7be117647e2d4259322ff032cf313fd3ce7c3070efd4faf2675f861e7d6",
+        "offer_card_ids": "65235e9c61e3923603a177cd1b44cf08c0676a1f7766d9a752b87974e550ec52",
+        "offer_card_upgrades": "c0bdb511f0d278444fb85ddd74077ff452c574728d33ba78c4b785a8f8b69fb0",
+        "reward_relic_ids": "a87d47b285405b7106b562731eb1e0bff533cf695f327562a7c11cffcb2a330f",
+        "reward_potion_ids": "ca1cc4c296d8d90426a1cbed7fd1818bb71f0e23cbbeb5cc8c46d31baad867a9",
+        "reward_gold": "06411b4605d698290732de0023b0fc9c610713d37658916c3433539351a51f4e",
+        "reward_keys": "d6ad7fd5f2b26c82c6e894f50567ca6b7329fcf5aa5f28928c454cb82ef8f240",
+        "boss_relic_ids": "3ce28b24c697dc0f9cce73459da738c7e0b5d25899c4e2fe40b432ba648277a7",
+        "select_card_ids": "991abee98147b77fca4a8757c480c9c2ff6c293430fc147837bbfdaf2fb78691",
+        "select_card_upgrades": "cba15af4a8adfda6445501cdff6ca715e267c95a1351adf7b04a70dcdfd643c2",
+        "select_card_costs": "850bc9634ff8d381ffedb2fc09cb75588dec538975d4526963614fd12f2228e2",
+        "selected_card_ids": "6f1193a56deb5c442db1f1782ee33f462560298fa53b1526a2f5ad6fb92af196",
+        "selected_card_upgrades": "a76c77fe203db862b48214c88fbdc1d5560655ccba2f7a2c7166baf6f846e856",
+        "shop_card_ids": "91864944e832009c56fa06b48cc65e7c9fd9b00496e3f11f1e381d25bf472c5a",
+        "shop_card_upgrades": "7182495a9bfa527824ae673aafcc2de0a079821c2effe8bc4a59ae89a10cb7cc",
+        "shop_card_prices": "b74463f7eb7b5a498d855d0aa78b8f129ea4b2d8cad6afa4851c49f1649ab2cf",
+        "shop_relic_ids": "484e2cb3c92d1f6d2bc8a0c5c43699424de32139f78f0e3c3c0cf232435a2e91",
+        "shop_relic_prices": "6497c92951d6aba0240d5aa08e2d28fc9cf28d9e8376b94c5a1c3f145142d8ff",
+        "shop_potion_ids": "b34da30f15c2bac4f000f5f58cf083860e9f0f99f7dd90003aad63992cac8bac",
+        "shop_potion_prices": "57fa4724ba4d8a5a962dabd01e5b1f001124d64f82ee91d2e1f239a0dd75f422",
+        "neow_bonus_ids": "fa903700ed6ba1d065d5f5a4b02aeb81cd7525bc14fdaaa154fe3679d15fd348",
+        "neow_drawback_ids": "586c27df4494e0a0bea4dc2c85083db2a2008afd70f6a7655c92814f61a62674",
+        "neow_features": "b280d9ffdeacfecbbf83c82afbe5e6d91ba01621ddf2eab2ecd6989b073cf092",
+        "event_option_ids": "f476831ed19f342b8a0fd5398aa6e91818a4c3ff5450072def087f76f3dd6a81",
+        "event_option_features": "b99aeeed4886ffcd5a27b6a114c1affaeba2e6141ea09826c0b1912c22a6d4a3",
+        "event_choice_kinds": "e0dcb683bc7a473d69300684768f219ffd27a402290776e05440ef08d2f82f9a",
+        "event_choice_card_ids": "5bb9376817ee838e7de7d7743625aa3c360ae702a9d43c87a504ca0f3d1e555f",
+        "event_choice_card_upgrades": "7b0adf72d2fd0b1281832c33ab3c51f8d7304424e7807529110604b2b57f7c83",
+        "event_choice_relic_ids": "cd9eabe0ec343667e79b112539c8008702e5533f6aeec7075510f603d09297af",
+        "event_choice_potion_ids": "50c6f406a70efd01d80405f4861bf50fe9eab1c2134b7471f67ea232989ad6fe",
+        "event_choice_features": "47f06daeb58132db7d98d063f5e40bc14e4dbfb51c14c1caa81396aba59f3a0b",
+        "combat_legal": "caab709cb8a6ed7469a0e447a61c30b3acd0d10d98e304bf4273d389ab372b27",
+        "ascension": "a6619f482fee91a315f76cdcd8705d39b6ce11077c435ccc696142e130c27762",
+        "act": "676e364443533e166ab746ffc0daca4d74c2280be69b441664f6f3fd287be377",
+        "floor": "e77efe73f3198f2277d57e0a4904c32560c86ad39ecedd30d4c0fce49867b499",
+        "pick_remaining": "7ca39ef83b001341c72afd5ec0de3a723a0cdbaaa5ac31a354e13d8e90c817c3",
+        "can_pick_zero": "10e7b43379d50035386775588f126d2972af0783fe7c647f500b8710e25569a7",
+        "can_pick_any": "10e7b43379d50035386775588f126d2972af0783fe7c647f500b8710e25569a7",
+        "shop_remove_cost": "6af91fb7551dad8aacfefc4e7d13ab0c75a9e7229257ba181a554981433a5f69",
+        "reward_stage": "3e94baad602605ebb4e7c1a4267c4de25ab2b5416ccde66b19d38a3c78a0e086",
+        "upper_public_context": "54ac99d2a36ac55b4619119ee26c36ec2868552933d27d519e0f9fd128b7319f",
+        "deck_latent_context": "54ac99d2a36ac55b4619119ee26c36ec2868552933d27d519e0f9fd128b7319f",
+        "event_option_event_ids": "773fb8677609275ef514ee6985f3d2bc7be2082cddd06f742396d36615a7e5d7",
+        "combat_exit_anchor": "49b2e0c9100cafa16ddcea768b087bc70685b77371df4968277d3b08a99d982b",
+        "select_native_indices": "ae96f598f1aac40bdf8b45a7885b041c369e029bde42bb19490e9384988aa162",
+        "pending_card_slot": "a6e4cc941c2b7fedea94c9ba8ff0e8b921689c0b078aebed1f31d152e805bba2",
+        "pending_potion_slot": "e60cb97a47d1da61425ac9b28dd9b24be3fc847ddb84472703b2a23598ea0248",
+        "player_scalars": "7a48eb9aef5c8343fcbd6f485809d4651bf6519b26268277b1e8fbe77648dd2f",
+        "player_buffs": "149c21e38c3bc42709ee0f34b089594b86fe5c2a912dfed6b7e3dfa5a065e884",
+        "combat_counters": "165bb181b6723b71eec315a220003e1e17fc17db678c455b964af1422b392dc1",
+        "post_enemy_turn_boundary": "a6619f482fee91a315f76cdcd8705d39b6ce11077c435ccc696142e130c27762",
+        "combat_is_boss": "3808c8e74a0fd54d5ad874e6033520c7ba477e12c493ba1fe2ae0b0a3514de68",
+        "monster_id": "721691b1cfbb61c2d3972c7d7502f12aec45443fad3541238d0a198fe1f5d063",
+        "monster_move": "c56a57ced556b78903fffb32c2ac742eedd74024c51d423c92c4fd891561e125",
+        "monster_intent_cat": "9c61626f7e89c8ea65a7ba95b80a373189f61edd9f70000ea39c3f63af239f7e",
+        "monster_scalars": "7da098b32aa96847fcb3f35e359f6694d13d903d5683dafc4950a997536a006f",
+        "monster_buffs": "ac407fa55f9262798309909004a02c8be20ce66de18d15d1699083bfa448a300",
+        "hand_ids": "b4a78d9899ef0b75f46b2807f40e511b0d2d9633b43874f44a5a1b261869a98f",
+        "hand_upgrades": "94dd802af7b25e269bb6ca48d9ab6ca02d3cc9b982799c66e8b249532d153835",
+        "hand_costs": "5ade60ff8961552301865c44684453d962248239cbab730ee7e187a89cdfbc19",
+        "hand_damage": "96a5aee3727fc7a4363cbda80fa79a1eb9dfac0c80bf6cd62f7656f5ceac30bf",
+        "hand_block": "908b85b315a86139992d1be7d5423f3652aba4778a35ac93eef2e554eb04d919",
+        "select_hand_mask": "e5815fb78774ac6de6007a3c1056a04bda2a51070e6de2070a608af93a493ec1",
+        "draw_counts": "3b17808990f01355419668ab3ae071e5f1638f0b6a4ded94546b329b0e94e91e",
+        "discard_counts": "20337cae2274f2808e24cd491a27d1ffdda69cc0321206a6c287e498b94b150b",
+        "exhaust_counts": "6c110d535ae2420bf4a090cfd1bbcf92b895ba133f07c95c33bb32a9621bdafa",
+        "pile_upgraded_counts": "20b93c7dbc16c8cb9d84534a85d0fe898fb046aed2df8c5663dab957fce37af5",
+        "pile_upgrade_sums": "779b6c8e9f425fb7d8c2eca1b7898c194adf5d6445955ef30a707d5826402654",
+        "search_mean": "691f941001f4851c0a17522781a4165eb8e6313fb8503bcd272d17423769cc33",
+        "search_seen": "ad0e4a0f2c5bc8137f2328ee7f7d5538e86660fc97ac12daf27384153ae97131",
+        "actions": "b589cab40db3c033b8288319380248e5adc519681c9984005a9dffc12d36c6e1",
+        "behavior": "9a383439a527782c72855ea0204567ffca1457bdbd20544eeef643de0d286912",
+        "values": "b93dc54a0c5bb071ea0c5a0dab34a406c8d78ab5bc4183b310ea5cb31a7082f6",
+        "rewards": "fb30131f6d6a83b9f13f004073c76f612b591b1b472ccc3b7e271ca666792aa6",
+        "starts": "cb2c14916fff7b2966e20c58e825eaddcdc5ae36bb4d07b1ed24f5157342d705"
+      },
+      "ends": [
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          16
+        ],
+        [
+          0,
+          12,
+          0.024000000000000007,
+          1,
+          10
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          123
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          117
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          111
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          25
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          120
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          39
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          112
+        ],
+        [
+          0,
+          23,
+          0.14600000000000002,
+          2,
+          59
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          0
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          127
+        ],
+        [
+          0,
+          47,
+          0.3940000000000001,
+          3,
+          56
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          104
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          108
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          62
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          17
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          14
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          44
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          53
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          90
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          115
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          73
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          100
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          126
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          93
+        ],
+        [
+          0,
+          27,
+          0.15400000000000003,
+          2,
+          82
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          1
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          3
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          71
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          9
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          20
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          45
+        ],
+        [
+          0,
+          27,
+          0.15400000000000003,
+          2,
+          37
+        ],
+        [
+          0,
+          41,
+          0.38200000000000006,
+          3,
+          30
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          72
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          106
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          87
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          54
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          81
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          11
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          65
+        ],
+        [
+          0,
+          12,
+          0.024000000000000007,
+          1,
+          22
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          101
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          118
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          83
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          66
+        ],
+        [
+          0,
+          21,
+          0.14200000000000002,
+          2,
+          64
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          105
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          15
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          75
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          7
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          119
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          124
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          116
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          79
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          85
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          89
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          47
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          39
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          24
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          99
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          27
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          103
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          125
+        ],
+        [
+          0,
+          42,
+          0.38400000000000006,
+          3,
+          13
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          77
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          68
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          70
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          126
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          41
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          74
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          80
+        ],
+        [
+          0,
+          29,
+          0.15800000000000003,
+          2,
+          97
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          58
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          55
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          113
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          81
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          110
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          98
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          28
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          86
+        ],
+        [
+          0,
+          47,
+          0.3940000000000001,
+          3,
+          122
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          30
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          32
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          63
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          91
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          102
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          115
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          38
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          67
+        ],
+        [
+          0,
+          12,
+          0.024000000000000007,
+          1,
+          74
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          49
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          42
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          50
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          40
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          12
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          33
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          0
+        ],
+        [
+          0,
+          23,
+          0.14600000000000002,
+          2,
+          83
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          46
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          76
+        ],
+        [
+          0,
+          16,
+          0.032000000000000015,
+          1,
+          55
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          44
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          78
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          9
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          94
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          8
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          71
+        ],
+        [
+          0,
+          30,
+          0.16000000000000003,
+          2,
+          108
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          114
+        ],
+        [
+          0,
+          48,
+          0.3960000000000001,
+          3,
+          31
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          124
+        ],
+        [
+          0,
+          28,
+          0.15600000000000003,
+          2,
+          15
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          73
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          48
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          103
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          51
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          69
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          5
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          101
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          123
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          95
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          4
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          57
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          88
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          26
+        ],
+        [
+          0,
+          24,
+          0.14800000000000002,
+          2,
+          113
+        ],
+        [
+          0,
+          33,
+          0.16600000000000004,
+          2,
+          45
+        ],
+        [
+          0,
+          23,
+          0.14600000000000002,
+          2,
+          99
+        ],
+        [
+          0,
+          50,
+          0.4000000000000001,
+          3,
+          29
+        ],
+        [
+          1,
+          51,
+          1.4020000000000001,
+          3,
+          127
+        ]
+      ]
+    }
+  },
+  "tail_gae": {
+    "original_lambda": 0.95,
+    "device": "RTX 5090 AutoDL 48259",
+    "torch_version": "2.8.0+cu128",
+    "source": "One checkpoint teacher.value trace specialized to the exact recorded 128-row tail. Eager vs traced CPU bitwise-equal before export, learned weights removed then restored from the same checkpoint on 48259. Device=CUDA, FP32 highest, TF32 disabled. Host NumPy uses the official dual_gae with the original 0.95 lambda on both clocks.",
+    "tail": "7d5b56f9665a048f5ed740bcc1402c7a7d53f9366faab3e7e440076dd361735f",
+    "hashes": {
+      "advantages": "51426f1582d71215034af06c51a22a09f97f1f549fc8e124b0c5fd4737827048",
+      "returns": "f8167df33bc1ab9a0b9f4d77a13bb6d843718ec1820b02c3efd5282e81f71aa9"
+    }
+  },
+  "occupancy": {
+    "sm_count": 170,
+    "threads_per_sm": 1536,
+    "before": {
+      "rollout_normal_search_decisions": {
+        "threads_per_block": 128,
+        "resident_blocks_per_sm": 9,
+        "resident_warps_per_sm": 36
+      },
+      "rollout_continue_effects": {
+        "threads_per_block": 32,
+        "resident_blocks_per_sm": 8,
+        "resident_warps_per_sm": 8
+      },
+      "rollout_student_inputs": {
+        "threads_per_block": 128,
+        "resident_blocks_per_sm": 5,
+        "resident_warps_per_sm": 20
+      }
+    },
+    "after": {
+      "rollout_normal_search_decisions": {
+        "threads_per_block": 128,
+        "resident_blocks_per_sm": 2,
+        "resident_warps_per_sm": 8
+      },
+      "rollout_continue_effects": {
+        "threads_per_block": 32,
+        "resident_blocks_per_sm": 8,
+        "resident_warps_per_sm": 8
+      },
+      "rollout_student_inputs": {
+        "threads_per_block": 128,
+        "resident_blocks_per_sm": 5,
+        "resident_warps_per_sm": 20
+      }
+    }
+  },
+  "hashes_48259": [
+    "bb8d1bc6d04b5754ce365497869064149e475c7831aa605f7bd899e9c35f27e9  base",
+    "bb8d1bc6d04b5754ce365497869064149e475c7831aa605f7bd899e9c35f27e9  new",
+    "365416b5845d75d1a187bac48c734b5dd601987a59ac2ef2536ed8b079413bbb  fixed",
+    "365416b5845d75d1a187bac48c734b5dd601987a59ac2ef2536ed8b079413bbb  basefixed",
+    "0bafaafa30047b7f62e432fffc628f930a7286a2cc51c5c6edb1e691593581d8  before/live.cubin",
+    "9887001caf49d877d302d99ee94c267d75982238a8fe3de9d72920f88de63685  after/live.cubin",
+    "78c292e5179b4a7355253f63a81a39a5ef5321048092c91a432a28fbe59bfa62  before/room.cubin",
+    "9e18c761ef2c2233c56642bf960c1c746eb3a018cf05def306cc0e6b90263f65  tape.cubin"
+  ]
+}
