@@ -1,5 +1,7 @@
 #include "combat/BattleContext.h"
 #include "game/Game.h"
+#include "game/GameContext.h"
+#include "sim/search/Action.h"
 #include "native/include/state_codec.h"
 #include <iostream>
 #include <stdexcept>
@@ -9,6 +11,12 @@
 using namespace sts;
 #ifdef CHECK_RULE_VALUES
 #include "training/native_card_effect.h"
+#include "training/turn_program.h"
+struct SingleLane {
+    static constexpr int lane = 0, width = 1;
+    void sync() const {}
+    int share(int value) const { return value; }
+};
 struct CustomCallback { void operator()(BattleContext &) const {} };
 static_assert(!std::is_constructible_v<ProgramEffect, CustomCallback>);
 static_assert(std::is_same_v<decltype(Actions::ResolveUnplayedCard(CardQueueItem{})), PendingInstruction>);
@@ -68,9 +76,90 @@ void checkAutoplayOperands() {
 }
 #endif
 
+#ifdef CHECK_RULE_VALUES
+void checkDiscardNotifications() {
+    // Include unusual but representable generated costs, and a card whose
+    // draw-pile damage is cached only while it remains in hand.
+    BattleContext original{};
+    original.player.buff<PS::CORRUPTION>(1);
+    original.cards.drawPile.push_back(CardInstance(CardId::SLIMED));
+    for (int base : {-2, 0, 1, 12, 31}) {
+        for (int turn : {-2, -1, 0, 4, 23, 100}) {
+            auto expected = original;
+            for (int i = 0; i < 10; ++i) {
+                CardInstance c(i % 3 ? CardId::DEFEND_RED : CardId::MIND_BLAST);
+                c.cost = base;
+                c.costForTurn = turn;
+                c.cachedBaseDamage = 271;
+                expected.cards.moveToHand(c);
+            }
+            auto actual = expected;
+            expected.discardAtEndOfTurnHelper();
+            successor_branches::discardHand(actual, SingleLane{});
+            std::vector<unsigned long long> a(8192), b(a);
+            device_state::Archive<false> ar{a.data(), int(a.size())}, br{b.data(), int(b.size())};
+            ar.field(expected); br.field(actual);
+            if (ar.at != br.at || a != b)
+                throw std::runtime_error("folded discard notifications changed a card");
+        }
+    }
+}
+#endif
+
+void checkTurns() {
+    GameContext run(CharacterClass::IRONCLAD, 4209, 0);
+    run.enterBattle(MonsterEncounter::CULTIST);
+    BattleContext start{};
+    start.init(run, MonsterEncounter::CULTIST);
+    for (int scenario = 0; scenario < 10; ++scenario) {
+        auto b = start;
+        switch (scenario) {
+        case 0: break; // A genuine enemy move followed by the next draw.
+        case 1: b.stopAfterEnemyTurn = true; break;
+        case 2: b.player.setHasRelic<R::RUNIC_PYRAMID>(true); break;
+        case 3:
+            b.cards.moveToHand(CardInstance(CardId::DAZED));
+            b.cards.hand[0].retain = true;
+            break;
+        case 4:
+            b.cards.moveToHand(CardInstance(CardId::BURN));
+            b.cards.moveToHand(CardInstance(CardId::MIND_BLAST));
+            break;
+        case 5:
+            b.player.buff<PS::CORRUPTION>(1);
+            b.cards.hand[0] = CardInstance(CardId::DEFEND_RED);
+            b.cards.hand[0].cost = b.cards.hand[0].costForTurn = 31;
+            break;
+        case 6:
+            b.player.curHp = 1;
+            b.monsters.arr[0].setMove(MMID::CULTIST_DARK_STRIKE);
+            break;
+        case 7: b.addToBot(Actions::SetState(InputState::CARD_SELECT)); break;
+        case 8: b.turn = 501; break;
+        case 9: b.skipMonsterTurn = true; break;
+        }
+#ifdef CHECK_RULE_VALUES
+        successor_branches::runEndTurn(b, SingleLane{});
+#else
+        search::Action(search::ActionType::END_TURN).execute(b);
+#endif
+        std::cout << scenario << ' ' << b.loopCount << ' ' << b.cardQueue.isEmpty() << ' '
+                  << int(b.inputState) << ' ' << int(b.outcome) << '\n';
+        if (scenario == 7) {
+            if (b.inputState != InputState::CARD_SELECT || b.cardQueue.isEmpty())
+                throw std::runtime_error("end turn ran past a selection");
+            b.inputState = InputState::EXECUTING_ACTIONS;
+            b.executeActions();
+        }
+        drain(b);
+    }
+}
+
 int main() {
+    checkTurns();
 #ifdef CHECK_RULE_VALUES
     checkAutoplayOperands();
+    checkDiscardNotifications();
 #endif
     for (int mask = 0; mask < 8; ++mask) {
         BattleContext b{};

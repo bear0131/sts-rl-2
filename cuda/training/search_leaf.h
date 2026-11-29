@@ -5,7 +5,7 @@ namespace sts::train {
 struct SearchLeaf {
     unsigned long long rng[4];
     int depth, transitions, draws, forced, prefix;
-    bool beginEffect, selectionScreen;
+    bool beginEffect, selectionScreen, turnPending;
     unsigned chosen;
     int outcome, page;
 };

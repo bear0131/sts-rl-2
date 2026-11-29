@@ -50,7 +50,7 @@ endforeach()
     baseline, native = observe("reference"), observe("native")
     if not baseline or native != baseline:
         raise ValueError("rule ordering, RNG or logical state differs")
-    print(f"8 scenarios and 16 drained battles match ({len(native)} bytes of observations)")
+    print(f"10 end turns and 16 drained effect queues match ({len(native)} bytes of observations)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

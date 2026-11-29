@@ -2,6 +2,7 @@
 #include "training/paired_first.cuh"
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
+#include "training/turn_program.h"
 #include "training/exit_row.h"
 #include "training/leaf_exit.cuh"
 #include "training/student_frame.h"
@@ -193,6 +194,7 @@ extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cur
     auto &leaf = progress[task];
     device_state::require(!leaf.depth && changeOwner(ownership + task, 0, -1));
     leaf.page = page;
+    leaf.turnPending = false;
     queues.rules.tasks[page] = task;
     leaf.prefix = prefixes[g];
     leaf.chosen = prepare(storage + page, states[g], j, order[g], cursors[g], leaf.prefix);
@@ -228,6 +230,11 @@ extern "C" __global__ void rollout_start_search_actions(sts::train::RuleBatch ba
     ++leaf.transitions;
     const auto native = deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix);
     leaf.prefix &= split_target::mode;
+    if (native.getActionType() == sts::search::ActionType::END_TURN) {
+        leaf.turnPending = true;
+        publishPage(queues.normal, leaf.page);
+        return;
+    }
     if (native.getActionType() == sts::search::ActionType::CARD) {
         enqueuePlayerCard(battle, native);
         if (battle.tryPlainPlayerCard()) {
@@ -259,67 +266,103 @@ extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
     else publishSettledDecision(queues, leaf, battle);
 }
 
-// One warp owns one settled hand. Lanes enumerate card and potion sources in
-// parallel and ballot directly into the mask consumed by the student.
+namespace successor_branches {
+struct TurnWarp {
+    unsigned lane;
+    static constexpr int width = 32;
+    __device__ void sync() const { __syncwarp(); }
+    __device__ int share(int value) const { return __shfl_sync(~0u, value, 0); }
+};
+
+__device__ inline int normalButtons(const sts::BattleContext &battle, int prefix,
+        deck_input::ProjectedButtons &out, unsigned lane) {
+    const int pending = split_target::pending(prefix);
+    device_state::require(battle.inputState == sts::InputState::PLAYER_NORMAL);
+    device_state::require(!(prefix & split_target::hand_mask) && unsigned(battle.monsters.monsterCount) <= 5
+                          && unsigned(battle.potionCapacity) <= 5 && unsigned(battle.cards.cardsInHand) <= 10);
+    const unsigned enemies = __ballot_sync(~0u, lane < unsigned(battle.monsters.monsterCount)
+                                                && battle.monsters.arr[lane].isTargetable());
+    const unsigned group = lane < 15 ? sts::train::normalGroup(battle, lane, enemies, prefix, out) : 0;
+    if (!lane && pending < 0) out.by_id[0] = sts::search::Action(sts::search::ActionType::END_TURN).bits;
+    const int n = int(pending < 0) + __reduce_add_sync(~0u, __popc(group));
+    for (int word = 0; word < 3; ++word) {
+        const int id = 32 * word + lane;
+        const int owner = pending >= 0 ? pending : (id ? (id - 1) / 6 : 0);
+        const unsigned choices = __shfl_sync(~0u, group, owner);
+        const bool legal = !id ? pending < 0 :
+            id <= (pending >= 0 ? 5 : 90) && (choices & (1u << ((id - 1) % 6)));
+        const unsigned bits = __ballot_sync(~0u, legal);
+        if (lane == unsigned(word)) out.mask.words[word] = bits;
+    }
+    if (lane >= 3 && lane < 7) out.mask.words[lane] = 0;
+    __syncwarp();
+    return n;
+}
+} // namespace successor_branches
+
 extern "C" __global__ void rollout_normal_search_decisions(sts::train::RuleBatch batch,
-        const sts::BattleContext *storage, sts::train::SearchLeaf *progress,
+        sts::BattleContext *storage, sts::train::SearchLeaf *progress,
         deck_input::ProjectedButtons *buttons, sts::train::SearchQueues queues) {
+    using namespace successor_branches;
     const unsigned lane = threadIdx.x & 31, first = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const TurnWarp group{lane};
     const unsigned count = *batch.count;
     for (unsigned row = first; row < count; row += gridDim.x * (blockDim.x / 32)) {
         auto &leaf = progress[batch.tasks[row]];
-        const int page = leaf.page, prefix = leaf.prefix, pending = split_target::pending(prefix);
-        const auto &battle = storage[page];
+        const int page = leaf.page;
+        auto &battle = storage[page];
         auto &out = buttons[page];
-        if (battle.inputState == sts::InputState::CARD_SELECT) {
-            if (!lane) {
-                sts::train::projectSelection(battle, prefix, out);
-                if (out.count == 1) {
-                    for (int word = 0; word < 7; ++word) {
-                        if (!out.mask.words[word]) continue;
-                        leaf.chosen = out.by_id[32 * word + __ffs(out.mask.words[word]) - 1];
-                        break;
+        bool turn = group.share(!lane && leaf.turnPending);
+        if (turn && !lane) leaf.turnPending = false;
+        for (;;) {
+            if (turn) {
+                runEndTurn(battle, group);
+                if (group.share(!lane && (leaf.depth >= 200 || battle.outcome != sts::Outcome::UNDECIDED))) {
+                    if (!lane) publishPage(queues.decisions, page);
+                    break;
+                }
+            }
+            const int prefix = leaf.prefix;
+            if (battle.inputState == sts::InputState::CARD_SELECT) {
+                if (!lane) {
+                    sts::train::projectSelection(battle, prefix, out);
+                    if (out.count == 1) {
+                        for (int word = 0; word < 7; ++word) {
+                            if (!out.mask.words[word]) continue;
+                            leaf.chosen = out.by_id[32 * word + __ffs(out.mask.words[word]) - 1];
+                            break;
+                        }
+                        ++leaf.forced;
+                        publishPage(queues.rules, page);
+                    } else {
+                        leaf.selectionScreen = true;
+                        publishPage(queues.student.pages, page);
                     }
+                }
+                break;
+            }
+            const int n = normalButtons(battle, prefix, out, lane);
+            turn = n == 1 && split_target::pending(prefix) < 0;
+            if (!lane) {
+                device_state::require(n > 0);
+                out.count = n;
+                if (n == 1) {
+                    leaf.chosen = out.by_id[__ffs(out.mask.words[0]) - 1];
                     ++leaf.forced;
-                    publishPage(queues.rules, page);
+                    if (turn) {
+                        ++leaf.depth;
+                        ++leaf.transitions;
+                        leaf.prefix &= split_target::mode;
+                    } else {
+                        publishPage(queues.rules, page);
+                    }
                 } else {
-                    leaf.selectionScreen = true;
+                    leaf.selectionScreen = false;
                     publishPage(queues.student.pages, page);
                 }
             }
-            continue;
-        }
-        device_state::require(battle.inputState == sts::InputState::PLAYER_NORMAL);
-        device_state::require(!(prefix & split_target::hand_mask) && unsigned(battle.monsters.monsterCount) <= 5
-                              && unsigned(battle.potionCapacity) <= 5 && unsigned(battle.cards.cardsInHand) <= 10);
-        const unsigned enemies = __ballot_sync(~0u, lane < unsigned(battle.monsters.monsterCount)
-                                                    && battle.monsters.arr[lane].isTargetable());
-        const unsigned group = lane < 15 ? sts::train::normalGroup(battle, lane, enemies, prefix, out) : 0;
-        if (!lane && pending < 0) out.by_id[0] = sts::search::Action(sts::search::ActionType::END_TURN).bits;
-        const int n = int(pending < 0) + __reduce_add_sync(~0u, __popc(group));
-        for (int word = 0; word < 3; ++word) {
-            const int id = 32 * word + lane;
-            const int owner = pending >= 0 ? pending : (id ? (id - 1) / 6 : 0);
-            const unsigned choices = __shfl_sync(~0u, group, owner);
-            const bool legal = !id ? pending < 0 :
-                id <= (pending >= 0 ? 5 : 90) && (choices & (1u << ((id - 1) % 6)));
-            const unsigned bits = __ballot_sync(~0u, legal);
-            if (lane == unsigned(word)) out.mask.words[word] = bits;
-        }
-        if (lane >= 3 && lane < 7) out.mask.words[lane] = 0;
-        __syncwarp();
-        if (!lane) {
-            device_state::require(n > 0);
-            out.count = n;
-            if (n == 1) {
-                // End Turn is always available until a target is pending.
-                leaf.chosen = out.by_id[__ffs(out.mask.words[0]) - 1];
-                ++leaf.forced;
-                publishPage(queues.rules, page);
-            } else {
-                leaf.selectionScreen = false;
-                publishPage(queues.student.pages, page);
-            }
+            if (!turn) break;
+            group.sync();
         }
     }
 }
