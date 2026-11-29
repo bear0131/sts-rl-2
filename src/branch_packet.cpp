@@ -224,6 +224,13 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto heads = mem.allocate(shards * sizeof(Word));
     const auto next = mem.allocate(leaves * sizeof(int), false);
     const int capacity = int(leaves + packet.anchors.size());
+    auto ints = [&](std::size_t n) { return reinterpret_cast<int *>(mem.allocate(n * sizeof(int))); };
+    auto floats = [&](std::size_t n) { return reinterpret_cast<float *>(mem.allocate(n * sizeof(float))); };
+    auto epochs = [&](int n) { return reinterpret_cast<Word *>(mem.allocate(n * sizeof(Word))); };
+    const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
+    const sts::train::ScoreWork scores{epochs(shards), epochs(1), ints(capacity), ints(count),
+                                       ints(count), ints(columns), ints(columns), ints(count),
+                                       floats(leaves), floats(columns)};
     const auto inventory = mem.upload(packet.inventories);
     const auto exits = mem.allocate(std::size_t(capacity) * sizeof(sts::train::ExitRow));
     const auto exitCount = mem.upload(std::vector<int>{int(packet.anchors.size())});
@@ -233,10 +240,16 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
     const auto search=runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix,
                    budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads, next,
-                   inventory, exits, exitCount, real);
+                   inventory, exits, exitCount, real, scores);
     const int resolved = readback<int>(exitCount, 1)[0];
     require(resolved >= int(packet.anchors.size()) && resolved <= capacity, "invalid published exit count");
-    scorePublished(model, exits, resolved, capacity);
+    const int anchors = int(packet.anchors.size());
+    require(anchors + search.scoredExits == resolved, "published exit did not reach its teacher");
+    if (anchors)
+        scorePublished(model, exits, anchors, capacity);
+    const auto rootReady = readback<int>(reinterpret_cast<CUdeviceptr>(scores.published), count);
+    const auto received = readback<int>(reinterpret_cast<CUdeviceptr>(scores.received), count);
+    const auto visits = readback<int>(reinterpret_cast<CUdeviceptr>(scores.visits), columns);
     require(readback<int>(remaining, 1)[0] == 0, "unfinished branch work");
     const auto counts = readback<int>(worlds, count);
     const auto published = readback<int>(leases, leaves * 2);
@@ -245,6 +258,12 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     Word digest = 14695981039346656037ull;
     for (int i : indices) {
         const bool hasSearch = counts[i] > 0;
+        const int wanted = hasSearch ? packet.budgets[i] : 0;
+        require(received[i] <= wanted && (rootReady[i] > 0) == (wanted > 0 && received[i] == wanted),
+                "search root readiness differs from its own budget");
+        auto firstVisit = visits.begin() + i * sts::train::studentButtons;
+        require(std::accumulate(firstVisit, firstVisit + sts::train::studentButtons, 0) ==
+                    (rootReady[i] ? wanted : 0), "public visits do not cover completed root");
         searched += hasSearch;
         const int bank = int(packet.lanes[i].ordinal & 1);
         for (int j = 0; j < budget; ++j) {
@@ -265,6 +284,18 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(search.buttons == allocations + search.draws + search.forced &&
                 allocations == resolved - int(packet.anchors.size()) + search.cutoffs + search.losses,
             "search decisions or outcomes do not account for every allocated leaf");
+    require(std::accumulate(received.begin(), received.end(), 0LL) == search.scoredExits + search.losses,
+            "leaf value count disagrees with search outcomes");
+    std::cout << "online_teacher_exits=" << search.scoredExits
+              << " valued_losses=" << search.losses << " unvalued_cutoffs=" << search.cutoffs
+              << " ready_search_roots=" << std::count_if(rootReady.begin(), rootReady.end(),
+                                                         [](int n) { return n > 0; })
+              << " ready_with_other_work=" << std::count_if(rootReady.begin(), rootReady.end(),
+                                                            [](int n) { return n > 1; });
+#ifdef STS_VERIFY_MODEL
+    std::cout << " online_cached_full_max_abs=" << search.maxExitError;
+#endif
+    std::cout << '\n';
     const auto actual = readback<RealReceipt>(receipts, count);
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);
     int actions = 0, moves = 0, concurrent = 0;
@@ -316,6 +347,29 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
               << " advanced_with_other_work=" << concurrent << '\n';
 #ifdef STS_VERIFY_MODEL
     if (handoffFile) {
+        require(searched == 2 && search.losses > 0 && !search.cutoffs &&
+                    std::count_if(rootReady.begin(), rootReady.end(), [](int n) { return n > 1; }) >= 1,
+                "fixture did not publish a scored root while another game had outstanding work");
+        const auto means = readback<float>(reinterpret_cast<CUdeviceptr>(scores.means), columns);
+        const auto values = readback<float>(reinterpret_cast<CUdeviceptr>(scores.values), leaves);
+        const auto ids = readback<int>(reinterpret_cast<CUdeviceptr>(scores.publicOrder), columns);
+        for (int g = 0; g < count; ++g) {
+            if (!counts[g]) continue;
+            const int offset = g * sts::train::studentButtons;
+            int choices = std::count_if(visits.begin() + offset, visits.begin() + offset + sts::train::studentButtons,
+                                        [](int n) { return n > 0; });
+            for (int a = 0; a < choices; ++a) {
+                double sum = 0;
+                int n = 0;
+                for (int leaf = a; leaf < packet.budgets[g]; leaf += choices) {
+                    sum += values[g * budget + leaf];
+                    ++n;
+                }
+                const int column = offset + ids[offset + a];
+                require(visits.at(column) == n && means.at(column) == float(sum / n),
+                        "public action mean disagrees with the ordered CPU sum");
+            }
+        }
         require(search.draws > 0 && search.forced > 0 && search.transitions > transitions,
                 "fixture did not exercise student choices and forced successors");
         require(actions == 1 && moves == 1 && concurrent == 1 &&

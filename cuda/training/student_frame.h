@@ -33,4 +33,9 @@ struct RealWork {
     unsigned long long *boundaryWords;
     int *boundaryHeaders;
 };
+struct ScoreWork {
+    unsigned long long *exitHeads, *rootHead;
+    int *exitNext, *rootNext, *received, *publicOrder, *visits, *published;
+    float *values, *means;
+};
 } // namespace sts::train

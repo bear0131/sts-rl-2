@@ -1,6 +1,8 @@
 // Included alongside the CUDA driver ownership types in branch_packet.cpp.
 struct SearchTotals {
     long long buttons{}, transitions{}, draws{}, forced{}, cutoffs{}, losses{};
+    int scoredExits{};
+    double maxExitError{};
     Word digest{14695981039346656037ull};
 };
 SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::CombatTeacher &model,
@@ -9,7 +11,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
                               CUdeviceptr nextRoot, CUdeviceptr remaining, CUdeviceptr heads,
                               CUdeviceptr next, CUdeviceptr inventory, CUdeviceptr exits,
-                              CUdeviceptr exitCount, sts::train::RealWork real) {
+                              CUdeviceptr exitCount, sts::train::RealWork real,
+                              sts::train::ScoreWork scores) {
     using namespace sts::train;
     const int leaves = count * cap, batch = std::min(leaves, 256);
     for (int p : packet.prefixes)
@@ -25,7 +28,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               reinterpret_cast<int *>(next), reinterpret_cast<int *>(studentNext), shards};
     const auto progress = mem.allocate(leaves * sizeof(SearchLeaf)),
                rows = mem.allocate(batch * sizeof(StudentRow), false);
-    const auto totals = mem.allocate(4 * sizeof(int));
+    const int exitBatch = std::min(128, leaves);
+    const auto exitRows = mem.allocate(exitBatch * sizeof(ExitRow), false);
+    const auto totals = mem.allocate(5 * sizeof(int));
     const auto raw = mem.allocate(std::size_t(batch) * sizes[2] * sizeof(float), false);
     const auto cat = mem.allocate(std::size_t(batch) * sizes[3] * sizeof(int), false);
     std::vector<float> rootInputs(count * 68);
@@ -51,39 +56,56 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     CUevent quantum;
     check(cuEventCreate(&quantum, CU_EVENT_DISABLE_TIMING), "rule quantum event");
     bool submitted = false;
+    SearchTotals result;
     for (;;) {
         auto status = submitted ? cuEventQuery(quantum) : CUDA_SUCCESS;
         if (status == CUDA_SUCCESS) {
             live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states,
                        prefix, budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads,
-                       next, shards, cap, inventory, exits, exitCount, progress, queues, real);
+                       next, shards, cap, inventory, exits, exitCount, progress, queues, real, scores);
             check(cuEventRecord(quantum, rules.stream), "publish rule quantum");
             submitted = true;
         } else if (status != CUDA_ERROR_NOT_READY)
             check(status, "rule quantum");
         live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
-        check(cuMemsetD8Async(totals, 0, 4 * sizeof(int), nullptr), "clear packet counts");
+        live.run("rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
+        check(cuMemsetD8Async(totals, 0, 5 * sizeof(int), nullptr), "clear packet counts");
+        live.run("rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows, totals + 4*sizeof(int));
         check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
         live.run("rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
                  inputs, growing, cap, rows, vectors, visible, totals, raw, cat);
         live.run("rollout_remaining", 1, 1, remaining, totals);
-        const auto size = readback<int>(totals, 4);
+        const auto size = readback<int>(totals, 5);
         const int n = size[0], width = size[1];
         require(n >= 0 && n <= batch && width >= 0 && width <= studentSlots && size[3] >= 0,
                 "invalid student work packet");
         if (n) {
             require(width > 0 && size[3] > 0, "scored an inactive packet");
-            auto scores = model.scoreStudent(reinterpret_cast<const StudentRow *>(rows),
+            auto logits = model.scoreStudent(reinterpret_cast<const StudentRow *>(rows),
                                              features.narrow(0, 0, n).narrow(1, 0, width),
                                              present.narrow(0, 0, n).narrow(1, 0, width), size[2] != 0);
-            live.run("rollout_student_choose", (n + 31) / 32, 32, queues, progress, rows, data(scores), n);
+            live.run("rollout_student_choose", (n + 31) / 32, 32, queues, progress, rows, data(logits), n);
+        }
+        const int done = size[4];
+        require(done >= 0 && done <= exitBatch, "invalid exit value packet");
+        if (done) {
+            auto *batchRows = reinterpret_cast<const ExitRow *>(exitRows);
+            auto values = model.scoreExits(batchRows, done);
+#ifdef STS_VERIFY_MODEL
+            auto independent = model.scoreExits(batchRows, done, true);
+            auto diff = (values - independent).abs().max().item<double>();
+            require(diff < 0.0001, "online exit differs from full teacher");
+            result.maxExitError = std::max(result.maxExitError, diff);
+#endif
+            live.run("rollout_scored_exits", (done + 31) / 32, 32, scores, budgets, exitRows, data(values),
+                     done, remaining);
+            result.scoredExits += done;
         }
         if (!size[3])
             break;
     }
     check(cuEventSynchronize(quantum), "final rule quantum");
     check(cuEventDestroy(quantum), "release rule event");
-    SearchTotals result;
     for (const auto &leaf : readback<SearchLeaf>(progress, leaves)) {
         if (!leaf.depth)
             continue;

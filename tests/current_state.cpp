@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
             const int slot = forced ? 5 : 2;
             std::ifstream file(argv[2], std::ios::binary);
             auto saved = train::CombatSnapshot::read(file);
-            require(saved.slots == 6 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{slot} &&
+            require(saved.slots == 7 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{slot} &&
                         !saved.upper(),
                     "the completed game did not retain its original slot");
             auto &row = saved.rooms.at(slot);
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         require(argc == 1 || argc == 5,
                 "expected optional rank, model round, output fixture and archived battle words");
         train::CombatSnapshot state;
-        state.slots = 6;
+        state.slots = 7;
         state.rank = argc == 5 ? std::stoi(argv[1]) : 0;
         state.round = argc == 5 ? std::stoi(argv[2]) : 0;
         GameContext run(CharacterClass::IRONCLAD, 4209, 0);
@@ -99,6 +99,17 @@ int main(int argc, char **argv) {
         }
         require(card < battle.cards.cardsInHand, "missing playable targeted attack");
         state.capture(5, run, battle, (1 << 15) | ((card + 1) << 10), 256, {61, 13});
+        // An independent, smaller search with lethal enemy attacks. Its
+        // undiscounted loss value is exactly zero on the formal path.
+        const auto hp = battle.player.curHp;
+        const auto enemyMaxHp = battle.monsters.arr[0].maxHp;
+        battle.player.curHp = 1;
+        battle.monsters.arr[0].curHp = 800;
+        battle.monsters.arr[0].maxHp = 800;
+        state.capture(6, run, battle, 1 << 15, 7, {17, 25});
+        battle.player.curHp = hp;
+        battle.monsters.arr[0].curHp = 1;
+        battle.monsters.arr[0].maxHp = enemyMaxHp;
         // A deliberately constructed exit exercises the model input independently
         // of any path through the historical training game.
         battle.outcome = Outcome::PLAYER_VICTORY;

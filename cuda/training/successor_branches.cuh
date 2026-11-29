@@ -4,6 +4,7 @@
 #include "training/branch_step.cuh"
 #include "training/exit_row.h"
 #include "training/student_frame.h"
+#include "rollout/root_results.cuh"
 
 namespace successor_branches {
 using namespace sts::rollout;
@@ -19,7 +20,7 @@ struct FirstAction {
 };
 __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleContext *states,
                                    const int *prefixes, const int *budgets, ActionOrder *input,
-                                   int *worldCount, sts::train::RealReceipt &choice) {
+                                   int *worldCount, sts::train::RealReceipt &choice, int *publicOrder) {
     auto &state = states[g];
     if (state.outcome != sts::Outcome::UNDECIDED)
         return;
@@ -54,6 +55,7 @@ __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleCo
     auto &root = input[g];
     root.count = n;
     for (int a = 0; a < n; ++a) {
+        publicOrder[g * public_buttons + a] = ids[a];
         root.bits[a] = bits[ids[a]];
         root.semantic[a] = 0;
     }
@@ -92,6 +94,22 @@ __device__ __noinline__ void prepare(sts::BattleContext *dest, const sts::Battle
 }
 } // namespace successor_branches
 
+// A leaf keeps its outstanding ticket through value inference. The last
+// scored leaf transfers its ticket to the reduction for its own real game.
+__device__ inline void accept_leaf_value(sts::train::ScoreWork work, int game, int task, int budget,
+                                         float value, int *remaining) {
+    device_state::require(isfinite(value));
+    work.values[task] = value;
+    int before;
+    asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
+                 : "=r"(before) : "l"(work.received + game) : "memory");
+    device_state::require(before >= 0 && before < budget);
+    if (before + 1 == budget)
+        successor_branches::pushRange(work.rootHead, work.rootNext, game, game);
+    else
+        atomicSub(remaining, 1);
+}
+
 extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[0] = sizeof(successor_branches::ActionOrder);
     sizes[1] = sizeof(successor_branches::FirstAction);
@@ -111,7 +129,7 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           unsigned long long *heads, int *next, int shards, int cap,
                           const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
                           sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
-                          sts::train::RealWork real) {
+                          sts::train::RealWork real, sts::train::ScoreWork scores) {
     using namespace successor_branches;
     const int shard = blockIdx.x % shards;
     // Return idle workers to the SM. A subsequent bounded launch handles
@@ -120,7 +138,7 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         if (atomicAdd(nextRoot, 0) < count) {
             const int g = atomicAdd(nextRoot, 1);
             if (g < count) {
-                admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g]);
+                admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
                 if (order[g].count == 1) {
                     // Transfer the root's outstanding ticket to the real rule worker.
                     pushRange(real.head, real.next, g, g);
@@ -182,10 +200,72 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
             pushRange(queues.student + shard, queues.studentNext, task, task);
         } else {
             leaf.outcome = int(b.outcome);
-            if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE)
-                sts::train::writeExit(b, inventory[g], g, task, exits[atomicAdd(exitCount,1)]);
             device_state::require(changeOwner(ownership + page, -1, 1));
-            atomicSub(remaining, 1);
+            if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE) {
+                const int index = atomicAdd(exitCount, 1);
+                sts::train::writeExit(b, inventory[g], g, task, exits[index]);
+                pushRange(scores.exitHeads + shard, scores.exitNext, index, index);
+            } else if (b.outcome == sts::Outcome::PLAYER_LOSS) {
+                accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
+            } else {
+                device_state::require(b.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
+                // The live teacher value is still required. A root containing
+                // a depth cut must never publish a partial mean to the policy.
+                atomicSub(remaining, 1);
+            }
         }
+    }
+}
+
+extern "C" __global__ void rollout_ready_exits(sts::train::ScoreWork work, const sts::train::ExitRow *exits,
+                                               int shards, sts::train::ExitRow *rows, int *size) {
+    __shared__ int source, target;
+    if (!threadIdx.x) {
+        source = -1;
+        for (int k = 0; k < shards && source < 0; ++k)
+            source = successor_branches::popTask(work.exitHeads + (blockIdx.x + k) % shards, work.exitNext);
+        if (source >= 0)
+            target = atomicAdd(size, 1);
+    }
+    __syncthreads();
+    if (source < 0) return;
+    const auto *src = reinterpret_cast<const unsigned char *>(exits + source);
+    auto *dst = reinterpret_cast<unsigned char *>(rows + target);
+    for (int i = threadIdx.x; i < int(sizeof(sts::train::ExitRow)); i += blockDim.x)
+        dst[i] = src[i];
+}
+
+extern "C" __global__ void rollout_scored_exits(sts::train::ScoreWork work, const int *budgets,
+                                                const sts::train::ExitRow *rows, const float *values,
+                                                int n, int *remaining) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        accept_leaf_value(work, rows[i].owner, rows[i].leaf, budgets[rows[i].owner], values[i], remaining);
+}
+
+extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int cap, const int *budgets,
+                                                const successor_branches::ActionOrder *orders, int *remaining) {
+    using namespace sts::rollout;
+    __shared__ int root;
+    if (!threadIdx.x) root = successor_branches::popTask(work.rootHead, work.rootNext);
+    __syncthreads();
+    if (root < 0) return;
+    const int n = orders[root].count, budget = budgets[root];
+    for (int i = threadIdx.x / 32; i < min(n, budget); i += blockDim.x / 32) {
+        const int visits = 1 + (budget - 1 - i) / n;
+        const float mean = meanWorlds(work.values + root * cap + i, n, visits);
+        if (!(threadIdx.x & 31)) {
+            const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
+            work.visits[dst] = visits;
+            work.means[dst] = mean;
+        }
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        // Keep a device-visible ready flag. Its positive value also records
+        // the amount of unfinished packet work (including this reduction).
+        const int outstanding = atomicAdd(remaining, 0);
+        device_state::require(successor_branches::changeOwner(work.published + root, 0, outstanding));
+        atomicSub(remaining, 1);
     }
 }
