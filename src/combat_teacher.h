@@ -1,5 +1,6 @@
 #pragma once
 #include "combat_context.h"
+#include "training/student_frame.h"
 #include "training_checkpoint.h"
 #include <ATen/core/Tensor.h>
 
@@ -13,6 +14,8 @@ struct PrefixBank {
 class CombatTeacher {
     std::map<std::string, at::Tensor> weights;
     at::Tensor deckIds, deckUpgrades, deckMisc, relics, runKeys;
+    std::vector<at::Tensor> inputTables;
+    at::Tensor completionCounts;
     at::Device device;
     const at::Tensor &w(const std::string &key) const;
     at::Tensor linear(const at::Tensor &x, const std::string &name, bool bias = true) const;
@@ -27,5 +30,8 @@ class CombatTeacher {
     // Rows use the public ExitRow ABI in device memory. Returns one trained
     // teacher value per row in publication order.
     at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false) const;
+    at::Tensor bindStudentInputs();
+    at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,
+                            bool changedDecks) const;
 };
 } // namespace sts::train

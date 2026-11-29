@@ -105,6 +105,7 @@ template <class T> std::vector<T> readback(CUdeviceptr ptr, std::size_t count) {
     return result;
 }
 using Roots = sts::train::CombatSnapshot;
+#include "student_search.inc"
 #ifdef STS_VERIFY_MODEL
 #include "../tests/current_gpu_boundary.h"
 #endif
@@ -191,7 +192,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
         }
         std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=0 upper=" << packet.upper()
                   << " exits=" << packet.anchors.size()
-                  << " search_roots=0 branch_buttons=0 branch_transitions=0\n";
+                  << " search_roots=0 branch_buttons=0 first_transitions=0 search_buttons=0 search_transitions=0\n";
         return;
     }
     const int budget = *std::max_element(packet.budgets.begin(), packet.budgets.end());
@@ -219,14 +220,10 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     restoreExits(mem, live, packet, layout[2], int(leaves), exits);
 
     live.run("rollout_restore_battles", (count + 7) / 8, 8, states, made, words, lengths, count);
-    constexpr int threads = 32;
-    const int blocks = live.workerBlocks("rollout_run_first_actions", threads);
-    RuleStream rules;
-    live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix,
-               budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads, next, shards,
-               budget, inventory, exits, exitCount);
     sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
-    check(cuStreamSynchronize(rules.stream), "finish first actions");
+    const auto search=runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix,
+                   budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads, next,
+                   inventory, exits, exitCount);
     const int resolved = readback<int>(exitCount, 1)[0];
     require(resolved >= int(packet.anchors.size()) && resolved <= capacity, "invalid published exit count");
     scorePublished(model, exits, resolved, capacity);
@@ -255,9 +252,15 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 digest = (digest ^ value) * 1099511628211ull;
         }
     }
+    require(search.buttons == allocations + search.draws + search.forced &&
+                allocations == resolved - int(packet.anchors.size()) + search.cutoffs + search.losses,
+            "search decisions or outcomes do not account for every allocated leaf");
 #ifdef STS_VERIFY_MODEL
-    if (handoffFile)
+    if (handoffFile) {
+        require(search.draws > 0 && search.forced > 0 && search.transitions > transitions,
+                "fixture did not exercise student choices and forced successors");
         checkCurrentHandoff(live, states, packet, handoffFile);
+    }
 #endif
     live.run("rollout_destroy_battles", (2 * leaves + 7) / 8, 8, storage, leases, int(2 * leaves));
     live.run("rollout_destroy_battles", (count + 7) / 8, 8, states, made, count);
@@ -265,7 +268,11 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=" << count
               << " search_roots=" << searched << " upper=" << packet.upper()
               << " exits=" << packet.anchors.size() << " branch_buttons=" << allocations
-              << " branch_transitions=" << transitions << " first_action_digest=" << std::hex << digest
+              << " first_transitions=" << transitions << " search_buttons=" << search.buttons
+              << " search_transitions=" << search.transitions << " student_draws=" << search.draws
+              << " forced=" << search.forced << " depth_cuts=" << search.cutoffs
+              << " search_losses=" << search.losses << " first_action_digest=" << std::hex << digest
+              << " leaf_digest=" << search.digest
               << '\n';
 }
 } // namespace

@@ -22,6 +22,10 @@
 #include "training/live_archive.cuh"
 #include "training/successor_branches.cuh"
 #include "training/settled_boundary.cuh"
+#define STS_NATIVE_PRINTED_CARDS
+#include "rollout/paired_pcg.cuh"
+#include "../deck_inputs.cuh"
+#include "training/student_dispatch.cuh"
 
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
                                                    unsigned long long *words, const int *lengths, int count) {

@@ -342,7 +342,14 @@ inline float hand_input(const unsigned long long*w,float role,int id,int level,f
  const int levels=upgrade_levels(w)[0];device_state::require(level>=0&&level<levels);
  const float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
  const float*v=hand_weight(w)+dim*4;
- const float extra=hand_bias(w)[dim]+cost*v[0]+damage(w)[id*levels+level]/DMG_SCALE*v[1]+block(w)[id*levels+level]/BLOCK_SCALE*v[2]+float(selected)*v[3];
+#ifdef STS_NATIVE_PRINTED_CARDS
+ const int index=id*2+int(level>0);
+ const float dmg=id==int(sts::CardId::SEARING_BLOW) ? float(double(level)*(level+7.)*.5+12.) : damage(w)[index];
+ const float blk=block(w)[index];
+#else
+ const float dmg=damage(w)[id*levels+level], blk=block(w)[id*levels+level];
+#endif
+ const float extra=hand_bias(w)[dim]+cost*v[0]+dmg/DMG_SCALE*v[1]+blk/BLOCK_SCALE*v[2]+float(selected)*v[3];
  return role+(card_value+extra);
 }
 // warp_features requires every lane in a full warp to own the same token,

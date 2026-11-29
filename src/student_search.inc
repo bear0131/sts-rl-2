@@ -1,0 +1,102 @@
+// Included alongside the CUDA driver ownership types in branch_packet.cpp.
+struct SearchTotals {
+    long long buttons{}, transitions{}, draws{}, forced{}, cutoffs{}, losses{};
+    Word digest{14695981039346656037ull};
+};
+SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::CombatTeacher &model,
+                              const Roots &packet, int count, int cap, int shards, CUdeviceptr lanes,
+                              CUdeviceptr states, CUdeviceptr prefix, CUdeviceptr budgets, CUdeviceptr order,
+                              CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
+                              CUdeviceptr nextRoot, CUdeviceptr remaining, CUdeviceptr heads,
+                              CUdeviceptr next, CUdeviceptr inventory, CUdeviceptr exits,
+                              CUdeviceptr exitCount) {
+    using namespace sts::train;
+    const int leaves = count * cap, batch = std::min(leaves, 256);
+    for (int p : packet.prefixes)
+        require((p & (1 << 15)) != 0, "checkpoint requires the split-target action contract");
+    const auto abi = mem.allocate(4 * sizeof(int));
+    live.run("rollout_student_layout", 1, 1, abi);
+    const auto sizes = readback<int>(abi, 4);
+    require(sizes[0] == sizeof(StudentRow) && sizes[1] == sizeof(SearchLeaf) && sizes[2] > 0 && sizes[3] > 0,
+            "incompatible student observation ABI");
+    const auto studentHeads = mem.allocate(shards * sizeof(Word)),
+               studentNext = mem.allocate(leaves * sizeof(int), false);
+    const SearchQueues queues{reinterpret_cast<Word *>(heads), reinterpret_cast<Word *>(studentHeads),
+                              reinterpret_cast<int *>(next), reinterpret_cast<int *>(studentNext), shards};
+    const auto progress = mem.allocate(leaves * sizeof(SearchLeaf)),
+               rows = mem.allocate(batch * sizeof(StudentRow), false);
+    const auto totals = mem.allocate(4 * sizeof(int));
+    const auto raw = mem.allocate(std::size_t(batch) * sizes[2] * sizeof(float), false);
+    const auto cat = mem.allocate(std::size_t(batch) * sizes[3] * sizeof(int), false);
+    std::vector<float> rootInputs(count * 68);
+    std::vector<int> growth(count);
+    for (int g = 0; g < count; ++g) {
+        auto &ctx = packet.contexts[g];
+        std::copy(ctx.keys.begin(), ctx.keys.end(), rootInputs.begin() + g * 68 + 64);
+        rootInputs[g * 68 + 67] = ctx.run[0];
+        growth[g] = std::find(ctx.cards.begin(), ctx.cards.begin() + ctx.inventory.deckCount,
+                              int(sts::CardId::RITUAL_DAGGER)) != ctx.cards.begin() + ctx.inventory.deckCount;
+    }
+    const auto inputs = mem.upload(rootInputs), growing = mem.upload(growth);
+    auto options = at::TensorOptions().device(at::Device(at::kCUDA, 0));
+    auto features = at::zeros({batch, studentSlots, 64}, options.dtype(at::kFloat));
+    auto present = at::zeros({batch, studentSlots}, options.dtype(at::kBool));
+    auto bindings = model.bindStudentInputs();
+    auto data = [](const at::Tensor &t) { return reinterpret_cast<CUdeviceptr>(t.data_ptr()); };
+    auto weights = data(bindings), vectors = data(features), visible = data(present);
+    constexpr int threads = 32;
+    const int blocks = std::min((leaves + threads - 1) / threads + count,
+                                std::max(1, live.workerBlocks("rollout_run_first_actions", threads) / 4));
+    RuleStream rules;
+    CUevent quantum;
+    check(cuEventCreate(&quantum, CU_EVENT_DISABLE_TIMING), "rule quantum event");
+    bool submitted = false;
+    for (;;) {
+        auto status = submitted ? cuEventQuery(quantum) : CUDA_SUCCESS;
+        if (status == CUDA_SUCCESS) {
+            live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states,
+                       prefix, budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads,
+                       next, shards, cap, inventory, exits, exitCount, progress, queues);
+            check(cuEventRecord(quantum, rules.stream), "publish rule quantum");
+            submitted = true;
+        } else if (status != CUDA_ERROR_NOT_READY)
+            check(status, "rule quantum");
+        check(cuMemsetD8Async(totals, 0, 4 * sizeof(int), nullptr), "clear packet counts");
+        check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
+        live.run("rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
+                 inputs, growing, cap, rows, vectors, visible, totals, raw, cat);
+        live.run("rollout_remaining", 1, 1, remaining, totals);
+        const auto size = readback<int>(totals, 4);
+        const int n = size[0], width = size[1];
+        require(n >= 0 && n <= batch && width >= 0 && width <= studentSlots && size[3] >= 0,
+                "invalid student work packet");
+        if (n) {
+            require(width > 0 && size[3] > 0, "scored an inactive packet");
+            auto scores = model.scoreStudent(reinterpret_cast<const StudentRow *>(rows),
+                                             features.narrow(0, 0, n).narrow(1, 0, width),
+                                             present.narrow(0, 0, n).narrow(1, 0, width), size[2] != 0);
+            live.run("rollout_student_choose", (n + 31) / 32, 32, queues, progress, rows, data(scores), n);
+        }
+        if (!size[3])
+            break;
+    }
+    check(cuEventSynchronize(quantum), "final rule quantum");
+    check(cuEventDestroy(quantum), "release rule event");
+    SearchTotals result;
+    for (const auto &leaf : readback<SearchLeaf>(progress, leaves)) {
+        if (!leaf.depth)
+            continue;
+        require(leaf.depth == 1 + leaf.forced + leaf.draws && leaf.transitions <= leaf.depth &&
+                    (leaf.outcome != int(sts::Outcome::UNDECIDED) || leaf.depth == 200),
+                "incomplete search leaf");
+        result.buttons += leaf.depth;
+        result.draws += leaf.draws;
+        result.forced += leaf.forced;
+        result.transitions += leaf.transitions;
+        result.losses += leaf.outcome == int(sts::Outcome::PLAYER_LOSS);
+        result.cutoffs += leaf.outcome == int(sts::Outcome::UNDECIDED);
+        for (auto v : {leaf.depth, leaf.transitions, leaf.draws, leaf.outcome})
+            result.digest = (result.digest ^ unsigned(v)) * 1099511628211ull;
+    }
+    return result;
+}

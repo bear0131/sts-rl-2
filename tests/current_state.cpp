@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
                     "the completed game did not retain its original slot");
             auto &row = saved.rooms.at(2);
             auto final = row.battle();
-            require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == 9,
+            require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == 10,
                     "wrong boundary outcome or next decision");
             final->exitBattle(row.room);
             require(row.room.screenState == ScreenState::REWARDS &&
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
         BattleContext battle{};
         battle.init(run, MonsterEncounter::CULTIST);
         battle.monsters.arr[0].curHp = 1;
-        state.capture(2, run, battle, 0, 256, {19, 8});
+        state.capture(2, run, battle, 1 << 15, 256, {19, 8});
         // A deliberately constructed exit exercises the model input independently
         // of any path through the historical training game.
         battle.outcome = Outcome::PLAYER_VICTORY;

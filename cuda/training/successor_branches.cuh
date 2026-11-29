@@ -3,6 +3,7 @@
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
 #include "training/exit_row.h"
+#include "training/student_frame.h"
 
 namespace successor_branches {
 using namespace sts::rollout;
@@ -103,11 +104,13 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           int *worlds, sts::BattleContext *storage, int *ownership,
                           successor_branches::FirstAction *first, int *nextRoot, int *remaining,
                           unsigned long long *heads, int *next, int shards, int cap,
-                          const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount) {
+                          const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
+                          sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
     using namespace successor_branches;
     const int shard = blockIdx.x % shards;
-    const unsigned mask = __activemask();
-    while (!__all_sync(mask, atomicAdd(remaining, 0) == 0)) {
+    // Return idle workers to the SM. A subsequent bounded launch handles
+    // newly returned inference work. Never spin on a model using this GPU.
+    for (int dispatch = 0; dispatch < 16; ++dispatch) {
         if (atomicAdd(nextRoot, 0) < count) {
             const int g = atomicAdd(nextRoot, 1);
             if (g < count) {
@@ -126,17 +129,22 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         int task = -1;
         for (int offset = 0; offset < shards && task < 0; ++offset)
             task = popTask(heads + (shard + offset) % shards, next);
-        if (task < 0) {
-            __nanosleep(256);
-            continue;
-        }
+        if (task < 0)
+            return;
         const int g = task / cap, j = task % cap;
         const int page = (2 * g + int(cursors[g].ordinal & 1)) * cap + j;
         auto &b = storage[page];
         auto &result = first[task];
+        auto &leaf = progress[task];
         bool again = true;
-        if (changeOwner(ownership + page, 0, -1)) {
+        if (!leaf.depth) {
+            device_state::require(changeOwner(ownership + page, 0, -1));
             prepare(&b, states[g], j, order[g], cursors[g], prefixes[g], result);
+            U64 world[5];
+            writeWorld(cursors[g], j / order[g].count, world);
+            for (int k = 0; k < 4; ++k) leaf.rng[k] = world[k + 1];
+            leaf.depth = 1;
+            leaf.transitions = result.moved;
             again = result.moved;
             if (again) {
                 const auto action =
@@ -144,12 +152,25 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                 again = begin(b, action);
                 result.prefix &= split_target::mode;
             }
+            leaf.prefix = result.prefix;
+        } else if (leaf.stage == 1) {
+            leaf.stage = 0;
+            ++leaf.depth;
+            again = !deck_chain::select_source(leaf.chosen, leaf.prefix);
+            if (again) {
+                ++leaf.transitions;
+                again = begin(b, deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix));
+                leaf.prefix &= split_target::mode;
+            }
         }
         for (int n = 0; n < 4 && again; ++n)
             again = step(b);
         if (again)
             pushRange(heads + shard, next, task, task);
-        else {
+        else if (b.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
+            pushRange(queues.student + shard, queues.studentNext, task, task);
+        } else {
+            leaf.outcome = int(b.outcome);
             if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE)
                 sts::train::writeExit(b, inventory[g], g, task, exits[atomicAdd(exitCount,1)]);
             device_state::require(changeOwner(ownership + page, -1, 1));

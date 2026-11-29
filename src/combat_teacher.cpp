@@ -162,6 +162,74 @@ Tensor CombatTeacher::value(const PrefixBank &bank, const Tensor &owners, const 
                   "teacher.value_head.2")
         .flatten();
 }
+Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &features, const Tensor &present,
+                                   bool changedDecks) const {
+    const auto count = features.size(0);
+    auto options = features.options().dtype(at::kInt);
+    auto data = at::from_blob(const_cast<StudentRow *>(rows), {count, I(sizeof(StudentRow) / 4)}, options);
+    auto owners = data.select(1, offsetof(StudentRow, owner) / 4).to(at::kLong);
+    auto positions = data.narrow(1, offsetof(StudentRow, positions) / 4, studentSlots).to(at::kLong);
+    auto legal = data.narrow(1, offsetof(StudentRow, legal) / 4, studentButtons).to(at::kBool);
+    auto allowed = at::cat({roots.present.index_select(0, owners), present}, 1).unsqueeze(1).unsqueeze(1);
+    Tensor changed;
+    PrefixBank refreshed;
+    if (changedDecks) {
+        changed = at::nonzero(data.select(1, offsetof(StudentRow, changed) / 4)).flatten();
+        auto origins = owners.index_select(0, changed);
+        auto ids = deckIds.index_select(0, origins);
+        auto growth = data.narrow(1, offsetof(StudentRow, misc) / 4, ids.size(1))
+                          .index_select(0, changed)
+                          .to(at::kFloat) /
+                      100;
+        auto tokens = roots.tokens.index_select(0, origins);
+        auto deck = tokens.narrow(1, 1, ids.size(1));
+        deck.copy_(at::where(ids.ne(0).unsqueeze(2),
+                             cards(ids, deckUpgrades.index_select(0, origins), growth), deck));
+        refreshed = encodePrefix(tokens, roots.present.index_select(0, origins), true);
+    }
+    auto x = features;
+    const std::string net = "student.combat.";
+    for (std::size_t layer = 0; layer < roots.student.size(); ++layer) {
+        auto name = net + "blocks." + std::to_string(layer);
+        auto p = project(x, weights, name);
+        auto pk = roots.student[layer].first.index_select(0, owners);
+        auto pv = roots.student[layer].second.index_select(0, owners);
+        if (changedDecks) {
+            pk.index_copy_(0, changed, refreshed.student[layer].first);
+            pv.index_copy_(0, changed, refreshed.student[layer].second);
+        }
+        p.k = at::cat({pk.to(p.k.scalar_type()), p.k}, 2);
+        p.v = at::cat({pv.to(p.v.scalar_type()), p.v}, 2);
+        x = attend(x, p, allowed, weights, name);
+    }
+    x = normalized(x, w(net + "norm.weight"), w(net + "norm.bias"));
+    auto state = x.select(1, 0);
+    auto pointer =
+        (linear(x, net + "pointer_key") * linear(state, net + "pointer_query").unsqueeze(1)).sum(2) * .125;
+    auto slots = pointer.gather(1, positions);
+    auto logits = at::zeros({count, studentButtons}, x.options());
+    logits.narrow(1, 0, 1).copy_(linear(state, net + "end"));
+    logits.narrow(1, 1, 5).copy_(slots.narrow(1, 11, 5));
+    logits.slice(1, 6, 91, 6).copy_(at::cat({slots.narrow(1, 1, 10), slots.narrow(1, 16, 5)}, 1));
+    logits.narrow(1, 91, 96).copy_(slots.narrow(1, 25, 96));
+    const std::string subset = net + "complete_head.subset.";
+    auto hands = x.gather(1, positions.narrow(1, 1, 10).unsqueeze(2).expand({-1, -1, 64}));
+    auto h = linear(hands, subset + "hand");
+    auto prefix = data.select(1, offsetof(StudentRow, prefix) / 4).unsqueeze(1);
+    auto selected = at::bitwise_and(at::bitwise_right_shift(prefix, at::arange(10, options)), 1);
+    auto query = at::tanh(linear(state, subset + "state") +
+                          linear((selected.unsqueeze(2) * h).sum(1), subset + "prefix", false));
+    auto next = (query.unsqueeze(1) * linear(h, subset + "choice_key", false)).sum(2) * (1 / std::sqrt(32.));
+    auto valid = legal.narrow(1, 187, 11);
+    auto candidates = valid.narrow(1, 0, 10).to(at::kLong);
+    auto later = candidates.flip({1}).cumsum(1).flip({1}) - candidates;
+    auto capacity = (data.select(1, offsetof(StudentRow, remaining) / 4) - 1).clamp(0, 10).unsqueeze(1);
+    auto completions = completionCounts.index_select(0, (later * 11 + capacity).flatten()).reshape_as(next);
+    auto choices =
+        at::cat({next + completions.log(), linear(query, subset + "stop")}, 1).masked_fill(~valid, -1e9);
+    logits.narrow(1, 187, 11).copy_(choices - choices.logsumexp(1, true));
+    return logits.masked_fill(~legal, -INFINITY);
+}
 Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independent) const {
     static_assert(sizeof(ExitRow) % 4 == 0 && sizeof(int) == 4);
     auto opt = at::TensorOptions().device(device);
