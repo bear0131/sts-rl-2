@@ -14,11 +14,28 @@
 #include "src/game/Card.cpp"
 #include "src/sim/search/Action.cpp"
 #include "src/sim/search/Nosl.cpp"
+#include "training/battle_entrance.h"
+#include "../../game/include/combat/RoomOpening.h"
+extern "C" __global__ void rollout_enter_battles(sts::BattleContext *states, int *made,
+                                                 const sts::train::BattleEntrance *entries,
+                                                 const int *owners, int count) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= count) return;
+    const int g = owners[row];
+    if (made[g]) states[g].~BattleContext();
+    auto &battle = *new (states + g) sts::BattleContext();
+    const auto &entry = entries[g];
+    sts::startRoomBattle(battle, entry, entry.encounter, entry.burningBuff,
+                         [](const sts::MonsterGroup &group) { return hasBossMonster(group); });
+    battle.setHeavenlyPunishment(true);
+    made[g] = 1;
+}
 #include "native/include/state_codec.h"
 #include "sim/search/CombatChoices.h"
 #include "bridge_common.h"
 #include "public_action.h"
 #include "training/combat_choice.cuh"
+#include "training/room_capture.cuh"
 #include "training/live_archive.cuh"
 #include "training/successor_branches.cuh"
 #include "training/settled_boundary.cuh"
@@ -27,6 +44,45 @@
 #include "../deck_inputs.cuh"
 #include "training/student_dispatch.cuh"
 #include "training/teacher_dispatch.cuh"
+#include "training/upper_room.h"
+
+extern "C" __global__ void rollout_admit_room_roots(
+    const sts::train::BattleEntrance *entries,const int *owners,int n,const sts::train::UpperLane *upper,
+    int regularBudget,int bossBudget,sts::rollout::Decision *cursors,int *prefixes,int *budgets,
+    sts::train::RunInventory *inventories,float *inputs,int *growing,int *isBoss,
+    sts::train::RealWork real,sts::train::ScoreWork scores,int *worlds,bool publish) {
+    using namespace sts::train;
+    const int row=blockIdx.x;
+    if(row>=n)return;
+    const int g=owners[row],t=threadIdx.x;
+    const auto &entry=entries[g];
+    auto &inv=inventories[g];
+    for(int j=t;j<relicSlots;j+=blockDim.x) {
+        const bool valid=j<entry.relics.relics.size();
+        inv.relics[j]=valid?int(entry.relics.relics[j].id)+1:0;
+        inv.initialCounters[j]=valid && entry.relics.relics[j].id!=sts::RelicId::ANCIENT_TEA_SET?
+            entry.relics.relics[j].data/10.f:0.f;
+    }
+    for(int j=t;j<sts::Deck::MAX_SIZE;j+=blockDim.x)inv.misc[j]=j<entry.deck.size()?entry.deck.cards[j].misc:0;
+    if(!t) {
+        inv.deckCount=entry.deck.size();inv.relicCount=entry.relics.relics.size();
+        bool growth=false;
+        for(const auto &c:entry.deck.cards)growth|=c.id==sts::CardId::RITUAL_DAGGER;
+        growing[g]=growth;
+        isBoss[g]=entry.curRoom==sts::Room::BOSS;
+        budgets[g]=isBoss[g]?bossBudget:regularBudget;
+        prefixes[g]=split_target::mode;
+        cursors[g]=upper[g].decision;
+        real.window.position[g]=int(upper[g].decision.ordinal-upper[g].first);
+        real.window.arrivals[g]=worlds[g]=scores.received[g]=scores.published[g]=0;
+        real.rows[g]={};real.rooms.notice[g]={};
+        real.boundaryHeaders[g*5]=0;
+        for(int k=0;k<3;++k)inputs[g*68+64+k]=entry.keys[k];
+        inputs[g*68+67]=entry.ascension/20.f;
+    }
+    __syncthreads();
+    if(!t && publish)successor_branches::pushRange(real.window.open,real.window.openNext,g,g);
+}
 
 // Only committed game work enters this queue. Keep the game on its own GPU
 // page and yield a long effect chain without holding any search worker.
@@ -62,6 +118,11 @@ extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::Ba
 }
 
 #include "training/combat_window.cuh"
+extern "C" __global__ void rollout_expired_anchors(const sts::BattleContext *games,const int *owners,int n,
+                                                    const sts::train::RunInventory *inventory,sts::train::ExitRow *rows) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<n){const int g=owners[i]; sts::train::writeExit(games[g],inventory[g],g,-1,rows[i]);}
+}
 
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
                                                    unsigned long long *words, const int *lengths, int count) {
@@ -88,7 +149,8 @@ extern "C" __global__ void rollout_restore_exits(sts::BattleContext *states, int
                                                  unsigned long long *words, const int *lengths,
                                                  const sts::train::RunInventory *inventory,
                                                  sts::train::ExitRow *output, int rootBase, int leafBase,
-                                                 int count) {
+                                                 int count, sts::train::RoomFlow rooms,
+                                                 const sts::rollout::Decision *lanes) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count)
         return;
@@ -96,8 +158,22 @@ extern "C" __global__ void rollout_restore_exits(sts::BattleContext *states, int
     auto &battle = *new (states + i) sts::BattleContext{};
     device_state::Archive<true> in{words + i * 8192, lengths[i]};
     in.field(battle);
-    device_state::require(in.at == lengths[i] && (battle.outcome == sts::Outcome::PLAYER_VICTORY ||
-                                                  battle.outcome == sts::Outcome::PLAYER_ESCAPE));
+    device_state::require(in.at == lengths[i] && battle.outcome != sts::Outcome::UNDECIDED);
     made[i] = 1;
-    sts::train::writeExit(battle, inventory[i], rootBase + i, leafBase + i, output[i]);
+    const int g = rootBase + i;
+    sts::train::captureRoomResult(battle, rooms.results[g]);
+    const bool anchor = battle.outcome != sts::Outcome::PLAYER_LOSS;
+    if (anchor) sts::train::writeExit(battle, inventory[i], g, leafBase + i, output[i]);
+    if (!anchor) rooms.publish(g);
+    rooms.notice[g].anchor = anchor;
+    rooms.notice[g].nextOrdinal = lanes[i].ordinal + int(anchor);
+}
+extern "C" __global__ void rollout_release_saved_anchors(sts::train::RoomFlow rooms, int first,
+                                                        const float *values, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    auto &row = rooms.notice[first + i];
+    device_state::require(row.anchor && !row.ready && isfinite(values[i]));
+    row.value = values[i];
+    rooms.publish(first + i);
 }

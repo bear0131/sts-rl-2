@@ -409,8 +409,12 @@ void executeShopAction(GameContext &gc, const search::GameAction a) {
 void search::GameAction::execute(GameContext &gc) const {
 #ifdef sts_asserts
     if (!isValidAction(gc)) {
+#ifdef __CUDACC_RTC__
+        printf("invalid game action %u at floor %d\n", bits, gc.floorNum);
+#else
         std::cerr << "invalid game action taken: " << bits
         << " seed: " << gc << std::endl;
+#endif
         assert(false);
     }
 #endif

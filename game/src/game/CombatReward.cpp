@@ -74,6 +74,7 @@ int Rewards::getTotalCount() const {
         (emeraldKey ? 1 : 0);
 }
 
+#ifndef __CUDACC_RTC__
 void writeCardReward(std::stringstream &ss, CardReward cardReward) {
     ss << "{ ";
     for (int i = 0; i < cardReward.size(); ++i) {
@@ -125,6 +126,7 @@ std::string Rewards::toString() const {
     return ss.str();
 }
 
+#endif
 Rewards::Rewards(Potion *p, int count) {
     for (int i = 0; i < count; ++i) {
         addPotion(p[i]);

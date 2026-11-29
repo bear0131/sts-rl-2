@@ -2,17 +2,25 @@
 #include "combat_snapshot.h"
 #include "rollout/policy_packet.h"
 #include "combat_teacher.h"
+#include "training/battle_entrance.h"
+#include "run_boundary.h"
+#include "rollout_driver.h"
+#include "rollout_file.h"
+#include "trajectory_copies.h"
+#include "checkpoint_digest.h"
 #include <ATen/ATen.h>
 #include <c10/core/InferenceMode.h>
 #include <cuda.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 #ifdef STS_VERIFY_MODEL
@@ -20,6 +28,7 @@
 #endif
 
 namespace {
+const auto started = std::chrono::steady_clock::now();
 using Word = unsigned long long;
 constexpr int maxWords = 8192;
 struct Played {
@@ -28,113 +37,50 @@ struct Played {
 };
 static_assert(sizeof(Played) == 12);
 
-void check(CUresult result, const char *operation) {
-    if (result == CUDA_SUCCESS)
-        return;
-    const char *detail = nullptr;
-    cuGetErrorString(result, &detail);
-    throw std::runtime_error(std::string(operation) + ": " + (detail ? detail : "CUDA error"));
-}
-void require(bool condition, const char *error) {
-    if (!condition)
-        throw std::runtime_error(error);
-}
-struct Module {
-    CUmodule handle{};
-    explicit Module(const char *file) { check(cuModuleLoad(&handle, file), file); }
-    Module(const Module &) = delete;
-    ~Module() { cuModuleUnload(handle); }
-    int workerBlocks(const char *name, int threads) const {
-        CUfunction fn;
-        CUdevice device;
-        int sms, active;
-        check(cuModuleGetFunction(&fn, handle, name), name);
-        check(cuCtxGetDevice(&device), "current GPU");
-        check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device), "SM count");
-        check(cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, fn, threads, 0), "worker occupancy");
-        require(active > 0, "worker block cannot reside on the GPU");
-        return sms * std::min(active, 2);
-    }
-    template <class... T>
-    void runOn(CUstream stream, const char *name, int blocks, int threads, T... values) const {
-        CUfunction fn;
-        check(cuModuleGetFunction(&fn, handle, name), name);
-        void *args[] = {static_cast<void *>(&values)...};
-        check(cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr), name);
-    }
-    template <class... T> void run(const char *name, int blocks, int threads, T... values) const {
-        runOn(nullptr, name, blocks, threads, values...);
-    }
-};
-struct RuleStream {
-    CUstream stream{};
-    CUevent restored{};
-    RuleStream() {
-        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rules stream");
-        check(cuEventCreate(&restored, CU_EVENT_DISABLE_TIMING), "create restoration event");
-        check(cuEventRecord(restored, nullptr), "record restored roots");
-        check(cuStreamWaitEvent(stream, restored, 0), "make restored roots visible to rules");
-    }
-    ~RuleStream() {
-        cuEventDestroy(restored);
-        cuStreamDestroy(stream);
-    }
-};
-struct Arena {
-    std::vector<CUdeviceptr> pointers;
-    CUdeviceptr allocate(std::size_t bytes, bool clear = true) {
-        CUdeviceptr ptr{};
-        check(cuMemAlloc(&ptr, bytes), "device allocation");
-        pointers.push_back(ptr);
-        if (clear)
-            check(cuMemsetD8Async(ptr, 0, bytes, nullptr), "device clear");
-        return ptr;
-    }
-    template <class T> CUdeviceptr upload(const std::vector<T> &values) {
-        const auto bytes = values.size() * sizeof(T);
-        auto ptr = allocate(bytes, false);
-        check(cuMemcpyHtoD(ptr, values.data(), bytes), "packet upload");
-        return ptr;
-    }
-    ~Arena() {
-        for (auto ptr : pointers)
-            cuMemFree(ptr);
-    }
-};
-template <class T> std::vector<T> readback(CUdeviceptr ptr, std::size_t count) {
-    std::vector<T> result(count);
-    check(cuMemcpyDtoH(result.data(), ptr, count * sizeof(T)), "packet receipt");
-    return result;
-}
+using namespace sts::train::driver;
 using Roots = sts::train::CombatSnapshot;
+int leafStride(const sts::train::Checkpoint &checkpoint, const Roots &packet) {
+    int stride = std::max(checkpoint.normalBudget, checkpoint.bossBudget);
+    for (int budget : packet.budgets)
+        stride = std::max(stride, budget);
+    require(stride > 0, "empty search budget");
+    return stride;
+}
+#include "resident_rooms.inc"
 #include "student_search.inc"
 #ifdef STS_VERIFY_MODEL
 #include "../tests/current_gpu_boundary.h"
 #endif
-void scorePublished(sts::train::CombatTeacher &model, CUdeviceptr published, int rows, int slots) {
+void scorePublished(sts::train::CombatTeacher &model, CUdeviceptr published, int rows, int slots,
+                    const Module &live, sts::train::RoomFlow flow, int first) {
+#ifdef STS_VERIFY_MODEL
     auto options = at::TensorOptions().device(at::Device(at::kCUDA, 0));
     auto leafValues = at::full({slots}, NAN, options.dtype(at::kFloat));
     double maxError = 0;
+#endif
     static_assert(offsetof(sts::train::ExitRow, leaf) == sizeof(int));
     for (int start = 0; start < rows; start += 128) {
         const int n = std::min(128, rows - start);
         auto *batch = reinterpret_cast<sts::train::ExitRow *>(published) + start;
         auto score = model.scoreExits(batch, n);
+        live.run("rollout_release_saved_anchors", (n + 31) / 32, 32, flow, first + start,
+                 reinterpret_cast<CUdeviceptr>(score.data_ptr()), n);
+#ifdef STS_VERIFY_MODEL
         auto ids =
             at::from_blob(batch, {n, std::int64_t(sizeof(*batch) / sizeof(int))}, options.dtype(at::kInt))
                 .select(1, 1)
                 .to(at::kLong);
         leafValues.index_copy_(0, ids, score);
-#ifdef STS_VERIFY_MODEL
         auto full = model.scoreExits(batch, n, true);
         maxError = std::max(maxError, (score - full).abs().max().item<double>());
         require(at::isfinite(full).all().item<bool>() && maxError < 0.0001,
                 "cached teacher differs from full sequence");
 #endif
     }
+#ifdef STS_VERIFY_MODEL
     require(leafValues.isfinite().sum().item<int>() == rows, "exit leaf value missing or duplicate");
-    std::cout << "teacher_exit_values=" << rows << " value_sum=" << leafValues.nansum().item<double>()
-              << " prefix_rows=" << model.roots.present.size(0)
+#endif
+    std::cout << "teacher_exit_values=" << rows << " prefix_rows=" << model.roots.present.size(0)
               << " prefix_width=" << model.roots.present.size(1)
               << " student_kv_banks=" << model.roots.student.size();
 #ifdef STS_VERIFY_MODEL
@@ -142,29 +88,34 @@ void scorePublished(sts::train::CombatTeacher &model, CUdeviceptr published, int
 #endif
     std::cout << '\n';
 }
-void restoreExits(Arena &mem, const Module &module, const Roots &packet, int stateBytes, int leafBase,
-                  CUdeviceptr output) {
-    const int n = int(packet.anchorGames.size());
+void restoreExits(Arena &mem, const Module &module, const Roots &packet, CUdeviceptr states, CUdeviceptr made,
+                  int leafBase, CUdeviceptr output, sts::train::RoomFlow flow) {
+    auto slots = packet.anchorGames;
+    slots.insert(slots.end(), packet.lossGames.begin(), packet.lossGames.end());
+    const int n = int(slots.size());
     if (!n)
         return;
     std::vector<Word> words(std::size_t(n) * Roots::maxWords);
     std::vector<int> lengths;
+    std::vector<sts::rollout::Decision> cursors;
     std::vector<sts::train::RunInventory> inventory;
     for (int i = 0; i < n; ++i) {
-        const auto &state = packet.rooms.at(packet.anchorGames[i]).battleWords;
+        const auto &state = packet.rooms.at(slots[i]).battleWords;
         lengths.push_back(int(state.size()));
+        cursors.push_back(packet.rooms.at(slots[i]).lane);
         std::copy(state.begin(), state.end(), words.begin() + std::size_t(i) * Roots::maxWords);
-        inventory.push_back(packet.anchorContexts[i].inventory);
+        if (i < int(packet.anchorContexts.size()))
+            inventory.push_back(packet.anchorContexts[i].inventory);
     }
-    const auto saved = mem.upload(words), sizes = mem.upload(lengths), items = mem.upload(inventory);
-    const auto states = mem.allocate(std::size_t(n) * stateBytes, false),
-               made = mem.allocate(n * sizeof(int));
+    const auto saved = mem.upload(words), sizes = mem.upload(lengths);
+    const auto items = inventory.empty() ? CUdeviceptr{} : mem.upload(inventory);
     module.run("rollout_restore_exits", (n + 7) / 8, 8, states, made, saved, sizes, items, output,
-               int(packet.games.size()), leafBase, n);
-    module.run("rollout_destroy_battles", (n + 7) / 8, 8, states, made, n);
+               int(packet.games.size()), leafBase, n, flow, mem.upload(cursors));
 #ifdef STS_VERIFY_MODEL
-    auto actual = readback<sts::train::ExitRow>(output, n);
-    for (int i = 0; i < n; ++i) {
+    if (packet.anchors.empty())
+        return;
+    auto actual = readback<sts::train::ExitRow>(output, packet.anchors.size());
+    for (int i = 0; i < int(actual.size()); ++i) {
         const auto &wanted = packet.anchors[i];
         require(actual[i].owner == wanted.owner && actual[i].leaf == wanted.leaf &&
                     std::memcmp(&actual[i], &wanted, sizeof(wanted)) == 0,
@@ -173,43 +124,58 @@ void restoreExits(Arena &mem, const Module &module, const Roots &packet, int sta
 #endif
 }
 void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live,
-             const char *handoffFile, const char *advancedFile, int horizon) {
+             const Module &roomModule, const char *handoffFile, const char *advancedFile,
+             const char *trajectoryFile, int horizon) {
     Arena mem;
     c10::InferenceMode inference;
     auto contexts = packet.contexts;
     contexts.insert(contexts.end(), packet.anchorContexts.begin(), packet.anchorContexts.end());
-    const int count = int(packet.lengths.size());
-    auto abi = mem.allocate(5 * sizeof(int));
-    live.run("rollout_successor_layout", 1, 1, abi);
-    auto layout = readback<int>(abi, 5);
-    require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0 &&
-                layout[3] == sizeof(sts::train::RunInventory) && layout[4] == sizeof(sts::train::ExitRow),
-            "incompatible battle kernels");
-    if (!count) {
-        require(!advancedFile, "no live combat decision to save");
-        if (!packet.anchors.empty()) {
-            sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
-            const auto exits = mem.allocate(packet.anchors.size() * sizeof(sts::train::ExitRow));
-            restoreExits(mem, live, packet, layout[2], 0, exits);
-            scorePublished(model, exits, int(packet.anchors.size()), int(packet.anchors.size()));
-        }
-        std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=0 upper=" << packet.upper()
-                  << " exits=" << packet.anchors.size()
-                  << " search_roots=0 branch_buttons=0 first_transitions=0 search_buttons=0 search_transitions=0\n";
-        return;
+    const int initial = int(packet.lengths.size());
+    ResidentRooms rooms(mem, roomModule, packet, horizon);
+    const int count = rooms.size();
+    std::vector<sts::train::EpisodeClock> clocks(count);
+    for (int g = 0; g < count; ++g) {
+        const int slot = rooms.slots[g];
+        const auto &state = packet.rooms.at(slot);
+        std::pair<int, int> clock{state.elapsed, state.episodeLimit};
+        if (clock.first < 0 && std::size_t(slot) < cp.episodeClocks.size())
+            clock = cp.episodeClocks[slot];
+        require(!trajectoryFile || clock.first >= 0, "full trajectory requires a saved episode clock");
+        if (clock.first >= 0)
+            clocks[g] = {clock.first, clock.second};
     }
-    const int budget = *std::max_element(packet.budgets.begin(), packet.budgets.end());
+    rooms.flow.clock = reinterpret_cast<sts::train::EpisodeClock *>(mem.upload(clocks));
+    Roots saved;
+    saved.rank = packet.rank;
+    saved.round = packet.round;
+    saved.slots = packet.slots;
+    auto abi = mem.allocate(8 * sizeof(int));
+    live.run("rollout_successor_layout", 1, 1, abi);
+    auto layout = readback<int>(abi, 8);
+    require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0 &&
+                layout[3] == sizeof(sts::train::RunInventory) && layout[4] == sizeof(sts::train::ExitRow) &&
+                layout[5] == sizeof(sts::train::RoomResult) && layout[6] == sizeof(sts::train::RoomNotice) &&
+                layout[7] == sizeof(sts::train::RoomFlow),
+            "incompatible battle kernels");
+    require(count > 0, "empty rollout");
+    const int budget = leafStride(cp, packet);
     const auto samples = std::size_t(count) * horizon;
     const auto maxIndex = std::size_t(std::numeric_limits<int>::max());
     require(samples <= maxIndex / sts::train::studentButtons &&
-                samples * budget <= maxIndex - packet.anchors.size(), "combat window exceeds device indices");
-    std::vector<int> indices(count);
-    std::iota(indices.begin(), indices.end(), 0);
+                samples * budget <= maxIndex - packet.anchors.size(),
+            "combat window exceeds device indices");
     const auto states = mem.allocate(std::size_t(count) * layout[2], false);
     const auto made = mem.allocate(count * sizeof(int));
-    const auto words = mem.upload(packet.words), lengths = mem.upload(packet.lengths);
-    const auto lanes = mem.upload(packet.lanes);
-    const auto prefix = mem.upload(packet.prefixes), budgets = mem.upload(packet.budgets);
+    const auto words = initial ? mem.upload(packet.words) : CUdeviceptr{},
+               lengths = initial ? mem.upload(packet.lengths) : CUdeviceptr{};
+    auto allLanes = packet.lanes;
+    for (int i = initial; i < count; ++i)
+        allLanes.push_back(packet.rooms.at(rooms.slots[i]).lane);
+    const auto lanes = mem.upload(allLanes);
+    auto initialPrefix = packet.prefixes, initialBudget = packet.budgets;
+    initialPrefix.resize(count);
+    initialBudget.resize(count);
+    const auto prefix = mem.upload(initialPrefix), budgets = mem.upload(initialBudget);
     using sts::train::RealReceipt;
     const auto receipts = mem.allocate(count * sizeof(RealReceipt));
     const auto boundaryWords = mem.allocate(std::size_t(count) * Roots::maxWords * sizeof(Word), false);
@@ -218,259 +184,308 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     auto floats = [&](std::size_t n) { return reinterpret_cast<float *>(mem.allocate(n * sizeof(float))); };
     auto epochs = [&](int n) { return reinterpret_cast<Word *>(mem.allocate(n * sizeof(Word))); };
     const auto traceColumns = samples * sts::train::studentButtons;
+#ifdef STS_VERIFY_MODEL
+    auto *history = floats(traceColumns);
+    auto *visitHistory = ints(traceColumns);
+#else
+    auto *history = trajectoryFile ? floats(traceColumns) : nullptr;
+    int *visitHistory = nullptr;
+#endif
     using sts::train::CombatStep;
-    const sts::train::CombatWindow window{count, horizon, int(packet.anchors.size()), ints(count),
-        ints(count), ints(1), epochs(1), epochs(1), ints(count), ints(count),
+    const sts::train::CombatWindow window{
+        count,
+        horizon,
+        int(packet.anchors.size()),
+        ints(count),
+        ints(count),
+        ints(1),
+        epochs(1),
+        epochs(1),
+        ints(count),
+        ints(count),
         reinterpret_cast<CombatStep *>(mem.allocate(samples * sizeof(CombatStep))),
-        floats(traceColumns), floats(traceColumns), ints(traceColumns)};
-    const sts::train::RealWork real{
-        reinterpret_cast<Word *>(mem.allocate(sizeof(Word))),
-        reinterpret_cast<int *>(mem.allocate(count * sizeof(int), false)),
-        reinterpret_cast<RealReceipt *>(receipts), reinterpret_cast<Word *>(boundaryWords),
-        reinterpret_cast<int *>(headers), window};
+        history,
+        visitHistory};
+    const sts::train::RealWork real{reinterpret_cast<Word *>(mem.allocate(sizeof(Word))),
+                                    reinterpret_cast<int *>(mem.allocate(count * sizeof(int), false)),
+                                    reinterpret_cast<RealReceipt *>(receipts),
+                                    reinterpret_cast<Word *>(boundaryWords),
+                                    reinterpret_cast<int *>(headers),
+                                    window,
+                                    rooms.flow};
     const auto order = mem.allocate(std::size_t(count) * layout[0]);
     const auto worlds = mem.allocate(count * sizeof(int));
     const auto leaves = std::size_t(count) * budget;
-    const auto storage = mem.allocate(leaves * layout[2], false);
+    std::size_t available{}, totalMemory{};
+    check(cuMemGetInfo(&available, &totalMemory), "available search memory");
+    const auto desired = std::max<std::size_t>(budget, std::size_t(count) * cp.normalBudget);
+    const int physicalPages = int(std::min({leaves, desired, available / 3 / std::size_t(layout[2])}));
+    require(physicalPages > 0, "insufficient memory for a search battle");
+    const auto storage = mem.allocate(std::size_t(physicalPages) * layout[2], false);
     const auto leases = mem.allocate(leaves * sizeof(int));
     const auto played = mem.allocate(leaves * sizeof(Played));
     constexpr int shards = 16;
     const auto remaining = mem.upload(std::vector<int>{count});
     const auto heads = mem.allocate(shards * sizeof(Word));
     const auto next = mem.allocate(leaves * sizeof(int), false);
-    const int capacity = int(leaves + packet.anchors.size());
+    const int capacity = int(leaves + packet.anchors.size() + count);
     const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
-    const sts::train::ScoreWork scores{epochs(shards), epochs(1), ints(capacity), ints(count),
-                                       ints(count), ints(columns), ints(columns), ints(count),
-                                       floats(leaves), floats(columns),epochs(1),epochs(1),ints(count),
-                                       ints(leaves),floats(columns)};
-    const auto inventory = mem.upload(packet.inventories);
+    const sts::train::ScoreWork scores{epochs(shards), epochs(1),       ints(capacity), ints(count),
+                                       ints(count),    ints(columns),   ints(columns),  ints(count),
+                                       floats(leaves), floats(columns), epochs(1),      epochs(1),
+                                       ints(count),    ints(leaves),    floats(columns)};
+    auto inventories = packet.inventories;
+    for (const auto &ctx : packet.anchorContexts)
+        inventories.push_back(ctx.inventory);
+    inventories.resize(count);
+    const auto inventory = mem.upload(inventories);
     const auto exits = mem.allocate(std::size_t(capacity) * sizeof(sts::train::ExitRow));
     const auto exitCount = mem.upload(std::vector<int>{int(packet.anchors.size())});
-    restoreExits(mem, live, packet, layout[2], int(leaves), exits);
+    restoreExits(mem, live, packet, states + std::size_t(initial) * layout[2], made + initial * sizeof(int),
+                 int(leaves), exits, rooms.flow);
 
-    live.run("rollout_restore_battles", (count + 7) / 8, 8, states, made, words, lengths, count);
+    if (initial)
+        live.run("rollout_restore_battles", (initial + 7) / 8, 8, states, made, words, lengths, initial);
     sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
-    const auto search=runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix,
-                   budgets, order, worlds, storage, leases, played, remaining, heads, next,
-                   inventory, exits, exitCount, real, scores);
-    const int resolved = readback<int>(exitCount, 1)[0];
     const int anchors = int(packet.anchors.size());
-    require(anchors + search.scoredExits == resolved, "published exit did not reach its teacher");
-    if (anchors)
-        scorePublished(model, exits, anchors, capacity);
-    const auto rootReady = readback<int>(reinterpret_cast<CUdeviceptr>(scores.published), count);
-    const auto received = readback<int>(reinterpret_cast<CUdeviceptr>(scores.received), count);
-    const auto visits = readback<int>(reinterpret_cast<CUdeviceptr>(scores.visits), columns);
-    require(readback<int>(remaining, 1)[0] == 0, "unfinished branch work");
-    const auto counts = readback<int>(worlds, count);
-    const auto published = readback<int>(leases, leaves);
-    const auto outputs = readback<Played>(played, leaves);
-    int searched = 0, readyEarly = 0, crossStep = 0, actions = 0, moves = 0, concurrent = 0;
-    long long transitions = 0, allocations = 0;
-    const auto positions = readback<int>(reinterpret_cast<CUdeviceptr>(window.position), count);
-    for (int g : indices) {
-        require(positions[g] > 0 && positions[g] <= horizon, "invalid decision count");
-        for (int t = 0; t < positions[g]; ++t) {
-            const auto &step = search.steps[t * count + g];
-            const auto &action = step.action;
-            require(action.started && action.nextOrdinal == packet.lanes[g].ordinal + t + 1 &&
-                        std::isfinite(action.value) && std::isfinite(action.logp) &&
-                        (action.moved == 0 || action.moved == 1) &&
-                        (step.leaves == 0 || step.leaves == packet.budgets[g]) &&
-                        step.buttons == step.leaves + step.draws + step.forced &&
-                        (step.outcome == int(sts::Outcome::UNDECIDED) || t + 1 == positions[g]),
-                    "invalid archived combat decision");
-            ++actions;
-            moves += action.moved;
-            concurrent += action.otherWork > 0;
-            searched += step.leaves > 0;
-            transitions += step.firstMoves;
-            allocations += step.leaves;
-            readyEarly += step.published > 1;
-            crossStep += step.whileFirstOpen;
-        }
+    if (anchors) {
+        scorePublished(model, exits, anchors, capacity, live, rooms.flow, initial);
     }
+    std::unique_ptr<sts::train::RolloutFile> archive;
+    if (trajectoryFile)
+        archive = std::make_unique<sts::train::RolloutFile>(trajectoryFile, rooms.slots, horizon, cp.rank,
+                                                            cp.round, sha256(cp.archiveBytes()));
+    const auto search =
+        runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
+                         worlds, storage, leases, played, remaining, heads, next, inventory, exits, exitCount,
+                         real, scores, rooms, made, cp, archive.get(), physicalPages);
+    const int resolved = readback<int>(exitCount, 1)[0];
+    const auto cursors = readback<sts::rollout::Decision>(lanes, count);
+    const auto upper = readback<sts::train::UpperLane>(search.upperLanes, count);
+    const auto lastBudget = readback<int>(budgets, count);
+    const auto prefixes = readback<int>(prefix, count);
+    int searched = 0, actions = 0, moves = 0, concurrent = 0, upperActions = 0, upperMoves = 0,
+        anchorActions = 0;
+    long long allocations = 0, transitions = 0;
     Word digest = 14695981039346656037ull;
-    for (int i : indices) {
-        const bool hasSearch = counts[i] > 0;
-        const int wanted = hasSearch ? packet.budgets[i] : 0;
-        require(received[i] <= wanted && (rootReady[i] > 0) == (wanted > 0 && received[i] == wanted),
-                "search root readiness differs from its own budget");
-        auto firstVisit = visits.begin() + i * sts::train::studentButtons;
-        require(std::accumulate(firstVisit, firstVisit + sts::train::studentButtons, 0) ==
-                    (rootReady[i] ? wanted : 0), "public visits do not cover completed root");
-        for (int j = 0; j < budget; ++j) {
-            const bool assigned = hasSearch && j < packet.budgets[i];
-            require(published[i * budget + j] == int(assigned), "unexpected search page ownership");
-            if (!assigned)
-                continue;
-            const auto out = outputs[i * budget + j];
-            require(out.moved == 0 || out.moved == 1, "invalid transition flag");
-            for (auto value : {out.executed, unsigned(out.prefix), unsigned(out.moved)})
-                digest = (digest ^ value) * 1099511628211ull;
+    require(readback<int>(remaining, 1)[0] == 0, "unfinished rollout work");
+    require(readback<int>(reinterpret_cast<CUdeviceptr>(window.initialPending), 1)[0] == 0,
+            "missing initial actions");
+    for (int g = 0; g < count; ++g) {
+        const auto first = allLanes[g];
+        for (int step = 0; step < horizon; ++step) {
+            const auto index = std::size_t(step) * count + g;
+            const auto &combat = search.steps[index];
+            const auto &room = search.rooms[index];
+            require(bool(combat.action.started) != (room.phase != 0),
+                    "missing or duplicate trajectory decision");
+            int action;
+            if (combat.action.started) {
+                const auto &r = combat.action;
+                require(r.nextOrdinal == first.ordinal + step + 1 && std::isfinite(r.value) &&
+                            std::isfinite(r.logp) &&
+                            combat.buttons == combat.leaves + combat.draws + combat.forced,
+                        "invalid combat decision");
+                action = r.button;
+                ++actions;
+                moves += r.moved;
+                concurrent += r.otherWork > 0;
+                searched += combat.leaves > 0;
+                allocations += combat.leaves;
+                transitions += combat.firstMoves;
+            } else {
+                require(room.owner == g && room.decision.lane_key == first.lane_key &&
+                            room.decision.ordinal == first.ordinal + step && std::isfinite(room.value) &&
+                            std::isfinite(room.logp),
+                        "invalid room decision");
+                action = room.action;
+                if (room.phase == 1)
+                    ++anchorActions;
+                else {
+                    ++upperActions;
+                    upperMoves += room.transition;
+                }
+            }
+            digest = (digest ^ unsigned(action)) * 1099511628211ull;
         }
+        const bool combat = upper[g].state == sts::train::InBattle;
+        require(combat || upper[g].state == sts::train::WindowDone, "owner still has outstanding room work");
+        const auto last = combat ? cursors[g] : upper[g].decision;
+        require(last.ordinal == first.ordinal + horizon, "game did not finish its own decision window");
     }
     require(search.buttons == allocations + search.draws + search.forced &&
-                allocations == resolved - int(packet.anchors.size()) + search.cutoffs + search.losses,
-            "search decisions or outcomes do not account for every allocated leaf");
-    require(search.scoredCuts == search.cutoffs && search.policies == actions,
-            "leaf value count disagrees with search outcomes");
-    std::cout << "online_teacher_exits=" << search.scoredExits
-              << " valued_losses=" << search.losses << " valued_cutoffs=" << search.scoredCuts
-              << " teacher_real_policies=" << search.policies
-              << " ready_search_roots=" << searched << " ready_with_other_work=" << readyEarly;
-#ifdef STS_VERIFY_MODEL
-    std::cout << " online_cached_full_max_abs=" << search.maxExitError << " live_cached_full_max_abs=" << search.maxPolicyError;
-#endif
-    std::cout << '\n';
-    const auto actual = readback<RealReceipt>(receipts, count);
-    const auto cursors = readback<sts::rollout::Decision>(lanes, count);
-    std::vector<int> advanced;
+                allocations == resolved - anchors + search.cutoffs + search.losses,
+            "missing search leaf");
+    require(search.scoredCuts == search.cutoffs && search.policies == actions &&
+                search.scoredExits + anchors == resolved - anchors + anchorActions,
+            "missing teacher result");
+    std::vector<unsigned char> starts(count);
     for (int g = 0; g < count; ++g) {
-        const auto &r = actual[g];
-        require(r.started && r.nextOrdinal == packet.lanes[g].ordinal + positions[g] &&
-                    r.nextOrdinal == cursors[g].ordinal && (r.moved == 0 || r.moved == 1) &&
-                    std::isfinite(r.value) && std::isfinite(r.logp),
-                "missing teacher policy or real action");
-        advanced.push_back(g);
+        const int slot = rooms.slots[g];
+        const auto &saved = packet.rooms.at(slot);
+        if (saved.episodeStart >= 0)
+            starts[g] = saved.episodeStart;
+        else if (saved.room.outcome != sts::GameOutcome::UNDECIDED || saved.room.act > 3 ||
+                 std::find(packet.lossGames.begin(), packet.lossGames.end(), slot) != packet.lossGames.end())
+            starts[g] = 1;
+        else if (std::size_t(slot) < cp.starts.size())
+            starts[g] = cp.starts[slot];
+        else
+            require(!archive, "boundary and checkpoint both omit episode start");
     }
-    if (advancedFile) {
-        require(!advanced.empty(), "no advanced game boundary to save");
-        Roots saved;
-        saved.rank = packet.rank;
-        saved.round = packet.round;
-        saved.slots = packet.slots;
-        const auto prefixes = readback<int>(prefix, count);
-        auto header = readback<int>(headers, count * 5);
-        for (int g : advanced) {
-            const auto &source = packet.rooms.at(packet.games[g]);
-            auto wordsAt = boundaryWords + std::size_t(g) * Roots::maxWords * sizeof(Word);
-            if (!header[5 * g]) {
-                auto which = mem.upload(std::vector<int>{g});
-                auto outHeader = headers + 5 * g * sizeof(int);
-                live.run("live_export_battles", 1, 1, states, which, wordsAt, outHeader, 1);
-                auto result = readback<int>(outHeader, 5);
-                std::copy(result.begin(), result.end(), header.begin() + 5 * g);
-            }
-            require(header[5*g] > 0 && header[5*g] <= Roots::maxWords && header[5*g+4],
-                    "unrepresentable real game boundary");
-            saved.captureDevice(source.slot, source.room, prefixes[g], source.budget, cursors[g], source.cursor,
-                                readback<Word>(wordsAt, header[5*g]));
+    const int blockSteps = std::max(1, int((4u << 20) / (columns * sizeof(float))));
+    std::vector<float> behavior;
+    for (int step = 0; step < horizon; ++step) {
+        if (archive && step % blockSteps == 0) {
+            const auto base =
+                reinterpret_cast<CUdeviceptr>(window.behavior) + std::size_t(step) * columns * sizeof(float);
+            behavior = readback<float>(base, columns * std::min(blockSteps, horizon - step));
         }
-        std::ofstream file(advancedFile, std::ios::binary);
-        saved.write(file);
-        file.close();
-        require(bool(file), "could not write advanced game boundaries");
+        for (int g = 0; g < count; ++g) {
+            auto index = std::size_t(step) * count + g;
+            const auto &combat = search.steps[index];
+            const auto &room = search.rooms[index];
+            const auto limit = search.timeLimits[index];
+            const bool endedNaturally =
+                room.phase ? room.outcome != int(sts::GameOutcome::UNDECIDED) || room.newAct > 3
+                           : combat.outcome == int(sts::Outcome::PLAYER_LOSS);
+            const bool end = endedNaturally || limit.truncated;
+            if (archive) {
+                sts::train::TrainingTarget target{};
+                target.starts = starts[g];
+                target.actions = room.phase ? room.action : combat.action.button;
+                target.logp = room.phase ? room.logp : combat.action.logp;
+                target.values = room.phase ? room.value : combat.action.value;
+                target.ending = endedNaturally
+                                    ? (room.phase && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) ||
+                                                      room.newAct > 3)
+                                           ? 1
+                                           : 2)
+                                    : (limit.truncated ? 3 : 0);
+                if (room.phase) {
+                    target.endAct = room.newAct;
+                    target.endFloor = room.newFloor;
+                    double reward = .002 * std::max(0, room.newFloor - room.floor);
+                    if (room.act <= 1 && room.newAct > 1)
+                        reward += .1;
+                    if (room.act <= 2 && room.newAct > 2)
+                        reward += .2;
+                    if (end && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) || room.newAct > 3))
+                        reward += 1.;
+                    target.rewards = float(reward);
+                }
+                target.rewards += limit.bootstrap;
+                if (room.phase == 1) {
+                    std::fill_n(target.behavior, 198, -std::numeric_limits<float>::infinity());
+                    target.behavior[0] = 0.f;
+                } else
+                    std::copy_n(behavior.data() + (step % blockSteps) * columns + g * 198, 198,
+                                target.behavior);
+                require(target.actions >= 0 && target.actions < 198 &&
+                            target.logp == target.behavior[target.actions],
+                        "training action and behavior disagree");
+                archive->outcome(step, g, target);
+            }
+            starts[g] = end;
+        }
     }
-    std::cout << "real_actions=" << actions << " real_transitions=" << moves
-              << " advanced_with_other_work=" << concurrent
-              << " steps_completed_before_all_first=" << crossStep << '\n';
+    if (advancedFile || archive) {
+        const auto finalClocks =
+            readback<sts::train::EpisodeClock>(reinterpret_cast<CUdeviceptr>(rooms.flow.clock), count);
+        std::vector<int> battles;
+        for (int g = 0; g < count; ++g)
+            if (upper[g].state == sts::train::InBattle)
+                battles.push_back(g);
+        if (!battles.empty())
+            live.run("live_export_battles", (int(battles.size()) + 7) / 8, 8, states, mem.upload(battles),
+                     boundaryWords, headers, int(battles.size()));
+        const auto h = readback<int>(headers, battles.size() * 5);
+        std::vector<int> positions(count, -1);
+        for (int i = 0; i < int(battles.size()); ++i)
+            positions[battles[i]] = i;
+        rooms.exportRooms([&](int g, const std::string &encoded) {
+            std::istringstream stream(encoded, std::ios::binary);
+            auto room = sts::train::readRoom(stream);
+            require(stream.peek() == std::char_traits<char>::eof(), "trailing room output");
+            const int i = positions[g], slot = rooms.slots[g];
+            if (i < 0)
+                saved.captureRoom(slot, room, upper[g].decision, upper[g].cursor);
+            else {
+                const int length = h[i * 5];
+                require(length > 0 && length <= Roots::maxWords && h[i * 5 + 4], "invalid exported battle");
+                saved.captureDevice(
+                    slot, room, prefixes[g], lastBudget[g], cursors[g], upper[g].cursor,
+                    readback<Word>(boundaryWords + std::size_t(i) * Roots::maxWords * sizeof(Word), length));
+            }
+            saved.rooms.at(slot).episodeStart = starts[g];
+            saved.rooms.at(slot).elapsed = finalClocks[g].elapsed;
+            saved.rooms.at(slot).episodeLimit = finalClocks[g].limit;
+        });
+        if (advancedFile)
+            writeAdvanced(saved, advancedFile);
+        if (archive) {
+            saved.round = cp.round + 1;
+            writeAdvanced(saved, archive->nextBoundary().string().c_str());
+        }
+    }
+    std::cout << "real_actions=" << samples << " real_combat_actions=" << actions
+              << " upper_actions=" << upperActions << " real_anchor_actions=" << anchorActions
+              << " real_transitions=" << moves + upperMoves << " advanced_with_other_work=" << concurrent
+              << '\n';
 #ifdef STS_VERIFY_MODEL
-    if (horizon > 1) {
-        const auto history = readback<float>(reinterpret_cast<CUdeviceptr>(window.behavior), traceColumns);
-        const auto means = readback<float>(reinterpret_cast<CUdeviceptr>(window.means), traceColumns);
-        const auto visits = readback<int>(reinterpret_cast<CUdeviceptr>(window.visits), traceColumns);
-        for (int g : indices) {
-            auto cursor = packet.lanes[g];
-            for (int t = 0; t < positions[g]; ++t, ++cursor.ordinal) {
-                const int row = t * count + g;
-                const auto &step = search.steps[row];
-                const auto start = row * sts::train::studentButtons;
-                const auto *p = history.data() + start;
-                double total = 0;
-                int covered = 0;
-                for (int i = 0; i < sts::train::studentButtons; ++i) {
-                    total += std::exp(double(p[i]));
-                    const auto n = visits[start + i];
-                    require(n >= 0 && std::isfinite(means[start + i]) && (n || means[start + i] == 0),
-                            "invalid stored search mean");
-                    covered += n;
-                }
-                require(std::abs(total - 1.) < 1e-5 && covered == step.leaves, "invalid stored combat policy");
-                const auto ticket = sts::rollout::ticket(cursor, sts::rollout::Draw::RealAction);
-                const auto threshold = double(ticket >> 11) * 0x1.0p-53 * total;
-                int id = 0;
-                double sum = std::exp(double(p[id]));
-                while (sum <= threshold && id + 1 < sts::train::studentButtons)
-                    sum += std::exp(double(p[++id]));
-                require(step.action.button == id && step.action.logp == p[id], "stale combat decision");
-            }
-        }
-        std::cout << "verified_window_policies=" << actions << '\n';
+    const auto archivedLogp = readback<float>(reinterpret_cast<CUdeviceptr>(window.behavior), traceColumns);
+    const auto visits = readback<int>(reinterpret_cast<CUdeviceptr>(window.visits), traceColumns);
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (search.rooms[i].phase == 1)
+            continue;
+        const int owner = int(i % count);
+        auto cursor = allLanes[owner];
+        cursor.ordinal += i / count;
+        const float *p = archivedLogp.data() + i * sts::train::studentButtons;
+        double total = 0;
+        for (int a = 0; a < sts::train::studentButtons; ++a)
+            total += std::exp(double(p[a]));
+        require(std::abs(total - 1.) < 1e-5, "behavior distribution is not normalized");
+        const auto ticket = sts::rollout::ticket(cursor, sts::rollout::Draw::RealAction);
+        double threshold = double(ticket >> 11) * 0x1.0p-53 * total, sum = std::exp(double(p[0]));
+        int selected = 0;
+        while (sum <= threshold && selected + 1 < sts::train::studentButtons)
+            sum += std::exp(double(p[++selected]));
+        const auto &combat = search.steps[i];
+        const auto &room = search.rooms[i];
+        const int *begin = visits.data() + i * sts::train::studentButtons;
+        require(std::accumulate(begin, begin + sts::train::studentButtons, 0) == combat.leaves,
+                "invalid action visits");
+        require(selected == (room.phase ? room.action : combat.action.button) &&
+                    p[selected] == (room.phase ? room.logp : combat.action.logp),
+                "ticket disagrees with stored action");
     }
-    if (handoffFile && horizon == 1) {
-        const auto logp = readback<float>(reinterpret_cast<CUdeviceptr>(scores.behavior), columns);
-        int multiWhileSearching = 0;
-        for (int g = 0; g < count; ++g) {
-            const auto *p = logp.data() + g * sts::train::studentButtons;
-            const auto &receipt = actual[g];
-            if (packet.games[g] == 8)
-                require(!counts[g] && !rootReady[g] &&
-                            std::count_if(p,p+sts::train::studentButtons,[](float lp){return std::isfinite(lp);})>1,
-                        "Runic Dome must take a multi-choice policy action with zero search visits");
-            double total = 0;
-            for (int i=0; i<sts::train::studentButtons; ++i) total += std::exp(double(p[i]));
-            require(std::abs(total - 1.) < 1e-5, "saved behavior distribution is not normalized");
-            const auto random = sts::rollout::ticket(packet.lanes[g],sts::rollout::Draw::RealAction);
-            const auto threshold = double(random >> 11) * 0x1.0p-53 * total;
-            int selected = 0;
-            double sum = std::exp(double(p[0]));
-            while (sum <= threshold && selected+1 < sts::train::studentButtons)
-                sum += std::exp(double(p[++selected]));
-            require(receipt.button == selected && receipt.logp == p[selected],
-                    "device action or saved behavior log-prob differs from original ticket");
-            multiWhileSearching += counts[g] && receipt.otherWork>0;
-        }
-        require(multiWhileSearching>0, "multi-choice teacher waited for the entire packet");
-        std::cout << "independent_ticket_checks=" << count << " searched_actions_with_other_work="
-                  << multiWhileSearching << '\n';
-        require(searched == 3 && search.losses > 0 && search.cutoffs==2 &&
-                    std::count_if(rootReady.begin(), rootReady.end(), [](int n) { return n > 1; }) >= 1,
-                "fixture did not publish a scored root while another game had outstanding work");
-        const auto means = readback<float>(reinterpret_cast<CUdeviceptr>(scores.means), columns);
-        const auto values = readback<float>(reinterpret_cast<CUdeviceptr>(scores.values), leaves);
-        const auto ids = readback<int>(reinterpret_cast<CUdeviceptr>(scores.publicOrder), columns);
-        for (int g = 0; g < count; ++g) {
-            if (!counts[g]) continue;
-            const int offset = g * sts::train::studentButtons;
-            int choices = std::count_if(visits.begin() + offset, visits.begin() + offset + sts::train::studentButtons,
-                                        [](int n) { return n > 0; });
-            for (int a = 0; a < choices; ++a) {
-                double sum = 0;
-                int n = 0;
-                for (int leaf = a; leaf < packet.budgets[g]; leaf += choices) {
-                    sum += values[g * budget + leaf];
-                    ++n;
-                }
-                const int column = offset + ids[offset + a];
-                require(visits.at(column) == n && means.at(column) == float(sum / n),
-                        "public action mean disagrees with the ordered CPU sum");
-            }
-        }
-        require(search.draws > 0 && search.forced > 0 && search.transitions > transitions,
-                "fixture did not exercise student choices and forced successors");
-        const auto forced=std::find(packet.games.begin(),packet.games.end(),5)-packet.games.begin();
-        require(actions == count && moves >= 1 && concurrent >= 1 && forced<count && actual[forced].otherWork>0 &&
-                    readback<int>(headers, count*5)[forced*5+3] == int(sts::Outcome::PLAYER_VICTORY),
-                "forced real game waited for the multi-choice search or failed to win");
-        const auto original=mem.allocate(layout[2], false), fresh=mem.allocate(sizeof(int));
-        live.run("rollout_restore_battles",1,1,original,fresh,words,lengths,1);
+    if (handoffFile) {
+        require(initial > 0, "single combat handoff needs a live battle");
+        const auto original = mem.allocate(layout[2], false), fresh = mem.allocate(sizeof(int));
+        live.run("rollout_restore_battles", 1, 1, original, fresh, words, lengths, 1);
         checkCurrentHandoff(live, original, packet, handoffFile);
-        live.run("rollout_destroy_battles",1,1,original,fresh,1);
+        live.run("rollout_destroy_battles", 1, 1, original, fresh, 1);
     }
+    std::cout << "online_cached_full_max_abs=" << search.maxExitError
+              << " live_cached_full_max_abs=" << search.maxPolicyError << '\n';
 #endif
-    live.run("rollout_destroy_battles", (leaves + 7) / 8, 8, storage, leases, int(leaves));
     live.run("rollout_destroy_battles", (count + 7) / 8, 8, states, made, count);
+    rooms.release();
     check(cuCtxSynchronize(), "retire battle packet");
-    std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=" << count
-              << " search_roots=" << searched << " upper=" << packet.upper()
-              << " exits=" << packet.anchors.size() << " branch_buttons=" << allocations
-              << " first_transitions=" << transitions << " search_buttons=" << search.buttons
-              << " search_transitions=" << search.transitions << " student_draws=" << search.draws
-              << " forced=" << search.forced << " depth_cuts=" << search.cutoffs
-              << " search_losses=" << search.losses << " last_first_action_digest=" << std::hex << digest
-              << " last_leaf_digest=" << search.digest
+    if (archive)
+        archive->finish(starts,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+                        samples, moves + upperMoves, searched, allocations, search.buttons, search.transitions,
+                        physicalPages, search.draws, search.cutoffs);
+    std::cout << "rank=" << cp.rank << " round=" << cp.round << " owners=" << count << " battles=" << initial
+              << " search_pages=" << physicalPages << " search_roots=" << searched
+              << " upper=" << packet.upper() << " exits=" << packet.anchors.size()
+              << " branch_buttons=" << allocations << " first_transitions=" << transitions
+              << " search_buttons=" << search.buttons << " search_transitions=" << search.transitions
+              << " student_draws=" << search.draws << " forced=" << search.forced
+              << " depth_cuts=" << search.cutoffs << " search_losses=" << search.losses
+              << " last_first_action_digest=" << std::hex << digest << " last_leaf_digest=" << search.digest
               << '\n';
 }
 } // namespace
@@ -478,16 +493,18 @@ int main(int argc, char **argv) {
     try {
         const char *handoffFile = nullptr;
         const char *advancedFile = nullptr;
-        require(argc >= 4 && (argc - 4) % 2 == 0,
-                "expected model.pt current-state.stsbat live.cubin [--combat-steps N] [--save-advanced FILE]");
-        // The native sampler owns successive combat decisions until this run's
-        // horizon or a room boundary. A one-decision export uses the same path.
+        const char *trajectoryFile = nullptr;
+        require(argc >= 5 && (argc - 5) % 2 == 0,
+                "expected model.pt current-state.stsbat live.cubin room.cubin [--steps N] [--save-advanced "
+                "FILE] [--trajectory DIR]");
         int horizon = 768;
-        for (int i = 4; i < argc; i += 2) {
+        for (int i = 5; i < argc; i += 2) {
             const std::string flag(argv[i]);
             if (flag == "--save-advanced")
                 advancedFile = argv[i + 1];
-            else if (flag == "--combat-steps") {
+            else if (flag == "--trajectory")
+                trajectoryFile = argv[i + 1];
+            else if (flag == "--steps" || flag == "--combat-steps") {
                 std::size_t end;
                 horizon = std::stoi(argv[i + 1], &end);
                 require(end == std::strlen(argv[i + 1]) && horizon > 0, "invalid combat step limit");
@@ -496,20 +513,30 @@ int main(int argc, char **argv) {
             else if (flag == "--save-test-boundary")
                 handoffFile = argv[i + 1];
 #endif
-            else throw std::runtime_error("unknown option: " + flag);
+            else
+                throw std::runtime_error("unknown option: " + flag);
         }
         require(!handoffFile || horizon == 1, "single-step handoff fixture requires one combat step");
         std::ifstream snapshot(argv[2], std::ios::binary);
         require(bool(snapshot), "cannot open current-state snapshot");
         auto packet = Roots::read(snapshot);
         const auto checkpoint = sts::train::Checkpoint::readModel(argv[1]);
+        if (!checkpoint.nativeBoundaryDigest.empty()) {
+            snapshot.clear();
+            snapshot.seekg(0);
+            std::string bytes{std::istreambuf_iterator<char>(snapshot), std::istreambuf_iterator<char>()};
+            require(sha256(bytes) == checkpoint.nativeBoundaryDigest,
+                    "updated checkpoint and boundary do not match");
+        }
         require(checkpoint.rank == packet.rank && checkpoint.round == packet.round,
                 "model and snapshot rank or round differ");
-        const int cap =
-            packet.budgets.empty() ? 0 : *std::max_element(packet.budgets.begin(), packet.budgets.end());
+        const int cap = leafStride(checkpoint, packet);
+        const auto maxIndex = std::size_t(std::numeric_limits<int>::max());
+        require(packet.rooms.size() <= (maxIndex - packet.anchors.size()) / (std::size_t(cap) + 1),
+                "rollout exceeds device indices");
         for (std::size_t i = 0; i < packet.anchors.size(); ++i) {
             packet.anchors[i].owner = int(packet.games.size() + i);
-            packet.anchors[i].leaf = int(packet.games.size()) * cap + int(i);
+            packet.anchors[i].leaf = int(packet.rooms.size()) * cap + int(i);
         }
         check(cuInit(0), "CUDA init");
         CUdevice device;
@@ -520,8 +547,8 @@ int main(int argc, char **argv) {
         check(cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 65536), "rule stack");
         check(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 512ull << 20), "device heap");
         {
-            Module live(argv[3]);
-            execute(checkpoint, packet, live, handoffFile, advancedFile, horizon);
+            Module live(argv[3]), rooms(argv[4]);
+            execute(checkpoint, packet, live, rooms, handoffFile, advancedFile, trajectoryFile, horizon);
         }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &error) {

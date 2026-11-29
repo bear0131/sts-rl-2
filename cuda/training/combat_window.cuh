@@ -3,10 +3,12 @@
 // Only its prior root owns these battle pages. Once its teacher and real action
 // have retired, recycling them cannot touch a sibling game or in-flight model.
 extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, sts::train::ScoreWork scores,
-                                                   const sts::BattleContext *games, sts::BattleContext *pages,
+                                                   const sts::BattleContext *games,
                                                    int *leases, sts::train::SearchLeaf *progress,
                                                    const successor_branches::FirstAction *first, int *worlds,
-                                                   const int *budgets, int cap, int *remaining) {
+                                                const int *budgets, int cap, int *remaining,
+                                                const sts::train::RunInventory *inventory, sts::train::ExitRow *exits,
+                                                sts::train::UpperLane *upper) {
     using namespace sts::train;
     const auto window = real.window;
     const int t = threadIdx.x;
@@ -22,7 +24,8 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     auto &out = window.steps[row];
     const int leaves = worlds[g] ? budgets[g] : 0;
     const auto outcome = games[g].outcome;
-    const bool again = outcome == sts::Outcome::UNDECIDED && step + 1 < window.limit;
+    const bool recycle = step + 1 < window.limit;
+    const bool again = outcome == sts::Outcome::UNDECIDED && recycle;
     if (!t) {
         device_state::require(scores.received[g] == leaves && (scores.published[g] > 0) == (leaves > 0));
         out.action = real.rows[g];
@@ -35,10 +38,9 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     }
     for (int b = t; b < 198; b += blockDim.x) {
         const int src = g * 198 + b, dst = row * 198 + b;
-        window.means[dst] = scores.means[src];
-        window.visits[dst] = scores.visits[src];
-        window.behavior[dst] = scores.behavior[src];
-        if (again) {
+        if (window.visits) window.visits[dst] = scores.visits[src];
+        if (window.behavior) window.behavior[dst] = scores.behavior[src];
+        if (recycle) {
             scores.means[src] = 0.f;
             scores.visits[src] = 0;
         }
@@ -47,7 +49,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     for (int j = t; j < leaves; j += blockDim.x) {
         const int task = g * cap + j;
         auto &leaf = progress[task];
-        device_state::require(leases[task] == 1 && leaf.depth == 1 + leaf.draws + leaf.forced &&
+        device_state::require(leases[task] == 1 && leaf.page==-1 && leaf.depth == 1 + leaf.draws + leaf.forced &&
                               leaf.transitions <= leaf.depth &&
                               (leaf.depth == 200 || leaf.outcome != int(sts::Outcome::UNDECIDED)));
         totals[0] += first[task].moved;
@@ -57,8 +59,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
         totals[4] += leaf.forced;
         totals[5] += leaf.outcome == int(sts::Outcome::UNDECIDED);
         totals[6] += leaf.outcome == int(sts::Outcome::PLAYER_LOSS);
-        if (again) {
-            pages[task].~BattleContext();
+        if (recycle) {
             leases[task] = 0;
             leaf = SearchLeaf{};
         }
@@ -73,13 +74,32 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     __syncthreads();
     if (!t) {
         window.position[g] = step + 1;
-        if (again) {
+        auto &clock=real.rooms.clock[g];
+        clock.elapsed+=(out.action.bits>>29)!=7;
+        if(clock.elapsed>=clock.limit && outcome!=sts::Outcome::PLAYER_LOSS){
+            upper[g].decision.ordinal=out.action.nextOrdinal;
+            upper[g].state=outcome==sts::Outcome::UNDECIDED ? LimitLive : LimitAnchor;
+        } else if (again) {
             scores.received[g] = 0;
             scores.published[g] = 0;
             worlds[g] = 0;
             window.arrivals[g] = 0;
             real.rows[g] = RealReceipt{};
             successor_branches::pushRange(window.open, window.openNext, g, g);
+        } else if (outcome == sts::Outcome::PLAYER_LOSS ||
+                   (outcome != sts::Outcome::UNDECIDED && step + 1 < window.limit)) {
+            auto &notice = real.rooms.notice[g];
+            captureRoomResult(games[g], real.rooms.results[g]);
+            notice.nextOrdinal = out.action.nextOrdinal;
+            if (outcome == sts::Outcome::PLAYER_LOSS) {
+                real.rooms.publish(g);
+            } else {
+                ++notice.nextOrdinal;
+                notice.anchor = 1;
+                const int idx = window.anchorCount + window.games * cap + g;
+                writeExit(games[g], inventory[g], g, -1, exits[idx]);
+                successor_branches::pushRange(scores.exitHeads, scores.exitNext, idx, idx);
+            }
         } else
             atomicSub(remaining, 1);
     }

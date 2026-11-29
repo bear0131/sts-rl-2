@@ -23,6 +23,8 @@ template <class T> void put(std::ostream &out, const T &v) {
     check(bool(out.write(reinterpret_cast<const char *>(&v), sizeof(v))), "failed to write current boundary");
 }
 constexpr char magic[8] = {'S', 'T', 'S', 'B', 'N', 'D', '0', '2'};
+constexpr char roomMagic[8] = {'S', 'T', 'S', 'B', 'N', 'D', '0', '3'};
+constexpr char startsMagic[8] = {'S', 'T', 'S', 'B', 'N', 'D', '0', '4'};
 } // namespace
 std::unique_ptr<BattleContext> SavedBoundary::battle() const {
     if (battleWords.empty())
@@ -38,9 +40,12 @@ void CombatSnapshot::add(SavedBoundary row, const BattleContext *battle) {
     const int slot = row.slot;
     check(unsigned(slot) < unsigned(slots) && rooms.find(slot) == rooms.end(), "invalid or duplicate slot");
     const auto &saved = rooms.emplace(slot, std::move(row)).first->second;
-    if (!battle)
+    if (!battle) {
+        losses += saved.room.outcome == GameOutcome::PLAYER_LOSS;
         return;
+    }
     if (battle->outcome == Outcome::PLAYER_LOSS) {
+        lossGames.push_back(slot);
         ++losses;
         return;
     }
@@ -84,7 +89,6 @@ void CombatSnapshot::captureDevice(int slot, const GameContext &game, int prefix
 }
 void CombatSnapshot::captureRoom(int slot, const GameContext &game, rollout::Decision lane,
                                  RoomCursor cursor) {
-    check(game.screenState != ScreenState::BATTLE, "battle screen requires the current battle");
     add({slot, 0, 0, lane, cursor, game.clone(), {}}, nullptr);
 }
 void CombatSnapshot::validate() const {
@@ -96,7 +100,7 @@ void CombatSnapshot::validate() const {
 }
 void CombatSnapshot::write(std::ostream &out) const {
     validate();
-    put(out, magic);
+    put(out, startsMagic);
     put(out, rank);
     put(out, round);
     put(out, slots);
@@ -113,8 +117,12 @@ void CombatSnapshot::write(std::ostream &out) const {
         put(out, row.cursor.key);
         put(out, row.cursor.gold);
         put(out, row.cursor.potion);
+        put(out, row.episodeStart);
+        put(out,row.elapsed);put(out,row.episodeLimit);
         writeRoom(out, row.room);
-        put(out, int(row.battleWords.size()));
+        // -1 represents room control at a battle entrance or completed run.
+        const bool entrance = row.battleWords.empty() && row.room.screenState == ScreenState::BATTLE;
+        put(out, entrance ? -1 : int(row.battleWords.size()));
         if (!row.battleWords.empty())
             check(bool(out.write(reinterpret_cast<const char *>(row.battleWords.data()),
                                  row.battleWords.size() * sizeof(row.battleWords[0]))),
@@ -124,7 +132,9 @@ void CombatSnapshot::write(std::ostream &out) const {
 CombatSnapshot CombatSnapshot::read(std::istream &in) {
     char tag[8];
     get(in, tag);
-    check(!std::memcmp(tag, magic, 8), "expected STSBND02 current-state snapshot");
+    const bool hasStarts = !std::memcmp(tag, startsMagic, 8);
+    const bool roomControl = hasStarts || !std::memcmp(tag, roomMagic, 8);
+    check(roomControl || !std::memcmp(tag, magic, 8), "unknown current-state snapshot format");
     CombatSnapshot result;
     get(in, result.rank);
     get(in, result.round);
@@ -145,6 +155,12 @@ CombatSnapshot CombatSnapshot::read(std::istream &in) {
         get(in, row.cursor.key);
         get(in, row.cursor.gold);
         get(in, row.cursor.potion);
+        if(hasStarts) {
+            get(in,row.episodeStart);
+            get(in,row.elapsed);get(in,row.episodeLimit);
+            check(row.elapsed>=-1 && row.episodeLimit>0 && row.elapsed<=row.episodeLimit,"invalid saved episode clock");
+            check(row.episodeStart>=-1 && row.episodeStart<=1,"invalid episode start marker");
+        }
         check(unsigned(row.cursor.rewardStage) <= 6 && unsigned(row.cursor.reviewing) <= 1 &&
                   row.cursor.relic >= 0 && row.cursor.key >= 0 && row.cursor.gold >= 0 &&
                   row.cursor.potion >= 0,
@@ -152,13 +168,16 @@ CombatSnapshot CombatSnapshot::read(std::istream &in) {
         row.room = readRoom(in);
         int n;
         get(in, n);
+        const bool entrance = roomControl && n == -1 && row.prefix == 0 && row.budget == 0 &&
+                              row.room.screenState == ScreenState::BATTLE;
+        if (entrance) n = 0;
         check(unsigned(n) <= maxWords, "invalid battle boundary length");
         row.battleWords.resize(n);
         if (n)
             check(bool(in.read(reinterpret_cast<char *>(row.battleWords.data()), n * 8)),
                   "truncated battle words");
         else
-            check(row.room.screenState != ScreenState::BATTLE, "battle screen missing its current state");
+            check(entrance || row.room.screenState != ScreenState::BATTLE, "battle screen missing its current state");
         auto battle = row.battle();
         result.add(std::move(row), battle.get());
     }

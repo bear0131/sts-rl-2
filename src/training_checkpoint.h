@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sts::train {
@@ -34,6 +35,12 @@ class Checkpoint {
   public:
     int rank, round, normalBudget, bossBudget;
     bool sharedHandSlot{};
+    std::vector<unsigned char> starts;
+    std::vector<std::pair<int,int>> episodeClocks;
+    std::string nativeBoundaryDigest;
+    std::string_view archiveBytes() const {
+        return {reinterpret_cast<const char *>(archive->data()),archive->size()};
+    }
     std::vector<Parameter> parameters;
     std::vector<Episode> episodes;
     std::vector<rollout::Decision> lanes;

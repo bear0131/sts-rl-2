@@ -2,6 +2,7 @@
 #include "combat_context.h"
 #include "training/student_frame.h"
 #include "training/teacher_frame.h"
+#include "training/upper_room.h"
 #include "training_checkpoint.h"
 #include <ATen/core/Tensor.h>
 
@@ -18,6 +19,7 @@ class CombatTeacher {
     std::vector<at::Tensor> inputTables;
     at::Tensor completionCounts;
     at::Tensor references;
+    at::Tensor upperVerbs;
     bool sharedHandSlot;
     at::Device device;
     const at::Tensor &w(const std::string &key) const;
@@ -28,6 +30,10 @@ class CombatTeacher {
     Resources resourceTokens(const at::Tensor &owners, const at::Tensor &hp, const at::Tensor &gold,
                              const at::Tensor &flags, const at::Tensor &counters, const at::Tensor &potions) const;
     PrefixBank encodePrefix(at::Tensor x, at::Tensor present, bool projectStudent) const;
+    PrefixBank combatPrefix(const at::Tensor &run, const at::Tensor &characters, const at::Tensor &bosses,
+                            const at::Tensor &deck, const at::Tensor &up, const at::Tensor &misc,
+                            const at::Tensor &owned, const at::Tensor &terrain, const at::Tensor &map,
+                            int width) const;
     at::Tensor value(const PrefixBank &, const at::Tensor &owners, const at::Tensor &resources,
                      const at::Tensor &present, bool independent) const;
 
@@ -42,5 +48,7 @@ class CombatTeacher {
                                                 bool changedDeck, bool independent = false) const;
     at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,
                             bool changedDecks) const;
+    std::pair<at::Tensor, at::Tensor> scoreUpper(const UpperRow *, const UpperShape &) const;
+    void enterRooms(const UpperRow *, const UpperShape &, int owners);
 };
 } // namespace sts::train

@@ -62,7 +62,18 @@ Tensor CombatTeacher::cards(const Tensor &ids, const Tensor &up, const Tensor &m
 }
 CombatTeacher::CombatTeacher(const Checkpoint &cp, const std::vector<CombatContext> &contexts, at::Device d)
     : sharedHandSlot(cp.sharedHandSlot), device(d) {
-    TORCH_CHECK(!contexts.empty(), "the combat prefix requires a root");
+    std::vector<I> verbs(UpperButtons);
+    int verb = -1;
+    for (int i = 0; i < UpperButtons; ++i) {
+        bool shared = false;
+        for (auto segment : {std::pair<int,int>{Drink,5}, {PickCard,96}, {MapNode,7}, {RewardGold,2},
+                             {RewardRelic,3}, {RewardPotion,5}, {RewardCard,5}, {ChooseBossRelic,3},
+                             {ShopCard,7}, {ShopRelic,3}, {ShopPotion,3}})
+            shared |= i > segment.first && i < segment.first + segment.second;
+        if (!shared) ++verb;
+        verbs[i] = verb;
+    }
+    upperVerbs = upload(verbs, {UpperButtons}, d);
     std::vector<int64_t> ref;
     for (int id=0; id<198; ++id) {
         int verb=0,source=0,target=0;
@@ -83,6 +94,7 @@ CombatTeacher::CombatTeacher(const Checkpoint &cp, const std::vector<CombatConte
                         at::from_blob(const_cast<unsigned char *>(v.data), v.shape, v.stride, at::kFloat)
                             .to(device, at::kFloat, false, true));
     }
+    if (contexts.empty()) return;
     I n = contexts.size(), deck = 0, relic = 0, width = 0;
     for (auto &g : contexts) {
         deck = std::max<I>(deck, g.inventory.deckCount);
@@ -114,24 +126,70 @@ CombatTeacher::CombatTeacher(const Checkpoint &cp, const std::vector<CombatConte
     deckMisc = upload(misc, {n, deck}, d);
     relics = upload(rs, {n, relic}, d);
     runKeys = upload(keys, {n, 3}, d);
-    auto runToken =
-        linear(upload(run, {n, 3}, d), "teacher.run_features") + w("teacher.categories.phase.weight")[1] +
-        embed(w("teacher.categories.character.weight"), upload(characters, {n}, d)) +
-        embed(w("teacher.categories.next_boss.weight"), upload(bosses, {n}, d)) + w("teacher.roles.run");
-    auto rt = embed(w("teacher.entities.relic.weight"), relics);
-    auto relicTokens = linear(at::cat({rt, at::zeros({n, relic, 1}, rt.options())}, 2),
+    roots = combatPrefix(upload(run,{n,3},d),upload(characters,{n},d),upload(bosses,{n},d),
+                         deckIds,deckUpgrades,deckMisc,relics,upload(rooms,{n,105},d),
+                         upload(fields,{n,105,12},d),width);
+}
+PrefixBank CombatTeacher::combatPrefix(const Tensor &run,const Tensor &characters,const Tensor &bosses,
+                                       const Tensor &deck,const Tensor &up,const Tensor &misc,
+                                       const Tensor &owned,const Tensor &room,const Tensor &fields,int width) const {
+    auto runToken = linear(run,"teacher.run_features") + w("teacher.categories.phase.weight")[1] +
+        embed(w("teacher.categories.character.weight"),characters) + embed(w("teacher.categories.next_boss.weight"),bosses) +
+        w("teacher.roles.run");
+    auto rt = embed(w("teacher.entities.relic.weight"), owned);
+    auto relicTokens = linear(at::cat({rt, at::zeros({owned.size(0), owned.size(1), 1}, rt.options())}, 2),
                               "teacher.entities.relic_projection") +
-                       w("teacher.position.relic").narrow(0, 0, relic) + w("teacher.roles.relic");
-    auto room = upload(rooms, {n, 105}, d);
+                       w("teacher.position.relic").narrow(0, 0, owned.size(1)) + w("teacher.roles.relic");
     auto mapTokens = linear(embed(w("teacher.room_embedding.weight"), room), "teacher.map_room", false) +
-                     linear(upload(fields, {n, 105, 12}, d), "teacher.map_features", false) +
+                     linear(fields, "teacher.map_features", false) +
                      w("teacher.position.map_full") + w("teacher.roles.map_full");
     auto present = at::cat(
-        {at::ones({n, 1}, room.options().dtype(at::kBool)), deckIds.ne(0), relics.ne(0), room.ne(0)}, 1);
+        {at::ones({room.size(0), 1}, room.options().dtype(at::kBool)), deck.ne(0), owned.ne(0), room.ne(0)}, 1);
     auto compact = pack(
-        at::cat({runToken.unsqueeze(1), cards(deckIds, deckUpgrades, deckMisc), relicTokens, mapTokens}, 1),
+        at::cat({runToken.unsqueeze(1), cards(deck, up, misc), relicTokens, mapTokens}, 1),
         present, width);
-    roots = encodePrefix(compact.first, compact.second, true);
+    return encodePrefix(compact.first, compact.second, true);
+}
+void CombatTeacher::enterRooms(const UpperRow *rows,const UpperShape &shape,int owners) {
+    const I n=shape.count;
+    auto opt=at::TensorOptions().device(device);
+    auto *ptr=const_cast<UpperRow *>(rows);
+    auto ints=at::from_blob(ptr,{n,I(sizeof(UpperRow)/4)},opt.dtype(at::kInt));
+    auto floats=at::from_blob(ptr,{n,I(sizeof(UpperRow)/4)},opt.dtype(at::kFloat));
+    auto ids=[&](std::size_t offset,int k){return ints.narrow(1,offset/4,k).to(at::kLong);};
+    auto fs=[&](std::size_t offset,int k){return floats.narrow(1,offset/4,k);};
+    auto slot=ids(offsetof(UpperRow,owner),1).flatten();
+    // Copy only the owners that reached a new battle. Zero the old owner's
+    // padding when the new room is narrower (including a reset after death).
+    auto store=[&](Tensor &bank,const Tensor &fresh,int dim){
+        auto sizes=fresh.sizes().vec();
+        sizes[0]=owners;
+        if(bank.defined())sizes[dim]=std::max(sizes[dim],bank.size(dim));
+        if(!bank.defined()||bank.sizes().vec()!=sizes){
+            auto expanded=at::zeros(sizes,fresh.options());
+            if(bank.defined())expanded.narrow(0,0,bank.size(0)).narrow(dim,0,bank.size(dim)).copy_(bank);
+            bank=std::move(expanded);
+        }
+        if(bank.size(dim)>fresh.size(dim))bank.narrow(dim,fresh.size(dim),bank.size(dim)-fresh.size(dim)).index_fill_(0,slot,0);
+        bank.narrow(dim,0,fresh.size(dim)).index_copy_(0,slot,fresh);
+    };
+    auto deck=ids(offsetof(UpperRow,deck),shape.deck),rc=ids(offsetof(UpperRow,relic),shape.relic);
+    auto up=fs(offsetof(UpperRow,upgrades),shape.deck),misc=fs(offsetof(UpperRow,misc),shape.deck);
+    auto prefix=combatPrefix(fs(offsetof(UpperRow,run),3),ids(offsetof(UpperRow,character),1).flatten(),
+        ids(offsetof(UpperRow,boss),1).flatten(),deck,up,misc,rc,ids(offsetof(UpperRow,mapRoom),105),
+        fs(offsetof(UpperRow,map),1260).reshape({n,105,12}),shape.state);
+    store(deckIds,deck,1);store(deckUpgrades,up,1);store(deckMisc,misc,1);store(relics,rc,1);
+    store(runKeys,fs(offsetof(UpperRow,keys),3),1);
+    store(roots.tokens,prefix.tokens,1);store(roots.present,prefix.present,1);
+    auto cache=[&](auto &bank,const auto &fresh){
+        bank.resize(fresh.size());
+        for(std::size_t i=0;i<fresh.size();++i){
+            store(bank[i].first,fresh[i].first,2);
+            store(bank[i].second,fresh[i].second,2);
+        }
+    };
+    cache(roots.teacher,prefix.teacher);
+    cache(roots.student,prefix.student);
 }
 PrefixBank CombatTeacher::encodePrefix(Tensor x, Tensor present, bool projectStudent) const {
     PrefixBank bank{x, present, {}, {}};
@@ -301,4 +359,5 @@ Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independen
     return result;
 }
 #include "live_teacher.inc"
+#include "upper_teacher.inc"
 } // namespace sts::train

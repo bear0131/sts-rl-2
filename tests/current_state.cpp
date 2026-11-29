@@ -53,6 +53,34 @@ void archivedWords(const char *path) {
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--ended-rooms") {
+            std::ifstream file(argv[2], std::ios::binary);
+            const auto input = train::CombatSnapshot::read(file);
+            const auto &won = input.rooms.at(0);
+            auto battle = won.battle();
+            train::CombatSnapshot result;
+            result.rank = input.rank; result.round = input.round; result.slots = 8;
+            const Room kinds[] = {Room::MONSTER, Room::ELITE, Room::BOSS, Room::EVENT,
+                                  Room::MONSTER, Room::MONSTER, Room::BOSS, Room::BOSS};
+            for (int i=0; i<8; ++i) {
+                auto run = won.room.clone();
+                run.curRoom = kinds[i];
+                run.curMapNodeX = 0; run.curMapNodeY = 0;
+                if (i != 3) run.regainControlAction = GameContextAction::Kind::AfterBattle;
+                if (i == 4) run.fixedRewardWorldline = true;
+                if (i == 6) {
+                    run.act = 3; run.ascension = 20; run.info.encounter = run.boss;
+                    run.secondBoss = MonsterEncounter::CULTIST;
+                }
+                if (i == 7) run.act = 4;
+                battle->outcome = i==4 ? Outcome::PLAYER_ESCAPE : (i==5 ? Outcome::PLAYER_LOSS : Outcome::PLAYER_VICTORY);
+                battle->player.curHp = i == 5 ? 0 : 3;
+                result.capture(i, run, *battle, won.prefix, won.budget, {91u + unsigned(i), 10});
+            }
+            std::ofstream out(argv[3], std::ios::binary);
+            result.write(out);
+            return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "--short-combat") {
             std::ifstream source(argv[2], std::ios::binary);
             const auto original = train::CombatSnapshot::read(source);
@@ -73,7 +101,10 @@ int main(int argc, char **argv) {
             const auto final = train::CombatSnapshot::read(source);
             const auto &dome = final.rooms.at(8);
             require(final.rooms.size() == 2 && final.games.empty() && dome.lane.ordinal > 17 &&
-                        final.rooms.at(5).lane.ordinal == 14, "regular invocation stopped at the first action");
+                        final.rooms.at(5).lane.ordinal == 15 &&
+                        final.rooms.at(5).room.screenState == ScreenState::REWARDS &&
+                        final.rooms.at(5).room.info.rewardsContainer.gold[0] == 37,
+                    "regular invocation did not deliver the combat reward");
             std::cout << "default_window_dome_actions=" << dome.lane.ordinal - 16 << " both_rooms_ended=1\n";
             return 0;
         }
@@ -84,23 +115,20 @@ int main(int argc, char **argv) {
             };
             const auto direct = read(argv[2]), first = read(argv[3]), second = read(argv[4]);
             require(first.rank == second.rank && first.round == second.round && first.slots == second.slots &&
-                        first.games.size() == second.rooms.size() && !first.games.empty(),
-                    "independent continuation lost a live game");
-            train::CombatSnapshot expected;
-            expected.rank = first.rank;
-            expected.round = first.round;
-            expected.slots = first.slots;
+                        first.rooms.size() == second.rooms.size() && !first.rooms.empty(),
+                    "independent continuation lost a game");
             for (const auto &[slot, original] : first.rooms) {
-                bool live = std::find(first.games.begin(), first.games.end(), slot) != first.games.end();
-                const auto &row = live ? second.rooms.at(slot) : original;
-                require(row.lane.ordinal == original.lane.ordinal + int(live), "wrong continuation cursor");
-                expected.captureDevice(slot, row.room, row.prefix, row.budget, row.lane, row.cursor, row.battleWords);
+                const auto &row = second.rooms.at(slot);
+                require(row.lane.ordinal == original.lane.ordinal + 1 && row.lane.lane_key == original.lane.lane_key,
+                        "wrong per-game continuation cursor");
+                require(row.elapsed >= 0 && row.elapsed <= row.episodeLimit &&
+                            (row.episodeStart == 0 || row.episodeStart == 1), "invalid saved episode boundary");
             }
             std::ostringstream a(std::ios::binary), b(std::ios::binary);
             direct.write(a);
-            expected.write(b);
+            second.write(b);
             require(a.str() == b.str(), "two-step session differs from an independent process at the boundary");
-            std::cout << "identical_final_boundaries=" << expected.rooms.size()
+            std::cout << "identical_final_boundaries=" << direct.rooms.size()
                       << " independently_resumed_games=" << second.rooms.size() << '\n';
             return 0;
         }
@@ -110,8 +138,8 @@ int main(int argc, char **argv) {
             const int slot = forced ? 5 : 2;
             std::ifstream file(argv[2], std::ios::binary);
             auto saved = train::CombatSnapshot::read(file);
-            require(saved.slots == 9 && saved.rooms.size() == (forced ? 5u : 1u) &&
-                        std::find(saved.anchorGames.begin(),saved.anchorGames.end(),slot)!=saved.anchorGames.end() && !saved.upper(),
+            require(saved.slots == 9 && saved.rooms.size() == (forced ? 8u : 1u) &&
+                        std::find(saved.anchorGames.begin(),saved.anchorGames.end(),slot)!=saved.anchorGames.end(),
                     "the completed game did not retain its original slot");
             auto &row = saved.rooms.at(slot);
             if (forced)

@@ -355,6 +355,7 @@ void createPaths(Map &map, Random &mapRng) {
     }
 }
 
+#ifndef __CUDACC_RTC__
 std::string paddingGenerator(int length) {
     std::string ret;
     for(int i = 0; i < length; ++i) {
@@ -440,6 +441,7 @@ std::string Map::toString(bool showRoomSymbols) const {
     return str;
 }
 
+#endif
 struct RoomCounts {
     float total = 0;
     int unassigned = 0;
@@ -723,7 +725,7 @@ void assignRoomsToNodes(Map &map, Room *rooms, int roomsSize) {
 void assignRooms(Map &map, Random &rng, int ascensionLevel) {
     RoomCounts counts = getRoomCountsAndAssignFixed(map);
 
-    Room rooms[counts.unassigned];
+    Room rooms[MAP_HEIGHT * MAP_WIDTH];
     fillRoomArray(rooms, counts, ascensionLevel > 0 ? ELITE_ROOM_CHANCE_A1 : ELITE_ROOM_CHANCE_A0);
 
     for (int i=counts.unassigned; i>1; i--) {

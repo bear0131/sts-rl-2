@@ -5,6 +5,8 @@ constexpr int teacherCards = 371, playerBuffs = 110, monsterBuffs = 50;
 constexpr int playerInputs = 3 + playerBuffs + 24 + 5;
 struct TeacherRow {
     int owner, cut, prefix, category[3], potionSlot;
+    int step, anchor, pickHandle[96];
+    float hpFraction;
     float player[playerInputs];
     int enemyId[5], enemyMove[5], intent[5];
     float enemy[5][6 + monsterBuffs];

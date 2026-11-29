@@ -5,6 +5,8 @@
 #include "game/GameContext.h"
 
 #include <algorithm>
+#include <bitset>
+#include <cmath>
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
@@ -12,7 +14,6 @@
 
 #include "constants/RelicPools.h"
 #include "constants/CardPools.h"
-#include "combat/BattleContext.h"
 #include "game/SaveFile.h"
 #include "game/Game.h"
 #include "sim/PrintHelpers.h"
@@ -1963,11 +1964,13 @@ void GameContext::addPotionRewards(Rewards &r) {
 }
 
 CardReward GameContext::createCardReward(Room room) {
+#ifndef __CUDACC_RTC__
     if (std::getenv("STS_DBG_CARD")) {
         std::cerr << "[createCardReward] floor=" << floorNum
                   << " cardRng.counter=" << cardRng.counter
                   << " cardRarityFactor=" << cardRarityFactor << "\n";
     }
+#endif
     int numCards = 3;
     if (relics.has(RelicId::QUESTION_CARD)) {
         numCards += 1;
@@ -2885,7 +2888,11 @@ void GameContext::chooseEventOption(int idx) {
                 regainControl();
 
             } else {
+#ifdef __CUDACC_RTC__
+                printf("invalid event choice %d at floor %d\n", idx, floorNum);
+#else
                 std::cerr << idx << " " << *this << std::endl;
+#endif
                 assert(false);
             }
             break;

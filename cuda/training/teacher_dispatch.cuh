@@ -21,27 +21,32 @@ template <class Pile> inline void pileCounts(const Pile &pile, int (*counts)[3])
 
 extern "C" __global__ void rollout_teacher_inputs(
     sts::train::ScoreWork scores, sts::train::RealWork real, const sts::BattleContext *states,
-    const sts::BattleContext *pages, const sts::rollout::Decision *lanes, const int *prefixes,
-    const sts::train::SearchLeaf *progress, int cap, const unsigned long long *weights,
+    sts::BattleContext *pages, const sts::rollout::Decision *lanes, const int *prefixes,
+    sts::train::SearchLeaf *progress, int cap, const unsigned long long *weights,
     const sts::train::RunInventory *inventory, const int *boss, sts::train::TeacherRow *rows, int *sizes,
-    float *rawSpace, int *catSpace, int *remaining) {
+    float *rawSpace, int *catSpace, int *remaining, const int *observationOwners, int observationStep,
+    sts::train::BattlePages pool) {
     using namespace teacher_dispatch;
     using successor_branches::popTask;
     __shared__ int g, cut, row, pile[3 * teacherCards][3];
     const int tid = threadIdx.x;
     if (!tid) {
-        g = popTask(scores.policyHead, scores.policyNext);
-        cut = g < 0 ? popTask(scores.cutHead, scores.cutNext) : -1;
+        g = observationOwners ? observationOwners[blockIdx.x] : popTask(scores.policyHead, scores.policyNext);
+        cut = !observationOwners && g < 0 ? popTask(scores.cutHead, scores.cutNext) : -1;
         if (cut >= 0)
             g = cut / cap;
-        if (g >= 0)
+        if (observationOwners && observationStep==-1 && !real.rooms.notice[g].anchor) g=-1;
+        if (observationOwners) {
+            row=blockIdx.x;
+            if (g<0) rows[row].owner=-1;
+        } else if (g >= 0)
             row = atomicAdd(sizes, 1);
     }
     __syncthreads();
     if (g < 0)
         return;
     auto &out = rows[row];
-    const auto &b = cut < 0 ? states[g] : pages[cut];
+    const auto &b = cut < 0 ? states[g] : pages[progress[cut].page];
     const int prefix = cut < 0 ? prefixes[g] : progress[cut].prefix;
     float *raw = rawSpace + row * RAW;
     int *cat = catSpace + row * CAT;
@@ -62,7 +67,9 @@ extern "C" __global__ void rollout_teacher_inputs(
             int selectionCount;
         } packed{cat, raw, 0};
         compact_leaf::packInto<false>(b, packed);
-        for (const auto &action : sts::search::autoregressiveActions(b, prefix & split_target::hand_mask)) {
+        const bool ended = b.outcome != sts::Outcome::UNDECIDED;
+        if (ended) out.bits[0] = 0;
+        else for (const auto &action : sts::search::autoregressiveActions(b, prefix & split_target::hand_mask)) {
             unsigned bits = action.bits;
             const int id = split_target::project(
                 sts::search::jointActionId(action, b) - sts::search::kJointEnd, prefix, bits);
@@ -86,6 +93,9 @@ extern "C" __global__ void rollout_teacher_inputs(
         out.nPick = picks;
         out.owner = g;
         out.cut = cut;
+        out.step = observationOwners && observationStep>=0 ? observationStep : real.window.position[g];
+        out.anchor = ended ? (b.outcome == sts::Outcome::PLAYER_ESCAPE ? 2 : 1) : 0;
+        out.hpFraction = raw[0] / fmaxf(1.f, raw[1]);
         out.prefix = prefix;
         if (cut >= 0)
             atomicAdd(sizes + 4, 1);
@@ -166,6 +176,7 @@ extern "C" __global__ void rollout_teacher_inputs(
         f[4] = float(split_target::pending(prefix) == tid);
     }
     if (tid < 96) {
+        out.pickHandle[tid] = cat[127 + tid];
         out.pickId[tid] = card(weights)[cat[31 + tid]];
         out.pickPresent[tid] = cat[127 + tid] > 0 || out.pickId[tid] != 0;
         out.pickUp[tid] = raw[PICK + 4 + tid] / UPGRADE_SCALE;
@@ -209,12 +220,13 @@ extern "C" __global__ void rollout_teacher_inputs(
     }
     for (int k = tid; k < out.nLegal; k += blockDim.x) {
         const int index = g * 198 + out.ids[k];
-        bool seen = cut < 0 && scores.visits[index] > 0;
+        bool seen = !observationOwners && cut < 0 && scores.visits[index] > 0;
         out.search[k][0] = seen ? scores.means[index] : 0.f;
         out.search[k][1] = float(seen);
     }
     __syncthreads();
-    if (!tid && cut < 0) {
+    if (!tid && cut>=0) release_battle_page(pool,pages,progress[cut]);
+    if (!tid && cut < 0 && !observationOwners) {
         // Policy/value and game transition each own a ticket. The forced action
         // can execute as soon as its pre-action observation is complete.
         atomicAdd(remaining, 1);

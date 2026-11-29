@@ -100,6 +100,22 @@ __device__ __noinline__ void prepare(sts::BattleContext *dest, const sts::Battle
 }
 } // namespace successor_branches
 
+__device__ inline void release_battle_page(sts::train::BattlePages pool, sts::BattleContext *storage,
+                                          sts::train::SearchLeaf &leaf) {
+    const int page=leaf.page;
+    device_state::require(unsigned(page)<unsigned(pool.count));
+    storage[page].~BattleContext();
+    leaf.page=-1;
+    successor_branches::pushRange(pool.freeHeads+page%pool.shards,pool.freeNext,page,page);
+}
+extern "C" __global__ void rollout_open_pages(sts::train::BattlePages pool) {
+    const int page=blockIdx.x*blockDim.x+threadIdx.x;
+    if(page>=pool.count)return;
+    const int next=page+pool.shards;
+    pool.freeNext[page]=next<pool.count ? next+1 : 0;
+    if(page<pool.shards)pool.freeHeads[page]=page+1;
+}
+
 // Policy output and real transition each release their own reference.
 // The last one hands all fields of this decision to the trajectory writer.
 __device__ inline void release_decision(sts::train::CombatWindow window,int game,int *remaining) {
@@ -112,9 +128,9 @@ __device__ inline void release_decision(sts::train::CombatWindow window,int game
         successor_branches::pushRange(window.retire,window.retireNext,game,game);
     }
 }
-extern "C" __global__ void rollout_open_games(sts::train::CombatWindow window) {
+extern "C" __global__ void rollout_open_games(sts::train::CombatWindow window,int initial) {
     *window.initialPending=window.games;
-    successor_branches::pushRange(window.open,window.openNext,0,window.games-1);
+    if(initial) successor_branches::pushRange(window.open,window.openNext,0,initial-1);
 }
 
 // A leaf keeps its outstanding ticket through value inference. The last
@@ -139,6 +155,9 @@ extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[2] = sizeof(sts::BattleContext);
     sizes[3] = sizeof(sts::train::RunInventory);
     sizes[4] = sizeof(sts::train::ExitRow);
+    sizes[5] = sizeof(sts::train::RoomResult);
+    sizes[6] = sizeof(sts::train::RoomNotice);
+    sizes[7] = sizeof(sts::train::RoomFlow);
 }
 
 // A root publishes its own leaves as soon as its legal choices are ready.
@@ -170,7 +189,7 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                     const int budget = budgets[g];
                     device_state::require(budget > 0 && budget <= cap);
                     atomicAdd(remaining, budget);
-                    pushRange(heads + g % shards, next, g * cap, g * cap + budget - 1);
+                    pushRange(queues.pages.newHeads + g % shards, next, g * cap, g * cap + budget - 1);
                 }
                 atomicSub(remaining, 1);
                 continue;
@@ -180,16 +199,30 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         int task = -1;
         for (int offset = 0; offset < shards && task < 0; ++offset)
             task = popTask(heads + (shard + offset) % shards, next);
-        if (task < 0)
-            return;
+        if (task < 0) {
+            // Prioritize runnable, already-resident leaves. A leaf blocked on
+            // storage cannot displace the work that will release its page.
+            for(int k=0;k<shards && task<0;++k){
+                auto *fresh=queues.pages.newHeads+(shard+k)%shards;
+                if(!unsigned(loadEpoch(fresh)))continue;
+                int page=-1;
+                for(int i=0;i<shards && page<0;++i)
+                    page=popTask(queues.pages.freeHeads+(shard+i)%shards,queues.pages.freeNext);
+                if(page<0)return;
+                task=popTask(fresh,next);
+                if(task>=0)progress[task].page=page;
+                else pushRange(queues.pages.freeHeads+page%shards,queues.pages.freeNext,page,page);
+            }
+            if(task<0)return;
+        }
         const int g = task / cap, j = task % cap;
-        const int page = task;
+        const int page = progress[task].page;
         auto &b = storage[page];
         auto &result = first[task];
         auto &leaf = progress[task];
         bool again = true;
         if (!leaf.depth) {
-            device_state::require(changeOwner(ownership + page, 0, -1));
+            device_state::require(changeOwner(ownership + task, 0, -1));
             prepare(&b, states[g], j, order[g], cursors[g], prefixes[g], result);
             U64 world[5];
             writeWorld(cursors[g], j / order[g].count, world);
@@ -222,13 +255,15 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
             pushRange(queues.student + shard, queues.studentNext, task, task);
         } else {
             leaf.outcome = int(b.outcome);
-            device_state::require(changeOwner(ownership + page, -1, 1));
+            device_state::require(changeOwner(ownership + task, -1, 1));
             if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE) {
                 atomicAdd(exitCount,1);
                 const int index = real.window.anchorCount + task;
                 sts::train::writeExit(b, inventory[g], g, task, exits[index]);
+                release_battle_page(queues.pages,storage,leaf);
                 pushRange(scores.exitHeads + shard, scores.exitNext, index, index);
             } else if (b.outcome == sts::Outcome::PLAYER_LOSS) {
+                release_battle_page(queues.pages,storage,leaf);
                 accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
             } else {
                 device_state::require(b.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
@@ -258,9 +293,14 @@ extern "C" __global__ void rollout_ready_exits(sts::train::ScoreWork work, const
 
 extern "C" __global__ void rollout_scored_exits(sts::train::ScoreWork work, const int *budgets,
                                                 const sts::train::ExitRow *rows, const float *values,
-                                                int n, int *remaining) {
+                                                int n, int *remaining, sts::train::RoomFlow rooms) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n)
+    if (i < n && rows[i].leaf < 0) {
+        auto &notice = rooms.notice[rows[i].owner];
+        device_state::require(notice.anchor && !notice.ready && isfinite(values[i]));
+        notice.value = values[i];
+        rooms.publish(rows[i].owner);
+    } else if (i < n)
         accept_leaf_value(work, rows[i].owner, rows[i].leaf, budgets[rows[i].owner], values[i], remaining);
 }
 

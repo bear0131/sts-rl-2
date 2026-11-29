@@ -1,6 +1,6 @@
 #include "../src/journal_restore.h"
 #include "../src/episode_seed.h"
-#include "checkpoint_digest.h"
+#include "../src/checkpoint_digest.h"
 #include <fstream>
 #include <iostream>
 

@@ -8,6 +8,7 @@
 
 #include "game/GameContext.h"
 #include "game/Card.h"
+#include "combat/RoomOpening.h"
 
 
 using namespace sts;
@@ -34,62 +35,8 @@ namespace {
     }
 }
 
-void CardManager::init(const sts::GameContext &gc, BattleContext &bc) {
-    knownDrawTop = 0;
-    drawEvents = 0;
-
-//    masterDeckSize = gc.deck.size();
-    nextUniqueCardId = gc.deck.size();
-    handPainCount = false;
-    handNormalityCount = false;
-    strikeCount = 0;
-
-    fixed_list<int, Deck::MAX_SIZE> idxs(gc.deck.size());
-    for (int i = 0; i < idxs.size(); ++i) {
-        idxs[i] = i;
-    }
-    java::Collections::shuffle(idxs.begin(), idxs.end(), java::Random(bc.shuffleRng.randomLong()));
-
-    drawPile.resize(gc.deck.size());
-    discardPile.clear();
-    exhaustPile.clear();
-
-    int normalCount = 0;
-    bool isInnateMemo[Deck::MAX_SIZE];
-
-    for (int i = 0; i < gc.deck.size(); ++i) {
-        const int deckIdx = idxs[i];
-        const auto &deckCard = gc.deck.cards[deckIdx];
-//        if (deckCard.isStrikeCard()) { ++strikeCount; } do at createDeckCardInstanceInDrawPile
-
-        bool isBottled = std::find(gc.deck.bottleIdxs.begin(), gc.deck.bottleIdxs.end(), deckIdx) != gc.deck.bottleIdxs.end();
-        isInnateMemo[i] = deckCard.isInnate() || isBottled;
-
-        if (!isInnateMemo[i]) {
-            ++normalCount;
-        }
-    }
-
-    int normalIdx = 0;
-    int innateIdx = normalCount;
-
-    for (int i = 0; i < gc.deck.size(); ++i) {
-        const int deckIdx = idxs[i];
-        const auto &deckCard = gc.deck.cards[deckIdx];
-
-        if (isInnateMemo[i]) {
-            createDeckCardInstanceInDrawPile(deckCard, deckIdx, innateIdx);
-            ++innateIdx;
-        } else {
-            createDeckCardInstanceInDrawPile(deckCard, deckIdx, normalIdx);
-            ++normalIdx;
-        }
-    }
-
-    int innateCount =  innateIdx - normalCount;
-    if (innateCount  > bc.player.cardDrawPerTurn) {
-        bc.addToBot( Actions::DrawCards(innateCount-bc.player.cardDrawPerTurn) );
-    }
+void CardManager::init(const GameContext &gc, BattleContext &bc) {
+    prepareOpeningDeck(*this, gc, bc);
 }
 
 void CardManager::createDeckCardInstanceInDrawPile(const Card &card, int deckIdx, int drawIdx) {

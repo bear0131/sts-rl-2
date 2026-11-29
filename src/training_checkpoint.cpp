@@ -389,6 +389,33 @@ Checkpoint Checkpoint::decode(const std::filesystem::path &path, bool includeJou
     cp.archive = contents;
     cp.rank = integerField(root, "rank");
     cp.round = integerField(root, "round");
+    if(auto digest=lookup(root,"native_boundary_sha256"))cp.nativeBoundaryDigest=text(digest);
+    if(auto source=lookup(root,"starts")){
+        // NumPy protocol 2 stores a bool vector as (shape, dtype, ..., raw bytes).
+        // Decode only the uint8 values 0 and 1, without invoking pickle constructors.
+        if(source->kind==Kind::List){
+            for(const auto &v:source->items){
+                auto bit=natural(v);require(bit<=1,"invalid episode start");cp.starts.push_back(bit);
+            }
+        } else {
+            require(source->kind==Kind::Call && source->items.size()==2,"unsupported episode start vector");
+            const auto &attrs=source->items[1]->items;
+            require(attrs.size()==5 && attrs[1]->items.size()==1,"invalid episode start dimensions");
+            const auto &dtype=attrs[2];
+            require(dtype->kind==Kind::Call && !dtype->items.empty() && !dtype->items[0]->items.empty() &&
+                    text(dtype->items[0]->items[0])=="b1","expected boolean episode starts");
+            auto bytes=attrs[4];
+            if(bytes->kind==Kind::Call){
+                require(bytes->text=="_codecs.encode" && bytes->items.size()==1 &&
+                        bytes->items[0]->items.size()==2 && text(bytes->items[0]->items[1])=="latin1",
+                        "unsupported episode start storage");
+                bytes=bytes->items[0]->items[0];
+            }
+            const auto data=text(bytes);
+            require(data.size()==natural(attrs[1]->items[0]),"invalid episode start length");
+            for(unsigned char bit:data){require(bit<=1,"invalid episode start bit");cp.starts.push_back(bit);}
+        }
+    }
     const auto signature = field(root, "signature");
     if (auto shared = lookup(signature, "shared_hand_slot"))
         cp.sharedHandSlot = natural(shared) != 0;
@@ -401,6 +428,19 @@ Checkpoint Checkpoint::decode(const std::filesystem::path &path, bool includeJou
     require(!weights.empty() && weights.size() % 2 == 0, "invalid weights");
     for (std::size_t i = 0; i < weights.size(); i += 2)
         cp.parameters.push_back(tensor(records, text(weights[i]), weights[i + 1]));
+    if(auto games=lookup(root,"games")){
+        for(const auto &game:games->items){
+            std::pair<int,int> clock{-1,0};
+            const auto wrappers=lookup(game,"wrappers");
+            if(wrappers) for(const auto &wrapper:wrappers->items){
+                if(text(field(wrapper,"kind"))!="time_limit")continue;
+                const auto state=field(wrapper,"state");
+                clock={integerField(state,"elapsed_steps"),integerField(state,"max_episode_steps")};
+                require(clock.first>=0 && clock.second>0 && clock.first<=clock.second,"invalid episode clock");
+            }
+            cp.episodeClocks.push_back(clock);
+        }
+    }
     if (!includeJournals) return cp;
     auto &games = field(root, "games")->items;
     auto &random = field(root, "rng")->items;

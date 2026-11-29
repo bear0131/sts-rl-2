@@ -1,6 +1,8 @@
 // Each block claims one available leaf. The packed student batch contains
 // only genuine choices. A forced button goes straight back to the rule queue.
 #pragma once
+#include "training/upper_room.h"
+#include "training/teacher_frame.h"
 namespace student_dispatch {
 using namespace sts::train;
 using namespace successor_branches;
@@ -15,9 +17,16 @@ extern "C" __global__ void rollout_student_layout(int *out) {
     out[1] = sizeof(sts::train::SearchLeaf);
     out[2] = deck_input::RAW;
     out[3] = deck_input::CAT;
+    out[4] = sizeof(sts::train::TeacherRow);
+    out[5] = sizeof(sts::train::BattleEntrance);
+    out[6] = sizeof(sts::train::UpperLane);
+    out[7] = sizeof(sts::train::SearchQueues);
+    out[8] = sizeof(sts::train::CombatStep);
+    out[9] = sizeof(sts::train::RealWork);
 }
-extern "C" __global__ void rollout_remaining(int *remaining, int *counts) {
+extern "C" __global__ void rollout_remaining(int *remaining, int *counts, const int *publishedRooms) {
     counts[3] = atomicAdd(remaining, 0);
+    counts[11] = *publishedRooms;
 }
 extern "C" __global__ void
 rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *progress,
@@ -40,7 +49,7 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     __syncthreads();
     if (task < 0)
         return;
-    const int g = task / cap, page = task;
+    const int g = task / cap, page = progress[task].page;
     const auto &b = pages[page];
     auto &leaf = progress[task];
     const int prefix = leaf.prefix;

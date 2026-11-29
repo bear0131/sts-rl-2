@@ -1,26 +1,26 @@
 #pragma once
 #include "combat_context.h"
+#include "training/upper_room.h"
 #include "rollout_checkpoint.h"
 #include <iosfwd>
 #include <map>
 
 namespace sts::train {
-struct RoomCursor {
-    int reviewing = 0, rewardStage = 0, relic = 0, key = 0, gold = 0, potion = 0;
-};
 struct SavedBoundary {
     int slot, prefix, budget;
     rollout::Decision lane;
     RoomCursor cursor;
     GameContext room;
     std::vector<unsigned long long> battleWords;
+    int episodeStart = -1; // Legacy boundaries inherit their original checkpoint marker.
+    int elapsed = -1, episodeLimit = 6000;
     std::unique_ptr<BattleContext> battle() const;
 };
 struct CombatSnapshot {
     static constexpr int maxWords = 8192;
     int rank = 0, round = 0, slots = 0, losses = 0;
     std::map<int, SavedBoundary> rooms;
-    std::vector<int> games, budgets, prefixes, lengths, anchorGames;
+    std::vector<int> games, budgets, prefixes, lengths, anchorGames, lossGames;
     std::vector<rollout::Decision> lanes;
     std::vector<unsigned long long> words;
     std::vector<CombatContext> contexts, anchorContexts;

@@ -101,6 +101,7 @@ int SeedHelper::getDigitValue(char c) {
     return c - 'A' + 9;
 }
 
+#ifndef __CUDACC_RTC__
 std::string SeedHelper::getString(std::uint64_t seed) {
     constexpr auto chars = "0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 
@@ -129,6 +130,7 @@ std::uint64_t SeedHelper::getLong(const std::string &seed) {
     }
     return ret;
 }
+#endif
 
 CardId sts::getAnyColorCard(Random &cardRng, CardRarity rarity) { // used for prismatic shard
     switch (rarity) {

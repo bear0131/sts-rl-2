@@ -31,7 +31,15 @@ int main(int argc, char **argv) {
             throw std::runtime_error("cannot open CUDA entry");
         std::string source{std::istreambuf_iterator<char>(input), {}};
         Program p;
-        check(nvrtcCreateProgram(&p.program, source.c_str(), argv[1], 0, nullptr, nullptr));
+        const bool rooms = std::string(argv[4]) == "--rooms";
+        // The room module includes the canonical simulator sources. Their C++
+        // containers are defined by the device runtime before these includes.
+        const char *headers[] = {"algorithm", "array", "bitset", "cassert", "cmath", "cstdint", "cstdlib",
+                                 "fstream", "functional", "iomanip", "iostream", "memory", "sstream",
+                                 "stdexcept", "string", "utility", "vector"};
+        std::vector<const char *> empty(std::size(headers), "#pragma once\n");
+        check(nvrtcCreateProgram(&p.program, source.c_str(), argv[1], rooms ? int(empty.size()) : 0,
+                                 rooms ? empty.data() : nullptr, rooms ? headers : nullptr));
         std::vector<std::string> options{"--std=c++17",
                                          "--device-as-default-execution-space",
                                          "--fmad=false",
@@ -41,7 +49,8 @@ int main(int argc, char **argv) {
                                          "-DSTS_FLAT_RULES=1",
                                          "-DSTS_PLAIN_DECISION=1",
                                          std::string("--gpu-architecture=") + argv[3]};
-        for (int i = 4; i < argc; ++i)
+        options.push_back("-I"+std::filesystem::absolute(argv[1]).parent_path().string());
+        for (int i = rooms ? 5 : 4; i < argc; ++i)
             options.push_back(std::string("-I") + argv[i]);
         std::vector<const char *> flags;
         for (const auto &opt : options)

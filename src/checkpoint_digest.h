@@ -2,6 +2,7 @@
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
@@ -9,7 +10,7 @@
 #include <openssl/evp.h>
 #endif
 
-inline std::string sha256(const std::string &input) {
+inline std::string sha256(std::string_view input) {
     std::array<unsigned char, 32> bytes{};
 #ifdef _WIN32
     BCRYPT_ALG_HANDLE handle{};
