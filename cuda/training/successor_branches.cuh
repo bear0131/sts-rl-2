@@ -111,17 +111,21 @@ extern "C" __global__ void rollout_open_pages(sts::train::BattlePages pool) {
     if (left > 0) pool.freeWords[word] = left >= 32 ? ~0u : (1u << left) - 1;
 }
 
-// Policy output and real transition each release their own reference.
-// The last one hands all fields of this decision to the trajectory writer.
-__device__ inline void release_decision(sts::train::CombatWindow window,int game,int *remaining) {
-    int prior;
-    asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
-                 : "=r"(prior) : "l"(window.arrivals+game) : "memory");
-    if (prior==0) atomicSub(remaining,1);
-    else {
-        device_state::require(prior==1);
-        successor_branches::pushRange(window.retire,window.retireNext,game,game);
-    }
+// A room transition can replace the room prefix used by its outstanding teacher.
+enum DecisionReceipt : unsigned { teacherWritten = 1, atRoomBoundary = 2 };
+__device__ inline void publishReceipt(sts::train::CombatWindow window, int game,
+                                     sts::train::CombatStep &step, DecisionReceipt receipt) {
+    unsigned prior;
+    asm volatile("atom.acq_rel.gpu.global.or.b32 %0, [%1], %2;"
+                 : "=r"(prior) : "l"(&step.receipts), "r"(unsigned(receipt)) : "memory");
+    device_state::require(!(prior & receipt));
+    if ((prior | receipt) == (teacherWritten | atRoomBoundary))
+        successor_branches::pushRange(window.retire, window.retireNext, game, game);
+}
+__device__ inline unsigned decisionReceipts(const sts::train::CombatStep &step) {
+    unsigned flags;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(flags) : "l"(&step.receipts) : "memory");
+    return flags;
 }
 extern "C" __global__ void rollout_open_games(sts::train::CombatWindow window,int initial) {
     *window.initialPending=window.games;

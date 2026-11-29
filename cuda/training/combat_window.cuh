@@ -1,20 +1,20 @@
 #pragma once
 // Transfer exactly one completed decision into its own trajectory position.
-// Only its prior root owns these battle pages. Once its teacher and real action
-// have retired, recycling them cannot touch a sibling game or in-flight model.
+// Regular successors own the game immediately. Room and horizon boundaries
+// arrive on the retire queue once their teacher has released the room prefix.
 extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, sts::train::ScoreWork scores,
                                                    const sts::BattleContext *games,
                                                    int *leases, sts::train::SearchLeaf *progress,
                                                    const int *firstMoves, int *worlds,
                                                 const int *budgets, int cap, int *remaining,
                                                 const sts::train::RunInventory *inventory, sts::train::ExitRow *exits,
-                                                sts::train::UpperLane *upper) {
+                                                sts::train::UpperLane *upper, const int *successors) {
     using namespace sts::train;
     const auto window = real.window;
     const int t = threadIdx.x;
     __shared__ int g;
     if (!t)
-        g = successor_branches::popTask(window.retire, window.retireNext);
+        g = successors ? successors[blockIdx.x] : successor_branches::popTask(window.retire, window.retireNext);
     __syncthreads();
     if (g < 0)
         return;
@@ -39,7 +39,6 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     for (int b = t; b < 198; b += blockDim.x) {
         const int src = g * 198 + b, dst = row * 198 + b;
         if (window.visits) window.visits[dst] = scores.visits[src];
-        if (window.behavior) window.behavior[dst] = scores.behavior[src];
         if (recycle) {
             scores.means[src] = 0.f;
             scores.visits[src] = 0;
@@ -83,7 +82,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
             scores.received[g] = 0;
             scores.published[g] = 0;
             worlds[g] = 0;
-            window.arrivals[g] = 0;
+            out.advancedBeforeValue = !(decisionReceipts(out) & teacherWritten);
             real.rows[g] = RealReceipt{};
             successor_branches::pushRange(window.open, window.openNext, g, g);
         } else if (outcome == sts::Outcome::PLAYER_LOSS ||

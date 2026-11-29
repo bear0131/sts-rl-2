@@ -194,7 +194,6 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
         horizon,
         int(packet.anchors.size()),
         ints(count),
-        ints(count),
         ints(1),
         epochs(1),
         epochs(1),
@@ -244,7 +243,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const sts::train::ScoreWork scores{epochs(shards), epochs(1),       ints(capacity), ints(count),
                                        ints(count),    ints(columns),   ints(columns),  ints(count),
                                        floats(leaves), floats(columns), epochs(1),      epochs(1),
-                                       ints(count),    ints(leaves),    floats(columns)};
+                                       ints(count),    ints(leaves)};
     auto inventories = packet.inventories;
     for (const auto &ctx : packet.anchorContexts)
         inventories.push_back(ctx.inventory);
@@ -296,8 +295,8 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
             int action;
             if (combat.action.started) {
                 const auto &r = combat.action;
-                require(r.nextOrdinal == first.ordinal + step + 1 && std::isfinite(r.value) &&
-                            std::isfinite(r.logp) &&
+                require(r.nextOrdinal == first.ordinal + step + 1 && (combat.receipts & 1u) && std::isfinite(combat.value) &&
+                            std::isfinite(combat.logp) &&
                             combat.buttons == combat.leaves + combat.draws + combat.forced,
                         "invalid combat decision");
                 action = r.button;
@@ -368,8 +367,8 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 sts::train::TrainingTarget target{};
                 target.starts = starts[g];
                 target.actions = room.phase ? room.action : combat.action.button;
-                target.logp = room.phase ? room.logp : combat.action.logp;
-                target.values = room.phase ? room.value : combat.action.value;
+                target.logp = room.phase ? room.logp : combat.logp;
+                target.values = room.phase ? room.value : combat.value;
                 target.ending = endedNaturally
                                     ? (room.phase && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) ||
                                                       room.newAct > 3)
@@ -472,7 +471,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
         require(std::accumulate(begin, begin + sts::train::studentButtons, 0) == combat.leaves,
                 "invalid action visits");
         require(selected == (room.phase ? room.action : combat.action.button) &&
-                    p[selected] == (room.phase ? room.logp : combat.action.logp),
+                    p[selected] == (room.phase ? room.logp : combat.logp),
                 "ticket disagrees with stored action");
     }
     if (handoffFile) {

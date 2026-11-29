@@ -16,16 +16,19 @@ struct RealReceipt {
     int button, started, moved, otherWork;
     unsigned bits;
     unsigned long long nextOrdinal;
-    float value, logp;
 };
 struct CombatStep {
     RealReceipt action;
     int leaves, firstMoves, buttons, moves, draws, forced, cuts, losses;
     int outcome, whileFirstOpen, published;
+    // Model output belongs to this immutable (step, game), even after the game advances.
+    float value, logp;
+    unsigned receipts;
+    int advancedBeforeValue;
 };
 struct CombatWindow {
     int games, limit, anchorCount;
-    int *position, *arrivals, *initialPending;
+    int *position, *initialPending;
     unsigned long long *open, *retire;
     int *openNext, *retireNext;
     CombatStep *steps;
@@ -47,6 +50,5 @@ struct ScoreWork {
     float *values, *means;
     unsigned long long *policyHead, *cutHead;
     int *policyNext, *cutNext;
-    float *behavior;
 };
 } // namespace sts::train
