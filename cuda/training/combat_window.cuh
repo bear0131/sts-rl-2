@@ -1,0 +1,86 @@
+#pragma once
+// Transfer exactly one completed decision into its own trajectory position.
+// Only its prior root owns these battle pages. Once its teacher and real action
+// have retired, recycling them cannot touch a sibling game or in-flight model.
+extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, sts::train::ScoreWork scores,
+                                                   const sts::BattleContext *games, sts::BattleContext *pages,
+                                                   int *leases, sts::train::SearchLeaf *progress,
+                                                   const successor_branches::FirstAction *first, int *worlds,
+                                                   const int *budgets, int cap, int *remaining) {
+    using namespace sts::train;
+    const auto window = real.window;
+    const int t = threadIdx.x;
+    __shared__ int g;
+    if (!t)
+        g = successor_branches::popTask(window.retire, window.retireNext);
+    __syncthreads();
+    if (g < 0)
+        return;
+    const int step = window.position[g];
+    device_state::require(step >= 0 && step < window.limit);
+    const int row = step * window.games + g;
+    auto &out = window.steps[row];
+    const int leaves = worlds[g] ? budgets[g] : 0;
+    const auto outcome = games[g].outcome;
+    const bool again = outcome == sts::Outcome::UNDECIDED && step + 1 < window.limit;
+    if (!t) {
+        device_state::require(scores.received[g] == leaves && (scores.published[g] > 0) == (leaves > 0));
+        out.action = real.rows[g];
+        out.outcome = int(outcome);
+        out.leaves = leaves;
+        out.published = scores.published[g];
+        if (!step)
+            atomicSub(window.initialPending, 1);
+        out.whileFirstOpen = step > 0 && atomicAdd(window.initialPending, 0) > 0;
+    }
+    for (int b = t; b < 198; b += blockDim.x) {
+        const int src = g * 198 + b, dst = row * 198 + b;
+        window.means[dst] = scores.means[src];
+        window.visits[dst] = scores.visits[src];
+        window.behavior[dst] = scores.behavior[src];
+        if (again) {
+            scores.means[src] = 0.f;
+            scores.visits[src] = 0;
+        }
+    }
+    int totals[7]{};
+    for (int j = t; j < leaves; j += blockDim.x) {
+        const int task = g * cap + j;
+        auto &leaf = progress[task];
+        device_state::require(leases[task] == 1 && leaf.depth == 1 + leaf.draws + leaf.forced &&
+                              leaf.transitions <= leaf.depth &&
+                              (leaf.depth == 200 || leaf.outcome != int(sts::Outcome::UNDECIDED)));
+        totals[0] += first[task].moved;
+        totals[1] += leaf.depth;
+        totals[2] += leaf.transitions;
+        totals[3] += leaf.draws;
+        totals[4] += leaf.forced;
+        totals[5] += leaf.outcome == int(sts::Outcome::UNDECIDED);
+        totals[6] += leaf.outcome == int(sts::Outcome::PLAYER_LOSS);
+        if (again) {
+            pages[task].~BattleContext();
+            leases[task] = 0;
+            leaf = SearchLeaf{};
+        }
+    }
+    int *fields[] = {&out.firstMoves, &out.buttons, &out.moves, &out.draws,
+                     &out.forced,     &out.cuts,    &out.losses};
+    for (int k = 0; k < 7; ++k) {
+        int sum = __reduce_add_sync(~0u, totals[k]);
+        if (!(t & 31) && sum)
+            atomicAdd(fields[k], sum);
+    }
+    __syncthreads();
+    if (!t) {
+        window.position[g] = step + 1;
+        if (again) {
+            scores.received[g] = 0;
+            scores.published[g] = 0;
+            worlds[g] = 0;
+            window.arrivals[g] = 0;
+            real.rows[g] = RealReceipt{};
+            successor_branches::pushRange(window.open, window.openNext, g, g);
+        } else
+            atomicSub(remaining, 1);
+    }
+}

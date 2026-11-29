@@ -41,7 +41,7 @@ extern "C" __global__ void rollout_teacher_inputs(
     if (g < 0)
         return;
     auto &out = rows[row];
-    const auto &b = cut < 0 ? states[g] : pages[(2 * g + int(lanes[g].ordinal & 1)) * cap + cut % cap];
+    const auto &b = cut < 0 ? states[g] : pages[cut];
     const int prefix = cut < 0 ? prefixes[g] : progress[cut].prefix;
     float *raw = rawSpace + row * RAW;
     int *cat = catSpace + row * CAT;
@@ -214,11 +214,11 @@ extern "C" __global__ void rollout_teacher_inputs(
         out.search[k][1] = float(seen);
     }
     __syncthreads();
-    if (!tid && cut < 0 && out.nLegal == 1) {
+    if (!tid && cut < 0) {
         // Policy/value and game transition each own a ticket. The forced action
         // can execute as soon as its pre-action observation is complete.
         atomicAdd(remaining, 1);
-        successor_branches::pushRange(real.head, real.next, g, g);
+        if(out.nLegal==1) successor_branches::pushRange(real.head, real.next, g, g);
     }
 }
 
@@ -238,6 +238,7 @@ extern "C" __global__ void rollout_teacher_choose(sts::train::ScoreWork scores, 
     const float *p = logp + i * public_buttons;
     for (int k = t; k < public_buttons; k += 32)
         scores.behavior[g * public_buttons + k] = p[k];
+    __syncwarp();
     __shared__ double cdf[public_buttons];
     const int selected =
         row.nLegal == 1 ? row.ids[0] : chooseButton(p, ticket(lanes[g], Draw::RealAction), cdf);
@@ -247,12 +248,11 @@ extern "C" __global__ void rollout_teacher_choose(sts::train::ScoreWork scores, 
         auto &r = real.rows[g];
         r.value = values[i];
         r.logp = p[selected];
-        if (row.nLegal == 1)
-            atomicSub(remaining, 1);
-        else {
+        if (row.nLegal != 1) {
             r.button = selected;
             r.bits = row.bits[selected];
             successor_branches::pushRange(real.head, real.next, g, g);
         }
+        release_decision(real.window,g,remaining);
     }
 }

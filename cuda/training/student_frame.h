@@ -27,12 +27,27 @@ struct RealReceipt {
     unsigned long long nextOrdinal;
     float value, logp;
 };
+struct CombatStep {
+    RealReceipt action;
+    int leaves, firstMoves, buttons, moves, draws, forced, cuts, losses;
+    int outcome, whileFirstOpen, published;
+};
+struct CombatWindow {
+    int games, limit, anchorCount;
+    int *position, *arrivals, *initialPending;
+    unsigned long long *open, *retire;
+    int *openNext, *retireNext;
+    CombatStep *steps;
+    float *behavior, *means;
+    int *visits;
+};
 struct RealWork {
     unsigned long long *head;
     int *next;
     RealReceipt *rows;
     unsigned long long *boundaryWords;
     int *boundaryHeaders;
+    CombatWindow window;
 };
 struct ScoreWork {
     unsigned long long *exitHeads, *rootHead;

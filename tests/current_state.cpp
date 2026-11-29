@@ -53,6 +53,57 @@ void archivedWords(const char *path) {
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--short-combat") {
+            std::ifstream source(argv[2], std::ios::binary);
+            const auto original = train::CombatSnapshot::read(source);
+            train::CombatSnapshot subset;
+            subset.rank = original.rank;
+            subset.round = original.round;
+            subset.slots = original.slots;
+            for (int slot : {5, 8}) {
+                const auto &row = original.rooms.at(slot);
+                subset.captureDevice(slot, row.room, row.prefix, row.budget, row.lane, row.cursor, row.battleWords);
+            }
+            std::ofstream dest(argv[3], std::ios::binary);
+            subset.write(dest);
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--check-combat-end") {
+            std::ifstream source(argv[2], std::ios::binary);
+            const auto final = train::CombatSnapshot::read(source);
+            const auto &dome = final.rooms.at(8);
+            require(final.rooms.size() == 2 && final.games.empty() && dome.lane.ordinal > 17 &&
+                        final.rooms.at(5).lane.ordinal == 14, "regular invocation stopped at the first action");
+            std::cout << "default_window_dome_actions=" << dome.lane.ordinal - 16 << " both_rooms_ended=1\n";
+            return 0;
+        }
+        if (argc == 5 && std::string(argv[1]) == "--compare-continuation") {
+            auto read = [](const char *path) {
+                std::ifstream file(path, std::ios::binary);
+                return train::CombatSnapshot::read(file);
+            };
+            const auto direct = read(argv[2]), first = read(argv[3]), second = read(argv[4]);
+            require(first.rank == second.rank && first.round == second.round && first.slots == second.slots &&
+                        first.games.size() == second.rooms.size() && !first.games.empty(),
+                    "independent continuation lost a live game");
+            train::CombatSnapshot expected;
+            expected.rank = first.rank;
+            expected.round = first.round;
+            expected.slots = first.slots;
+            for (const auto &[slot, original] : first.rooms) {
+                bool live = std::find(first.games.begin(), first.games.end(), slot) != first.games.end();
+                const auto &row = live ? second.rooms.at(slot) : original;
+                require(row.lane.ordinal == original.lane.ordinal + int(live), "wrong continuation cursor");
+                expected.captureDevice(slot, row.room, row.prefix, row.budget, row.lane, row.cursor, row.battleWords);
+            }
+            std::ostringstream a(std::ios::binary), b(std::ios::binary);
+            direct.write(a);
+            expected.write(b);
+            require(a.str() == b.str(), "two-step session differs from an independent process at the boundary");
+            std::cout << "identical_final_boundaries=" << expected.rooms.size()
+                      << " independently_resumed_games=" << second.rooms.size() << '\n';
+            return 0;
+        }
         if (argc == 3 && (std::string(argv[1]) == "--consume-won" ||
                           std::string(argv[1]) == "--consume-forced")) {
             const bool forced = std::string(argv[1]) == "--consume-forced";

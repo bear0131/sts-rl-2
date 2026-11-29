@@ -40,7 +40,7 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     __syncthreads();
     if (task < 0)
         return;
-    const int g = task / cap, page = (2 * g + int(cursors[g].ordinal & 1)) * cap + task % cap;
+    const int g = task / cap, page = task;
     const auto &b = pages[page];
     auto &leaf = progress[task];
     const int prefix = leaf.prefix;

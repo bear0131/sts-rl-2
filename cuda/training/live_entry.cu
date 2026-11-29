@@ -56,9 +56,12 @@ extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::Ba
         device_state::require(header[0] > 0 && header[0] <= 8192 && header[4]);
     }
     row.nextOrdinal = ++cursors[game].ordinal;
-    row.otherWork = atomicSub(remaining, 1) - 1;
+    row.otherWork = atomicAdd(remaining,0) - (2-atomicAdd(work.window.arrivals+game,0));
     device_state::require(row.otherWork >= 0);
+    release_decision(work.window,game,remaining);
 }
+
+#include "training/combat_window.cuh"
 
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
                                                    unsigned long long *words, const int *lengths, int count) {

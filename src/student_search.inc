@@ -1,5 +1,6 @@
 // Included alongside the CUDA driver ownership types in branch_packet.cpp.
 struct SearchTotals {
+    std::vector<sts::train::CombatStep> steps;
     long long buttons{}, transitions{}, draws{}, forced{}, cutoffs{}, losses{};
     int scoredExits{}, scoredCuts{}, policies{};
     double maxExitError{}, maxPolicyError{};
@@ -9,7 +10,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               const Roots &packet, int count, int cap, int shards, CUdeviceptr lanes,
                               CUdeviceptr states, CUdeviceptr prefix, CUdeviceptr budgets, CUdeviceptr order,
                               CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
-                              CUdeviceptr nextRoot, CUdeviceptr remaining, CUdeviceptr heads,
+                              CUdeviceptr remaining, CUdeviceptr heads,
                               CUdeviceptr next, CUdeviceptr inventory, CUdeviceptr exits,
                               CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores) {
@@ -59,6 +60,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     constexpr int threads = 32;
     const int blocks = std::min((leaves + threads - 1) / threads + count,
                                 std::max(1, live.workerBlocks("rollout_run_first_actions", threads) / 4));
+    live.run("rollout_open_games", 1, 1, real.window);
     RuleStream rules;
     CUevent quantum;
     check(cuEventCreate(&quantum, CU_EVENT_DISABLE_TIMING), "rule quantum event");
@@ -68,7 +70,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         auto status = submitted ? cuEventQuery(quantum) : CUDA_SUCCESS;
         if (status == CUDA_SUCCESS) {
             live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states,
-                       prefix, budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads,
+                       prefix, budgets, order, worlds, storage, leases, played, remaining, heads,
                        next, shards, cap, inventory, exits, exitCount, progress, queues, real, scores);
             check(cuEventRecord(quantum, rules.stream), "publish rule quantum");
             submitted = true;
@@ -80,6 +82,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                  progress, cap, weights, inventory, boss, teacherRows, totals + 5 * sizeof(int), teacherRaw,
                  teacherCat, remaining);
         live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
+        live.run("rollout_finish_decision", std::min(count, 32), 128, real, scores, states, storage, leases,
+                 progress, played, worlds, budgets, cap, remaining);
         live.run("rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows,
                  totals + 4 * sizeof(int));
         check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
@@ -149,14 +153,18 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         require(leaf.depth == 1 + leaf.forced + leaf.draws && leaf.transitions <= leaf.depth &&
                     (leaf.outcome != int(sts::Outcome::UNDECIDED) || leaf.depth == 200),
                 "incomplete search leaf");
-        result.buttons += leaf.depth;
-        result.draws += leaf.draws;
-        result.forced += leaf.forced;
-        result.transitions += leaf.transitions;
-        result.losses += leaf.outcome == int(sts::Outcome::PLAYER_LOSS);
-        result.cutoffs += leaf.outcome == int(sts::Outcome::UNDECIDED);
         for (auto v : {leaf.depth, leaf.transitions, leaf.draws, leaf.outcome})
             result.digest = (result.digest ^ unsigned(v)) * 1099511628211ull;
+    }
+    result.steps = readback<CombatStep>(reinterpret_cast<CUdeviceptr>(real.window.steps),
+                                        std::size_t(count) * real.window.limit);
+    for (const auto &step : result.steps) {
+        result.buttons += step.buttons;
+        result.draws += step.draws;
+        result.forced += step.forced;
+        result.transitions += step.moves;
+        result.losses += step.losses;
+        result.cutoffs += step.cuts;
     }
     return result;
 }

@@ -100,6 +100,23 @@ __device__ __noinline__ void prepare(sts::BattleContext *dest, const sts::Battle
 }
 } // namespace successor_branches
 
+// Policy output and real transition each release their own reference.
+// The last one hands all fields of this decision to the trajectory writer.
+__device__ inline void release_decision(sts::train::CombatWindow window,int game,int *remaining) {
+    int prior;
+    asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
+                 : "=r"(prior) : "l"(window.arrivals+game) : "memory");
+    if (prior==0) atomicSub(remaining,1);
+    else {
+        device_state::require(prior==1);
+        successor_branches::pushRange(window.retire,window.retireNext,game,game);
+    }
+}
+extern "C" __global__ void rollout_open_games(sts::train::CombatWindow window) {
+    *window.initialPending=window.games;
+    successor_branches::pushRange(window.open,window.openNext,0,window.games-1);
+}
+
 // A leaf keeps its outstanding ticket through value inference. The last
 // scored leaf transfers its ticket to the reduction for its own real game.
 __device__ inline void accept_leaf_value(sts::train::ScoreWork work, int game, int task, int budget,
@@ -131,7 +148,7 @@ extern "C" __global__ void
 rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts::BattleContext *states,
                           const int *prefixes, const int *budgets, successor_branches::ActionOrder *order,
                           int *worlds, sts::BattleContext *storage, int *ownership,
-                          successor_branches::FirstAction *first, int *nextRoot, int *remaining,
+                          successor_branches::FirstAction *first, int *remaining,
                           unsigned long long *heads, int *next, int shards, int cap,
                           const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
                           sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
@@ -141,9 +158,9 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
     // Return idle workers to the SM. A subsequent bounded launch handles
     // newly returned inference work. Never spin on a model using this GPU.
     for (int dispatch = 0; dispatch < 16; ++dispatch) {
-        if (atomicAdd(nextRoot, 0) < count) {
-            const int g = atomicAdd(nextRoot, 1);
-            if (g < count) {
+        {
+            const int g=popTask(real.window.open,real.window.openNext);
+            if (g>=0) {
                 admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
                 if (!worlds[g]) {
                     pushRange(scores.policyHead, scores.policyNext, g, g);
@@ -166,7 +183,7 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         if (task < 0)
             return;
         const int g = task / cap, j = task % cap;
-        const int page = (2 * g + int(cursors[g].ordinal & 1)) * cap + j;
+        const int page = task;
         auto &b = storage[page];
         auto &result = first[task];
         auto &leaf = progress[task];
@@ -207,7 +224,8 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
             leaf.outcome = int(b.outcome);
             device_state::require(changeOwner(ownership + page, -1, 1));
             if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE) {
-                const int index = atomicAdd(exitCount, 1);
+                atomicAdd(exitCount,1);
+                const int index = real.window.anchorCount + task;
                 sts::train::writeExit(b, inventory[g], g, task, exits[index]);
                 pushRange(scores.exitHeads + shard, scores.exitNext, index, index);
             } else if (b.outcome == sts::Outcome::PLAYER_LOSS) {
