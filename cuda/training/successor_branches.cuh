@@ -3,6 +3,7 @@
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
 #include "training/exit_row.h"
+#include "training/leaf_exit.cuh"
 #include "training/student_frame.h"
 #include "training/ready_pages.cuh"
 #include "training/normal_projection.h"
@@ -327,27 +328,33 @@ extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
         sts::train::ExitRow *exits, int *exitCount, int anchorCount, int cap, const int *budgets,
         int *remaining, sts::train::SearchQueues queues, sts::train::ScoreWork scores) {
     using namespace successor_branches;
-    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= *batch.count) return;
-    const int task = batch.tasks[row], g = task / cap;
-    auto &leaf = progress[task];
-    const int page = leaf.page;
-    auto &battle = storage[page];
-    device_state::require(battle.outcome != sts::Outcome::UNDECIDED || leaf.depth == 200);
-    leaf.outcome = int(battle.outcome);
-    device_state::require(changeOwner(ownership + task, -1, 1));
-    if (battle.outcome == sts::Outcome::PLAYER_VICTORY || battle.outcome == sts::Outcome::PLAYER_ESCAPE) {
-        atomicAdd(exitCount, 1);
+    const int lane = threadIdx.x & 31;
+    const unsigned first = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const unsigned n = *batch.count;
+    for (unsigned row = first; row < n; row += gridDim.x * (blockDim.x / 32)) {
+        const int task = batch.tasks[row], g = task / cap;
+        auto &leaf = progress[task];
+        const auto &battle = storage[leaf.page];
+        const auto outcome = battle.outcome;
+        const bool exit = outcome == sts::Outcome::PLAYER_VICTORY || outcome == sts::Outcome::PLAYER_ESCAPE;
         const int index = anchorCount + task;
-        sts::train::writeExit(battle, inventory[g], g, task, exits[index]);
-        release_battle_page(queues.pages, storage, leaf);
-        pushRange(scores.exitHeads + task % queues.shards, scores.exitNext, index, index);
-    } else if (battle.outcome == sts::Outcome::PLAYER_LOSS) {
-        release_battle_page(queues.pages, storage, leaf);
-        accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
-    } else {
-        device_state::require(battle.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
-        pushRange(scores.cutHead, scores.cutNext, task, task);
+        if (exit) sts::train::writeLeafExit(battle, inventory[g], g, task, exits[index], lane);
+        __syncwarp(); // All readers have finished with the page before its owner releases it.
+        if (!lane) {
+            leaf.outcome = int(outcome);
+            device_state::require(changeOwner(ownership + task, -1, 1));
+            if (exit) {
+                atomicAdd(exitCount, 1);
+                release_battle_page(queues.pages, storage, leaf);
+                pushRange(scores.exitHeads + task % queues.shards, scores.exitNext, index, index);
+            } else if (outcome == sts::Outcome::PLAYER_LOSS) {
+                release_battle_page(queues.pages, storage, leaf);
+                accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
+            } else {
+                device_state::require(outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
+                pushRange(scores.cutHead, scores.cutNext, task, task);
+            }
+        }
     }
 }
 
