@@ -1,6 +1,7 @@
 // Diagnostic module only. The training sampler never loads this module.
 #include "rollout/paired_pcg.cuh"
 #include "training/task_queue.cuh"
+#include "training/ready_pages.cuh"
 #include "training/search_leaf.h"
 #include "projected_buttons.h"
 #ifdef STS_AUDIT_DRAWS
@@ -9,17 +10,13 @@
 
 // Counterfactual: deliver the recorded button from the published legal set.
 // This excludes observation encoding, shape grouping, model tiles and sampling math.
-extern "C" __global__ void fixed_ready_choices(unsigned long long *student, int *studentNext,
-        unsigned long long *rules, int *ruleNext, int shards, sts::train::SearchLeaf *progress,
+extern "C" __global__ void fixed_ready_choices(sts::train::StudentReady ready,
+        sts::train::ReadyPages rules, sts::train::SearchLeaf *progress,
         const deck_input::ProjectedButtons *buttons, const int *position, unsigned char *tape,
-        int cap, int leaves, int horizon, int *counts, int batch) {
-    if (threadIdx.x % 32) return;
-    int index = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
-    if (index >= batch) return;
-    int task = -1;
-    for (int k = 0; k < shards && task < 0; ++k)
-        task = successor_branches::popTask(student + (index + k) % shards, studentNext);
-    if (task < 0) return;
+        int cap, int leaves, int horizon, int batch) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= sts::train::studentCount(ready, batch)) return;
+    const int task = sts::train::studentTask(ready, index);
     auto &leaf = progress[task];
     const int step = position[task / cap];
     if (step < 0 || step >= horizon || leaf.depth <= 0 || leaf.depth >= 200) asm("trap;");
@@ -32,8 +29,12 @@ extern "C" __global__ void fixed_ready_choices(unsigned long long *student, int 
     leaf.chosen = publicMoves.by_id[pick];
     ++leaf.draws;
     leaf.stage = 1;
-    atomicAdd(counts, 1);
-    successor_branches::pushRange(rules + task % shards, ruleNext, task, task);
+    sts::train::publishPage(rules, leaf.page);
+}
+extern "C" __global__ void fixed_retire_choices(sts::train::StudentReady ready, int *counts, int batch) {
+    const int n = sts::train::studentCount(ready, batch);
+    ready.cursor->head += n;
+    counts[0] = n;
 }
 extern "C" __global__ void count_target_choices(const int *tasks, const int *counts,
         const sts::train::SearchLeaf *leaves, const int *position, const unsigned char *tape,

@@ -1,4 +1,4 @@
-// Each block claims one multi-action leaf with a legal set already prepared by the rule worker.
+// Each block encodes one row of the device's ready FIFO.
 #pragma once
 #include "training/upper_room.h"
 #include "training/teacher_frame.h"
@@ -9,10 +9,10 @@
 namespace student_dispatch {
 using namespace sts::train;
 using namespace successor_branches;
-inline void returnChoice(SearchQueues queues, SearchLeaf &leaf, int task, unsigned bits) {
+inline void returnChoice(SearchQueues queues, SearchLeaf &leaf, unsigned bits) {
     leaf.chosen = bits;
     leaf.stage = 1;
-    pushRange(queues.rules + task % queues.shards, queues.ruleNext, task, task);
+    publishPage(queues.rules, leaf.page);
 }
 } // namespace student_dispatch
 extern "C" __global__ void rollout_student_layout(int *out) {
@@ -46,18 +46,13 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                        const deck_input::ProjectedButtons *buttons, sts::train::VariantCache variants) {
     using namespace student_dispatch;
     static_assert(deck_input::TOKENS == studentSlots);
-    __shared__ int task, row, actionStart, allocator[5], legal[7];
+    const int row = blockIdx.x;
+    if (row >= studentCount(queues.student, frame.capacity)) return;
+    const int task = studentTask(queues.student, row);
+    __shared__ int actionStart, allocator[5], legal[7];
     __shared__ unsigned bits[studentButtons];
     __shared__ training_battle::RowScratch scratch;
     const int tid = threadIdx.x;
-    if (!tid) {
-        task = -1;
-        for (int k = 0; k < queues.shards && task < 0; ++k)
-            task = popTask(queues.student + (blockIdx.x + k) % queues.shards, queues.studentNext);
-        if (task >= 0) row = atomicAdd(work->counts, 1);
-    }
-    __syncthreads();
-    if (task < 0) return;
     const auto &leaf = progress[task];
     const int g = task / cap, page = leaf.page;
     const auto &b = pages[page];
@@ -116,9 +111,12 @@ inline bool sameVariant(const PrefixVariant &a, const PrefixVariant &b) {
 }
 }
 extern "C" __global__ void rollout_student_variants(sts::train::PackedStudent frame, sts::train::StudentWork *work,
-                                                    sts::train::VariantCache v, const int *scopes) {
+                                                    sts::train::VariantCache v, const int *scopes,
+                                                    sts::train::StudentReady ready) {
     using namespace student_dispatch;
-    work->sizes[0] = work->counts[0];
+    const int n = studentCount(ready, frame.capacity);
+    ready.cursor->head += n;
+    work->sizes[0] = work->counts[0] = n;
     int pending = 0;
     // Changes to a permanent card inside a search are rare. One issuer owns
     // bank allocation and publishes a complete prefix before any reader runs.
@@ -183,11 +181,11 @@ extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queue
         if (moves.count > 1) {
             leaf.chosen = chosen;
             leaf.stage = 0;
-            pushRange(queues.student + task % queues.shards, queues.studentNext, task, task);
+            publishPage(queues.student.pages, leaf.page);
             return;
         }
         ++leaf.forced;
         chosen = moves.by_id[__ffs(moves.mask.words[0]) - 1];
     }
-    returnChoice(queues, leaf, task, chosen);
+    returnChoice(queues, leaf, chosen);
 }

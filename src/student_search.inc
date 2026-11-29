@@ -13,7 +13,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               const Roots &packet, int count, int cap, int shards, CUdeviceptr lanes,
                               CUdeviceptr states, CUdeviceptr prefix, CUdeviceptr budgets, CUdeviceptr order,
                               CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
-                              CUdeviceptr remaining, CUdeviceptr heads, CUdeviceptr next, CUdeviceptr inventory,
+                              CUdeviceptr remaining, CUdeviceptr next, CUdeviceptr inventory,
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
                               const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
@@ -31,18 +31,22 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 sizes[6] == sizeof(UpperLane) && sizes[7] == sizeof(SearchQueues) &&
                 sizes[8] == sizeof(CombatStep) && sizes[9] == sizeof(RealWork),
             "incompatible student observation ABI");
-    const auto studentHeads = mem.allocate(shards * sizeof(Word)),
-               studentNext = mem.allocate(leaves * sizeof(int), false);
+    unsigned ringSlots = 1;
+    while (ringSlots < static_cast<unsigned>(physicalPages)) ringSlots *= 2;
+    auto *pageTasks = reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false));
+    const int pageWords = (physicalPages + 31) / 32;
+    auto readyPages = [&] {
+        return ReadyPages{reinterpret_cast<unsigned *>(mem.allocate(pageWords * sizeof(unsigned))),
+                          pageTasks, physicalPages};
+    };
+    const StudentReady studentReady{
+        readyPages(), reinterpret_cast<int *>(mem.allocate(ringSlots * sizeof(int), false)),
+        reinterpret_cast<StudentCursor *>(mem.allocate(sizeof(StudentCursor))), ringSlots - 1};
     const BattlePages pool{reinterpret_cast<Word *>(mem.allocate(shards * sizeof(Word))),
                            reinterpret_cast<Word *>(mem.allocate(shards * sizeof(Word))),
                            reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false)),
                            physicalPages, shards};
-    const SearchQueues queues{reinterpret_cast<Word *>(heads),
-                              reinterpret_cast<Word *>(studentHeads),
-                              reinterpret_cast<int *>(next),
-                              reinterpret_cast<int *>(studentNext),
-                              shards,
-                              pool};
+    const SearchQueues queues{readyPages(), studentReady, shards, pool};
     const auto progress = mem.allocate(leaves * sizeof(SearchLeaf));
     constexpr int exitBatch = 1024, slotsPerOwner = 512;
     const auto memo = allocateExitMemo(mem, count, exitBatch, slotsPerOwner);
@@ -208,30 +212,38 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                                work + offsetof(StudentWork, packets), 2 * sizeof(Word), stream),
               "publish cumulative device student counts");
     };
-    auto runRules = [&](CUstream stream) {
+    auto ruleBatch = [&] {
+        return RuleBatch{reinterpret_cast<unsigned *>(mem.allocate(sizeof(unsigned))),
+                         reinterpret_cast<int *>(mem.allocate(physicalPages * sizeof(int), false))};
+    };
+    const auto independentRules = ruleBatch(), packetRules = ruleBatch();
+    auto runRules = [&](CUstream stream, RuleBatch runnable) {
+        check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(runnable.count), 0, 1, stream), "clear rule batch");
+        live.runOn(stream, "rollout_collect_rules", (physicalPages + 127) / 128, 128, queues.rules, runnable);
         live.runOn(stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets,
-                   order, worlds, storage, leases, played, remaining, heads, next, shards, cap, inventory,
+                   order, worlds, storage, leases, played, remaining, runnable, next, shards, cap, inventory,
                    exits, exitCount, progress, queues, real, scores, pageButtons);
     };
     auto ruleCondition = [&](CUstream stream, CUgraphConditionalHandle flag) {
-        rooms.runOn(stream, "room_rule_queue_condition", 1, 32, flag, real.window.open,
-                    queues.rules, queues.pages.newHeads, queues.pages.freeHeads, queues.shards);
+        rooms.runOn(stream, "room_rule_pages_condition", 1, 32, flag, real.window.open,
+                    queues.rules.words, pageWords, queues.pages.newHeads, queues.pages.freeHeads, queues.shards);
     };
     QueueGraph ruleGraph(ruleCondition, [&](CUstream stream, CUgraphConditionalHandle flag) {
-        runRules(stream);
+        runRules(stream, independentRules);
         ruleCondition(stream, flag);
     });
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
         const auto outer = root.condition(1);
         auto pass = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
         auto rulesPass = pass;
-        rulesPass.kernels(runRules);
+        rulesPass.kernels([&](CUstream s) { runRules(s, packetRules); });
         pass.kernels([&](CUstream s) {
             check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student dispatch");
             check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "clear student frame");
+            live.runOn(s, "rollout_collect_students", (physicalPages + 127) / 128, 128, studentReady);
             live.runOn(s, "rollout_student_inputs", batch, 128, queues, progress, storage, weights, inventory,
                        inputs, growing, cap, frame, work, raw, cat, pageInputs, real.window.position, pageButtons, variants);
-            live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes);
+            live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes, studentReady);
         });
         const auto altered = pass.condition();
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, altered, work, 5); });
@@ -247,8 +259,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             packed.forward(s, pageInputs);
             live.runOn(s, "rollout_student_choose", (batch + 31) / 32, 32, queues, progress, frame, pageButtons);
         });
-        // Rule execution and student work have no precedence edge. Reuse a packet
-        // only after both consumers are finished with its queues and buffers.
+        // The packet loop still waits for both branches before its next pass.
+        // The standalone rule stream owns a separate claim buffer and can continue.
         pass.join({rulesPass.last, pass.last});
         const auto deliver = pass.condition();
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, outer, deliver, work); });

@@ -49,9 +49,10 @@ def build(source, configured, out):
     search = replace_once(search, anchor, setup + "\n" + anchor)
     direct = r"""
             if (mode == "direct") {
-                probe.runOn(s, "fixed_ready_choices", (batch + 3) / 4, 128, queues.student, queues.studentNext,
-                            queues.rules, queues.ruleNext, queues.shards, progress, pageButtons, real.window.position,
-                            tape, cap, leaves, real.window.limit, work, batch);
+                probe.runOn(s, "fixed_ready_choices", (batch + 127) / 128, 128, queues.student,
+                            queues.rules, progress, pageButtons, real.window.position,
+                            tape, cap, leaves, real.window.limit, batch);
+                probe.runOn(s, "fixed_retire_choices", 1, 1, queues.student, work, batch);
                 return;
             }
     """

@@ -244,7 +244,6 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto played = mem.allocate(leaves * sizeof(Played));
     constexpr int shards = 16;
     const auto remaining = mem.upload(std::vector<int>{count});
-    const auto heads = mem.allocate(shards * sizeof(Word));
     const auto next = mem.allocate(leaves * sizeof(int), false);
     const int capacity = int(leaves + packet.anchors.size() + count);
     const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
@@ -271,7 +270,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     }
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
-                         worlds, storage, leases, played, remaining, heads, next, inventory, exits, exitCount,
+                         worlds, storage, leases, played, remaining, next, inventory, exits, exitCount,
                          real, scores, rooms, made, cp, bank, physicalPages, studentLayout);
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);

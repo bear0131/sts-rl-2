@@ -4,6 +4,7 @@
 #include "training/branch_step.cuh"
 #include "training/exit_row.h"
 #include "training/student_frame.h"
+#include "training/ready_pages.cuh"
 #include "rollout/root_results.cuh"
 
 namespace successor_branches {
@@ -184,53 +185,53 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           const int *prefixes, const int *budgets, successor_branches::ActionOrder *order,
                           int *worlds, sts::BattleContext *storage, int *ownership,
                           successor_branches::FirstAction *first, int *remaining,
-                          unsigned long long *heads, int *next, int shards, int cap,
+                          sts::train::RuleBatch runnable, int *next, int shards, int cap,
                           const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
                           sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
                           sts::train::RealWork real, sts::train::ScoreWork scores,
                           deck_input::ProjectedButtons *buttons) {
     using namespace successor_branches;
-    const int shard = (blockIdx.x * blockDim.x + threadIdx.x) % shards;
-    // Return idle workers to the SM. A subsequent bounded launch handles
-    // newly returned inference work. Never spin on a model using this GPU.
-    for (int dispatch = 0; dispatch < 16; ++dispatch) {
-        {
-            const int g=popTask(real.window.open,real.window.openNext);
-            if (g>=0) {
+    const int lane = blockIdx.x * blockDim.x + threadIdx.x;
+    const int shard = lane % shards;
+    const int ready = *runnable.count;
+    // All resident rows have already been claimed. Index straight into them;
+    // only newly admitted leaves need a lease from the physical page pool.
+    for (int row = lane, fresh = 0; row < ready || fresh < 16; row += gridDim.x * blockDim.x) {
+        int task = -1;
+        if (row < ready) {
+            task = runnable.tasks[row];
+        } else {
+            ++fresh;
+            const int g = popTask(real.window.open, real.window.openNext);
+            if (g >= 0) {
                 admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
                 if (!worlds[g]) {
                     pushRange(scores.policyHead, scores.policyNext, g, g);
                     continue;
                 }
-                if (worlds[g]) {
-                    const int budget = budgets[g];
-                    device_state::require(budget > 0 && budget <= cap);
-                    atomicAdd(remaining, budget);
-                    pushRange(queues.pages.newHeads + g % shards, next, g * cap, g * cap + budget - 1);
-                }
+                const int budget = budgets[g];
+                device_state::require(budget > 0 && budget <= cap);
+                atomicAdd(remaining, budget);
+                pushRange(queues.pages.newHeads + g % shards, next, g * cap, g * cap + budget - 1);
                 atomicSub(remaining, 1);
                 continue;
             }
-        }
-
-        int task = -1;
-        for (int offset = 0; offset < shards && task < 0; ++offset)
-            task = popTask(heads + (shard + offset) % shards, next);
-        if (task < 0) {
-            // Prioritize runnable, already-resident leaves. A leaf blocked on
-            // storage cannot displace the work that will release its page.
-            for(int k=0;k<shards && task<0;++k){
-                auto *fresh=queues.pages.newHeads+(shard+k)%shards;
-                if(!unsigned(loadEpoch(fresh)))continue;
-                int page=-1;
-                for(int i=0;i<shards && page<0;++i)
-                    page=popTask(queues.pages.freeHeads+(shard+i)%shards,queues.pages.freeNext);
-                if(page<0)return;
-                task=popTask(fresh,next);
-                if(task>=0)progress[task].page=page;
-                else pushRange(queues.pages.freeHeads+page%shards,queues.pages.freeNext,page,page);
+            for (int k = 0; k < shards && task < 0; ++k) {
+                auto *waiting = queues.pages.newHeads + (shard + k) % shards;
+                if (!unsigned(loadEpoch(waiting))) continue;
+                int page = -1;
+                for (int i = 0; i < shards && page < 0; ++i)
+                    page = popTask(queues.pages.freeHeads + (shard + i) % shards, queues.pages.freeNext);
+                if (page < 0) return;
+                task = popTask(waiting, next);
+                if (task >= 0) {
+                    progress[task].page = page;
+                    queues.rules.tasks[page] = task;
+                } else {
+                    pushRange(queues.pages.freeHeads + page % shards, queues.pages.freeNext, page, page);
+                }
             }
-            if(task<0)return;
+            if (task < 0) return;
         }
         const int g = task / cap, j = task % cap;
         const int page = progress[task].page;
@@ -280,9 +281,9 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
             if (!--choices) break;
         }
         if (again || leaf.stage == 1)
-            pushRange(heads + shard, next, task, task);
+            sts::train::publishPage(queues.rules, page);
         else if (b.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
-            pushRange(queues.student + shard, queues.studentNext, task, task);
+            sts::train::publishPage(queues.student.pages, page);
         } else {
             leaf.outcome = int(b.outcome);
             device_state::require(changeOwner(ownership + task, -1, 1));

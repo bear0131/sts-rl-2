@@ -1,6 +1,7 @@
 #pragma once
 #include "game/Deck.h"
 #include "training/search_leaf.h"
+#include "training/ready_pages.h"
 #include "training/room_result.h"
 namespace sts::train {
 constexpr int studentSlots = 121, studentButtons = 198;
@@ -17,8 +18,8 @@ struct BattlePages {
     int count, shards;
 };
 struct SearchQueues {
-    unsigned long long *rules, *student;
-    int *ruleNext, *studentNext;
+    ReadyPages rules;
+    StudentReady student;
     int shards;
     BattlePages pages;
 };
