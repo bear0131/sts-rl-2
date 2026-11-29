@@ -21,6 +21,8 @@ class TargetSearchTests(unittest.TestCase):
         self.assertEqual(result["second_root_leaves"], 1280)
         self.assertEqual(result["forced_target_steps"], 1)
         self.assertEqual(result["leaves"], 3840)
+        self.assertEqual(result["paired_worlds"], 1538)
+        self.assertEqual(result["repeated_world_initializations"], 2302)
         actions[2, 1] = 1
         with self.assertRaisesRegex(ValueError, "preceding"):
             count(search, boss, card, potion, legal, actions, 256, 1024)

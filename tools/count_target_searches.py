@@ -29,13 +29,19 @@ def count(search, boss, card, potion, legal_count, actions, normal_budget, boss_
     if np.any((card > 0) & (potion > 0)) or np.any(search & (legal_count < 2)):
         raise ValueError("invalid target prefix or forced search root")
     budgets = np.where(boss, boss_budget, normal_budget)
+    # A world is shared only by sibling first actions from the same root.
+    # The final world can have fewer actions than the other worlds.
+    searched_budgets = budgets[search]
+    first_actions = legal_count[search]
+    paired_worlds = int(((searched_budgets + first_actions - 1) // first_actions).sum())
     target_roots = search & pending
     paired = target_roots[1:] & search[:-1]
     # Public source IDs in split_target::project are 6 * (one-based group).
     source = 6 * np.where(card > 0, card, 10 + potion)
     if np.any(pending[1:] & (actions[:-1] != source[1:])):
         raise ValueError("target prefix does not match preceding actual source button")
-    return dict(roots=int(search.sum()), leaves=int(budgets[search].sum()),
+    return dict(roots=int(search.sum()), leaves=int(searched_budgets.sum()),
+                paired_worlds=paired_worlds, repeated_world_initializations=int(searched_budgets.sum()) - paired_worlds,
                 target_steps=int(pending.sum()), forced_target_steps=int((pending & (legal_count == 1)).sum()),
                 target_roots=int(target_roots.sum()), target_leaves=int(budgets[target_roots].sum()),
                 target_roots_at_window_start=int(target_roots[0].sum()),
