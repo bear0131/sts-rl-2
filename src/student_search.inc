@@ -253,13 +253,14 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                      real, scores, worlds, true);
         }
         const int n = size[0], width = size[1];
-        require(n >= 0 && n <= batch && width >= 0 && width <= studentSlots && size[3] >= 0,
+        require(n >= 0 && n <= batch && width >= 0 && width <= studentSlots && size[2] >= 0 &&
+                    size[2] <= n && size[3] >= 0,
                 "invalid student work packet");
         if (n) {
             require(width > 0 && size[3] > 0, "scored an inactive packet");
             auto logits = model.scoreStudent(reinterpret_cast<const StudentRow *>(rows),
                                              features.narrow(0, 0, n).narrow(1, 0, width),
-                                             present.narrow(0, 0, n).narrow(1, 0, width), size[2] != 0);
+                                             present.narrow(0, 0, n).narrow(1, 0, width), size[2]);
             live.run("rollout_student_choose", (n + 31) / 32, 32, queues, progress, rows, data(logits), n);
             rules.submit(ruleGraph);
         }

@@ -236,7 +236,7 @@ Tensor CombatTeacher::value(const PrefixBank &bank, const Tensor &owners, const 
         .flatten();
 }
 Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &features, const Tensor &present,
-                                   bool changedDecks) const {
+                                   int changedDecks) const {
     const auto count = features.size(0);
     auto options = features.options().dtype(at::kInt);
     auto data = at::from_blob(const_cast<StudentRow *>(rows), {count, I(sizeof(StudentRow) / 4)}, options);
@@ -247,7 +247,9 @@ Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &feature
     Tensor changed;
     PrefixBank refreshed;
     if (changedDecks) {
-        changed = at::nonzero(data.select(1, offsetof(StudentRow, changed) / 4)).flatten();
+        // The GPU already counted these rows while it prepared this packet.
+        // Giving ATen the size avoids a second device-to-host count for the same rows.
+        changed = at::nonzero_static(data.select(1, offsetof(StudentRow, changed) / 4), changedDecks).flatten();
         auto origins = owners.index_select(0, changed);
         auto ids = deckIds.index_select(0, origins);
         auto growth = data.narrow(1, offsetof(StudentRow, misc) / 4, ids.size(1))

@@ -47,7 +47,7 @@ class CombatTeacher {
     std::pair<at::Tensor, at::Tensor> scoreLive(const TeacherRow *, int rows, int piles, int picks, int actions,
                                                 bool changedDeck, bool independent = false) const;
     at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,
-                            bool changedDecks) const;
+                            int changedDecks) const;
     std::pair<at::Tensor, at::Tensor> scoreUpper(const UpperRow *, const UpperShape &) const;
     void enterRooms(const UpperRow *, const UpperShape &, int owners);
 };
