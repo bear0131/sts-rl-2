@@ -5,11 +5,14 @@ namespace successor_branches {
 // Zero names an empty list. next[] is atomic because a competing reader
 // can still be looking at a node that has since been removed and reinserted.
 using sts::rollout::U64;
-__device__ inline void pushTask(U64 *head, int *next, int i) {
+// The producer owns every node in [first, last] until the release CAS.
+__device__ inline void pushRange(U64 *head, int *next, int first, int last) {
+    for (int i = first; i < last; ++i)
+        atomicExch(next + i, i + 2);
     auto before = sts::rollout::loadEpoch(head);
     for (;;) {
-        atomicExch(next + i, int(unsigned(before)));
-        const U64 after = ((before >> 32) + 1) << 32 | unsigned(i + 1);
+        atomicExch(next + last, int(unsigned(before)));
+        const U64 after = ((before >> 32) + 1) << 32 | unsigned(first + 1);
         if (sts::rollout::exchangeEpoch(head, before, after))
             return;
         before = sts::rollout::loadEpoch(head);

@@ -18,15 +18,11 @@
 namespace {
 using Word = unsigned long long;
 constexpr int maxWords = 8192;
-struct Ready {
-    Word ordinal;
-    int game, row;
-};
 struct Played {
     unsigned executed;
     int prefix, moved;
 };
-static_assert(sizeof(Ready) == 16 && sizeof(Played) == 12);
+static_assert(sizeof(Played) == 12);
 
 void check(CUresult result, const char *operation) {
     if (result == CUDA_SUCCESS)
@@ -44,6 +40,17 @@ struct Module {
     explicit Module(const char *file) { check(cuModuleLoad(&handle, file), file); }
     Module(const Module &) = delete;
     ~Module() { cuModuleUnload(handle); }
+    int workerBlocks(const char *name, int threads) const {
+        CUfunction fn;
+        CUdevice device;
+        int sms, active;
+        check(cuModuleGetFunction(&fn, handle, name), name);
+        check(cuCtxGetDevice(&device), "current GPU");
+        check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device), "SM count");
+        check(cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, fn, threads, 0), "worker occupancy");
+        require(active > 0, "worker block cannot reside on the GPU");
+        return sms * std::min(active, 2);
+    }
     template <class... T> void run(const char *name, int blocks, int threads, T... values) const {
         CUfunction fn;
         check(cuModuleGetFunction(&fn, handle, name), name);
@@ -123,47 +130,38 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0, "incompatible battle kernels");
     std::vector<int> indices(count);
     std::iota(indices.begin(), indices.end(), 0);
-    std::vector<Ready> jobs;
-    for (int i : indices)
-        jobs.push_back({packet.lanes[i].ordinal, i, i});
     const auto states = mem.allocate(std::size_t(count) * layout[2], false);
     const auto made = mem.allocate(count * sizeof(int));
     const auto words = mem.upload(packet.words), lengths = mem.upload(packet.lengths);
-    const auto ready = mem.upload(jobs), deviceCount = mem.upload(std::vector<int>{count}),
-               lanes = mem.upload(packet.lanes);
+    const auto lanes = mem.upload(packet.lanes);
     const auto prefix = mem.upload(packet.prefixes), budgets = mem.upload(packet.budgets);
     const auto order = mem.allocate(std::size_t(count) * layout[0]);
-    const auto worlds = mem.allocate(count * sizeof(int)), owners = mem.allocate(count * sizeof(Word));
+    const auto worlds = mem.allocate(count * sizeof(int));
     const auto leaves = std::size_t(count) * budget;
     const auto storage = mem.allocate(2 * leaves * layout[2], false);
-    std::vector<Word> pages(count);
-    for (int i : indices)
-        pages[i] = storage + std::size_t(i) * 2 * budget * layout[2];
-    const auto ptrs = mem.upload(pages), leases = mem.allocate(2 * leaves * sizeof(int));
+    const auto leases = mem.allocate(2 * leaves * sizeof(int));
     const auto played = mem.allocate(leaves * sizeof(Played));
     constexpr int shards = 16;
-    const auto fresh = mem.allocate(sizeof(int)), heads = mem.allocate(shards * sizeof(Word));
+    const auto nextRoot = mem.allocate(sizeof(int)), remaining = mem.upload(std::vector<int>{count});
+    const auto heads = mem.allocate(shards * sizeof(Word));
     const auto next = mem.allocate(leaves * sizeof(int), false);
 
     live.run("rollout_restore_battles", (count + 7) / 8, 8, states, made, words, lengths, count);
-    live.run("rollout_admit_first_actions", (count + 7) / 8, 8, ready, deviceCount, lanes, states, prefix,
-             budgets, order, worlds, owners);
-    live.run("rollout_prepare_first_actions", count * 16, 8, ready, deviceCount, lanes, states, prefix, budgets,
-             order, worlds, owners, ptrs, leases, played, budget);
-#ifdef STS_VERIFY_BRANCH_STATES
-    BranchEquivalence audit(packet, budget, readback<int>(worlds, count), readback<Played>(played, leaves));
-    audit.compare(live, storage, false);
-#endif
-    live.run("rollout_advance_first_actions", count * 8, 8, ready, deviceCount, lanes, budgets, worlds, ptrs,
-             leases, played, fresh, heads, next, shards, budget);
-#ifdef STS_VERIFY_BRANCH_STATES
-    audit.compare(live, storage, true);
-    std::cout << "verified_state_words=" << audit.wordsCompared << " checked_branches=" << audit.slots.size()
-              << '\n';
-#endif
+    constexpr int threads = 32;
+    const int blocks = live.workerBlocks("rollout_run_first_actions", threads);
+    live.run("rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets, order,
+             worlds, storage, leases, played, nextRoot, remaining, heads, next, shards, budget);
+    require(readback<int>(remaining, 1)[0] == 0, "unfinished branch work");
     const auto counts = readback<int>(worlds, count);
     const auto published = readback<int>(leases, leaves * 2);
     const auto outputs = readback<Played>(played, leaves);
+#ifdef STS_VERIFY_BRANCH_STATES
+    BranchEquivalence audit(packet, budget, counts, outputs);
+    audit.compare(live, storage, states, lanes, order, budget, layout[2], false);
+    audit.compare(live, storage, states, lanes, order, budget, layout[2], true);
+    std::cout << "verified_state_words=" << audit.wordsCompared << " checked_branches=" << audit.slots.size()
+              << '\n';
+#endif
     int searched = 0, transitions = 0, allocations = 0;
     Word digest = 14695981039346656037ull;
     for (int i : indices) {

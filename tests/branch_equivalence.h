@@ -8,19 +8,23 @@ struct BranchEquivalence {
     static constexpr int width = 128;
 
     BranchEquivalence(const Roots &packet, int cap, const std::vector<int> &worlds,
-                      const std::vector<Played> &before) {
+                      const std::vector<Played> &played) {
         for (std::size_t g = 0; g < worlds.size(); ++g) {
             if (!worlds[g])
                 continue;
             const int bank = int(packet.lanes[g].ordinal & 1);
             for (int j = 0; j < packet.budgets[g]; ++j) {
                 slots.push_back((2 * int(g) + bank) * cap + j);
-                buttons.push_back(before[g * cap + j]);
+                auto action = played[g * cap + j];
+                action.prefix = packet.prefixes[g];
+                buttons.push_back(action);
             }
         }
     }
-    void compare(const Module &module, CUdeviceptr storage, bool after) {
+    void compare(const Module &module, CUdeviceptr storage, CUdeviceptr roots, CUdeviceptr lanes,
+                 CUdeviceptr order, int cap, int stateBytes, bool after) {
         Arena scratch;
+        const auto origins = after ? CUdeviceptr{} : scratch.allocate(std::size_t(width) * stateBytes, false);
         const auto headers = scratch.allocate(width * 5 * sizeof(int));
         const auto words = scratch.allocate(width * maxWords * sizeof(Word));
         const auto indices = scratch.allocate(width * sizeof(int));
@@ -28,7 +32,11 @@ struct BranchEquivalence {
         for (std::size_t start = 0; start < slots.size(); start += width) {
             const int rows = int(std::min<std::size_t>(width, slots.size() - start));
             check(cuMemcpyHtoD(indices, slots.data() + start, rows * sizeof(int)), "audit slot IDs");
-            module.run("live_export_battles", (rows + 7) / 8, 8, storage, indices, words, headers, rows);
+            if (after)
+                module.run("live_export_battles", (rows + 7) / 8, 8, storage, indices, words, headers, rows);
+            else
+                module.run("audit_branch_origins", (rows + 7) / 8, 8, roots, lanes, order, indices, cap,
+                           origins, words, headers, rows);
             const auto meta = readback<int>(headers, rows * 5);
             auto snapshots = readback<Word>(words, rows * maxWords);
             for (int row = 0; row < rows; ++row) {
@@ -59,7 +67,8 @@ struct BranchEquivalence {
                     data = logical.data();
                     n = store.at;
                 }
-                const auto digest = sha256(std::string(reinterpret_cast<const char *>(data), n * sizeof(Word)));
+                const auto digest =
+                    sha256(std::string(reinterpret_cast<const char *>(data), n * sizeof(Word)));
                 if (!after)
                     expected.push_back(digest);
                 else {
