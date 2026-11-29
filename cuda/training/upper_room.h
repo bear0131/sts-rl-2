@@ -66,10 +66,8 @@ struct UpperShape {
 };
 struct RoomBatch {
     UpperShape policy, battle;
-    int expired;
-};
-struct ExpiredOwner {
-    int owner, state;
+    int expired[LimitOpening - LimitLive + 1];
+    UpperShape expiredViews[LimitOpening - LimitRoom + 1];
 };
 struct UpperReceipt {
     rollout::Decision decision;

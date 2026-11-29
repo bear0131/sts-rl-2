@@ -1,5 +1,5 @@
 #pragma once
-#include "training/exit_row.h"
+#include "training/resource_row.h"
 namespace sts::train {
 constexpr int teacherCards = 371, playerBuffs = 110, monsterBuffs = 50;
 constexpr int playerInputs = 3 + playerBuffs + 24 + 5;

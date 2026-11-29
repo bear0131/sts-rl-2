@@ -1,22 +1,8 @@
 #pragma once
 #include "combat/BattleContext.h"
-#include "game/Deck.h"
+#include "training/resource_row.h"
 
 namespace sts::train {
-constexpr int relicSlots = 208;
-struct RunInventory {
-    int relicCount, deckCount;
-    int relics[relicSlots]; // public vocabulary ID; zero is padding
-    float initialCounters[relicSlots];
-    int misc[sts::Deck::MAX_SIZE]; // physical deck slots, before this branch
-};
-struct ExitRow {
-    int owner, leaf;
-    float hp, maxHp, gold;
-    int escaped, potions[5];
-    float counters[relicSlots];
-    int misc[sts::Deck::MAX_SIZE];
-};
 #ifdef __CUDACC_RTC__
 #define STS_EXIT_HD __device__
 #else

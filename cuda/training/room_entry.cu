@@ -16,6 +16,8 @@
 #include "training/room_codec.h"
 #include "training/room_view.cuh"
 #include "training/battle_entrance.h"
+#include "training/queue_conditions.cuh"
+#include "training/trajectory_dispatch.cuh"
 
 namespace {
 using namespace sts;
@@ -82,6 +84,7 @@ extern "C" __global__ void room_layout(int *size) {
     size[5] = sizeof(sts::train::RoomBatch);
     size[6] = sizeof(sts::train::RoomNotice);
     size[7] = sizeof(sts::train::UpperReceipt);
+    size[8] = sizeof(sts::train::Observation);
 }
 extern "C" __global__ void room_restore(sts::GameContext *games, unsigned char *bytes, const int *offsets,
                                         int n) {
@@ -296,7 +299,8 @@ extern "C" __global__ void room_prepare(sts::GameContext *g, sts::train::UpperLa
                                         sts::train::UpperRow *rows, sts::train::RoomBatch *batch,
                                         int *entrances,
                                         sts::train::UpperRow *battleRows, int n, int *remaining,
-                                        sts::train::EpisodeClock *clocks, sts::train::ExpiredOwner *expired) {
+                                        sts::train::EpisodeClock *clocks, int *expiryOwners,
+                                        sts::train::UpperRow *expiryRows) {
     using namespace sts::train;
     int slot = blockIdx.x * blockDim.x + threadIdx.x;
     if (slot >= n)
@@ -306,7 +310,18 @@ extern "C" __global__ void room_prepare(sts::GameContext *g, sts::train::UpperLa
         auto kind = lane.state;
         if (kind == LimitRoom && g[slot].screenState == sts::ScreenState::BATTLE)
             kind = LimitOpening;
-        expired[atomicAdd(&batch->expired, 1)] = {slot, kind};
+        const int group = kind - LimitLive;
+        const int i = atomicAdd(&batch->expired[group], 1);
+        expiryOwners[group * n + i] = slot;
+        if (kind == LimitRoom || kind == LimitOpening) {
+            const int view = kind - LimitRoom;
+            auto &row = expiryRows[view * n + i];
+            auto cursor = lane.cursor;
+            reviewRoom(g[slot], cursor);
+            roomView(g[slot], cursor, slot, row);
+            measureUpper(row, batch->expiredViews[view]);
+            atomicAdd(&batch->expiredViews[view].count, 1);
+        }
         lane.state = LimitInFlight;
         return;
     }
@@ -406,19 +421,6 @@ extern "C" __global__ void room_choose(sts::GameContext *g, sts::train::UpperLan
     nextRoom(game, lane, clock);
     if (lane.state == WindowDone)
         atomicSub(remaining, 1);
-}
-extern "C" __global__ void room_expiry_views(const sts::GameContext *games, const sts::train::UpperLane *lanes,
-                                             const int *owners, int n, sts::train::UpperRow *rows,
-                                             sts::train::UpperShape *shape) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n)
-        return;
-    int owner = owners[i];
-    auto cursor = lanes[owner].cursor;
-    sts::train::reviewRoom(games[owner], cursor);
-    sts::train::roomView(games[owner], cursor, owner, rows[i]);
-    sts::train::measureUpper(rows[i], *shape);
-    atomicAdd(&shape->count, 1);
 }
 extern "C" __global__ void room_finish_expiry(sts::GameContext *games, sts::train::UpperLane *lanes,
                                               sts::train::EpisodeClock *clocks, const int *owners, int n,

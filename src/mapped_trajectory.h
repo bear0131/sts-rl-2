@@ -22,6 +22,10 @@ class MappedTrajectory {
     MappedTrajectory &operator=(const MappedTrajectory &) = delete;
     ~MappedTrajectory();
     void create(const std::filesystem::path &path, std::size_t count);
+    template <class Transfer> void receive(Transfer copy) {
+        if (!data) throw std::runtime_error("trajectory mapping is not open");
+        copy(data, length);
+    }
     template <class Row> void put(std::size_t index, const Row &row) {
         static_assert(std::is_trivially_copyable_v<Row>);
         if (sizeof(Row) != width || index >= rows)

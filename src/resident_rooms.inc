@@ -16,13 +16,14 @@ struct ResidentRooms {
                 slots.push_back(slot);
         if (slots.empty())
             return;
-        const auto sizes = mem.allocate(8 * sizeof(int));
+        const auto sizes = mem.allocate(9 * sizeof(int));
         module.run("room_layout", 1, 1, sizes);
-        const auto abi = readback<int>(sizes, 8);
+        const auto abi = readback<int>(sizes, 9);
         using namespace sts::train;
         require(abi[0] > 0 && abi[1] == sizeof(RoomResult) && abi[2] == sizeof(BattleEntrance) &&
                     abi[3] == sizeof(UpperRow) && abi[4] == sizeof(UpperLane) && abi[5] == sizeof(RoomBatch) &&
-                    abi[6] == sizeof(RoomNotice) && abi[7] == sizeof(UpperReceipt),
+                    abi[6] == sizeof(RoomNotice) && abi[7] == sizeof(UpperReceipt) &&
+                    abi[8] == sizeof(Observation),
                 "incompatible room module");
         states = mem.allocate(slots.size() * abi[0], false);
         flow.results =

@@ -1,12 +1,9 @@
 #pragma once
 #include <cuda.h>
 #include <algorithm>
-#include <atomic>
-#include <exception>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -64,71 +61,91 @@ struct Module {
         runOn(nullptr, name, blocks, threads, values...);
     }
 };
-struct RuleStream {
-    CUstream stream{};
-    CUevent restored{};
-    RuleStream() {
-        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rules stream");
-        check(cuEventCreate(&restored, CU_EVENT_DISABLE_TIMING), "create restoration event");
-        check(cuEventRecord(restored, nullptr), "record restored roots");
-        check(cuStreamWaitEvent(stream, restored, 0), "make restored roots visible to rules");
+// The entry sets the condition once. Each pass publishes its own decision to
+// continue, so no host thread has to retire or resubmit a rule wave.
+class QueueGraph {
+    CUgraphExec exec{};
+    template <class Build>
+    static void capture(CUstream stream, CUgraph target, Build build, CUgraphConditionalHandle flag) {
+        check(cuStreamBeginCaptureToGraph(stream, target, nullptr, nullptr, 0, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL),
+              "capture GPU queue work");
+        CUgraph result{};
+        try {
+            build(stream, flag);
+        } catch (...) {
+            cuStreamEndCapture(stream, &result);
+            throw;
+        }
+        check(cuStreamEndCapture(stream, &result), "finish GPU queue capture");
     }
-    ~RuleStream() {
-        cuEventDestroy(restored);
-        cuStreamDestroy(stream);
-    }
-};
-// Keep two bounded rule launches queued independently of model dispatch. A
-// bounded launch can retire during a synchronizing LibTorch allocation.
-class RuleWorker {
-    RuleStream rules;
-    std::atomic<bool> stopping{false}, failed{false};
-    std::exception_ptr error;
-    std::thread worker;
 
   public:
-    template <class Submit> explicit RuleWorker(Submit submit) {
+    template <class Entry, class Body> QueueGraph(Entry entry, Body body) {
         CUcontext context{};
-        check(cuCtxGetCurrent(&context), "rule worker context");
-        worker = std::thread([this, context, submit] {
-            CUevent completed[2]{};
-            try {
-                check(cuCtxSetCurrent(context), "bind rule worker context");
-                for (auto &event : completed) {
-                    check(cuEventCreate(&event, CU_EVENT_DISABLE_TIMING | CU_EVENT_BLOCKING_SYNC),
-                          "rule event");
-                    submit(rules.stream);
-                    check(cuEventRecord(event, rules.stream), "publish rule launch");
-                }
-                for (unsigned i = 0; !stopping.load(); ++i) {
-                    auto event = completed[i % 2];
-                    check(cuEventSynchronize(event), "retire rule launch");
-                    if (stopping.load())
-                        break;
-                    submit(rules.stream);
-                    check(cuEventRecord(event, rules.stream), "publish next rule launch");
-                }
-                check(cuStreamSynchronize(rules.stream), "drain rule work");
-            } catch (...) {
-                error = std::current_exception();
-                failed.store(true);
-                cuStreamSynchronize(rules.stream);
-            }
-            for (auto event : completed)
-                if (event)
-                    cuEventDestroy(event);
-        });
+        CUgraph graph{}, first{};
+        CUstream stream{};
+        try {
+            check(cuCtxGetCurrent(&context), "get queue graph context");
+            check(cuGraphCreate(&graph, 0), "create queue graph");
+            check(cuGraphCreate(&first, 0), "create queue graph entry");
+            check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create queue capture stream");
+            CUgraphConditionalHandle flag{};
+            check(cuGraphConditionalHandleCreate(&flag, graph, context, 0, CU_GRAPH_COND_ASSIGN_DEFAULT),
+                  "create queue loop condition");
+            capture(stream, first, entry, flag);
+            CUgraphNode begin{}, loop{};
+            check(cuGraphAddChildGraphNode(&begin, graph, nullptr, 0, first), "attach queue entry");
+            CUgraphNodeParams params{};
+            params.type = CU_GRAPH_NODE_TYPE_CONDITIONAL;
+            params.conditional.type = CU_GRAPH_COND_TYPE_WHILE;
+            params.conditional.ctx = context;
+            params.conditional.handle = flag;
+            params.conditional.size = 1;
+            check(cuGraphAddNode(&loop, graph, &begin, 1, &params), "add device-controlled queue loop");
+            capture(stream, params.conditional.phGraph_out[0], body, flag);
+            check(cuGraphInstantiateWithFlags(&exec, graph, 0), "instantiate GPU queue graph");
+        } catch (...) {
+            if (stream) cuStreamDestroy(stream);
+            if (first) cuGraphDestroy(first);
+            if (graph) cuGraphDestroy(graph);
+            throw;
+        }
+        cuStreamDestroy(stream);
+        cuGraphDestroy(first);
+        cuGraphDestroy(graph);
     }
-    void checkStatus() const {
-        if (failed.load())
-            std::rethrow_exception(error);
+    QueueGraph(const QueueGraph &) = delete;
+    ~QueueGraph() { cuGraphExecDestroy(exec); }
+    void launch(CUstream stream) const {
+        check(cuGraphLaunch(exec, stream), "launch GPU queue graph");
     }
-    void stop() {
-        stopping.store(true);
-        if (worker.joinable())
-            worker.join();
+};
+class RuleStream {
+    CUstream stream{};
+    CUevent published{};
+
+  public:
+    RuleStream() {
+        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rule stream");
+        try {
+            check(cuEventCreate(&published, CU_EVENT_DISABLE_TIMING), "create rule publication event");
+        } catch (...) {
+            cuStreamDestroy(stream);
+            throw;
+        }
     }
-    ~RuleWorker() { stop(); }
+    RuleStream(const RuleStream &) = delete;
+    ~RuleStream() {
+        cuStreamSynchronize(stream);
+        cuEventDestroy(published);
+        cuStreamDestroy(stream);
+    }
+    void submit(const QueueGraph &rules) {
+        check(cuEventRecord(published, nullptr), "publish queued model results");
+        check(cuStreamWaitEvent(stream, published, 0), "acquire model results on rule stream");
+        rules.launch(stream);
+    }
+    void finish() { check(cuStreamSynchronize(stream), "finish rule stream"); }
 };
 struct Arena {
     std::vector<CUdeviceptr> pointers;

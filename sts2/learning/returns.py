@@ -82,11 +82,11 @@ def room_gae(
 
 
 def dual_gae(rewards, values, episode_starts, phases, anchors, *, last_values, last_dones,
-             last_phases, last_anchors, lam):
+             last_phases, last_anchors, lam, outer_lam=None):
     """Gamma-one GAE on two clocks. Forced pre-reward observations tick neither clock."""
     rewards, values = (np.asarray(x, dtype=np.float64) for x in (rewards, values))
     shape = rewards.shape
-    if (len(shape) != 2 or not 0 <= lam <= 1 or
+    if (len(shape) != 2 or not 0 <= lam <= 1 or (outer_lam is not None and not 0 <= outer_lam <= 1) or
             any(np.shape(x) != shape for x in (values, episode_starts, phases, anchors)) or
             any(np.shape(x) != (shape[1],) for x in (last_values, last_dones, last_phases, last_anchors))):
         raise ValueError("invalid dual GAE inputs")
@@ -111,7 +111,11 @@ def dual_gae(rewards, values, episode_starts, phases, anchors, *, last_values, l
         micro_tail = np.where(anchors[t], micro, values[t] + lam * (micro - values[t]))
         # All intervening rewards accrue to the last upper action, regardless of fight length.
         upper = phases[t] != combat
-        macro_tail = np.where(upper, values[t] + lam * (macro - values[t]), macro)
+        if outer_lam == 1:
+            macro_tail = macro
+        else:
+            weight = lam if outer_lam is None else outer_lam
+            macro_tail = np.where(upper, values[t] + weight * (macro - values[t]), macro)
         next_value, next_phase, next_anchor = values[t], phases[t], anchors[t]
         done = np.asarray(episode_starts[t], dtype=bool)
     if not np.isfinite(targets).all() or not np.isfinite(values).all():

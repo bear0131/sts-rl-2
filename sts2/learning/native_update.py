@@ -68,7 +68,7 @@ def records(directory, schema, key, shape, columns):
     return np.memmap(path, mode="c", dtype=row, shape=shape)
 
 
-def training_batch(path, schema, agent, cfg, device):
+def training_batch(path, schema, agent, cfg, device, *, outer_lam=1.0):
     horizon, slots = cfg.horizon, cfg.slots
     space = observation_space()
     columns = {k: (v.dtype, v.shape) for k, v in space.spaces.items()}
@@ -89,6 +89,7 @@ def training_batch(path, schema, agent, cfg, device):
             ending=(np.uint8, ()),
             end_act=(np.int16, ()),
             end_floor=(np.int16, ()),
+            **({"environment_reward": (np.float64, ())} if schema["format"] == "sts-native-rollout-v2" else {}),
         ),
     )
     done = np.fromfile(path / "tail-starts.bin", dtype=np.bool_)
@@ -105,16 +106,14 @@ def training_batch(path, schema, agent, cfg, device):
     buf = SimpleNamespace(
         on_policy=True, obs=obs, **{k: np.ascontiguousarray(targets[k]) for k in targets.dtype.names}
     )
-    current = np.flatnonzero(~done)
-    tail = np.zeros(slots, np.float32)
+    # Match collect_tokens' final value call: even a row that reset can determine the
+    # shape of its screen group and hence the other rows' floating-point results.
     with torch.inference_mode(), full_precision(device):
-        for indices in np.array_split(current, max(1, (len(current) + cfg.microbatch - 1) // cfg.microbatch)):
-            if len(indices):
-                end = {k: observations[k][-1, indices] for k in columns}
-                tail[indices] = agent.teacher.value(device_obs(end, device)).flatten().cpu().numpy()
+        end = {k: np.ascontiguousarray(observations[k][-1]) for k in columns}
+        tail = agent.teacher.value(device_obs(end, device)).flatten().float().cpu().numpy()
     phase = obs["phase"][..., 0]
     anchor = obs["combat_exit_anchor"].any(-1)
-    _, returns = dual_gae(
+    advantages, returns = dual_gae(
         buf.rewards,
         buf.values,
         buf.starts,
@@ -125,25 +124,38 @@ def training_batch(path, schema, agent, cfg, device):
         last_phases=observations["phase"][-1, :, 0],
         last_anchors=observations["combat_exit_anchor"][-1].any(-1),
         lam=cfg.room_lambda,
+        outer_lam=outer_lam,
     )
-    # The outer clock has lambda one as in the production release. Combat
-    # and forced pre-reward observations keep distinct training targets.
-    outer = tail.astype(np.float64)
-    terminal = done
-    for t in reversed(range(horizon)):
-        outer = buf.rewards[t] + np.where(terminal, 0.0, outer)
-        use_outer = (phase[t] != 1) | anchor[t]
-        returns[t, use_outer] = outer[use_outer]
-        terminal = buf.starts[t]
-    buf.advantages = (returns - buf.values).astype(np.float32)
+    buf.advantages = advantages.astype(np.float32)
     buf.returns = returns.astype(np.float32)
     return buf, done
+
+
+def episode_results(buf, done, initial_balances):
+    balances = np.array(initial_balances, np.float64, copy=True)
+    endings = []
+    # Version one archived only the PPO float32 column.
+    environment = getattr(buf, "environment_reward", buf.rewards)
+    for t in range(len(environment)):
+        balances += environment[t]
+        ended = buf.ending[t] != 0
+        if not np.array_equal(ended, done if t + 1 == len(environment) else buf.starts[t + 1]):
+            raise ValueError("episode boundary and terminal record disagree")
+        for slot in np.flatnonzero((buf.ending[t] == 1) | (buf.ending[t] == 2)):
+            if buf.end_act[t, slot]:
+                act, floor = int(buf.end_act[t, slot]), int(buf.end_floor[t, slot])
+            else:
+                act = round(float(buf.obs["act"][t, slot, 0]) * 4)
+                floor = round(float(buf.obs["floor"][t, slot, 0]) * 56)
+            endings.append((int(buf.ending[t, slot] == 1), floor, float(balances[slot]), act, int(slot)))
+        balances[ended] = 0.0
+    return balances, endings
 
 
 def update(directory, checkpoint, output, exchange=None, iteration_start_ns=None):
     started = time.monotonic()
     schema = json.loads((directory / "schema.json").read_bytes())
-    if schema["format"] != "sts-native-rollout-v1" or digest(checkpoint) != schema["checkpoint_sha256"]:
+    if schema["format"] not in ("sts-native-rollout-v1", "sts-native-rollout-v2") or digest(checkpoint) != schema["checkpoint_sha256"]:
         raise ValueError("rollout was produced by a different checkpoint")
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     rank = exchange.rank if exchange else 0
@@ -193,32 +205,17 @@ def update(directory, checkpoint, output, exchange=None, iteration_start_ns=None
     collection = json.loads((directory / "collection.json").read_bytes())
     if collection["real_actions"] != cfg.horizon * cfg.slots or collection["optimizer_updates"]:
         raise ValueError("native collection receipt differs from the rank window")
-    balances = np.array(state.get("balances", np.zeros(cfg.slots)), np.float64, copy=True)
+    balances, endings = episode_results(buf, done, state.get("balances", np.zeros(cfg.slots)))
     recent = deque(state.get("recent", ()), maxlen=400 // world)
     latest = dict(state.get("recent_slots", {}))
-    endings = []
     collection["censored"] = int(np.count_nonzero(buf.ending == 3))
     collection["search_boss_roots"] = int(
         np.count_nonzero(buf.obs["combat_is_boss"][..., 0] * buf.obs["search_seen"].any(-1))
     )
     moments = value_moments(buf)
-    for t in range(cfg.horizon):
-        balances += buf.rewards[t]
-        ended = buf.ending[t] != 0
-        if not np.array_equal(ended, done if t + 1 == cfg.horizon else buf.starts[t + 1]):
-            raise ValueError("episode boundary and terminal record disagree")
-        for slot in np.flatnonzero((buf.ending[t] == 1) | (buf.ending[t] == 2)):
-            if buf.end_act[t, slot]:
-                act, floor = int(buf.end_act[t, slot]), int(buf.end_floor[t, slot])
-            else:
-                # A combat loss leaves the player on the same floor as the action.
-                act = round(float(buf.obs["act"][t, slot, 0]) * 4)
-                floor = round(float(buf.obs["floor"][t, slot, 0]) * 56)
-            record = (int(buf.ending[t, slot] == 1), floor, float(balances[slot]), act, int(slot))
-            endings.append(record)
-            latest[int(slot)] = record
-            recent.append(record)
-        balances[ended] = 0.0
+    for record in endings:
+        latest[record[-1]] = record
+        recent.append(record)
     rng = np.random.default_rng()
     rng.bit_generator.state = state["rng"][-1]
     schedule = signature.get("student_update")

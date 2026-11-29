@@ -5,6 +5,7 @@
 #include "../src/run_boundary.h"
 #include "training/room_capture.cuh"
 #include "training/battle_entrance.h"
+#include "training/observation_writer.h"
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -20,6 +21,22 @@ using Roots = sts::train::CombatSnapshot;
 void compare(const char *moduleFile, const Roots &packet) {
     Arena mem;
     Module module(moduleFile);
+    const auto counters = mem.upload(std::vector<int>{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0});
+    const auto roomBatch = mem.allocate(sizeof(sts::train::RoomBatch)), delivered = mem.allocate(sizeof(int));
+    auto decide = [&](CUstream stream, CUgraphConditionalHandle flag) {
+        module.runOn(stream, "room_packet_condition", 1, 1, flag, counters, roomBatch, delivered);
+    };
+    QueueGraph packets(decide, [&](CUstream stream, CUgraphConditionalHandle flag) {
+        check(cuMemsetD32Async(counters, 1, 1, stream), "make one student ready");
+        decide(stream, flag);
+    });
+    packets.launch(nullptr);
+    require(readback<int>(counters, 1)[0] == 1, "queue graph returned an empty packet");
+    check(cuMemsetD32Async(counters, 0, 1, nullptr), "empty student queue");
+    check(cuMemsetD32Async(counters + 11 * sizeof(int), 1, 1, nullptr), "publish a room");
+    packets.launch(nullptr);
+    require(readback<int>(counters, 1)[0] == 0 && readback<int>(delivered, 1)[0] == 1,
+            "queue graph missed a room delivery");
     ResidentRooms rooms(mem, module, packet);
     require(packet.games.empty() && !packet.anchors.empty() && !packet.lossGames.empty(),
             "expected saved victories, escapes, and a loss");

@@ -16,7 +16,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr remaining, CUdeviceptr heads, CUdeviceptr next, CUdeviceptr inventory,
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
-                              const sts::train::Checkpoint &cp, sts::train::RolloutFile *archive,
+                              const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
                               int physicalPages) {
     using namespace sts::train;
     const auto &rooms = resident.module;
@@ -64,9 +64,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const auto entryOwners = mem.allocate(count * sizeof(int), false);
     const auto upperTrace = mem.allocate(std::size_t(count) * real.window.limit * sizeof(UpperReceipt));
     const auto timeLimits = mem.allocate(std::size_t(count) * real.window.limit * sizeof(TimeLimitValue));
-    const auto expired = mem.allocate(count * sizeof(ExpiredOwner), false);
-    const auto expiryShape = mem.allocate(sizeof(UpperShape));
-    const auto expiryOwners = mem.allocate(count * sizeof(int), false);
+    const auto expired = mem.allocate((LimitOpening - LimitLive + 1) * count * sizeof(int), false);
+    const auto expiryRows = mem.allocate((LimitOpening - LimitRoom + 1) * count * sizeof(UpperRow), false);
     std::vector<UpperLane> starts(count);
     for (int i = 0; i < count; ++i) {
         const auto &s = packet.rooms.at(resident.slots[i]);
@@ -74,18 +73,13 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                      real.window.limit};
     }
     const auto upper = mem.upload(starts);
-    std::unique_ptr<PacketCopies> copies;
     const auto observationRows = mem.allocate(std::size_t(liveBatch) * sizeof(TeacherRow));
     const auto observationRaw = mem.allocate(std::size_t(liveBatch) * sizes[2] * sizeof(float), false);
     const auto observationCat = mem.allocate(std::size_t(liveBatch) * sizes[3] * sizeof(int), false);
     const auto observationSizes = mem.allocate(6 * sizeof(int));
-    const auto baseViews = archive ? mem.allocate(std::size_t(count) * sizeof(UpperRow)) : CUdeviceptr{};
-    if (archive) {
-        copies = std::make_unique<PacketCopies>(
-            std::max(std::size_t(count) * sizeof(UpperRow), std::size_t(liveBatch) * sizeof(TeacherRow)));
-        rooms.run("room_boundary_views", (count + 7) / 8, 8, roomStates, upper, baseViews, count);
-        copies->copy<UpperRow>(baseViews, count, [archive](const auto &r) { archive->setBase(r); });
-    }
+    const auto baseViews = archive.observations ? mem.allocate(std::size_t(count) * sizeof(UpperRow), false) : CUdeviceptr{};
+    if (archive.observations)
+        rooms.run("room_boundary_views", (count + 7) / 8, 8, roomStates, upper, archive.bases, count);
     const auto raw = mem.allocate(std::size_t(batch) * sizes[2] * sizeof(float), false);
     const auto cat = mem.allocate(std::size_t(batch) * sizes[3] * sizeof(int), false);
     std::vector<float> rootInputs(count * 68);
@@ -129,35 +123,28 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 rooms.run("room_finish_expiry", (n + 7) / 8, 8, roomStates, upper, real.rooms.clock,
                           owners + first * sizeof(int), n, data(values), timeLimits, count, remaining);
             } else
-                copies->copy<TeacherRow>(observationRows, n, [archive](const auto &r) { archive->combat(r); });
+                rooms.run("room_archive_combat", n, 128, archive, observationRows);
         }
     };
-    auto timeLimitValues = [&](int n) {
-        require(n <= count, "invalid number of expired owners");
-        const auto jobs = readback<ExpiredOwner>(expired, n);
+    auto timeLimitValues = [&](const RoomBatch &packet) {
         for (int state : {LimitRoom, LimitOpening, LimitLive, LimitAnchor}) {
-            std::vector<int> slots;
-            for (const auto &job : jobs)
-                if (job.state == state)
-                    slots.push_back(job.owner);
-            if (slots.empty())
+            const int group = state - LimitLive, len = packet.expired[group];
+            if (!len)
                 continue;
-            const int len = int(slots.size());
-            check(cuMemcpyHtoD(expiryOwners, slots.data(), len * sizeof(int)), "select expired owners");
+            require(len > 0 && len <= count, "invalid number of expired owners");
+            const auto expiryOwners = expired + std::size_t(group) * count * sizeof(int);
             if (state == LimitRoom || state == LimitOpening) {
-                check(cuMemsetD8Async(expiryShape, 0, sizeof(UpperShape), nullptr),
-                      "clear time-limit packet dimensions");
-                rooms.run("room_expiry_views", (len + 7) / 8, 8, roomStates, upper, expiryOwners, len,
-                          entranceRows, expiryShape);
-                auto shape = readback<UpperShape>(expiryShape, 1)[0];
+                const int view = state - LimitRoom;
+                const auto rows = reinterpret_cast<const UpperRow *>(expiryRows) + std::size_t(view) * count;
+                const auto &shape = packet.expiredViews[view];
+                require(shape.count == len, "incomplete time-limit observations");
                 if (state == LimitRoom) {
-                    auto value =
-                        model.scoreUpper(reinterpret_cast<const UpperRow *>(entranceRows), shape).second;
+                    auto value = model.scoreUpper(rows, shape).second;
                     rooms.run("room_finish_expiry", (len + 7) / 8, 8, roomStates, upper, real.rooms.clock,
                               expiryOwners, len, data(value), timeLimits, count, remaining);
                     continue;
                 }
-                model.enterRooms(reinterpret_cast<const UpperRow *>(entranceRows), shape, count);
+                model.enterRooms(rows, shape, count);
                 rooms.run("room_write_entrances", len, 64, roomStates, expiryOwners, entries);
                 live.run("rollout_enter_battles", (len + 7) / 8, 8, states, made, entries, expiryOwners, len);
                 live.run("rollout_admit_room_roots", len, 64, entries, expiryOwners, len, upper,
@@ -182,37 +169,57 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                                 live.workerBlocks("rollout_run_first_actions", threads));
     live.run("rollout_open_games", 1, 1, real.window, int(packet.games.size()));
     live.run("rollout_open_pages", (physicalPages + 127) / 128, 128, pool);
-    RuleWorker rules([&](CUstream stream) {
+    const auto previousDelivery = mem.allocate(sizeof(int));
+    auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag) {
+        live.runOn(stream, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
+        check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), stream), "clear packet counts");
+        live.runOn(stream, "rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
+                 progress, cap, weights, inventory, boss, teacherRows, totals + 5 * sizeof(int), teacherRaw,
+                 teacherCat, remaining, CUdeviceptr{}, 0, pool);
+        live.runOn(stream, "rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
+        live.runOn(stream, "rollout_finish_decision", std::min(count, 32), 128, real, scores, states, leases, progress,
+                 played, worlds, budgets, cap, remaining, inventory, exits, upper);
+        live.runOn(stream, "rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows,
+                 totals + 4 * sizeof(int));
+        check(cuMemsetD8Async(visible, 0, batch * studentSlots, stream), "clear student key mask");
+        live.runOn(stream, "rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
+                 inputs, growing, cap, rows, vectors, visible, totals, raw, cat);
+        live.runOn(stream, "rollout_remaining", 1, 1, remaining, totals, real.rooms.published);
+        rooms.runOn(stream, "room_prepare", (count + 7) / 8, 8, roomStates, upper, upperRows, dispatch, entryOwners,
+                  entranceRows, count, remaining, real.rooms.clock, expired, expiryRows);
+        rooms.runOn(stream, "room_packet_condition", 1, 1, flag, totals, dispatch, previousDelivery);
+    };
+    auto runRules = [&](CUstream stream) {
         live.runOn(stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets,
                    order, worlds, storage, leases, played, remaining, heads, next, shards, cap, inventory,
                    exits, exitCount, progress, queues, real, scores);
+    };
+    auto ruleCondition = [&](CUstream stream, CUgraphConditionalHandle flag) {
+        rooms.runOn(stream, "room_rule_queue_condition", 1, 32, flag, real.window.open,
+                    queues.rules, queues.pages.newHeads, queues.pages.freeHeads, queues.shards);
+    };
+    QueueGraph ruleGraph(ruleCondition, [&](CUstream stream, CUgraphConditionalHandle flag) {
+        runRules(stream);
+        ruleCondition(stream, flag);
     });
+    QueueGraph packetGraph(preparePacket, [&](CUstream stream, CUgraphConditionalHandle flag) {
+        // A preparation pass can release new rules after the independent rule
+        // stream drains. Progress them here only while there is no model work.
+        runRules(stream);
+        preparePacket(stream, flag);
+    });
+    RuleStream rules;
     SearchTotals result;
     int consumedRooms = 0;
     for (;;) {
-        rules.checkStatus();
-        live.run("rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
-        check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), nullptr), "clear packet counts");
-        live.run("rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
-                 progress, cap, weights, inventory, boss, teacherRows, totals + 5 * sizeof(int), teacherRaw,
-                 teacherCat, remaining, CUdeviceptr{}, 0, pool);
-        live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
-        live.run("rollout_finish_decision", std::min(count, 32), 128, real, scores, states, leases, progress,
-                 played, worlds, budgets, cap, remaining, inventory, exits, upper);
-        live.run("rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows,
-                 totals + 4 * sizeof(int));
-        check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
-        live.run("rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
-                 inputs, growing, cap, rows, vectors, visible, totals, raw, cat);
-        live.run("rollout_remaining", 1, 1, remaining, totals, real.rooms.published);
-        rooms.run("room_prepare", (count + 7) / 8, 8, roomStates, upper, upperRows, dispatch, entryOwners,
-                  entranceRows, count, remaining, real.rooms.clock, expired);
+        rules.submit(ruleGraph);
+        packetGraph.launch(nullptr);
         const auto receipt = readback<DispatchCounts>(totals, 1).front();
         const auto &size = receipt.search;
         const int readyRooms = size[11] - consumedRooms;
         require(readyRooms >= 0 && readyRooms <= count, "invalid room delivery count");
         if (readyRooms) {
-            if (archive)
+            if (archive.observations)
                 observeBattles(reinterpret_cast<CUdeviceptr>(real.rooms.jobs) + consumedRooms * sizeof(int),
                                readyRooms, -1);
             rooms.run("room_settle", (readyRooms + 7) / 8, 8, roomStates, real.rooms, consumedRooms, readyRooms,
@@ -225,9 +232,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         if (policy.count) {
             require(policy.count <= count && policy.actions > 0 && policy.actions <= 198,
                     "invalid room policy packet");
-            if (archive)
-                copies->copy<UpperRow>(upperRows, policy.count,
-                                       [archive](const auto &r) { archive->room(r, r.step); });
+            if (archive.observations)
+                rooms.run("room_archive_upper", policy.count, 128, archive, upperRows, -1);
             auto [logp, values] = model.scoreUpper(reinterpret_cast<const UpperRow *>(upperRows), policy);
             rooms.run("room_choose", policy.count, 64, roomStates, upper, upperRows, data(logp), data(values),
                       upperTrace, real.window.behavior, count, policy.count, remaining,
@@ -236,9 +242,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         const auto &opening = receipt.rooms.battle;
         if (opening.count) {
             require(opening.count <= count, "invalid room entrance packet");
-            if (archive)
-                copies->copy<UpperRow>(entranceRows, opening.count,
-                                       [archive](const auto &r) { archive->setBase(r); });
+            if (archive.observations)
+                rooms.run("room_archive_bases", opening.count, 128, archive, entranceRows, CUdeviceptr{});
             model.enterRooms(reinterpret_cast<const UpperRow *>(entranceRows), opening, count);
             rooms.run("room_write_entrances", opening.count, 64, roomStates, entryOwners, entries);
             live.run("rollout_enter_battles", (opening.count + 7) / 8, 8, states, made, entries, entryOwners,
@@ -256,6 +261,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                                              features.narrow(0, 0, n).narrow(1, 0, width),
                                              present.narrow(0, 0, n).narrow(1, 0, width), size[2] != 0);
             live.run("rollout_student_choose", (n + 31) / 32, 32, queues, progress, rows, data(logits), n);
+            rules.submit(ruleGraph);
         }
         const int done = size[4];
         require(done >= 0 && done <= exitBatch, "invalid exit value packet");
@@ -278,9 +284,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                         size[8] <= 198 && size[9] <= liveRows,
                     "invalid live teacher packet");
             auto *ptr = reinterpret_cast<const TeacherRow *>(teacherRows);
-            if (archive && liveRows > size[9])
-                copies->copy<TeacherRow>(teacherRows, liveRows,
-                                         [archive](const auto &r) { archive->combat(r); });
+            if (archive.observations && liveRows > size[9])
+                rooms.run("room_archive_combat", liveRows, 128, archive, teacherRows);
             const bool policy = size[9] < liveRows;
             auto [logp, values] =
                 model.scoreLive(ptr, liveRows, size[6], size[7], policy ? size[8] : 0, size[10] != 0);
@@ -301,41 +306,29 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             result.scoredCuts += size[9];
             result.policies += liveRows - size[9];
         }
-        if (receipt.rooms.expired)
-            timeLimitValues(receipt.rooms.expired);
+        timeLimitValues(receipt.rooms);
         if (!size[3])
             break;
     }
-    rules.stop();
-    rules.checkStatus();
-    if (archive) {
-        copies->drain();
+    rules.finish();
+    if (archive.observations) {
         rooms.run("room_boundary_views", (count + 7) / 8, 8, roomStates, upper, baseViews, count);
-        const auto tail = readback<UpperRow>(baseViews, count);
-        const auto owners = readback<UpperLane>(upper, count);
-        std::vector<int> combatTail, entrances;
-        for (int i = 0; i < count; ++i) {
-            if (tail[i].phase != 1) {
-                archive->room(tail[i], real.window.limit);
-                continue;
-            }
-            combatTail.push_back(i);
-            if (owners[i].state != InBattle) {
-                entrances.push_back(i);
-                archive->setBase(tail[i]);
-            }
-        }
-        if (!entrances.empty()) {
-            const auto ids = mem.upload(entrances);
-            const int n = int(entrances.size());
+        rooms.run("room_archive_upper", count, 128, archive, baseViews, real.window.limit);
+        rooms.run("room_archive_bases", count, 128, archive, baseViews, upper);
+        const auto tailSizes = mem.allocate(2 * sizeof(int));
+        const auto combatTail = mem.allocate(count * sizeof(int), false);
+        rooms.run("room_archive_tail_owners", (count + 63) / 64, 64, baseViews, upper, count,
+                  tailSizes, combatTail, entryOwners);
+        const auto sizes = readback<int>(tailSizes, 2);
+        if (const int n = sizes[1]) {
+            const auto ids = entryOwners;
             rooms.run("room_write_entrances", n, 64, roomStates, ids, entries);
             live.run("rollout_enter_battles", (n + 7) / 8, 8, states, made, entries, ids, n);
             live.run("rollout_admit_room_roots", n, 64, entries, ids, n, upper, cp.normalBudget, cp.bossBudget,
                      lanes, prefix, budgets, inventory, inputs, growing, boss, real, scores, worlds, false);
         }
-        if (!combatTail.empty())
-            observeBattles(mem.upload(combatTail), int(combatTail.size()), real.window.limit);
-        copies->drain();
+        if (sizes[0])
+            observeBattles(combatTail, sizes[0], real.window.limit);
     }
     for (const auto &leaf : readback<SearchLeaf>(progress, leaves)) {
         if (!leaf.depth)

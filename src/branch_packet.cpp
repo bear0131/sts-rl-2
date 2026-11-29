@@ -6,7 +6,6 @@
 #include "run_boundary.h"
 #include "rollout_driver.h"
 #include "rollout_file.h"
-#include "trajectory_copies.h"
 #include "checkpoint_digest.h"
 #include <ATen/ATen.h>
 #include <c10/core/InferenceMode.h>
@@ -216,6 +215,17 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto order = mem.allocate(std::size_t(count) * layout[0]);
     const auto worlds = mem.allocate(count * sizeof(int));
     const auto leaves = std::size_t(count) * budget;
+    std::unique_ptr<sts::train::RolloutFile> archive;
+    sts::train::DeviceTrajectory bank{};
+    if (trajectoryFile) {
+        archive = std::make_unique<sts::train::RolloutFile>(trajectoryFile, rooms.slots, horizon, cp.rank,
+                                                            cp.round, sha256(cp.archiveBytes()), cp.normalBudget,
+                                                            cp.bossBudget);
+        const std::size_t rows = samples + count;
+        bank = {reinterpret_cast<sts::train::Observation *>(mem.allocate(rows * sizeof(sts::train::Observation))),
+                reinterpret_cast<sts::train::UpperRow *>(mem.allocate(count * sizeof(sts::train::UpperRow), false)),
+                ints(rows), ints(1), reinterpret_cast<const int *>(mem.upload(archive->ownerColumns())), count, horizon};
+    }
     std::size_t available{}, totalMemory{};
     check(cuMemGetInfo(&available, &totalMemory), "available search memory");
     const auto desired = std::max<std::size_t>(budget, std::size_t(count) * cp.normalBudget);
@@ -251,19 +261,22 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     if (anchors) {
         scorePublished(model, exits, anchors, capacity, live, rooms.flow, initial);
     }
-    std::unique_ptr<sts::train::RolloutFile> archive;
-    if (trajectoryFile)
-        archive = std::make_unique<sts::train::RolloutFile>(trajectoryFile, rooms.slots, horizon, cp.rank,
-                                                            cp.round, sha256(cp.archiveBytes()));
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
                          worlds, storage, leases, played, remaining, heads, next, inventory, exits, exitCount,
-                         real, scores, rooms, made, cp, archive.get(), physicalPages);
+                         real, scores, rooms, made, cp, bank, physicalPages);
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);
     const auto upper = readback<sts::train::UpperLane>(search.upperLanes, count);
     const auto lastBudget = readback<int>(budgets, count);
     const auto prefixes = readback<int>(prefix, count);
+    if (archive) {
+        const int received = readback<int>(reinterpret_cast<CUdeviceptr>(bank.arrivals), 1)[0];
+        archive->receiveObservations(received, [&](void *destination, std::size_t bytes) {
+            check(cuMemcpyDtoH(destination, reinterpret_cast<CUdeviceptr>(bank.observations), bytes),
+                  "deliver completed observation window");
+        });
+    }
     int searched = 0, actions = 0, moves = 0, concurrent = 0, upperActions = 0, upperMoves = 0,
         anchorActions = 0;
     long long allocations = 0, transitions = 0;
@@ -372,6 +385,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                         reward += .2;
                     if (end && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) || room.newAct > 3))
                         reward += 1.;
+                    target.environmentReward = reward;
                     target.rewards = float(reward);
                 }
                 target.rewards += limit.bootstrap;
@@ -477,7 +491,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
         archive->finish(starts,
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
                         samples, moves + upperMoves, searched, allocations, search.buttons, search.transitions,
-                        physicalPages, search.draws, search.cutoffs);
+                        physicalPages, search.draws, search.cutoffs, resolved - anchors);
     std::cout << "rank=" << cp.rank << " round=" << cp.round << " owners=" << count << " battles=" << initial
               << " search_pages=" << physicalPages << " search_roots=" << searched
               << " upper=" << packet.upper() << " exits=" << packet.anchors.size()
