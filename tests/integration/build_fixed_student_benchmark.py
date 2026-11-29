@@ -29,7 +29,7 @@ def write_driver(source, out):
         return p;
     };
     const auto mode = setting("STS_EXPERIMENT_MODE");
-    const bool census = mode == "rule-census";
+    const bool census = mode == "rule-census" || mode == "control-census";
     const bool auditTargets = mode == "audit-targets";
     require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct" || auditTargets || census,
             "unknown benchmark mode");
@@ -52,7 +52,7 @@ def write_driver(source, out):
     selected = '            rooms.runOn(s, "room_select_rule_stages",'
     search = replace_once(search, selected, '            if (census) probe.runOn(s, "count_rule_batches", 1, 4, batches, batchCounts);\n' + selected)
     direct = r"""
-            if (mode == "direct" || census) {
+            if (mode == "direct" || mode == "rule-census") {
                 probe.runOn(s, "fixed_ready_choices", (batch + 127) / 128, 128, queues.student,
                             queues.rules, progress, pageButtons, real.window.position,
                             tape, cap, leaves, real.window.limit, work);
