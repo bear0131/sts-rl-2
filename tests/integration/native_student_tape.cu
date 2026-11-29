@@ -109,3 +109,17 @@ extern "C" __global__ void fixed_packed_choices(const int *tasks, const int *met
     __syncthreads();
     if (!threadIdx.x && found != 1) asm("trap;");
 }
+
+// Count useful rows, including all continued visits to the same leaf. These
+// counters are optional and belong only to the archived-action experiment.
+extern "C" __global__ void count_rule_batches(sts::train::RuleBatches batches, unsigned long long *stats) {
+    const int phase = threadIdx.x;
+    const unsigned *counts[] = {batches.actions.count, batches.effects.count, batches.normal.count, batches.decisions.count};
+    const unsigned n = *counts[phase];
+    if (!n) return;
+    auto *out = stats + phase * 7;
+    atomicAdd(out, 1ull);
+    atomicAdd(out + 1, static_cast<unsigned long long>(n));
+    const int bucket = n < 32 ? 0 : n < 128 ? 1 : n < 512 ? 2 : n < 2048 ? 3 : 4;
+    atomicAdd(out + 2 + bucket, 1ull);
+}

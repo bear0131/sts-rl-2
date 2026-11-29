@@ -29,8 +29,9 @@ def write_driver(source, out):
         return p;
     };
     const auto mode = setting("STS_EXPERIMENT_MODE");
+    const bool census = mode == "rule-census";
     const bool auditTargets = mode == "audit-targets";
-    require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct" || auditTargets,
+    require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct" || auditTargets || census,
             "unknown benchmark mode");
     const bool recording = mode == "record";
     Module probe(setting("STS_EXPERIMENT_CUBIN").c_str());
@@ -43,12 +44,15 @@ def write_driver(source, out):
                 input.peek() == EOF, "wrong size or missing fixed student actions");
     }
     const auto tape = mem.upload(frozen);
+    const auto batchCounts = census ? mem.allocate(28 * sizeof(Word)) : CUdeviceptr{};
     const auto targetCounts = auditTargets ? mem.allocate(4 * sizeof(Word)) : CUdeviceptr{};
     """
-    anchor = "    StudentDeviceGraph packetGraph("
+    anchor = "    auto runRules ="
     search = replace_once(search, anchor, setup + "\n" + anchor)
+    selected = '            rooms.runOn(s, "room_select_rule_stages",'
+    search = replace_once(search, selected, '            if (census) probe.runOn(s, "count_rule_batches", 1, 4, batches, batchCounts);\n' + selected)
     direct = r"""
-            if (mode == "direct") {
+            if (mode == "direct" || census) {
                 probe.runOn(s, "fixed_ready_choices", (batch + 127) / 128, 128, queues.student,
                             queues.rules, progress, pageButtons, real.window.position,
                             tape, cap, leaves, real.window.limit, work);
@@ -76,6 +80,14 @@ def write_driver(source, out):
     std::cout << "queue_seconds=" << std::chrono::duration<double>(
         std::chrono::steady_clock::now() - queueBegin).count() << std::endl;""")
     audit = r"""
+    if (census) {
+        const auto counts = readback<Word>(batchCounts, 28);
+        for (int stage = 0; stage < 4; ++stage) {
+            std::cout << "rule_batch_stage=" << stage;
+            for (int i = 0; i < 7; ++i) std::cout << " " << counts[stage * 7 + i];
+            std::cout << std::endl;
+        }
+    }
     if (auditTargets) {
         const auto counts = readback<Word>(targetCounts, 4);
         std::cout << "forced_target=" << counts[0] << " multiple_targets=" << counts[1]
