@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build_cuda import queued_search_overlay, search_rule_overlay, sha
+from build_cuda import search_rule_overlay, sha
 from training_rule_program import emit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,9 +35,7 @@ def build(inputs, output, compiler, architecture, student_modules=None):
             shutil.copytree(generated / name, game / name, dirs_exist_ok=True)
             shutil.copytree(continuation / name, game / name, dirs_exist_ok=True)
         patched = search_rule_overlay(continuation, stage / "base")
-        queued_search_overlay(game, patched)
         shutil.copyfile(patched / "src/combat/BattleContext.cpp", game / "src/combat/BattleContext.cpp")
-        shutil.copyfile(patched / "include/combat/ActionQueue.h", game / "include/combat/ActionQueue.h")
         program = stage / "program"
         emit(game, program, flat=True, plain=True)
         cuda = ROOT / "cuda"

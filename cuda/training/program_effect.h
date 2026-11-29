@@ -62,6 +62,7 @@ public:
         return kind == Kind::opening ? &opening : nullptr;
     }
     const RuleOperands *operands() const { return kind == Kind::numbered ? &rule : nullptr; }
+    static void applyNumbered(const RuleOperands &rule, BattleContext &b);
     void operator()(BattleContext &b) const;
 };
 } // namespace sts

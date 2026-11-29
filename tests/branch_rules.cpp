@@ -1,4 +1,6 @@
 #include "combat/BattleContext.h"
+#include "combat/Actions.h"
+#include "training/player_hit.h"
 #include "game/Game.h"
 #include "sim/search/Action.h"
 #include "sim/search/CombatChoices.h"
@@ -31,6 +33,65 @@ std::vector<Word> snapshot(sts::BattleContext &state) {
         throw std::runtime_error("opaque live queue during comparison");
     buffer.resize(out.at);
     return buffer;
+}
+// Compare the training hit interpreter with the canonical simulator, including
+// mitigation order, lethal hits, shield bypass, and the pre-revival damage record.
+template<training_battle::Hit hit>
+void compareHit(const sts::BattleContext &root, int amount) {
+    auto expected = root, actual = root;
+    if constexpr (hit == training_battle::Hit::attack) expected.player.attacked(expected, 0, amount);
+    if constexpr (hit == training_battle::Hit::damage) expected.player.damage(expected, amount, true);
+    if constexpr (hit == training_battle::Hit::hpLoss) expected.player.loseHp(expected, amount, true);
+    training_battle::applyPlayerHit<hit>(actual.player, actual, amount, 0, hit != training_battle::Hit::attack);
+    if (snapshot(expected) != snapshot(actual))
+        throw std::runtime_error("incoming hit differs from native damage");
+}
+void checkHits() {
+    using namespace sts;
+    using training_battle::Hit;
+    for (int mask = 0; mask < 32; ++mask) {
+        BattleContext b{};
+        b.player.curHp = 6;
+        b.player.maxHp = 11;
+        b.player.block = mask & 16 ? 3 : 0;
+        b.potionCapacity = 1;
+        b.potions[0] = Potion::FAIRY_POTION;
+        if (mask & 1) b.player.buff<PS::INTANGIBLE>(1);
+        if (mask & 2) b.player.buff<PS::BUFFER>(1);
+        b.player.setHasRelic<R::TUNGSTEN_ROD>(bool(mask & 4));
+        b.player.setHasRelic<R::TORII>(bool(mask & 8));
+        b.player.buff<PS::PLATED_ARMOR>(2);
+        for (int amount : {0, 1, 3, 4, 5, 6, 8, 9, 20}) {
+            compareHit<Hit::attack>(b, amount);
+            compareHit<Hit::damage>(b, amount);
+            compareHit<Hit::hpLoss>(b, amount);
+        }
+    }
+    BattleContext root{};
+    root.player.curHp = root.player.maxHp = 20;
+    root.player.buff<PS::THORNS>(2);
+    root.player.buff<PS::FLAME_BARRIER>(5);
+    root.monsters.monsterCount = root.monsters.monstersAlive = 1;
+    auto &enemy = root.monsters.arr[0];
+    enemy.idx = 0;
+    enemy.isDyingB = false;
+    enemy.maxHp = enemy.curHp = 30;
+    enemy.setHasStatus<MS::PAINFUL_STABS>(true);
+    auto expected = root, actual = root;
+    expected.player.attacked(expected, 0, 2);
+    training_battle::applyPlayerHit<Hit::attack>(actual.player, actual, 2, 0, false);
+    // Flame Barrier and Thorns push to the front; the wound goes to the back.
+    for (int hp : {25, 23, 23}) {
+        if (expected.actionQueue.isEmpty() || actual.actionQueue.isEmpty())
+            throw std::runtime_error("missing queued hit reaction");
+        expected.actionQueue.runFront(expected);
+        actual.actionQueue.runFront(actual);
+        if (actual.monsters.arr[0].curHp != hp || expected.monsters.arr[0].curHp != hp)
+            throw std::runtime_error("hit reaction order");
+    }
+    if (!actual.actionQueue.isEmpty() || actual.cards.discardPile.size() != 1 ||
+        snapshot(actual) != snapshot(expected)) throw std::runtime_error("wound or retaliation differs");
+
 }
 void compareNormal(const sts::BattleContext &state) {
     using namespace sts::search;
@@ -80,6 +141,7 @@ int main(int argc, char **argv) {
     try {
         if (argc != 2)
             throw std::invalid_argument("expected a corpus of combat roots");
+        checkHits();
         std::ifstream file(argv[1], std::ios::binary);
         const auto count = number(file);
         if (!count)

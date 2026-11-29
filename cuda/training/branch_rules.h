@@ -56,11 +56,9 @@ STS_BRANCH_FUNCTION bool step(sts::BattleContext &b) {
         return false;
     case Phase::finished:
         return false;
-    case Phase::effect: {
-        auto action = std::move(b.actionQueue.popFront());
-        action(b);
+    case Phase::effect:
+        b.actionQueue.runFront(b);
         return true;
-    }
     case Phase::card:
         b.playCardQueueItem(b.cardQueue.popFront());
         return true;

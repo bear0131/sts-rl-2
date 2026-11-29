@@ -56,6 +56,7 @@ namespace sts {
         void pushBack(Action a);
         bool isEmpty();
         ActionFunction popFront();
+        void runFront(BattleContext &battle) { popFront()(battle); }
         [[nodiscard]] int getCapacity() const;
 
         // BEGIN PENDING ACTION ACCESS

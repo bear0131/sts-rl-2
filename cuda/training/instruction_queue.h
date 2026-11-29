@@ -1,6 +1,3 @@
-// Pending instructions belong to one battle. Keep ordinary card and turn
-// effects as data from production through dispatch. The native deque takes
-// over, in order, only when the instruction or callback capacity is exceeded.
 #pragma once
 namespace sts {
 struct PendingInstruction {
@@ -23,109 +20,94 @@ struct PendingInstruction {
     }
 };
 
+// All pending effects share one instruction ring, including long chains. Only
+// an effect with a non-scalar capture owns a callable, referenced by slot.
 template<int capacity>
 class ActionQueue {
     static constexpr int width = capacity < 12 ? capacity : 12;
-    PendingInstruction instructions[width];
+    static_assert(width > 0);
+    PendingInstruction local[width];
+    PendingInstruction *extended = nullptr;
+    int bound = width;
     int first = 0;
-    // In the four-rank corpus all but two branches had at most four opaque
-    // effects pending together. Their place in the sequence is an ordinary slot.
-    static constexpr int callbackSlots = 4;
-    ActionFunction captured[callbackSlots];
-    unsigned occupied = 0;
-    std::unique_ptr<CallbackQueue<capacity>> callbacks;
+    ActionFunction firstCapture;
+    ActionFunction *moreCaptures = nullptr;
+    int captureCapacity = 0;
 
     int index(int offset) const {
         const int i = first + offset;
-        return i < width ? i : i - width;
+        return i < bound ? i : i - bound;
     }
-    void release(int slot) {
-        captured[slot] = nullptr;
-        occupied &= ~(1u << slot);
+    PendingInstruction *slots() { return extended ? extended : local; }
+    const PendingInstruction *slots() const { return extended ? extended : local; }
+    const PendingInstruction &at(int i) const { return slots()[index(i)]; }
+
+    int capture(const ActionFunction &fn) {
+        if (!firstCapture) { firstCapture = fn; return 0; }
+        for (int i = 0; i < captureCapacity; ++i) {
+            if (!moreCaptures[i]) { moreCaptures[i] = fn; return i + 1; }
+        }
+        const int count = captureCapacity ? 2 * captureCapacity : 3;
+        auto *larger = new ActionFunction[count];
+        assert(larger);
+        larger[captureCapacity] = fn;
+        for (int i = 0; i < captureCapacity; ++i) larger[i] = std::move(moreCaptures[i]);
+        delete[] moreCaptures;
+        moreCaptures = larger;
+        const int slot = captureCapacity + 1;
+        captureCapacity = count;
+        return slot;
     }
-    void clearCaptured() {
-        for (int i = 0; occupied; ++i)
-            if (occupied & (1u << i)) release(i);
-    }
-    Action materialize(const PendingInstruction &entry) const {
-        return entry.op.id ? entry.action() : Action(captured[entry.op.args[0]], entry.clears);
-    }
-    void expand() {
-        if (callbacks) return;
-        auto queue = std::make_unique<CallbackQueue<capacity>>();
-        for (int i = 0; i < size; ++i) queue->pushBack(materialize(instructions[index(i)]));
-        callbacks = std::move(queue);
-        clearCaptured();
-    }
-    template<bool front> void put(PendingInstruction entry) {
-        if constexpr (front) first = first ? first - 1 : width - 1;
-        instructions[front ? first : index(size)] = entry;
-        ++size;
+    ActionFunction &captured(int i) { return i ? moreCaptures[i - 1] : firstCapture; }
+    const ActionFunction &captured(int i) const { return i ? moreCaptures[i - 1] : firstCapture; }
+
+    void grow() {
+        auto *larger = new PendingInstruction[2 * bound];
+        assert(larger);
+        for (int i = 0; i < size; ++i) larger[i] = at(i);
+        delete[] extended;
+        extended = larger;
+        bound *= 2;
+        first = 0;
     }
     template<bool front> void emit(PendingInstruction entry) {
-        if (!callbacks && size < width) { put<front>(entry); return; }
-        append<front>(entry.action());
-    }
-    template<bool front> void append(const Action &a) {
-        if (!callbacks && size < width) {
-            auto entry = PendingInstruction::fromAction(a);
-            if (entry.op.id) { put<front>(entry); return; }
-            for (int slot = 0; slot < callbackSlots; ++slot) {
-                if (occupied & (1u << slot)) continue;
-                captured[slot] = a.actFunc;
-                occupied |= 1u << slot;
-                entry.op.args[0] = slot;
-                put<front>(entry);
-                return;
-            }
-        }
-        expand();
-        if constexpr (front) callbacks->pushFront(a);
-        else callbacks->pushBack(a);
+        if (size == bound) grow();
+        if constexpr (front) first = first ? first - 1 : bound - 1;
+        slots()[front ? first : index(size)] = entry;
         ++size;
     }
-    void retired() {
-        if (!--size) { callbacks.reset(); first = 0; }
+    template<bool front> void append(const Action &a) {
+        auto entry = PendingInstruction::fromAction(a);
+        if (!entry.op.id) entry.op.args[0] = capture(a.actFunc);
+        emit<front>(entry);
     }
+    void retire() { first = --size ? index(1) : 0; }
+
 public:
     int size = 0;
-    // The decision executor admits a complete producer before its first write.
-    // These operations never materialize, copy or destroy a native callable.
-    bool hasProgramRoom(int entries) const { return !callbacks && entries <= width - size; }
+    bool hasProgramRoom(int entries) const { return entries <= bound - size; }
     const PendingInstruction *programHead() const {
-        return !callbacks && size && instructions[first].op.id ? &instructions[first] : nullptr;
+        return size && at(0).op.id ? &at(0) : nullptr;
     }
-    void programBack(PendingInstruction entry) { assert(entry.op.id && hasProgramRoom(1)); put<false>(entry); }
-    void programFront(PendingInstruction entry) { assert(entry.op.id && hasProgramRoom(1)); put<true>(entry); }
-    void consumeProgramHead() {
-        assert(programHead());
-        first = --size ? index(1) : 0;
-    }
+    void programBack(PendingInstruction entry) { assert(entry.op.id); emit<false>(entry); }
+    void programFront(PendingInstruction entry) { assert(entry.op.id); emit<true>(entry); }
+    void consumeProgramHead() { assert(programHead()); retire(); }
+
     ActionQueue() = default;
     ActionQueue(const ActionQueue &src) { *this = src; }
     ActionQueue &operator=(const ActionQueue &src) {
         if (this == &src) return *this;
-        if (src.callbacks) {
-            auto copy = std::make_unique<CallbackQueue<capacity>>(*src.callbacks);
-            clear();
-            callbacks = std::move(copy);
-            size = src.size;
-        } else {
-            clear();
-            for (int i = 0; i < src.size; ++i) {
-                auto entry = src.instructions[src.index(i)];
-                if (!entry.op.id) {
-                    const int slot = entry.op.args[0];
-                    captured[slot] = src.captured[slot];
-                    occupied |= 1u << slot;
-                }
-                put<false>(entry);
-            }
+        clear();
+        for (int i = 0; i < src.size; ++i) {
+            auto entry = src.at(i);
+            if (!entry.op.id) entry.op.args[0] = capture(src.captured(entry.op.args[0]));
+            emit<false>(entry);
         }
         return *this;
     }
+    ~ActionQueue() { delete[] extended; delete[] moreCaptures; }
     bool isEmpty() const { return size == 0; }
-    int getCapacity() const { return callbacks ? callbacks->getCapacity() : width; }
+    int getCapacity() const { return bound; }
     void pushFront(const Action &a) { append<true>(a); }
     void pushBack(const Action &a) { append<false>(a); }
     void pushFront(PendingInstruction entry) { emit<true>(entry); }
@@ -133,47 +115,55 @@ public:
 
     Action pendingAt(int i) const {
         assert(i >= 0 && i < size);
-        return callbacks ? callbacks->pendingAt(i) : materialize(instructions[index(i)]);
+        const auto &entry = at(i);
+        return entry.op.id ? entry.action() : Action(captured(entry.op.args[0]), entry.clears);
     }
-    RuleOperands head() const {
-        if (!callbacks) return instructions[first].op;
-        const auto &fn = callbacks->firstEffect();
-        if (auto *numbered = fn.operands()) return *numbered;
-        if (auto *o = fn.template target<OpeningAction>()) return {-1 - int(o->kind), {o->a, o->b, o->c}};
-        return {0, {}};
-    }
+    RuleOperands head() const { assert(size); return at(0).op; }
     void consume() {
-        if (callbacks) callbacks->popFront();
-        else {
-            if (!instructions[first].op.id) release(instructions[first].op.args[0]);
-            first = index(1);
-        }
-        retired();
+        assert(size);
+        const auto &entry = at(0);
+        if (!entry.op.id) captured(entry.op.args[0]) = nullptr;
+        retire();
     }
     ActionFunction popFront() {
-        if (!callbacks) {
-            const auto &entry = instructions[first];
-            ActionFunction fn = entry.op.id ? entry.action().actFunc : std::move(captured[entry.op.args[0]]);
-            consume();
-            return fn;
-        }
-        auto fn = callbacks->popFront();
-        retired();
+        assert(size);
+        const auto &entry = at(0);
+        auto fn = entry.op.id ? entry.action().actFunc : std::move(captured(entry.op.args[0]));
+        consume();
         return fn;
     }
-    void clear() { callbacks.reset(); clearCaptured(); size = first = 0; }
-    void clearOnCombatVictory() {
-        if (callbacks) {
-            callbacks->clearOnCombatVictory();
-            size = callbacks->size;
-            if (!size) clear();
-            return;
+    // Remove the instruction before running it. The rule can interrupt,
+    // clear, wrap or grow this very ring before returning.
+    void runFront(BattleContext &battle) {
+        assert(size);
+        const auto entry = at(0);
+        if (!entry.op.id) {
+            auto fn = std::move(captured(entry.op.args[0]));
+            captured(entry.op.args[0]) = nullptr;
+            retire();
+            fn(battle);
+        } else {
+            retire();
+            if (entry.op.id > 0) ProgramEffect::applyNumbered(entry.op, battle);
+            else entry.opening()(battle);
         }
+    }
+    void clear() {
+        while (size) consume();
+        delete[] extended;
+        extended = nullptr;
+        first = 0;
+        bound = width;
+        delete[] moreCaptures;
+        moreCaptures = nullptr;
+        captureCapacity = 0;
+    }
+    void clearOnCombatVictory() {
         int kept = 0;
         for (int i = 0; i < size; ++i) {
-            const auto &entry = instructions[index(i)];
-            if (!entry.clears) instructions[index(kept++)] = entry;
-            else if (!entry.op.id) release(entry.op.args[0]);
+            const auto &entry = at(i);
+            if (!entry.clears) slots()[index(kept++)] = entry;
+            else if (!entry.op.id) captured(entry.op.args[0]) = nullptr;
         }
         size = kept;
         if (!size) first = 0;

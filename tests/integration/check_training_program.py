@@ -48,8 +48,10 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
     game = directory / "game"
     for name in ("src", "include"):
         shutil.copytree(ROOT / "game" / name, game / name)
-    for name in ("game/vendor", "src"):
-        (directory / name).symlink_to(ROOT / name)
+    # The project declares its regression executables at configure time, even
+    # when building just sts_game. Keep the generated project self-contained.
+    for name in ("game/vendor", "src", "tests", "cuda", "tools"):
+        shutil.copytree(ROOT / name, directory / name)
     shutil.copy(ROOT / "CMakeLists.txt", directory)
     generated = directory / "program"
     emit(game, generated, flat=flat, plain=plain, turns=turns, track_piles=track_piles,
@@ -69,8 +71,8 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
     for method, counter in (("append<true>(a)", 0), ("append<false>(a)", 0),
                             ("emit<true>(entry)", 1), ("emit<false>(entry)", 1)):
         source = replace_once(source, "{ " + method + "; }", f"{{ countInstruction({counter}); {method}; }}")
-    tape.write_text(replace_once(source, "        auto queue = std::make_unique",
-                                 "        countInstruction(2);\n        auto queue = std::make_unique"))
+    tape.write_text(replace_once(source, "        auto *larger = new PendingInstruction",
+                                 "        countInstruction(2);\n        auto *larger = new PendingInstruction"))
     battle = game / "src/combat/BattleContext.cpp"
     if turns:
         turn_header = game / "include/training/end_turn.h"
@@ -89,7 +91,7 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
         from training_rule_program import definition
         native = definition(source, "BattleContext::executeActions")
         measured = replace_once(native, next_iteration, "        checkNativePlayerTurn(*this);\n" + next_iteration)
-        queue_dispatch = "if (!training_battle::runQueuedEffect(*this))"
+        queue_dispatch = "actionQueue.runFront(*this);"
         measured = replace_once(measured, queue_dispatch,
                                 "recordEndTurnEffect(actionQueue.head().id);\n                " + queue_dispatch)
         source = replace_once(source, native, measured)
@@ -129,6 +131,8 @@ def build(directory, flat=False, plain=False, turns=False, track_piles=False, ow
 
 def check(directory, inputs, flat=False, groups=None, plain=False, turns=False, track_piles=False, owned_piles=False):
     exe = build(directory, flat, plain, turns, track_piles, owned_piles)
+    if not inputs:
+        subprocess.run([exe, "--self-test"], check=True)
     for path in inputs:
         print(path, flush=True)
         with gzip.open(path, "rb") as data, subprocess.Popen([exe, *([groups] if groups else [])], stdin=subprocess.PIPE) as proc:
@@ -143,7 +147,7 @@ def check(directory, inputs, flat=False, groups=None, plain=False, turns=False, 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("corpora", type=Path, nargs="+")
+    parser.add_argument("corpora", type=Path, nargs="*", help="optional archived frames; without frames run the built-in regression cases")
     parser.add_argument("--flat", action="store_true", help="check the single rule loop at decision boundaries")
     parser.add_argument("--track-piles", action="store_true", help="verify the simulator that reports writes to the student's piles")
     parser.add_argument("--plain", action="store_true", help="allow ordinary cards to finish the complete decision")

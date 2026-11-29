@@ -355,15 +355,14 @@ static void checkInstructionQueue() {
         throw std::runtime_error("opaque promotion");
     auto clone = queue;
     BattleContext battle{};
-    queue.popFront()(battle);
+    queue.runFront(battle);
     queue.clearOnCombatVictory();
     if (calls != 1 || queue.size != 4 || clone.size != 3) throw std::runtime_error("callback mutation");
     for (int i = 1; i < 9; i += 2) {
-        if (queue.head().args[0] != i) throw std::runtime_error("spilled sequence order");
+        if (!queue.programHead() || queue.programHead()->op.args[0] != i) throw std::runtime_error("spilled sequence order");
         queue.consume();
     }
-    // Store multiple live captures inline, release a middle one on victory,
-    // reuse that slot, and then spill because all four captures are occupied.
+    // Release a middle capture on victory, reuse it and grow the capture table.
     ActionQueue<12> mixed;
     auto owner = std::make_shared<int>(0);
     for (int i = 0; i < 4; ++i)
@@ -372,11 +371,44 @@ static void checkInstructionQueue() {
     mixed.pushFront(sts::Action([owner](BattleContext &) { *owner = *owner * 10 + 7; }, false));
     auto withCaptures = mixed;
     mixed.pushBack(sts::Action([owner](BattleContext &) { *owner = *owner * 10 + 9; }, false));
-    while (!mixed.isEmpty()) mixed.popFront()(battle);
+    while (!mixed.isEmpty()) mixed.runFront(battle);
     if (*owner != 70239 || withCaptures.size != 4) throw std::runtime_error("overflowed capture order");
     *owner = 0;
-    while (!withCaptures.isEmpty()) withCaptures.popFront()(battle);
+    while (!withCaptures.isEmpty()) withCaptures.runFront(battle);
     if (*owner != 7023 || owner.use_count() != 1) throw std::runtime_error("capture lifetime after clone");
+    // Copy both operands before a numbered/opening handler mutates the tape.
+    ActionQueue<1> chain;
+    chain.pushBack(OpeningAction::create(OpeningAction::Energy, 3));
+    chain.pushFront(Actions::GainEnergy(7));
+    if (!chain.programHead() || chain.programHead()->op.id <= 0)
+        throw std::runtime_error("grown tape changed the instruction kind");
+    const int energy = battle.player.energy;
+    chain.runFront(battle);
+    if (battle.player.energy != energy + 7 || !chain.programHead() || chain.programHead()->op.id >= 0)
+        throw std::runtime_error("numbered dispatch or opening order");
+    chain.runFront(battle);
+    if (battle.player.energy != energy + 10 || !chain.isEmpty()) throw std::runtime_error("opening dispatch");
+    using O = OpeningAction;
+    for (auto op : {O{O::Draw, 0}, O{O::Block, 3}, O{O::Energy, 1}, O{O::EnemyDamage, 0, 2},
+                    O{O::PlayerHpLoss, 2, 1}, O{O::TempHand, int(CardId::DAZED), 0, 1},
+                    O{O::TempDraw, int(CardId::DAZED), 1, 1}, O{O::AfterCardUsed},
+                    O{O::PlayerBuff, int(PS::STRENGTH), 2}, O{O::PlayerRemove, int(PS::VIGOR)},
+                    O{O::VoidEnergy}, O{O::RedSkull}}) {
+        const auto event = O::create(op.kind, op.a, op.b, op.c);
+        if (event.clearOnCombatVictory != op.materialize().clearOnCombatVictory)
+            throw std::runtime_error("opening victory flag differs from snapshot rule");
+    }
+    BattleContext original{}, direct{};
+    for (auto op : {O{O::TempHand, int(CardId::DAZED), 0, 2}, O{O::TempDraw, int(CardId::DAZED), 2, 1},
+                    O{O::PlayerBuff, int(PS::STRENGTH), 2}, O{O::Energy, 4}, O{O::VoidEnergy}}) {
+        op.materialize().actFunc(original);
+        direct.actionQueue.pushBack(O::create(op.kind, op.a, op.b, op.c));
+        direct.actionQueue.runFront(direct);
+    }
+    if (direct.player.energy != original.player.energy || direct.player.strength != original.player.strength ||
+        direct.cards.cardsInHand != original.cards.cardsInHand || direct.cards.drawPile.size() != original.cards.drawPile.size() ||
+        direct.cardRandomRng.counter != original.cardRandomRng.counter)
+        throw std::runtime_error("opening capture, status, energy or draw RNG differs");
     const auto restored = sibling.pendingAt(0).actFunc;
     const auto *o = restored.target<OpeningAction>();
     if (!queue.isEmpty() || !o || o->kind != OpeningAction::Draw || o->a != 5)
@@ -758,13 +790,14 @@ int main(int argc, char **argv) {
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 1;
 #endif
     std::ofstream groups, action_costs;
-    if (argc == 2) {
+    const bool selfTest = argc == 2 && std::string(argv[1]) == "--self-test";
+    if (argc == 2 && !selfTest) {
         groups.open(argv[1], std::ios::binary);
         if (!groups) return 2;
     } else if (argc == 3 && std::string(argv[1]) == "--action-costs") {
         action_costs.open(argv[2], std::ios::binary);
         if (!action_costs) return 2;
-    } else if (argc != 1) return 2;
+    } else if (argc != 1 && !selfTest) return 2;
     unsigned h[10];
     int frames = 0;
     long long boundaries = 0;
@@ -775,6 +808,7 @@ int main(int argc, char **argv) {
         player_program_test::checkOpeningInstructions();
         checkFlatInterruptions();
 #endif
+        if (selfTest) return 0;
         while (auto got = std::fread(h, 1, sizeof(h), stdin)) {
             if (got != sizeof(h) || h[3] < 1 || h[3] > 4 || !h[8] || h[8] > 8192 ||
                 !h[9] || h[9] > 8192) throw std::runtime_error("invalid frame header");
@@ -828,7 +862,7 @@ int main(int argc, char **argv) {
     }
 #endif
     for (auto n : phases) std::printf(" %lld", n);
-    std::printf(" native_actions=%lld direct_instructions=%lld promotions=%lld\n",
+    std::printf(" native_actions=%lld direct_instructions=%lld tape_growths=%lld\n",
                 instructions[0], instructions[1], instructions[2]);
 #ifdef STS_FLAT_RULES
     if (action_costs.is_open()) {

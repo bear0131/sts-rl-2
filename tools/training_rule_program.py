@@ -228,6 +228,22 @@ def emit(game, output, *, flat=False, plain=False, turns=False, track_piles=Fals
                     source = replace_once(source, native_loop, replace_once(native_loop, "\n    while (true)\n",
                                           "\n    if (tryPlainPlayerCard()) return;\n    while (true)\n"))
             write(output / filename, source)
+        # These are complete rule families in the native training module.
+        player_file = Path("src/combat/Player.cpp")
+        player = (game / player_file).read_text()
+        for method in ("attacked", "damage", "loseHp"):
+            player = replace_once(player, definition(player, "Player::" + method), "")
+        write(output / player_file, player + '\n#include "training/player_hit.h"\n' + """
+void sts::Player::damage(BattleContext &bc, int amount, bool selfDamage) {
+    training_battle::applyPlayerHit<training_battle::Hit::damage>(*this, bc, amount, -1, selfDamage);
+}
+void sts::Player::attacked(BattleContext &bc, int enemy, int amount) {
+    training_battle::applyPlayerHit<training_battle::Hit::attack>(*this, bc, amount, enemy, false);
+}
+void sts::Player::loseHp(BattleContext &bc, int amount, bool selfDamage) {
+    training_battle::applyPlayerHit<training_battle::Hit::hpLoss>(*this, bc, amount, -1, selfDamage);
+}
+""")
         if turns:
             filename = "include/combat/CardManager.h"
             header = (game / filename).read_text()
@@ -278,7 +294,7 @@ def flatten_queue(source):
     effect = body[start:end]
     popped, n = re.subn(r"            auto a = (?:std::move\(actionQueue.popFront\(\)\)|actionQueue.popFront\(\));\n"
                         r"            a\(\*this\);",
-                        "            if (!training_battle::runQueuedEffect(*this)) actionQueue.popFront()(*this);", effect)
+                        "            actionQueue.runFront(*this);", effect)
     if n != 1:
         raise ValueError("Missing native queued effect")
     # The native outer loop already counted the first operation. Keep every
@@ -290,7 +306,13 @@ def flatten_queue(source):
     inner = "\n".join("    " + line if not line.startswith("#") else line for line in lines)
     drained = ("        if (!actionQueue.isEmpty()) {\n            while (true) {\n" + inner +
                "\n                if (!(" + guard + ")) break;\n                ++loopCount;\n            }\n")
-    return replace_once(source, body, body[:start] + drained + body[end:])
+    source = replace_once(source, body, body[:start] + drained + body[end:])
+    drain = definition(source, "BattleContext::drainPostEnemyTurnBoundary")
+    replaced, count = re.subn(r"auto action = (?:std::move\(actionQueue.popFront\(\)\)|actionQueue.popFront\(\));\s*"
+                              r"action\(\*this\);", "actionQueue.runFront(*this);", drain)
+    if count != 1:
+        raise ValueError("Missing post-enemy queued effect")
+    return replace_once(source, drain, replaced)
 
 
 def single_card_effects(source, rules, *, plain=False):
@@ -424,6 +446,60 @@ def pending_cards(actions, source):
     return actions, source
 
 
+def direct_openings(source, header, specs):
+    # The snapshot codec specifies both the effect order and the flags that
+    # survive victory. Compile that switch into direct calls for every kind.
+    body = source.split("Action OpeningAction::materialize() const {", 1)[1].split("\n}", 1)[0]
+    factory = re.compile(r"return Actions::(\w+)(<[^>]+>)?\(([^;\n]*)\);")
+    closure = re.compile(r"return \{(\[[^\]]*\]\(BattleContext &\w+\) \{.*?^        \})\};", re.M | re.S)
+    # These descriptor factories capture a card object or a templated status.
+    # Extract the concrete effect at build time, including overloaded forwarding
+    # factories, so no runtime callable is needed to execute or inspect it.
+    names = {name for name, _, _ in factory.findall(body) if name not in specs}
+    declarations, helpers = [], []
+    for name in sorted(names):
+        pattern = (r"^(?:    template\s*(<[^\n]+>)\s*|(?:__noinline__ )?)"
+                   r"Action Actions::" + name + r"\(([^\n]*)\) \{\n(.*?)^\s{0,4}\}$")
+        found = list(re.finditer(pattern, header + "\n" + source, re.M | re.S))
+        if not found:
+            raise ValueError(f"Missing opening action {name}")
+        for match in found:
+            template, params, effect = match.groups()
+            signature = (f"template{template} " if template else "") + f"static void opening_{name}(BattleContext &bc"
+            signature += (", " + params if params else "") + ")"
+            # Use the same closure body as the canonical factory. All these
+            # factories use the default clear-on-victory flag.
+            captured = re.fullmatch(r"(?:\s*//[^\n]*\n)*\s*return \{\[=\]\s*\(BattleContext &bc\) \{\n"
+                                    r"(.*)\n\s*\}\};\s*", effect, re.S)
+            if captured:
+                logic = captured[1]
+            elif f"return Actions::{name}(" in effect:
+                logic = effect.replace(f"return Actions::{name}(", f"return opening_{name}(bc, ")
+            else:
+                raise ValueError(f"Untranslated opening factory {name}({params})")
+            declarations.append(signature + ";")
+            helpers.append(signature + " {\n" + logic.rstrip() + "\n}")
+    def execute(match):
+        name, template, args = match.groups()
+        if name in specs:
+            return f"return Actions::trainingEffect{specs[name][0]}(emit_{name}({args}).op.args, bc);"
+        return f"return opening_{name}{template or ''}(bc{', ' if args else ''}{args});"
+    def clear(match):
+        name = match[1]
+        clears = name not in specs or specs[name][2]
+        return "return Action(pending, " + ("true" if clears else "false") + ");"
+    execute_body = closure.sub(r"return \1(bc);", factory.sub(execute, body))
+    execute_body = execute_body.replace("gpu_fail(__LINE__); return {};", "gpu_fail(__LINE__); return;")
+    clear_body = closure.sub("return Action(pending, true);", factory.sub(clear, body))
+    if "return {" in execute_body or "return {[" in clear_body:
+        raise ValueError("untranslated opening descriptor")
+    start = "void OpeningAction::operator()(BattleContext &bc) const {"
+    source = replace_once(source, start, "\n".join(declarations + helpers) + "\n" + start)
+    source = replace_once(source, "    materialize().actFunc(bc);", execute_body.strip("\n"))
+    return replace_once(source, "    return Action(pending, pending.materialize().clearOnCombatVictory);",
+                        clear_body.strip("\n"))
+
+
 def emit_effects(game, output, families, flat=False, decision_batch=False):
     from training_battle import transform
     headers = game / "include/combat"
@@ -434,11 +510,10 @@ def emit_effects(game, output, families, flat=False, decision_batch=False):
     queue = replace_once(queue, "    typedef std::function<void (BattleContext &)> ActionFunction;",
                          "    struct Action;\n    class ProgramEffect;\n    using ActionFunction = ProgramEffect;\n" +
                          portable + '\n}\n#include "training/program_effect.h"\nnamespace sts {')
-    marker = "        Action pendingAt(int offset) const {"
-    queue = replace_once(queue, marker, "        const ActionFunction &firstEffect() const { return callback(front); }\n" + marker)
-    queue = re.sub(r"\bActionQueue\b", "CallbackQueue", queue)
-    queue = replace_once(queue, "#endif //STS_LIGHTSPEED_ACTIONQUEUE_H",
-                         '#include "training/instruction_queue.h"\n#endif //STS_LIGHTSPEED_ACTIONQUEUE_H')
+    # Keep the simulator's Action and OpeningAction ABI for snapshots. All
+    # training queues, including arbitrarily long chains, use the rule tape.
+    start = queue.index("    // Simple deque")
+    queue = queue[:start] + '}\n#include "training/instruction_queue.h"\n#endif\n'
     write(output / "combat/ActionQueue.h", queue)
     source = (game / "src/combat/Actions.cpp").read_text()
     actions, source = pending_cards(actions, source)
@@ -446,6 +521,9 @@ def emit_effects(game, output, families, flat=False, decision_batch=False):
     generated, declarations, tags = transform(source, numbered=True, instruction_specs=specs)
     pos = generated.index("\nvoid Actions::trainingEffect1(")
     full, definitions = generated[:pos], generated[pos:]
+    if flat:
+        full = replace_once(full, "using namespace sts;", 'using namespace sts;\n#include "training_producers.h"')
+        full = direct_openings(full, (headers / "BattleContext.h").read_text(), specs)
     base_count = len(tags)
     battle = output / "combat/BattleContext.h"
     updated, status_rules = status_effects(battle.read_text(), families["status_effects"], tags)
@@ -517,6 +595,9 @@ bool advanceTurnEffect(BattleContext &battle) {
     full += """void ProgramEffect::operator()(BattleContext &b) const {
     if (kind == Kind::callback) { callback(b); return; }
     if (kind == Kind::opening) { opening(b); return; }
+    applyNumbered(rule, b);
+}
+void ProgramEffect::applyNumbered(const RuleOperands &rule, BattleContext &b) {
     switch (rule.id) {
 """ + "\n".join(f"    case {i}: {call[i]}(rule.args,b); return;" for i in call if i not in hot) + """
     default: training_battle::applyHot(rule,b); return;
