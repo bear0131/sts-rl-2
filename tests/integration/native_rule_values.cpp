@@ -8,6 +8,13 @@
 
 using namespace sts;
 #ifdef CHECK_RULE_VALUES
+#include "training/native_card_effect.h"
+struct CustomCallback { void operator()(BattleContext &) const {} };
+static_assert(!std::is_constructible_v<ProgramEffect, CustomCallback>);
+static_assert(std::is_same_v<decltype(Actions::ResolveUnplayedCard(CardQueueItem{})), PendingInstruction>);
+static_assert(std::is_same_v<decltype(Actions::PoisonLoseHpAction(0, 1)), PendingInstruction>);
+static_assert(std::is_same_v<decltype(Actions::StealingAttackPlayer(0, 1, 2)), PendingInstruction>);
+static_assert(std::is_same_v<decltype(Actions::SwordBoomerangAction(CardInstance{})), PendingInstruction>);
 static_assert(std::is_trivially_copyable_v<PendingInstruction>);
 static_assert(!std::is_convertible_v<PendingInstruction, Action>);
 static_assert(std::is_same_v<decltype(Actions::BuffPlayer<PS::COMBUST>(1)), PendingInstruction>);
@@ -34,7 +41,37 @@ void drain(BattleContext &b) {
     std::cout << '\n';
 }
 
+#ifdef CHECK_RULE_VALUES
+void checkAutoplayOperands() {
+    for (unsigned flags = 0; flags < (1u << 13); ++flags) {
+        CardQueueItem item(CardInstance(CardId::RITUAL_DAGGER), -1, 1234);
+        auto &card = item.card;
+        card.uniqueId = -32767;
+        card.specialData = -29876;
+        card.cachedBaseDamage = 1934;
+        card.cost = -2;
+        card.costForTurn = -1;
+        card.upgraded = flags & 1; card.freeToPlayOnce = flags & 2;
+        card.retain = flags & 4; card.exhaust = flags & 8;
+        item.isEndTurn = flags & 16; item.triggerOnUse = flags & 32;
+        item.ignoreEnergyTotal = flags & 64; item.freeToPlay = flags & 128;
+        item.randomTarget = flags & 256; item.autoplay = flags & 512;
+        item.purgeOnUse = flags & 1024; item.inLimbo = flags & 2048;
+        item.exhaustOnUse = flags & 4096;
+        item.regretCardCount = 32768;
+        auto restored = nativeQueueItem(nativeQueueOperands<1>(item).args);
+        std::array<unsigned long long, 64> before{}, after{};
+        device_state::Archive<false> a{before.data(), int(before.size())}, b{after.data(), int(after.size())};
+        a.field(item); b.field(restored);
+        if (before != after || a.at != b.at) throw std::runtime_error("queued autoplay operands changed");
+    }
+}
+#endif
+
 int main() {
+#ifdef CHECK_RULE_VALUES
+    checkAutoplayOperands();
+#endif
     for (int mask = 0; mask < 8; ++mask) {
         BattleContext b{};
         b.cardRandomRng = Random(267);
@@ -71,6 +108,24 @@ int main() {
         b.addToBot(Actions::BuffEnemy<MS::STRENGTH>(0, 2));
         b.addToBot(Actions::GainBlock(4));
         b.addToBot(Actions::HealMonster(0, 4));
+        // The list survives growth, branch copy, and independent victory filtering.
+        std::vector<CardInstance> pending;
+        for (int i = 0; i < (mask & 1 ? 0 : 7); ++i) {
+            card.specialData = -10 - i;
+            pending.push_back(card);
+        }
+        b.addToTop(Actions::MakeTempCardsInHand(pending));
+        pending.clear();
+        b.player.gold = 20;
+        b.monsters.arr[0].curHp = b.monsters.arr[1].curHp = 28;
+        b.monsters.arr[0].maxHp = b.monsters.arr[1].maxHp = 30;
+        b.addToBot(Actions::StealingAttackPlayer(1, 1, 4));
+        b.addToBot(Actions::PoisonLoseHpAction(0, 2));
+        b.addToBot(Actions::SwordBoomerangAction(card));
+        CardQueueItem failed(card, -1, 3);
+        failed.autoplay = true;
+        failed.purgeOnUse = true;
+        b.addToBot(Actions::ResolveUnplayedCard(failed));
         card.specialData = -3;
         if (b.cardRandomRng.counter != rng) throw std::runtime_error("draw RNG consumed during issue");
         auto copy = b;
