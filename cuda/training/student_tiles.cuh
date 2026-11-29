@@ -1,5 +1,6 @@
 #pragma once
 #include "training/student_tiles.h"
+#include "training/queue_conditions.cuh"
 extern "C" __global__ void room_group_students(sts::train::StudentWork *work,
         const sts::train::StudentRow *rows, const int *prefixLengths, int *ids, int capacity) {
     using namespace sts::train;
@@ -45,7 +46,7 @@ extern "C" __global__ void room_next_student_tile(unsigned long long flag, sts::
     cudaGraphSetConditional(flag, work->offsets[group] < work->sizes[group]);
 }
 extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
-        sts::train::StudentWork *work) {
+        sts::train::StudentWork *work, sts::train::SearchService *service) {
     const int n = work->counts[0];
     work->packets += n > 0;
     work->decisions += n;
@@ -53,6 +54,15 @@ extern "C" __global__ void room_student_delivery(unsigned long long drain, unsig
     // An empty wave immediately services other queues, including new room entries.
     const bool collect = !n || ++work->wave >= 8;
     if (collect) work->wave = 0;
-    cudaGraphSetConditional(dispatch, collect);
-    cudaGraphSetConditional(drain, n != 0);
+    const bool overlap = service->teacherOwnsReceipt != 0;
+    const bool returned = overlap && rule_conditions::readyWord(&service->teacherFinished);
+    if (overlap && !returned && n) {
+        ++service->overlapPackets;
+        service->overlapDecisions += n;
+    }
+    cudaGraphSetConditional(dispatch, collect && !overlap);
+    // If the separate rule worker has retired, give the rules just published
+    // by the student a new sweep immediately, even with a nonempty FIFO.
+    cudaGraphSetConditional(drain, n && !returned && !collect &&
+                            rule_conditions::readyWord(&service->independentRulesRunning));
 }

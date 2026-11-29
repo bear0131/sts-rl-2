@@ -12,12 +12,6 @@ struct StudentRow {
     int misc[sts::Deck::MAX_SIZE], changed;
 };
 
-struct SearchQueues {
-    ReadyPages rules, effects, normal, decisions;
-    StudentReady student;
-    int shards;
-    BattlePages pages;
-};
 struct RealReceipt {
     int button, started, moved, otherWork;
     unsigned bits;

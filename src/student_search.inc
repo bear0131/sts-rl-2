@@ -187,6 +187,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     live.run("rollout_open_games", 1, 1, real.window, int(packet.games.size()));
     live.run("rollout_open_pages", (pageWords + 127) / 128, 128, pool);
     const auto previousDelivery = mem.allocate(sizeof(int));
+    const auto service = mem.allocate(sizeof(SearchService));
     auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag, CUgraphConditionalHandle drain) {
         live.runOn(stream, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
         check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), stream), "clear packet counts");
@@ -269,8 +270,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     StudentDeviceGraph ruleGraph([&](GraphBody &root, StudentDeviceGraph &) {
         const auto flag = root.condition();
         auto condition = [&](CUstream s) {
-            rooms.runOn(s, "room_rule_service_condition", 1, 32, flag, real.window.open, queues.rules.words,
-                        queues.effects.words, queues.normal.words, queues.decisions.words, pageWords, pool);
+            rooms.runOn(s, "room_rule_service_condition", 1, 32, flag, real.window.open, queues, service);
         };
         root.kernels(condition);
         auto sweep = root.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
@@ -278,7 +278,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         sweep.kernels(condition);
     });
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
-        const auto outer = root.condition(1);
+        const auto outer = root.condition();
+        root.kernels([&](CUstream s) {
+            rooms.runOn(s, "room_begin_search_service", 1, 1, outer, service, totals);
+        });
         auto epoch = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
         auto ruleSweep = epoch;
         runRules(ruleSweep, packetRules);
@@ -313,19 +316,34 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_student_choose", (batch + 31) / 32, 32, queues, progress, frame, pageButtons);
         });
         const auto deliver = pass.condition();
-        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, work); });
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, work, service); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);
         harvest.kernels([&](CUstream s) { preparePacket(s, outer, drain); });
+        epoch.join({ruleSweep.last, epoch.last});
+        epoch.kernels([&](CUstream s) {
+            rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service);
+        });
     });
-    RuleStream rules;
+    SearchStream rules, continuation;
+    PinnedReceipt<DispatchCounts> mailbox;
     SearchTotals result;
     int consumedRooms = 0;
     Word packets = 0, studentDecisions = 0, hostReceipts = 0;
     auto nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(1);
     for (;;) {
-        rules.submit(ruleGraph);
+        check(cuMemsetD32Async(service + offsetof(SearchService, teacherOwnsReceipt), 0, 2, nullptr),
+              "release teacher buffers to collector");
+        rules.afterDefault([&](CUstream s) { ruleGraph.launch(s); });
         packetGraph.launch();
-        const auto receipt = readback<DispatchCounts>(totals, 1).front();
+        // Queue the continuation before the CPU receives anything. One graph
+        // instance owns the FIFO, packed frame and variant prefix bank in order.
+        // The frozen receipt and its teacher rows are exclusive to this stream.
+        continuation.afterDefault([&](CUstream s) {
+            check(cuMemsetD32Async(service + offsetof(SearchService, teacherOwnsReceipt), 1, 1, s),
+                  "reserve published buffers for teacher");
+            packetGraph.launch(s);
+        });
+        const auto &receipt = mailbox.receive(totals);
         const auto &size = receipt.search;
         packets = receipt.studentPackets;
         studentDecisions = receipt.studentDecisions;
@@ -427,10 +445,16 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             result.policies += liveRows - size[9];
         }
         timeLimitValues(receipt.rooms);
+        rooms.run("room_return_teacher_receipt", 1, 1, service);
+        continuation.joinDefault();
         if (!size[3])
             break;
     }
     rules.finish();
+    continuation.finish();
+    const auto overlap = readback<SearchService>(service, 1).front();
+    std::cout << "student_packets_during_teacher_receipts=" << overlap.overlapPackets
+              << " student_decisions_during_teacher_receipts=" << overlap.overlapDecisions << std::endl;
     result.scoredExits = static_cast<int>(readback<Word>(reinterpret_cast<CUdeviceptr>(memo.delivered), 1).front());
     std::cout << "exit_rows=" << result.scoredExits << " teacher_exit_rows=" << result.teacherExitRows << std::endl;
     if (archive.observations) {

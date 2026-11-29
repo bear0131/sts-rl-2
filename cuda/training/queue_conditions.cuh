@@ -23,23 +23,57 @@ inline bool openRoot(const unsigned long long *head) {
         asm volatile("ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(value) : "l"(head) : "memory");
     return __any_sync(~0u, unsigned(value) != 0);
 }
-}
-extern "C" __global__ void room_rule_service_condition(unsigned long long flag, const unsigned long long *open,
-        const unsigned *actions, const unsigned *effects, const unsigned *normal, const unsigned *decisions, int wordCount,
-        sts::train::BattlePages pool) {
-    using namespace rule_conditions;
+inline bool rulesReady(const unsigned long long *open, const sts::train::SearchQueues &queues) {
+    const auto &pool = queues.pages;
+    const int wordCount = (pool.count + 31) / 32;
     unsigned lane = threadIdx.x;
     // Low 32 bits hold the head index plus one. High bits are the ABA generation.
     bool work = openRoot(open);
     for (int i = lane; i < wordCount; i += 32) {
-        if (readyWord(actions + i) || readyWord(effects + i) || readyWord(normal + i) || readyWord(decisions + i)) {
+        if (readyWord(queues.rules.words + i) || readyWord(queues.effects.words + i) ||
+            readyWord(queues.normal.words + i) || readyWord(queues.decisions.words + i)) {
             work = true;
             break;
         }
     }
     const bool live = __any_sync(~0u, work);
     const bool canSeed = hasWords(pool.unseeded, pool.games) && hasWords(pool.freeWords, wordCount);
-    if (!lane) cudaGraphSetConditional(flag, live || canSeed);
+    return live || canSeed;
+}
+inline void releaseWord(unsigned *address, unsigned value) {
+    asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(address), "r"(value) : "memory");
+}
+}
+extern "C" __global__ void room_rule_service_condition(unsigned long long flag, const unsigned long long *open,
+        sts::train::SearchQueues queues, sts::train::SearchService *service) {
+    const bool ready = rule_conditions::rulesReady(open, queues);
+    if (!threadIdx.x) {
+        rule_conditions::releaseWord(&service->independentRulesRunning, ready);
+        cudaGraphSetConditional(flag, ready);
+    }
+}
+extern "C" __global__ void room_begin_search_service(unsigned long long flag,
+        const sts::train::SearchService *service, const int *counts) {
+    cudaGraphSetConditional(flag, !service->teacherOwnsReceipt || counts[3] != 0);
+}
+extern "C" __global__ void room_return_teacher_receipt(sts::train::SearchService *service) {
+    rule_conditions::releaseWord(&service->teacherFinished, 1);
+}
+// The two local producers have joined. Finish on quiescence even if the
+// teacher stream hasn't run yet, so forward progress never requires overlap.
+extern "C" __global__ void room_continue_search_service(unsigned long long flag, const unsigned long long *open,
+        sts::train::SearchQueues queues, const sts::train::SearchService *service) {
+    using namespace rule_conditions;
+    if (!service->teacherOwnsReceipt) return;
+    bool done = false;
+    if (!threadIdx.x) done = readyWord(&service->teacherFinished) != 0;
+    done = __shfl_sync(~0u, int(done), 0);
+    bool ready = false;
+    if (!done) {
+        ready = rulesReady(open, queues) || queues.student.cursor->head != queues.student.cursor->tail ||
+                hasWords(queues.student.pages.words, (queues.pages.count + 31) / 32);
+    }
+    if (!threadIdx.x) cudaGraphSetConditional(flag, ready);
 }
 
 extern "C" __global__ void room_select_rule_stages(unsigned long long roots, unsigned long long seeds,

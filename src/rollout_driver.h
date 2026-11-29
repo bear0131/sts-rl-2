@@ -61,13 +61,13 @@ struct Module {
         runOn(nullptr, name, blocks, threads, values...);
     }
 };
-class RuleStream {
+class SearchStream {
     CUstream stream{};
     CUevent published{};
 
   public:
-    RuleStream() {
-        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rule stream");
+    SearchStream() {
+        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create search stream");
         try {
             check(cuEventCreate(&published, CU_EVENT_DISABLE_TIMING), "create rule publication event");
         } catch (...) {
@@ -75,18 +75,34 @@ class RuleStream {
             throw;
         }
     }
-    RuleStream(const RuleStream &) = delete;
-    ~RuleStream() {
+    SearchStream(const SearchStream &) = delete;
+    ~SearchStream() {
         cuStreamSynchronize(stream);
         cuEventDestroy(published);
         cuStreamDestroy(stream);
     }
-    template <class Graph> void submit(const Graph &rules) {
-        check(cuEventRecord(published, nullptr), "publish queued model results");
-        check(cuStreamWaitEvent(stream, published, 0), "acquire model results on rule stream");
-        rules.launch(stream);
+    template <class F> void afterDefault(F launch) {
+        check(cuEventRecord(published, nullptr), "publish work from default stream");
+        check(cuStreamWaitEvent(stream, published, 0), "acquire work on search stream");
+        launch(stream);
+    }
+    void joinDefault() {
+        check(cuEventRecord(published, stream), "publish completed search service");
+        check(cuStreamWaitEvent(nullptr, published, 0), "reclaim student frame on default stream");
     }
     void finish() { check(cuStreamSynchronize(stream), "finish rule stream"); }
+};
+template<class T> class PinnedReceipt {
+    T *value{};
+public:
+    PinnedReceipt() { check(cuMemAllocHost(reinterpret_cast<void **>(&value), sizeof(T)), "allocate host receipt"); }
+    PinnedReceipt(const PinnedReceipt &) = delete;
+    ~PinnedReceipt() { cuMemFreeHost(value); }
+    const T &receive(CUdeviceptr ptr) {
+        check(cuMemcpyDtoHAsync(value, ptr, sizeof(T), nullptr), "deliver teacher receipt");
+        check(cuStreamSynchronize(nullptr), "wait for teacher receipt");
+        return *value;
+    }
 };
 struct Arena {
     std::vector<CUdeviceptr> pointers;

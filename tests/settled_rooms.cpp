@@ -2,6 +2,7 @@
 // their effects on the GPU, and compare complete serialized rooms to exitBattle.
 #include "../src/combat_snapshot.h"
 #include "../src/rollout_driver.h"
+#include "../src/rollout_graph.h"
 #include "../src/run_boundary.h"
 #include "training/room_capture.cuh"
 #include "training/battle_entrance.h"
@@ -56,27 +57,84 @@ void checkStudentTiles(Arena &mem, const Module &module) {
     require(result[0].task == order[256] && std::all_of(result.begin() + 1, result.end(),
             [](const auto &r){ return r.task == -1; }), "padding acquired a student decision");
 }
-void compare(const char *moduleFile, const Roots &packet) {
-    Arena mem;
-    Module module(moduleFile);
-    checkStudentTiles(mem, module);
-    const auto counters = mem.upload(std::vector<int>{1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0});
-    const auto roomBatch = mem.allocate(sizeof(sts::train::RoomBatch)), delivered = mem.allocate(sizeof(int));
-    auto decide = [&](CUstream stream, CUgraphConditionalHandle flag) {
-        module.runOn(stream, "room_packet_condition", 1, 1, flag, counters, roomBatch, delivered);
-    };
-    QueueGraph packets(decide, [&](CUstream stream, CUgraphConditionalHandle flag) {
-        check(cuMemsetD32Async(counters + 4 * sizeof(int), 1, 1, stream), "publish one teacher exit");
-        decide(stream, flag);
+// Run a single scheduler decision without relying on simultaneous stream execution.
+void checkSearchService(Arena &mem, const Module &module) {
+    using namespace sts::train;
+    GraphOwner graph;
+    CUcontext context;
+    CUstream stream;
+    check(cuCtxGetCurrent(&context), "get scheduler test context");
+    check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create scheduler test stream");
+    GraphBody body{graph.graph, context, stream};
+    const auto start = body.condition(), outer = body.condition(1);
+    const auto drain = body.condition(), collect = body.condition();
+    const auto counts = mem.allocate(12 * sizeof(int)), rooms = mem.allocate(sizeof(RoomBatch));
+    const auto delivered = mem.allocate(sizeof(int)), marks = mem.allocate(4 * sizeof(unsigned));
+    const auto work = mem.allocate(sizeof(StudentWork)), service = mem.allocate(sizeof(SearchService));
+    const auto open = mem.allocate(sizeof(Word)), word = mem.allocate(sizeof(unsigned));
+    const auto cursor = mem.allocate(sizeof(StudentCursor));
+    const ReadyPages pages{reinterpret_cast<unsigned *>(word), nullptr, 32};
+    const StudentReady fifo{pages, nullptr, reinterpret_cast<StudentCursor *>(cursor), 31};
+    const SearchQueues queues{pages, pages, pages, pages, fifo, 1, {pages.words, pages.words, 32, 1}};
+    body.kernels([&](CUstream s) {
+        module.runOn(s, "room_begin_search_service", 1, 1, start, service, counts);
+        module.runOn(s, "room_student_delivery", 1, 1, drain, collect, work, service);
     });
-    packets.launch(nullptr);
-    require(readback<int>(counters + 4 * sizeof(int), 1)[0] == 1, "student queue alone woke the host");
-    check(cuMemsetD32Async(counters + 4 * sizeof(int), 0, 1, nullptr), "clear teacher exit");
-    check(cuMemsetD32Async(counters, 0, 1, nullptr), "empty student queue");
-    check(cuMemsetD32Async(counters + 11 * sizeof(int), 1, 1, nullptr), "publish a room");
-    packets.launch(nullptr);
-    require(readback<int>(counters, 1)[0] == 0 && readback<int>(delivered, 1)[0] == 1,
-            "queue graph missed a room delivery");
+    auto mark = [&](CUgraphConditionalHandle flag, int column) {
+        auto branch = body.branch(flag, CU_GRAPH_COND_TYPE_IF);
+        branch.kernels([&](CUstream s) {
+            check(cuMemsetD32Async(marks + column * sizeof(unsigned), 1, 1, s), "mark scheduler decision");
+        });
+    };
+    mark(start, 0);
+    mark(drain, 1);
+    auto harvest = body.branch(collect, CU_GRAPH_COND_TYPE_IF);
+    harvest.kernels([&](CUstream s) {
+        check(cuMemsetD32Async(marks + 2 * sizeof(unsigned), 1, 1, s), "mark teacher collection");
+        module.runOn(s, "room_packet_condition", 1, 1, outer, drain, counts, rooms, delivered);
+    });
+    body.kernels([&](CUstream s) {
+        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, queues, service);
+    });
+    mark(outer, 3);
+    CUgraphExec exec;
+    check(cuGraphInstantiateWithFlags(&exec, graph.graph, 0), "instantiate scheduler test");
+    auto run = [&](SearchService state, int n, int wave, int queued, int remaining, int teacherRows,
+                   int published, std::vector<unsigned> expected, int publishedAfter) {
+        StudentWork batch{};
+        batch.counts[0] = n;
+        batch.wave = wave;
+        const StudentCursor positions{0, static_cast<unsigned>(queued)};
+        int counters[12]{};
+        counters[3] = remaining;
+        counters[4] = teacherRows;
+        counters[11] = published;
+        check(cuMemcpyHtoD(work, &batch, sizeof(batch)), "set student work");
+        check(cuMemcpyHtoD(service, &state, sizeof(state)), "set receipt ownership");
+        check(cuMemcpyHtoD(cursor, &positions, sizeof(positions)), "set student FIFO");
+        check(cuMemcpyHtoD(counts, counters, sizeof(counters)), "set collection counts");
+        check(cuMemsetD32Async(marks, 0, 4, nullptr), "clear scheduler decisions");
+        check(cuMemsetD32Async(delivered, 0, 1, nullptr), "clear delivery cursor");
+        check(cuGraphLaunch(exec, nullptr), "run scheduler test");
+        require(readback<unsigned>(marks, 4) == expected, "incorrect search/teacher dependency");
+        require(readback<int>(delivered, 1).front() == publishedAfter, "unexpected teacher receipt mutation");
+        const auto after = readback<SearchService>(service, 1).front();
+        const auto concurrent = state.teacherOwnsReceipt && !state.teacherFinished ? unsigned(n) : 0u;
+        require(after.overlapDecisions == concurrent && after.overlapPackets == unsigned(concurrent != 0),
+                "incorrect student accounting during teacher work");
+    };
+    run({0, 0, 1}, 3, 0, 0, 1, 0, 0, {1, 1, 0, 1}, 0);
+    run({0, 0, 1}, 3, 7, 0, 1, 0, 0, {1, 0, 1, 1}, 0);
+    run({0, 0, 0}, 0, 0, 0, 1, 1, 0, {1, 0, 1, 0}, 0);
+    run({0, 0, 0}, 0, 0, 0, 1, 0, 1, {1, 0, 1, 0}, 1);
+    run({1, 0, 0}, 3, 7, 4, 1, 1, 1, {1, 0, 0, 1}, 0);
+    run({1, 0, 0}, 0, 0, 0, 1, 1, 1, {1, 0, 0, 0}, 0);
+    run({1, 1, 1}, 3, 0, 4, 1, 1, 1, {1, 0, 0, 0}, 0);
+    run({1, 1, 0}, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, 0);
+    check(cuGraphExecDestroy(exec), "destroy scheduler test");
+    check(cuStreamDestroy(stream), "destroy scheduler test stream");
+}
+void compare(Arena &mem, const Module &module, const Roots &packet) {
     ResidentRooms rooms(mem, module, packet);
     require(packet.games.empty() && !packet.anchors.empty() && !packet.lossGames.empty(),
             "expected saved victories, escapes, and a loss");
@@ -110,9 +168,7 @@ void compare(const char *moduleFile, const Roots &packet) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        require(argc == 3, "expected room.cubin ended-rooms.bin");
-        std::ifstream file(argv[2], std::ios::binary);
-        const auto packet = Roots::read(file);
+        require(argc == 2 || argc == 3, "expected room.cubin [ended-rooms.bin]");
         CUdevice device;
         CUcontext context;
         check(cuInit(0), "initialize CUDA");
@@ -120,7 +176,16 @@ int main(int argc, char **argv) {
         check(cuDevicePrimaryCtxRetain(&context, device), "retain context");
         check(cuCtxSetCurrent(context), "select context");
         check(cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 65536), "room stack");
-        compare(argv[1], packet);
+        {
+            Arena mem;
+            Module module(argv[1]);
+            checkSearchService(mem, module);
+            checkStudentTiles(mem, module);
+            if (argc == 3) {
+                std::ifstream file(argv[2], std::ios::binary);
+                compare(mem, module, Roots::read(file));
+            }
+        }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

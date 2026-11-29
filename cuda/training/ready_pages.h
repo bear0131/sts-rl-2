@@ -31,4 +31,16 @@ struct StudentReady {
     StudentCursor *cursor;
     unsigned ringMask;
 };
+struct SearchQueues {
+    ReadyPages rules, effects, normal, decisions;
+    StudentReady student;
+    int shards;
+    BattlePages pages;
+};
+// Only one graph takes student rows. While the teacher owns a receipt, this
+// graph may consume search work but must not collect into the receipt buffers.
+struct SearchService {
+    unsigned teacherOwnsReceipt, teacherFinished, independentRulesRunning;
+    unsigned long long overlapPackets, overlapDecisions;
+};
 } // namespace sts::train
