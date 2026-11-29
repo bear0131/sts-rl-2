@@ -1,0 +1,100 @@
+{
+  "run_id": "token4x256-dualgae-b32768-2x256-20261128",
+  "parent_release": "early-upper-exits-9f47cf9",
+  "release_commit": "6609ec0",
+  "outer_lambda": 1,
+  "inner_lambda": 0.95,
+  "comparison": "seed 568, synthetic 768x256, compare active combat rows against parent and outer rows against descending episodic reward sum with rollout-end bootstrap",
+  "accepted": [
+    {
+      "round": 974,
+      "rank": 0,
+      "rows": 196608,
+      "world": 2,
+      "adam_steps": 12,
+      "normal_budget": 256,
+      "boss_budget": 1024,
+      "weight_sha256": "5dc93e0fbedc6634f12fe98a3df9c05332f3f1acb44dd4c954acba1c8a412a98",
+      "rollout_sec": 346.1914914222434,
+      "update_sec": 36.34968773834407,
+      "iteration_wall_sec": 383.26590673439205,
+      "rollout_peak_allocated_bytes": 10168751616,
+      "update_peak_allocated_bytes": 22683240448,
+      "release": "outer-lambda-one-7f524f090a0f",
+      "branch_sha256": "98ea3f6d6b617419655db665792391b892580d8e039369253915b8204fb60f75",
+      "start_sha256": "6619426ad4f3b36ae9611b3380040bc427ae22bba7f62bb6a4684e7fd78e8ab9",
+      "work": {
+        "transitions": 142455,
+        "search_roots": 117011,
+        "search_leaves": 50059520,
+        "search_transitions": 995623588
+      }
+    },
+    {
+      "round": 974,
+      "rank": 1,
+      "rows": 196608,
+      "world": 2,
+      "adam_steps": 12,
+      "normal_budget": 256,
+      "boss_budget": 1024,
+      "weight_sha256": "5dc93e0fbedc6634f12fe98a3df9c05332f3f1acb44dd4c954acba1c8a412a98",
+      "rollout_sec": 342.65509792789817,
+      "update_sec": 39.87164347805083,
+      "iteration_wall_sec": 383.24596902541816,
+      "rollout_peak_allocated_bytes": 10161765888,
+      "update_peak_allocated_bytes": 21847074304,
+      "release": "outer-lambda-one-7f524f090a0f",
+      "branch_sha256": "98ea3f6d6b617419655db665792391b892580d8e039369253915b8204fb60f75",
+      "start_sha256": "6619426ad4f3b36ae9611b3380040bc427ae22bba7f62bb6a4684e7fd78e8ab9",
+      "work": {
+        "transitions": 142523,
+        "search_roots": 115570,
+        "search_leaves": 49556992,
+        "search_transitions": 997355604
+      }
+    }
+  ],
+  "started": [
+    {
+      "rank": 0,
+      "from_round": 973,
+      "start_weights": "6619426ad4f3b36ae9611b3380040bc427ae22bba7f62bb6a4684e7fd78e8ab9",
+      "release": "outer-lambda-one-7f524f090a0f"
+    },
+    {
+      "rank": 1,
+      "from_round": 973,
+      "start_weights": "6619426ad4f3b36ae9611b3380040bc427ae22bba7f62bb6a4684e7fd78e8ab9",
+      "release": "outer-lambda-one-7f524f090a0f"
+    }
+  ],
+  "staged": [
+    {
+      "physical": 2,
+      "release": "outer-lambda-one-7f524f090a0f",
+      "returns": "7f524f090a0f9a895bef6e01bf394752b57c1435b08027b37a39e51f78ba7979",
+      "regression": {
+        "rows": 196608,
+        "inner": 129092,
+        "outer": 67516,
+        "changed": 63894,
+        "inner_max_abs": 0,
+        "outer_max_abs": 0
+      }
+    },
+    {
+      "physical": 3,
+      "release": "outer-lambda-one-7f524f090a0f",
+      "returns": "7f524f090a0f9a895bef6e01bf394752b57c1435b08027b37a39e51f78ba7979",
+      "regression": {
+        "rows": 196608,
+        "inner": 129092,
+        "outer": 67516,
+        "changed": 63894,
+        "inner_max_abs": 0,
+        "outer_max_abs": 0
+      }
+    }
+  ]
+}
