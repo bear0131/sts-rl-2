@@ -150,6 +150,37 @@ PrefixBank CombatTeacher::combatPrefix(const Tensor &run,const Tensor &character
         present, width);
     return encodePrefix(compact.first, compact.second, true);
 }
+const Tensor &CombatTeacher::prepareStudentBank(int owners) {
+    const auto options = w("teacher.value_token").options();
+    studentBank.tokens = at::zeros({owners, maxPrefix, w("teacher.value_token").size(-1)}, options);
+    studentBank.present = at::zeros({owners, maxPrefix}, options.dtype(at::kBool));
+    studentDeck = at::zeros({owners, sts::Deck::MAX_SIZE}, options.dtype(at::kLong));
+    studentUp = at::zeros_like(studentDeck, options);
+    studentLengths = at::zeros({owners}, options.dtype(at::kInt));
+    for (int layer = 0; layer < 2; ++layer) {
+        auto keys = at::zeros({owners, 4, maxPrefix, 16}, options.dtype(at::kHalf));
+        studentBank.student.emplace_back(keys, at::zeros_like(keys));
+    }
+    if (roots.present.defined())
+        updateStudentBank(at::arange(roots.present.size(0), studentDeck.options()), roots, deckIds, deckUpgrades);
+    return studentLengths;
+}
+void CombatTeacher::updateStudentBank(const Tensor &owners, const PrefixBank &fresh, const Tensor &deck,
+                                      const Tensor &up) {
+    const auto width = fresh.present.size(1);
+    TORCH_CHECK(width <= maxPrefix && deck.size(1) <= sts::Deck::MAX_SIZE, "student prefix exceeds state contract");
+    studentLengths.index_copy_(0, owners, fresh.present.sum(1, false, at::kInt));
+    studentBank.present.index_fill_(0, owners, false);
+    studentBank.present.narrow(1, 0, width).index_copy_(0, owners, fresh.present);
+    studentBank.tokens.narrow(1, 0, width).index_copy_(0, owners, fresh.tokens);
+    studentDeck.index_fill_(0, owners, 0);
+    studentDeck.narrow(1, 0, deck.size(1)).index_copy_(0, owners, deck);
+    studentUp.narrow(1, 0, up.size(1)).index_copy_(0, owners, up);
+    for (size_t i = 0; i < studentBank.student.size(); ++i) {
+        studentBank.student[i].first.narrow(2, 0, width).index_copy_(0, owners, fresh.student[i].first);
+        studentBank.student[i].second.narrow(2, 0, width).index_copy_(0, owners, fresh.student[i].second);
+    }
+}
 void CombatTeacher::enterRooms(const UpperRow *rows,const UpperShape &shape,int owners) {
     const I n=shape.count;
     auto opt=at::TensorOptions().device(device);
@@ -178,6 +209,7 @@ void CombatTeacher::enterRooms(const UpperRow *rows,const UpperShape &shape,int 
     auto prefix=combatPrefix(fs(offsetof(UpperRow,run),3),ids(offsetof(UpperRow,character),1).flatten(),
         ids(offsetof(UpperRow,boss),1).flatten(),deck,up,misc,rc,ids(offsetof(UpperRow,mapRoom),105),
         fs(offsetof(UpperRow,map),1260).reshape({n,105,12}),shape.state);
+    updateStudentBank(slot, prefix, deck, up);
     store(deckIds,deck,1);store(deckUpgrades,up,1);store(deckMisc,misc,1);store(relics,rc,1);
     store(runKeys,fs(offsetof(UpperRow,keys),3),1);
     store(roots.tokens,prefix.tokens,1);store(roots.present,prefix.present,1);
@@ -236,43 +268,36 @@ Tensor CombatTeacher::value(const PrefixBank &bank, const Tensor &owners, const 
         .flatten();
 }
 Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &features, const Tensor &present,
-                                   int changedDecks) const {
+                                   StudentTile tile) const {
     const auto count = features.size(0);
     auto options = features.options().dtype(at::kInt);
     auto data = at::from_blob(const_cast<StudentRow *>(rows), {count, I(sizeof(StudentRow) / 4)}, options);
     auto owners = data.select(1, offsetof(StudentRow, owner) / 4).to(at::kLong);
     auto positions = data.narrow(1, offsetof(StudentRow, positions) / 4, studentSlots).to(at::kLong);
     auto legal = data.narrow(1, offsetof(StudentRow, legal) / 4, studentButtons).to(at::kBool);
-    auto allowed = at::cat({roots.present.index_select(0, owners), present}, 1).unsqueeze(1).unsqueeze(1);
-    Tensor changed;
+    auto staticMask = studentBank.present.narrow(1, 0, tile.prefix).index_select(0, owners);
+    auto allowed = at::cat({staticMask, present}, 1).unsqueeze(1).unsqueeze(1);
     PrefixBank refreshed;
-    if (changedDecks) {
-        // The GPU already counted these rows while it prepared this packet.
-        // Giving ATen the size avoids a second device-to-host count for the same rows.
-        changed = at::nonzero_static(data.select(1, offsetof(StudentRow, changed) / 4), changedDecks).flatten();
-        auto origins = owners.index_select(0, changed);
-        auto ids = deckIds.index_select(0, origins);
+    if (tile.changed) {
+        auto ids = studentDeck.index_select(0, owners);
         auto growth = data.narrow(1, offsetof(StudentRow, misc) / 4, ids.size(1))
-                          .index_select(0, changed)
                           .to(at::kFloat) /
                       100;
-        auto tokens = roots.tokens.index_select(0, origins);
+        auto tokens = studentBank.tokens.narrow(1, 0, tile.prefix).index_select(0, owners);
         auto deck = tokens.narrow(1, 1, ids.size(1));
         deck.copy_(at::where(ids.ne(0).unsqueeze(2),
-                             cards(ids, deckUpgrades.index_select(0, origins), growth), deck));
-        refreshed = encodePrefix(tokens, roots.present.index_select(0, origins), true);
+                             cards(ids, studentUp.index_select(0, owners), growth), deck));
+        refreshed = encodePrefix(tokens, staticMask, true);
     }
     auto x = features;
     const std::string net = "student.combat.";
-    for (std::size_t layer = 0; layer < roots.student.size(); ++layer) {
+    for (std::size_t layer = 0; layer < studentBank.student.size(); ++layer) {
         auto name = net + "blocks." + std::to_string(layer);
         auto p = project(x, weights, name);
-        auto pk = roots.student[layer].first.index_select(0, owners);
-        auto pv = roots.student[layer].second.index_select(0, owners);
-        if (changedDecks) {
-            pk.index_copy_(0, changed, refreshed.student[layer].first);
-            pv.index_copy_(0, changed, refreshed.student[layer].second);
-        }
+        auto pk = tile.changed ? refreshed.student[layer].first :
+                                 studentBank.student[layer].first.narrow(2, 0, tile.prefix).index_select(0, owners);
+        auto pv = tile.changed ? refreshed.student[layer].second :
+                                 studentBank.student[layer].second.narrow(2, 0, tile.prefix).index_select(0, owners);
         p.k = at::cat({pk.to(p.k.scalar_type()), p.k}, 2);
         p.v = at::cat({pv.to(p.v.scalar_type()), p.v}, 2);
         x = attend(x, p, allowed, weights, name);

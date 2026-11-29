@@ -127,13 +127,13 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     }
 }
 
-extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queues,
+extern "C" __global__ void rollout_student_choose_tile(sts::train::SearchQueues queues,
                                                   sts::train::SearchLeaf *progress,
                                                   const sts::train::StudentRow *rows, const float *scores,
                                                   int count) {
     using namespace student_dispatch;
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= count)
+    if (row >= count || rows[row].task < 0)
         return;
     const auto &in = rows[row];
     auto &leaf = progress[in.task];

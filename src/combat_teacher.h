@@ -1,6 +1,7 @@
 #pragma once
 #include "combat_context.h"
 #include "training/student_frame.h"
+#include "training/student_tiles.h"
 #include "training/teacher_frame.h"
 #include "training/upper_room.h"
 #include "training_checkpoint.h"
@@ -20,6 +21,10 @@ class CombatTeacher {
     at::Tensor completionCounts;
     at::Tensor references;
     at::Tensor upperVerbs;
+    PrefixBank studentBank;
+    at::Tensor studentDeck, studentUp, studentLengths;
+    void updateStudentBank(const at::Tensor &owners, const PrefixBank &, const at::Tensor &deck,
+                           const at::Tensor &up);
     bool sharedHandSlot;
     at::Device device;
     const at::Tensor &w(const std::string &key) const;
@@ -44,10 +49,11 @@ class CombatTeacher {
     // teacher value per row in publication order.
     at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false) const;
     at::Tensor bindStudentInputs();
+    const at::Tensor &prepareStudentBank(int owners);
     std::pair<at::Tensor, at::Tensor> scoreLive(const TeacherRow *, int rows, int piles, int picks, int actions,
                                                 bool changedDeck, bool independent = false) const;
     at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,
-                            int changedDecks) const;
+                            StudentTile tile) const;
     std::pair<at::Tensor, at::Tensor> scoreUpper(const UpperRow *, const UpperShape &) const;
     void enterRooms(const UpperRow *, const UpperShape &, int owners);
 };

@@ -1,0 +1,58 @@
+#pragma once
+#include "training/student_tiles.h"
+extern "C" __global__ void room_group_students(sts::train::StudentWork *work,
+        const sts::train::StudentRow *rows, const int *prefixLengths, int *ids, int capacity) {
+    using namespace sts::train;
+    const int row = blockIdx.x;
+    if (row >= work->counts[0]) return;
+    const auto &r = rows[row];
+    int last = 0;
+    for (int i = threadIdx.x; i < studentSlots; i += 32)
+        last = max(last, r.positions[i]);
+    last = __reduce_max_sync(~0u, last);
+    if (!threadIdx.x) {
+        const int width = last + 1;
+        const int group = r.changed ? 5 : prefixLengths[r.owner] > commonPrefix ? 4 :
+                          width > 64 ? 3 : width > 32 ? 2 : width > 16 ? 1 : 0;
+        ids[group * capacity + atomicAdd(work->sizes + group, 1)] = row;
+    }
+}
+extern "C" __global__ void room_student_group_condition(unsigned long long flag,
+        const sts::train::StudentWork *work, int group) {
+    cudaGraphSetConditional(flag, work->offsets[group] < work->sizes[group]);
+}
+extern "C" __global__ void room_load_student_tile(const sts::train::StudentWork *work, int group, int capacity,
+        const int *ids, const sts::train::StudentRow *src, const float *features, const bool *visible,
+        sts::train::StudentRow *dst, float *tileFeatures, bool *tileVisible, int width) {
+    using namespace sts::train;
+    const int i = blockIdx.x, pos = work->offsets[group] + i;
+    const bool active = pos < work->sizes[group];
+    // Duplicate a valid row for padded tensor lanes. A negative task excludes them from sampling.
+    const int row = ids[group * capacity + (active ? pos : work->offsets[group])];
+    const auto *source = reinterpret_cast<const unsigned char *>(src + row);
+    auto *target = reinterpret_cast<unsigned char *>(dst + i);
+    for (int j = threadIdx.x; j < sizeof(StudentRow); j += blockDim.x) target[j] = source[j];
+    for (int j = threadIdx.x; j < width * 64; j += blockDim.x)
+        tileFeatures[i * width * 64 + j] = features[row * studentSlots * 64 + j];
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
+        tileVisible[i * width + j] = visible[row * studentSlots + j];
+    __syncthreads();
+    if (!active && !threadIdx.x) dst[i].task = -1;
+}
+extern "C" __global__ void room_next_student_tile(unsigned long long flag, sts::train::StudentWork *work,
+                                                   int group, int rows) {
+    work->offsets[group] += rows;
+    cudaGraphSetConditional(flag, work->offsets[group] < work->sizes[group]);
+}
+extern "C" __global__ void room_student_delivery(unsigned long long outer, unsigned long long dispatch,
+        sts::train::StudentWork *work) {
+    const int n = work->counts[0];
+    work->packets += n > 0;
+    work->decisions += n;
+    // Drain several student waves between opportunities to collect teacher work.
+    // An empty wave immediately services other queues, including new room entries.
+    const bool collect = !n || ++work->wave >= 8;
+    if (collect) work->wave = 0;
+    cudaGraphSetConditional(dispatch, collect);
+    cudaGraphSetConditional(outer, 1);
+}

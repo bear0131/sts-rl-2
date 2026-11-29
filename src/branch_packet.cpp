@@ -5,6 +5,7 @@
 #include "training/battle_entrance.h"
 #include "run_boundary.h"
 #include "rollout_driver.h"
+#include "student_graph.h"
 #include "rollout_file.h"
 #include "checkpoint_digest.h"
 #include <ATen/ATen.h>

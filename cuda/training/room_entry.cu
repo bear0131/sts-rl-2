@@ -17,6 +17,7 @@
 #include "training/room_view.cuh"
 #include "training/battle_entrance.h"
 #include "training/queue_conditions.cuh"
+#include "training/student_tiles.cuh"
 #include "training/trajectory_dispatch.cuh"
 
 namespace {

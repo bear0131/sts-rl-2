@@ -24,7 +24,7 @@ extern "C" __global__ void room_rule_queue_condition(unsigned long long flag, co
 
 extern "C" __global__ void room_packet_condition(unsigned long long flag, const int *search,
         const sts::train::RoomBatch *rooms, int *previousDelivery) {
-    const bool model = search[0] || search[4] || search[5] || rooms->policy.count || rooms->battle.count;
+    const bool model = search[4] || search[5] || rooms->policy.count || rooms->battle.count;
     const bool delivery = search[11] != *previousDelivery;
     bool expired = false;
     for (int count : rooms->expired) expired |= count != 0;
