@@ -1,0 +1,2167 @@
+{
+  "device": "AutoDL 48259, RTX 5090",
+  "checkpoint": 568,
+  "original_rank": 2,
+  "lanes": 128,
+  "ordinary_budget": 256,
+  "boss_budget": 1024,
+  "optimizer_updates": 0,
+  "mode": "Real teacher and student, identical start, materialize training rows and final boundary. Sample wall includes setup and trajectory completion.",
+  "compiler": "NVRTC 13.2.86 sm_120",
+  "cubin_sha256": {
+    "ready132": "4af3a87891bf54063b8094699ef71ca652fd4476db1aeadad6255908403727af",
+    "paired132": "00a60c03119e5b9d7dc8c0719f66fd80e04a3b2f2412a23fd8ca6ccca4414737",
+    "pairedhandles132": "c619796d70229adb740038251d5f1da76f953aa97a50d9a06aa06e1c4cf31b79",
+    "pairedfinal132": "8aa1576ac79de7e8847b30f3e17e54f8954e23ed58d183302b7056dde5163cc6",
+    "roompaired132": "6bc98f781b504fad4d5e613ec08c7487e2f6aae8982555db2389074e4afb99bf",
+    "pairedqueue132": "93f2ac3a368f8af7dddf07f487cf9e3c52a4ceb09f6438d344147580e170ab4d"
+  },
+  "four_step_isolation": {
+    "variants": {
+      "old": "previous effect-queue release aa80c1b",
+      "world": "shared paired worlds only",
+      "final": "shared paired worlds plus public first-action handles"
+    },
+    "room": "identical preexisting room module",
+    "layout": {
+      "old": {
+        "battle_bytes": 12656
+      },
+      "world": {
+        "battle_bytes": 12656
+      },
+      "final": {
+        "battle_bytes": 12656
+      }
+    },
+    "workload": {
+      "real_actions": 512,
+      "transitions": 374,
+      "search_roots": 235,
+      "search_leaves": 112384,
+      "search_game_actions": 2996311,
+      "search_decisions": 1833510,
+      "search_cutoff": 0,
+      "search_exit": 87965,
+      "search_transitions": 2057661,
+      "optimizer_updates": 0
+    },
+    "kernels": {
+      "old": {
+        "rollout_open_search_roots": {
+          "REG": 138,
+          "STACK": 44352,
+          "LOCAL": 0
+        },
+        "rollout_start_search_actions": {
+          "REG": 76,
+          "STACK": 128,
+          "LOCAL": 0
+        },
+        "rollout_seed_worlds": {
+          "REG": 144,
+          "STACK": 53456,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 218,
+          "STACK": 10432,
+          "LOCAL": 0
+        }
+      },
+      "world": {
+        "rollout_open_search_roots": {
+          "REG": 138,
+          "STACK": 44352,
+          "LOCAL": 0
+        },
+        "rollout_start_search_actions": {
+          "REG": 76,
+          "STACK": 128,
+          "LOCAL": 0
+        },
+        "rollout_seed_worlds": {
+          "REG": 154,
+          "STACK": 53456,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 218,
+          "STACK": 10432,
+          "LOCAL": 0
+        }
+      },
+      "final": {
+        "rollout_open_search_roots": {
+          "REG": 154,
+          "STACK": 46256,
+          "LOCAL": 0
+        },
+        "rollout_start_search_actions": {
+          "REG": 76,
+          "STACK": 128,
+          "LOCAL": 0
+        },
+        "rollout_seed_worlds": {
+          "REG": 106,
+          "STACK": 112,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 218,
+          "STACK": 10432,
+          "LOCAL": 0
+        }
+      }
+    },
+    "runs": [
+      {
+        "variant": "old",
+        "sample_sec": 2.34843,
+        "process_wall_sec": 3.0186082869768143,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 591,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 983,
+                "max_abs": 0.00019073486328125
+              },
+              "values": {
+                "elements": 358,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 180,
+                "max_abs": 6.866455078125e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2623,
+          "student_decisions_during_teacher_receipts": 1393278,
+          "teacher_exit_rows": 7497,
+          "device_student_packets": 3071,
+          "host_receipts": 117
+        }
+      },
+      {
+        "variant": "world",
+        "sample_sec": 2.24693,
+        "process_wall_sec": 2.9182083047926426,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 562,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 992,
+                "max_abs": 0.00015354156494140625
+              },
+              "values": {
+                "elements": 367,
+                "max_abs": 1.1324882507324219e-06
+              },
+              "logp": {
+                "elements": 179,
+                "max_abs": 0.00012135505676269531
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2330,
+          "student_decisions_during_teacher_receipts": 1407149,
+          "teacher_exit_rows": 7439,
+          "device_student_packets": 2672,
+          "host_receipts": 95
+        }
+      },
+      {
+        "variant": "final",
+        "sample_sec": 2.27881,
+        "process_wall_sec": 2.9686152562499046,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 596,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 994,
+                "max_abs": 0.00017333030700683594
+              },
+              "values": {
+                "elements": 355,
+                "max_abs": 1.5497207641601562e-06
+              },
+              "logp": {
+                "elements": 181,
+                "max_abs": 0.0001461505889892578
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2707,
+          "student_decisions_during_teacher_receipts": 1459701,
+          "teacher_exit_rows": 7453,
+          "device_student_packets": 3198,
+          "host_receipts": 109
+        }
+      },
+      {
+        "variant": "final",
+        "sample_sec": 2.31691,
+        "process_wall_sec": 2.9678938034921885,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 528,
+                "max_abs": 5.364418029785156e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 983,
+                "max_abs": 0.000156402587890625
+              },
+              "values": {
+                "elements": 364,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 178,
+                "max_abs": 8.416175842285156e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2771,
+          "student_decisions_during_teacher_receipts": 1488209,
+          "teacher_exit_rows": 7479,
+          "device_student_packets": 3123,
+          "host_receipts": 95
+        }
+      },
+      {
+        "variant": "world",
+        "sample_sec": 2.40279,
+        "process_wall_sec": 3.0684003345668316,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 592,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 989,
+                "max_abs": 0.00018978118896484375
+              },
+              "values": {
+                "elements": 350,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 181,
+                "max_abs": 5.984306335449219e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2536,
+          "student_decisions_during_teacher_receipts": 1431854,
+          "teacher_exit_rows": 7519,
+          "device_student_packets": 2987,
+          "host_receipts": 112
+        }
+      },
+      {
+        "variant": "old",
+        "sample_sec": 2.22178,
+        "process_wall_sec": 2.9185155015438795,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 551,
+                "max_abs": 5.364418029785156e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 964,
+                "max_abs": 0.00015354156494140625
+              },
+              "values": {
+                "elements": 352,
+                "max_abs": 1.1920928955078125e-06
+              },
+              "logp": {
+                "elements": 173,
+                "max_abs": 4.172325134277344e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2217,
+          "student_decisions_during_teacher_receipts": 1400474,
+          "teacher_exit_rows": 7535,
+          "device_student_packets": 2711,
+          "host_receipts": 121
+        }
+      },
+      {
+        "variant": "world",
+        "sample_sec": 2.32009,
+        "process_wall_sec": 3.0176584254950285,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 583,
+                "max_abs": 4.172325134277344e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 982,
+                "max_abs": 0.00020194053649902344
+              },
+              "values": {
+                "elements": 356,
+                "max_abs": 1.430511474609375e-06
+              },
+              "logp": {
+                "elements": 178,
+                "max_abs": 8.928775787353516e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2564,
+          "student_decisions_during_teacher_receipts": 1384324,
+          "teacher_exit_rows": 7502,
+          "device_student_packets": 3053,
+          "host_receipts": 110
+        }
+      },
+      {
+        "variant": "final",
+        "sample_sec": 2.4114,
+        "process_wall_sec": 3.1179343964904547,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 585,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 1008,
+                "max_abs": 0.00016021728515625
+              },
+              "values": {
+                "elements": 356,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 183,
+                "max_abs": 9.131431579589844e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2666,
+          "student_decisions_during_teacher_receipts": 1456946,
+          "teacher_exit_rows": 7480,
+          "device_student_packets": 3166,
+          "host_receipts": 121
+        }
+      },
+      {
+        "variant": "old",
+        "sample_sec": 2.37923,
+        "process_wall_sec": 3.0691318940371275,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 553,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 987,
+                "max_abs": 0.0001735687255859375
+              },
+              "values": {
+                "elements": 351,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 179,
+                "max_abs": 8.022785186767578e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2879,
+          "student_decisions_during_teacher_receipts": 1500176,
+          "teacher_exit_rows": 7490,
+          "device_student_packets": 3413,
+          "host_receipts": 128
+        }
+      },
+      {
+        "variant": "old",
+        "sample_sec": 2.39285,
+        "process_wall_sec": 3.0196954254060984,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 535,
+                "max_abs": 4.172325134277344e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 977,
+                "max_abs": 0.000152587890625
+              },
+              "values": {
+                "elements": 363,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 178,
+                "max_abs": 7.176399230957031e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2817,
+          "student_decisions_during_teacher_receipts": 1518065,
+          "teacher_exit_rows": 7415,
+          "device_student_packets": 3181,
+          "host_receipts": 99
+        }
+      },
+      {
+        "variant": "final",
+        "sample_sec": 2.28025,
+        "process_wall_sec": 2.9186634682118893,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 596,
+                "max_abs": 4.172325134277344e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 994,
+                "max_abs": 0.0001819133758544922
+              },
+              "values": {
+                "elements": 361,
+                "max_abs": 1.4901161193847656e-06
+              },
+              "logp": {
+                "elements": 185,
+                "max_abs": 7.843971252441406e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2367,
+          "student_decisions_during_teacher_receipts": 1403480,
+          "teacher_exit_rows": 7445,
+          "device_student_packets": 2724,
+          "host_receipts": 99
+        }
+      },
+      {
+        "variant": "world",
+        "sample_sec": 2.29611,
+        "process_wall_sec": 2.919465895742178,
+        "checks": {
+          "boundary_equal": true,
+          "episode_starts_equal": true,
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 590,
+                "max_abs": 5.066394805908203e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 977,
+                "max_abs": 0.00016927719116210938
+              },
+              "values": {
+                "elements": 360,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 182,
+                "max_abs": 6.866455078125e-05
+              }
+            }
+          }
+        },
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2232,
+          "student_decisions_during_teacher_receipts": 1432183,
+          "teacher_exit_rows": 7506,
+          "device_student_packets": 2655,
+          "host_receipts": 105
+        }
+      }
+    ]
+  },
+  "dependency_only_schedule": {
+    "student_rows": 1833510,
+    "roots_with_student": 235,
+    "max_chain": 212,
+    "max_leaf": 77,
+    "physical_pages": 32768,
+    "root_reserved_pages": 1024,
+    "schedules": [
+      {
+        "packet_rows": 512,
+        "waves": 3595,
+        "full": 3578,
+        "mean_rows": 510.01668984700973,
+        "small_lt_32": 9
+      },
+      {
+        "packet_rows": 1024,
+        "waves": 1807,
+        "full": 1786,
+        "mean_rows": 1014.6707249584947,
+        "small_lt_32": 9
+      },
+      {
+        "packet_rows": 2048,
+        "waves": 916,
+        "full": 887,
+        "mean_rows": 2001.6484716157206,
+        "small_lt_32": 9
+      },
+      {
+        "packet_rows": 16384,
+        "waves": 243,
+        "full": 0,
+        "mean_rows": 7545.308641975309,
+        "small_lt_32": 9
+      }
+    ]
+  },
+  "release_check": {
+    "variants": {
+      "base": "aa80c1b battle module",
+      "new": "final paired-world battle module"
+    },
+    "room": "same roompaired132 module in both variants",
+    "queue_test": "Two independent streams; pending descriptor, exclusive preparation, page recycling; budgets [33,60,16] and [0,1,64] passed.",
+    "kernels": {
+      "base": {
+        "rollout_open_search_roots": {
+          "REG": 138,
+          "STACK": 44352,
+          "LOCAL": 0
+        },
+        "rollout_start_search_actions": {
+          "REG": 76,
+          "STACK": 128,
+          "LOCAL": 0
+        },
+        "rollout_seed_worlds": {
+          "REG": 144,
+          "STACK": 53456,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 218,
+          "STACK": 10432,
+          "LOCAL": 0
+        }
+      },
+      "new": {
+        "rollout_open_search_roots": {
+          "REG": 154,
+          "STACK": 46256,
+          "LOCAL": 0
+        },
+        "rollout_start_search_actions": {
+          "REG": 76,
+          "STACK": 128,
+          "LOCAL": 0
+        },
+        "rollout_seed_worlds": {
+          "REG": 106,
+          "STACK": 112,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 218,
+          "STACK": 10432,
+          "LOCAL": 0
+        }
+      }
+    },
+    "runs": [
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2242,
+          "student_decisions_during_teacher_receipts": 1439753,
+          "teacher_exit_rows": 7491,
+          "device_student_packets": 2602,
+          "host_receipts": 94
+        },
+        "label": "base",
+        "steps": 4,
+        "sample": 2.29441,
+        "wall": 2.9179508816450834,
+        "workload": {
+          "real_actions": 512,
+          "transitions": 374,
+          "search_roots": 235,
+          "search_leaves": 112384,
+          "search_game_actions": 2996311,
+          "search_decisions": 1833510,
+          "search_cutoff": 0,
+          "search_exit": 87965,
+          "search_transitions": 2057661,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {},
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 633,
+                "max_abs": 4.172325134277344e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 991,
+                "max_abs": 0.00015878677368164062
+              },
+              "values": {
+                "elements": 350,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 180,
+                "max_abs": 6.866455078125e-05
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 235,
+          "leaves": 112384,
+          "worlds": 31906
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2536,
+          "student_decisions_during_teacher_receipts": 1458733,
+          "teacher_exit_rows": 7422,
+          "device_student_packets": 2891,
+          "host_receipts": 96
+        },
+        "label": "new",
+        "steps": 4,
+        "sample": 2.30778,
+        "wall": 2.968409163877368,
+        "workload": {
+          "real_actions": 512,
+          "transitions": 374,
+          "search_roots": 235,
+          "search_leaves": 112384,
+          "search_game_actions": 2996311,
+          "search_decisions": 1833510,
+          "search_cutoff": 0,
+          "search_exit": 87965,
+          "search_transitions": 2057661,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {},
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 551,
+                "max_abs": 6.556510925292969e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 990,
+                "max_abs": 0.00018167495727539062
+              },
+              "values": {
+                "elements": 352,
+                "max_abs": 1.4901161193847656e-06
+              },
+              "logp": {
+                "elements": 180,
+                "max_abs": 6.0677528381347656e-05
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 235,
+          "leaves": 112384,
+          "worlds": 31906
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2747,
+          "student_decisions_during_teacher_receipts": 1477828,
+          "teacher_exit_rows": 7479,
+          "device_student_packets": 3107,
+          "host_receipts": 96
+        },
+        "label": "new",
+        "steps": 4,
+        "sample": 2.30965,
+        "wall": 2.918129662051797,
+        "workload": {
+          "real_actions": 512,
+          "transitions": 374,
+          "search_roots": 235,
+          "search_leaves": 112384,
+          "search_game_actions": 2996311,
+          "search_decisions": 1833510,
+          "search_cutoff": 0,
+          "search_exit": 87965,
+          "search_transitions": 2057661,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {},
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 589,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 1002,
+                "max_abs": 0.00018930435180664062
+              },
+              "values": {
+                "elements": 363,
+                "max_abs": 1.4901161193847656e-06
+              },
+              "logp": {
+                "elements": 184,
+                "max_abs": 6.818771362304688e-05
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 235,
+          "leaves": 112384,
+          "worlds": 31906
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 2466,
+          "student_decisions_during_teacher_receipts": 1423928,
+          "teacher_exit_rows": 7493,
+          "device_student_packets": 2941,
+          "host_receipts": 122
+        },
+        "label": "base",
+        "steps": 4,
+        "sample": 2.27728,
+        "wall": 2.9180173203349113,
+        "workload": {
+          "real_actions": 512,
+          "transitions": 374,
+          "search_roots": 235,
+          "search_leaves": 112384,
+          "search_game_actions": 2996311,
+          "search_decisions": 1833510,
+          "search_cutoff": 0,
+          "search_exit": 87965,
+          "search_transitions": 2057661,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {},
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 552,
+                "max_abs": 4.76837158203125e-07
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 987,
+                "max_abs": 0.0001735687255859375
+              },
+              "values": {
+                "elements": 354,
+                "max_abs": 1.4007091522216797e-06
+              },
+              "logp": {
+                "elements": 177,
+                "max_abs": 7.641315460205078e-05
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 235,
+          "leaves": 112384,
+          "worlds": 31906
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 16088,
+          "student_decisions_during_teacher_receipts": 21042682,
+          "teacher_exit_rows": 103881,
+          "device_student_packets": 29224,
+          "host_receipts": 3174
+        },
+        "label": "base",
+        "steps": 96,
+        "sample": 25.0744,
+        "wall": 25.702755505219102,
+        "workload": {
+          "real_actions": 12288,
+          "transitions": 8868,
+          "search_roots": 6061,
+          "search_leaves": 2876416,
+          "search_game_actions": 76647755,
+          "search_decisions": 46018391,
+          "search_cutoff": 0,
+          "search_exit": 2333024,
+          "search_transitions": 52400064,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {},
+        "comparison": {
+          "reference": true
+        },
+        "worlds": {
+          "roots": 6061,
+          "leaves": 2876416,
+          "worlds": 788761
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 17975,
+          "student_decisions_during_teacher_receipts": 23077704,
+          "teacher_exit_rows": 102784,
+          "device_student_packets": 30981,
+          "host_receipts": 3092
+        },
+        "label": "new",
+        "steps": 96,
+        "sample": 25.862,
+        "wall": 26.501262582838535,
+        "workload": {
+          "real_actions": 12288,
+          "transitions": 8867,
+          "search_roots": 6063,
+          "search_leaves": 2878464,
+          "search_game_actions": 76681367,
+          "search_decisions": 46051130,
+          "search_cutoff": 0,
+          "search_exit": 2333224,
+          "search_transitions": 52435634,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {
+          "transitions": [
+            8867,
+            8868
+          ],
+          "search_roots": [
+            6063,
+            6061
+          ],
+          "search_leaves": [
+            2878464,
+            2876416
+          ],
+          "search_game_actions": [
+            76681367,
+            76647755
+          ],
+          "search_decisions": [
+            46051130,
+            46018391
+          ],
+          "search_exit": [
+            2333224,
+            2333024
+          ],
+          "search_transitions": [
+            52435634,
+            52400064
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "phase": {
+                "elements": 5,
+                "max_abs": 7.0
+              },
+              "arg_step": {
+                "elements": 18,
+                "max_abs": 1.0
+              },
+              "gold": {
+                "elements": 4,
+                "max_abs": 0.09509508311748505
+              },
+              "run_hp": {
+                "elements": 64,
+                "max_abs": 0.260869562625885
+              },
+              "deck_ids": {
+                "elements": 2,
+                "max_abs": 119.0
+              },
+              "deck_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "potions": {
+                "elements": 3,
+                "max_abs": 4.0
+              },
+              "offer_card_ids": {
+                "elements": 3,
+                "max_abs": 189.0
+              },
+              "offer_card_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "reward_potion_ids": {
+                "elements": 1,
+                "max_abs": 4.0
+              },
+              "reward_gold": {
+                "elements": 1,
+                "max_abs": 0.09509509801864624
+              },
+              "boss_relic_ids": {
+                "elements": 3,
+                "max_abs": 109.0
+              },
+              "combat_legal": {
+                "elements": 151,
+                "max_abs": 1.0
+              },
+              "floor": {
+                "elements": 1,
+                "max_abs": 0.017857134342193604
+              },
+              "reward_stage": {
+                "elements": 4,
+                "max_abs": 1.0
+              },
+              "combat_exit_anchor": {
+                "elements": 2,
+                "max_abs": 1.0
+              },
+              "pending_card_slot": {
+                "elements": 22,
+                "max_abs": 5.0
+              },
+              "player_scalars": {
+                "elements": 146,
+                "max_abs": 0.5333333611488342
+              },
+              "player_buffs": {
+                "elements": 113,
+                "max_abs": 0.5333333611488342
+              },
+              "combat_counters": {
+                "elements": 153,
+                "max_abs": 1.5000000596046448
+              },
+              "combat_is_boss": {
+                "elements": 5,
+                "max_abs": 1.0
+              },
+              "monster_id": {
+                "elements": 5,
+                "max_abs": 58.0
+              },
+              "monster_move": {
+                "elements": 14,
+                "max_abs": 168.0
+              },
+              "monster_intent_cat": {
+                "elements": 12,
+                "max_abs": 3.0
+              },
+              "monster_scalars": {
+                "elements": 120,
+                "max_abs": 1.0
+              },
+              "monster_buffs": {
+                "elements": 87,
+                "max_abs": 0.3333333432674408
+              },
+              "hand_ids": {
+                "elements": 199,
+                "max_abs": 349.0
+              },
+              "hand_upgrades": {
+                "elements": 126,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_costs": {
+                "elements": 139,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_damage": {
+                "elements": 149,
+                "max_abs": 0.2199999988079071
+              },
+              "hand_block": {
+                "elements": 116,
+                "max_abs": 0.1599999964237213
+              },
+              "draw_counts": {
+                "elements": 328,
+                "max_abs": 2.0
+              },
+              "discard_counts": {
+                "elements": 266,
+                "max_abs": 2.0
+              },
+              "exhaust_counts": {
+                "elements": 376,
+                "max_abs": 1.0
+              },
+              "pile_upgraded_counts": {
+                "elements": 717,
+                "max_abs": 2.0
+              },
+              "pile_upgrade_sums": {
+                "elements": 717,
+                "max_abs": 0.4000000059604645
+              },
+              "search_mean": {
+                "elements": 16256,
+                "max_abs": 0.826347291469574
+              },
+              "search_seen": {
+                "elements": 128,
+                "max_abs": 1.0
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "actions": {
+                "elements": 43,
+                "max_abs": 178.0
+              },
+              "behavior": {
+                "elements": 27760,
+                "max_abs": Infinity
+              },
+              "values": {
+                "elements": 9718,
+                "max_abs": 0.04089754819869995
+              },
+              "logp": {
+                "elements": 4757,
+                "max_abs": 3.8519604206085205
+              },
+              "rewards": {
+                "elements": 1,
+                "max_abs": 0.0020000000949949026
+              },
+              "environment_reward": {
+                "elements": 1,
+                "max_abs": 0.002
+              },
+              "end_act": {
+                "elements": 5,
+                "max_abs": 2.0
+              },
+              "end_floor": {
+                "elements": 5,
+                "max_abs": 34.0
+              }
+            }
+          },
+          "boundary_equal": false,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 6063,
+          "leaves": 2878464,
+          "worlds": 789581
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 16174,
+          "student_decisions_during_teacher_receipts": 21998287,
+          "teacher_exit_rows": 103488,
+          "device_student_packets": 30018,
+          "host_receipts": 3258
+        },
+        "label": "new",
+        "steps": 96,
+        "sample": 26.0706,
+        "wall": 26.702683247625828,
+        "workload": {
+          "real_actions": 12288,
+          "transitions": 8867,
+          "search_roots": 6063,
+          "search_leaves": 2878464,
+          "search_game_actions": 76681407,
+          "search_decisions": 46051161,
+          "search_cutoff": 0,
+          "search_exit": 2333226,
+          "search_transitions": 52435668,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {
+          "transitions": [
+            8867,
+            8868
+          ],
+          "search_roots": [
+            6063,
+            6061
+          ],
+          "search_leaves": [
+            2878464,
+            2876416
+          ],
+          "search_game_actions": [
+            76681407,
+            76647755
+          ],
+          "search_decisions": [
+            46051161,
+            46018391
+          ],
+          "search_exit": [
+            2333226,
+            2333024
+          ],
+          "search_transitions": [
+            52435668,
+            52400064
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "phase": {
+                "elements": 5,
+                "max_abs": 7.0
+              },
+              "arg_step": {
+                "elements": 18,
+                "max_abs": 1.0
+              },
+              "gold": {
+                "elements": 4,
+                "max_abs": 0.09509508311748505
+              },
+              "run_hp": {
+                "elements": 64,
+                "max_abs": 0.260869562625885
+              },
+              "deck_ids": {
+                "elements": 2,
+                "max_abs": 119.0
+              },
+              "deck_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "potions": {
+                "elements": 3,
+                "max_abs": 4.0
+              },
+              "offer_card_ids": {
+                "elements": 3,
+                "max_abs": 189.0
+              },
+              "offer_card_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "reward_potion_ids": {
+                "elements": 1,
+                "max_abs": 4.0
+              },
+              "reward_gold": {
+                "elements": 1,
+                "max_abs": 0.09509509801864624
+              },
+              "boss_relic_ids": {
+                "elements": 3,
+                "max_abs": 109.0
+              },
+              "combat_legal": {
+                "elements": 151,
+                "max_abs": 1.0
+              },
+              "floor": {
+                "elements": 1,
+                "max_abs": 0.017857134342193604
+              },
+              "reward_stage": {
+                "elements": 4,
+                "max_abs": 1.0
+              },
+              "combat_exit_anchor": {
+                "elements": 2,
+                "max_abs": 1.0
+              },
+              "pending_card_slot": {
+                "elements": 22,
+                "max_abs": 5.0
+              },
+              "player_scalars": {
+                "elements": 146,
+                "max_abs": 0.5333333611488342
+              },
+              "player_buffs": {
+                "elements": 113,
+                "max_abs": 0.5333333611488342
+              },
+              "combat_counters": {
+                "elements": 153,
+                "max_abs": 1.5000000596046448
+              },
+              "combat_is_boss": {
+                "elements": 5,
+                "max_abs": 1.0
+              },
+              "monster_id": {
+                "elements": 5,
+                "max_abs": 58.0
+              },
+              "monster_move": {
+                "elements": 14,
+                "max_abs": 168.0
+              },
+              "monster_intent_cat": {
+                "elements": 12,
+                "max_abs": 3.0
+              },
+              "monster_scalars": {
+                "elements": 120,
+                "max_abs": 1.0
+              },
+              "monster_buffs": {
+                "elements": 87,
+                "max_abs": 0.3333333432674408
+              },
+              "hand_ids": {
+                "elements": 199,
+                "max_abs": 349.0
+              },
+              "hand_upgrades": {
+                "elements": 126,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_costs": {
+                "elements": 139,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_damage": {
+                "elements": 149,
+                "max_abs": 0.2199999988079071
+              },
+              "hand_block": {
+                "elements": 116,
+                "max_abs": 0.1599999964237213
+              },
+              "draw_counts": {
+                "elements": 328,
+                "max_abs": 2.0
+              },
+              "discard_counts": {
+                "elements": 266,
+                "max_abs": 2.0
+              },
+              "exhaust_counts": {
+                "elements": 376,
+                "max_abs": 1.0
+              },
+              "pile_upgraded_counts": {
+                "elements": 717,
+                "max_abs": 2.0
+              },
+              "pile_upgrade_sums": {
+                "elements": 717,
+                "max_abs": 0.4000000059604645
+              },
+              "search_mean": {
+                "elements": 16651,
+                "max_abs": 0.8263473510742188
+              },
+              "search_seen": {
+                "elements": 128,
+                "max_abs": 1.0
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "actions": {
+                "elements": 43,
+                "max_abs": 178.0
+              },
+              "behavior": {
+                "elements": 27672,
+                "max_abs": Infinity
+              },
+              "values": {
+                "elements": 9796,
+                "max_abs": 0.04089754819869995
+              },
+              "logp": {
+                "elements": 4762,
+                "max_abs": 3.851945638656616
+              },
+              "rewards": {
+                "elements": 1,
+                "max_abs": 0.0020000000949949026
+              },
+              "environment_reward": {
+                "elements": 1,
+                "max_abs": 0.002
+              },
+              "end_act": {
+                "elements": 5,
+                "max_abs": 2.0
+              },
+              "end_floor": {
+                "elements": 5,
+                "max_abs": 34.0
+              }
+            }
+          },
+          "boundary_equal": false,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 6063,
+          "leaves": 2878464,
+          "worlds": 789581
+        }
+      },
+      {
+        "dispatch": {
+          "student_packets_during_teacher_receipts": 16261,
+          "student_decisions_during_teacher_receipts": 21651050,
+          "teacher_exit_rows": 103541,
+          "device_student_packets": 29442,
+          "host_receipts": 3187
+        },
+        "label": "base",
+        "steps": 96,
+        "sample": 24.9701,
+        "wall": 25.598421135917306,
+        "workload": {
+          "real_actions": 12288,
+          "transitions": 8867,
+          "search_roots": 6063,
+          "search_leaves": 2878464,
+          "search_game_actions": 76681375,
+          "search_decisions": 46051134,
+          "search_cutoff": 0,
+          "search_exit": 2333228,
+          "search_transitions": 52435634,
+          "optimizer_updates": 0
+        },
+        "reference_diff": {
+          "transitions": [
+            8867,
+            8868
+          ],
+          "search_roots": [
+            6063,
+            6061
+          ],
+          "search_leaves": [
+            2878464,
+            2876416
+          ],
+          "search_game_actions": [
+            76681375,
+            76647755
+          ],
+          "search_decisions": [
+            46051134,
+            46018391
+          ],
+          "search_exit": [
+            2333228,
+            2333024
+          ],
+          "search_transitions": [
+            52435634,
+            52400064
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "phase": {
+                "elements": 5,
+                "max_abs": 7.0
+              },
+              "arg_step": {
+                "elements": 18,
+                "max_abs": 1.0
+              },
+              "gold": {
+                "elements": 4,
+                "max_abs": 0.09509508311748505
+              },
+              "run_hp": {
+                "elements": 64,
+                "max_abs": 0.260869562625885
+              },
+              "deck_ids": {
+                "elements": 2,
+                "max_abs": 119.0
+              },
+              "deck_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "potions": {
+                "elements": 3,
+                "max_abs": 4.0
+              },
+              "offer_card_ids": {
+                "elements": 3,
+                "max_abs": 189.0
+              },
+              "offer_card_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "reward_potion_ids": {
+                "elements": 1,
+                "max_abs": 4.0
+              },
+              "reward_gold": {
+                "elements": 1,
+                "max_abs": 0.09509509801864624
+              },
+              "boss_relic_ids": {
+                "elements": 3,
+                "max_abs": 109.0
+              },
+              "combat_legal": {
+                "elements": 151,
+                "max_abs": 1.0
+              },
+              "floor": {
+                "elements": 1,
+                "max_abs": 0.017857134342193604
+              },
+              "reward_stage": {
+                "elements": 4,
+                "max_abs": 1.0
+              },
+              "combat_exit_anchor": {
+                "elements": 2,
+                "max_abs": 1.0
+              },
+              "pending_card_slot": {
+                "elements": 22,
+                "max_abs": 5.0
+              },
+              "player_scalars": {
+                "elements": 146,
+                "max_abs": 0.5333333611488342
+              },
+              "player_buffs": {
+                "elements": 113,
+                "max_abs": 0.5333333611488342
+              },
+              "combat_counters": {
+                "elements": 153,
+                "max_abs": 1.5000000596046448
+              },
+              "combat_is_boss": {
+                "elements": 5,
+                "max_abs": 1.0
+              },
+              "monster_id": {
+                "elements": 5,
+                "max_abs": 58.0
+              },
+              "monster_move": {
+                "elements": 14,
+                "max_abs": 168.0
+              },
+              "monster_intent_cat": {
+                "elements": 12,
+                "max_abs": 3.0
+              },
+              "monster_scalars": {
+                "elements": 120,
+                "max_abs": 1.0
+              },
+              "monster_buffs": {
+                "elements": 87,
+                "max_abs": 0.3333333432674408
+              },
+              "hand_ids": {
+                "elements": 199,
+                "max_abs": 349.0
+              },
+              "hand_upgrades": {
+                "elements": 126,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_costs": {
+                "elements": 139,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_damage": {
+                "elements": 149,
+                "max_abs": 0.2199999988079071
+              },
+              "hand_block": {
+                "elements": 116,
+                "max_abs": 0.1599999964237213
+              },
+              "draw_counts": {
+                "elements": 328,
+                "max_abs": 2.0
+              },
+              "discard_counts": {
+                "elements": 266,
+                "max_abs": 2.0
+              },
+              "exhaust_counts": {
+                "elements": 376,
+                "max_abs": 1.0
+              },
+              "pile_upgraded_counts": {
+                "elements": 717,
+                "max_abs": 2.0
+              },
+              "pile_upgrade_sums": {
+                "elements": 717,
+                "max_abs": 0.4000000059604645
+              },
+              "search_mean": {
+                "elements": 16533,
+                "max_abs": 0.8263473510742188
+              },
+              "search_seen": {
+                "elements": 128,
+                "max_abs": 1.0
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "actions": {
+                "elements": 43,
+                "max_abs": 178.0
+              },
+              "behavior": {
+                "elements": 27691,
+                "max_abs": Infinity
+              },
+              "values": {
+                "elements": 9662,
+                "max_abs": 0.04089754819869995
+              },
+              "logp": {
+                "elements": 4757,
+                "max_abs": 3.8519575595855713
+              },
+              "rewards": {
+                "elements": 1,
+                "max_abs": 0.0020000000949949026
+              },
+              "environment_reward": {
+                "elements": 1,
+                "max_abs": 0.002
+              },
+              "end_act": {
+                "elements": 5,
+                "max_abs": 2.0
+              },
+              "end_floor": {
+                "elements": 5,
+                "max_abs": 34.0
+              }
+            }
+          },
+          "boundary_equal": false,
+          "episode_starts_equal": true
+        },
+        "worlds": {
+          "roots": 6063,
+          "leaves": 2878464,
+          "worlds": 789581
+        }
+      }
+    ],
+    "all_pairs_96": [
+      {
+        "reference": 3,
+        "other": 1,
+        "work_diff": {
+          "search_game_actions": [
+            76681375,
+            76681367
+          ],
+          "search_decisions": [
+            46051134,
+            46051130
+          ],
+          "search_exit": [
+            2333228,
+            2333224
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 16350,
+                "max_abs": 0.0018023848533630371
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 27448,
+                "max_abs": 0.5314366817474365
+              },
+              "values": {
+                "elements": 9505,
+                "max_abs": 2.2649765014648438e-06
+              },
+              "logp": {
+                "elements": 4716,
+                "max_abs": 0.03700202703475952
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "real_action_differences": 0
+      },
+      {
+        "reference": 3,
+        "other": 2,
+        "work_diff": {
+          "search_game_actions": [
+            76681375,
+            76681407
+          ],
+          "search_decisions": [
+            46051134,
+            46051161
+          ],
+          "search_exit": [
+            2333228,
+            2333226
+          ],
+          "search_transitions": [
+            52435634,
+            52435668
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 16651,
+                "max_abs": 0.0018023848533630371
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 27577,
+                "max_abs": 0.35926318168640137
+              },
+              "values": {
+                "elements": 9645,
+                "max_abs": 1.6689300537109375e-06
+              },
+              "logp": {
+                "elements": 4754,
+                "max_abs": 0.0370064377784729
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "real_action_differences": 0
+      },
+      {
+        "reference": 1,
+        "other": 2,
+        "work_diff": {
+          "search_game_actions": [
+            76681367,
+            76681407
+          ],
+          "search_decisions": [
+            46051130,
+            46051161
+          ],
+          "search_exit": [
+            2333224,
+            2333226
+          ],
+          "search_transitions": [
+            52435634,
+            52435668
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "search_mean": {
+                "elements": 16816,
+                "max_abs": 0.0014974772930145264
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "behavior": {
+                "elements": 27563,
+                "max_abs": 0.5314419269561768
+              },
+              "values": {
+                "elements": 9657,
+                "max_abs": 2.0265579223632812e-06
+              },
+              "logp": {
+                "elements": 4755,
+                "max_abs": 0.025627732276916504
+              }
+            }
+          },
+          "boundary_equal": true,
+          "episode_starts_equal": true
+        },
+        "real_action_differences": 0
+      },
+      {
+        "reference": 0,
+        "other": 3,
+        "work_diff": {
+          "transitions": [
+            8868,
+            8867
+          ],
+          "search_roots": [
+            6061,
+            6063
+          ],
+          "search_leaves": [
+            2876416,
+            2878464
+          ],
+          "search_game_actions": [
+            76647755,
+            76681375
+          ],
+          "search_decisions": [
+            46018391,
+            46051134
+          ],
+          "search_exit": [
+            2333024,
+            2333228
+          ],
+          "search_transitions": [
+            52400064,
+            52435634
+          ]
+        },
+        "comparison": {
+          "observations": {
+            "fields": 89,
+            "changed": {
+              "phase": {
+                "elements": 5,
+                "max_abs": 7.0
+              },
+              "arg_step": {
+                "elements": 18,
+                "max_abs": 1.0
+              },
+              "gold": {
+                "elements": 4,
+                "max_abs": 0.09509508311748505
+              },
+              "run_hp": {
+                "elements": 64,
+                "max_abs": 0.260869562625885
+              },
+              "deck_ids": {
+                "elements": 2,
+                "max_abs": 119.0
+              },
+              "deck_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "potions": {
+                "elements": 3,
+                "max_abs": 4.0
+              },
+              "offer_card_ids": {
+                "elements": 3,
+                "max_abs": 189.0
+              },
+              "offer_card_upgrades": {
+                "elements": 2,
+                "max_abs": 0.20000000298023224
+              },
+              "reward_potion_ids": {
+                "elements": 1,
+                "max_abs": 4.0
+              },
+              "reward_gold": {
+                "elements": 1,
+                "max_abs": 0.09509509801864624
+              },
+              "boss_relic_ids": {
+                "elements": 3,
+                "max_abs": 109.0
+              },
+              "combat_legal": {
+                "elements": 151,
+                "max_abs": 1.0
+              },
+              "floor": {
+                "elements": 1,
+                "max_abs": 0.017857134342193604
+              },
+              "reward_stage": {
+                "elements": 4,
+                "max_abs": 1.0
+              },
+              "combat_exit_anchor": {
+                "elements": 2,
+                "max_abs": 1.0
+              },
+              "pending_card_slot": {
+                "elements": 22,
+                "max_abs": 5.0
+              },
+              "player_scalars": {
+                "elements": 146,
+                "max_abs": 0.5333333611488342
+              },
+              "player_buffs": {
+                "elements": 113,
+                "max_abs": 0.5333333611488342
+              },
+              "combat_counters": {
+                "elements": 153,
+                "max_abs": 1.5000000596046448
+              },
+              "combat_is_boss": {
+                "elements": 5,
+                "max_abs": 1.0
+              },
+              "monster_id": {
+                "elements": 5,
+                "max_abs": 58.0
+              },
+              "monster_move": {
+                "elements": 14,
+                "max_abs": 168.0
+              },
+              "monster_intent_cat": {
+                "elements": 12,
+                "max_abs": 3.0
+              },
+              "monster_scalars": {
+                "elements": 120,
+                "max_abs": 1.0
+              },
+              "monster_buffs": {
+                "elements": 87,
+                "max_abs": 0.3333333432674408
+              },
+              "hand_ids": {
+                "elements": 199,
+                "max_abs": 349.0
+              },
+              "hand_upgrades": {
+                "elements": 126,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_costs": {
+                "elements": 139,
+                "max_abs": 0.20000000298023224
+              },
+              "hand_damage": {
+                "elements": 149,
+                "max_abs": 0.2199999988079071
+              },
+              "hand_block": {
+                "elements": 116,
+                "max_abs": 0.1599999964237213
+              },
+              "draw_counts": {
+                "elements": 328,
+                "max_abs": 2.0
+              },
+              "discard_counts": {
+                "elements": 266,
+                "max_abs": 2.0
+              },
+              "exhaust_counts": {
+                "elements": 376,
+                "max_abs": 1.0
+              },
+              "pile_upgraded_counts": {
+                "elements": 717,
+                "max_abs": 2.0
+              },
+              "pile_upgrade_sums": {
+                "elements": 717,
+                "max_abs": 0.4000000059604645
+              },
+              "search_mean": {
+                "elements": 16533,
+                "max_abs": 0.8263473510742188
+              },
+              "search_seen": {
+                "elements": 128,
+                "max_abs": 1.0
+              }
+            }
+          },
+          "targets": {
+            "fields": 10,
+            "changed": {
+              "actions": {
+                "elements": 43,
+                "max_abs": 178.0
+              },
+              "behavior": {
+                "elements": 27691,
+                "max_abs": Infinity
+              },
+              "values": {
+                "elements": 9662,
+                "max_abs": 0.04089754819869995
+              },
+              "logp": {
+                "elements": 4757,
+                "max_abs": 3.8519575595855713
+              },
+              "rewards": {
+                "elements": 1,
+                "max_abs": 0.0020000000949949026
+              },
+              "environment_reward": {
+                "elements": 1,
+                "max_abs": 0.002
+              },
+              "end_act": {
+                "elements": 5,
+                "max_abs": 2.0
+              },
+              "end_floor": {
+                "elements": 5,
+                "max_abs": 34.0
+              }
+            }
+          },
+          "boundary_equal": false,
+          "episode_starts_equal": true
+        },
+        "real_action_differences": 43,
+        "first_action_difference": {
+          "step_one_based": 41,
+          "owner_column": 12,
+          "observations_changed": [
+            "search_mean"
+          ]
+        }
+      }
+    ]
+  }
+}
