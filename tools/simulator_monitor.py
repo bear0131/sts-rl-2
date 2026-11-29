@@ -75,9 +75,11 @@ class Worker:
             c["ssh_key"],
             "-p",
             str(c["ports"][rank]),
-            c["host"],
+            (c.get("hosts") or [c["host"]])[rank],
             remote,
         ]
+        if c.get("ssh_known_hosts"):
+            cmd[1:1] = ["-o", "UserKnownHostsFile=" + c["ssh_known_hosts"]]
         with self.log.open("ab") as log:
             p = subprocess.Popen(
                 cmd,

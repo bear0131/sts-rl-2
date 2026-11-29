@@ -5,8 +5,16 @@ import json
 import logging
 import os
 from pathlib import Path
+import subprocess
+import time
 import sys
 import tempfile
+
+
+if __package__:
+    from .token_trajectories import rank_ssh
+else:
+    from token_trajectories import rank_ssh
 
 
 def write_state(path, state, clean):
@@ -81,14 +89,30 @@ def monitor_with_recovery(monitor_class, clean):
             super().__init__(config, latest, interval)
             self.output = output
 
+        def read_endpoint(self, rank):
+            c = self.config
+            if not (c.get("hosts") and c.get("format") == "token_ppo"):
+                return super().read_rank(rank)
+            with self.lock:
+                previous = next((v for v in self.state["ranks"] if v["rank"] == rank), {})
+            script = self.lineage.rank_command(c, rank, previous.get("cursor", {}))
+            try:
+                result = subprocess.run([*rank_ssh(c, rank), "bash -se"],
+                                        input=script.replace("\r\n", "\n").encode(), capture_output=True, timeout=25)
+                if result.returncode:
+                    raise RuntimeError(f"SSH exit {result.returncode}: {result.stderr.decode('utf8', 'replace')[-250:]}")
+                return dict(json.loads(result.stdout), connection_error=None)
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                return dict(previous, rank=rank, connection_error=str(exc), attempted_at=time.time())
+
         def read_rank(self, rank):
-            result = super().read_rank(rank)
+            result = self.read_endpoint(rank)
             error = (result.get("connection_error") or "").lower()
             if error.startswith("ssh exit 255:") and any(
                 reason in error for reason in ("connection closed", "connection reset", "connection timed out")
             ):
                 if not self.stop.wait(1 + rank * 0.5):
-                    return super().read_rank(rank)
+                    return self.read_endpoint(rank)
             return result
 
         def save_locked(self):

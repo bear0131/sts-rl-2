@@ -1,0 +1,53 @@
+{
+  "release": "outer-lambda-one-7f524f090a0f",
+  "from_round": 987,
+  "round": 988,
+  "from_weight_sha256": "fe5886b1bdf3b3bed6354ea2a469acd5b01f3717524c2f4a90926fd341423200",
+  "weight_sha256": "2064614c1f5962fbfb4a44bc859f742a0a1ef6662a3b1b549bc31e44db624e0f",
+  "steps_per_rank": 768,
+  "slots_per_rank": 256,
+  "normal_budget": 256,
+  "boss_budget": 1024,
+  "combat_return": "dual-gae",
+  "outer_lambda": 1,
+  "inner_lambda": 0.95,
+  "synchronized_adam_updates": 12,
+  "iteration_wall_limit_sec": 337.63542704842985,
+  "watchdog_event_at": 1795963840.197338,
+  "ranks": [
+    {
+      "rank": 0,
+      "site": "E18168",
+      "rows": 196608,
+      "transitions": 142805,
+      "search_roots": 116672,
+      "search_boss_roots": 26586,
+      "search_leaves": 50286080,
+      "search_decisions": 1071462434,
+      "search_transitions": 1030599296,
+      "rollout_sec": 330.6658485920052,
+      "update_sec": 74.98935101396637,
+      "sync_sec": 1.460547872877214,
+      "checkpoint_sec": 0.6029251199797727,
+      "iteration_wall_sec": 406.2585375200142,
+      "checkpoint_bytes": 43261466
+    },
+    {
+      "rank": 1,
+      "site": "C34463",
+      "rows": 196608,
+      "transitions": 143261,
+      "search_roots": 117414,
+      "search_boss_roots": 26409,
+      "search_leaves": 50340096,
+      "search_decisions": 1101285581,
+      "search_transitions": 1062658275,
+      "rollout_sec": 368.9827862214297,
+      "update_sec": 36.535234747454524,
+      "sync_sec": 0.592507729306817,
+      "checkpoint_sec": 0.7376195155084133,
+      "iteration_wall_sec": 406.2562618404627,
+      "checkpoint_bytes": 43099162
+    }
+  ]
+}

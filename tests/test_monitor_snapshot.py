@@ -81,6 +81,23 @@ class MonitorSnapshotTest(unittest.TestCase):
             self.assertIs(m.read_rank(1), closed)
             read.assert_called_once_with(1)
 
+    def test_two_hosts_resume_at_their_own_cursor(self):
+        from threading import Lock
+        from unittest.mock import Mock
+        cfg = dict(self.config, format="token_ppo", hosts=["root@east", "root@west"], ports=[100, 200],
+                   ssh_key="fixture-key", ssh_known_hosts="clone-hosts")
+        m = self.monitor(cfg, self.path, 30)
+        m.lock, m.lineage = Lock(), Mock()
+        m.state["ranks"] = [{"rank": 1, "cursor": {"round": 987}}]
+        m.lineage.rank_command.return_value = "test\r\n"
+        with patch.object(monitor_snapshot.subprocess, "run",
+                          return_value=Mock(returncode=0, stdout=b'{"rank":1}')) as read:
+            self.assertEqual(m.read_rank(1), {"rank": 1, "connection_error": None})
+        m.lineage.rank_command.assert_called_once_with(cfg, 1, {"round": 987})
+        self.assertEqual(read.call_args.args[0][-4:], ["-p", "200", "root@west", "bash -se"])
+        self.assertIn("UserKnownHostsFile=clone-hosts", read.call_args.args[0])
+        self.assertEqual(read.call_args.kwargs["input"], b"test\n")
+
     def test_failed_recovery_write_leaves_both_committed_files(self):
         m = self.monitor(self.config, self.path, 30)
         m.save_locked()

@@ -12,6 +12,26 @@ import sys
 import time
 
 
+def rank_ssh(config, rank):
+    hosts = config.get("hosts") or [config["host"]] * len(config["ports"])
+    ssh = [
+        "ssh",
+        "-i",
+        config["ssh_key"],
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=10",
+    ]
+    if config.get("ssh_known_hosts"):
+        ssh.extend(["-o", "UserKnownHostsFile=" + config["ssh_known_hosts"]])
+    return [*ssh, "-p", str(config["ports"][rank]), hosts[rank]]
+
+
 def write_json(path, value):
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
@@ -116,23 +136,7 @@ def read_host(config, rank, number):
         f"subprocess.run([cfg['args'][0],'-c',{program!r}],cwd=cfg['cwd'],env=env,check=True)\n"
     )
     script = f"{shlex.quote(config['monitor_python'])} - <<'PY_GAMES'\n{init}PY_GAMES\n"
-    hosts = config.get("hosts") or [config["host"]] * len(config["ports"])
-    ssh = [
-        "ssh",
-        "-i",
-        config["ssh_key"],
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ConnectTimeout=8",
-        "-o",
-        "ServerAliveInterval=10",
-    ]
-    if config.get("ssh_known_hosts"):
-        ssh.extend(["-o", "UserKnownHostsFile=" + config["ssh_known_hosts"]])
-    args = [*ssh, "-p", str(config["ports"][rank]), hosts[rank], "bash -se"]
+    args = [*rank_ssh(config, rank), "bash -se"]
     for attempt in range(3):
         call = subprocess.run(
             args,
