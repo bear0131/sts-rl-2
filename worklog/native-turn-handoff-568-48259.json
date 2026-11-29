@@ -1,0 +1,1238 @@
+{
+  "source": {
+    "experiment": "e4e3449",
+    "base": "af2c719",
+    "candidate_sha256": "948cd7a0a9ab3d5b453fbf7b3d4a618716ecc9f7c334f14a5ffa8a2b69ff637f",
+    "base_sha256": "baa746c16403eb3493d93ed2a9fd6bad9f72e853b522782cf3e1d68861c586da",
+    "device": "C48259 RTX 5090, NVRTC 13.2.86 sm_120, driver 595.91.07",
+    "directory": "/root/autodl-tmp/sts-turn-handoff-H2hzkQ",
+    "trajectory_768": "/root/autodl-tmp/sts-live-effect-JX17G3/full-real/trajectory"
+  },
+  "protocol": "Fixed four native steps use the same branch-action tape, normal/boss budgets 256/1024, in A/B/B/A after census. Queue timer begins after graph capture and warmup. The 96-step samples include initialization and trajectory output; normal model choices and branch draws. The 768-step trajectory was read offline; it belongs to the earlier base, not this candidate.",
+  "cpu_reference": {
+    "ending_battles": 16,
+    "turn_handoffs": 9,
+    "draw_boundaries": 5,
+    "total_compared_bytes": 113491
+  },
+  "medians": {
+    "control": {
+      "base": 1.130725,
+      "selection": 1.1655950000000002
+    },
+    "direct": {
+      "base": 0.9038885,
+      "selection": 0.8599905
+    },
+    "real": {
+      "base": 21.78335,
+      "selection": 21.99525
+    }
+  },
+  "windows": [
+    {
+      "mode": "control-census",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.43318,
+      "wall": 3.0181955099105835,
+      "queue": 1.1913,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2849,
+        "student_decisions_during_teacher_receipts": 1495354,
+        "device_student_packets": 3252,
+        "host_receipts": 99
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 601,
+              "max_abs": 5.364418029785156e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 988,
+              "max_abs": 0.00017333030700683594
+            },
+            "values": {
+              "elements": 363,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 180,
+              "max_abs": 0.0001590251922607422
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      },
+      "rule_batches": {
+        "actions": [
+          3382,
+          2096646,
+          617,
+          617,
+          1117,
+          768,
+          263
+        ],
+        "effects": [
+          3521,
+          4165617,
+          469,
+          368,
+          977,
+          963,
+          744
+        ],
+        "normal": [
+          3367,
+          1984262,
+          575,
+          509,
+          1114,
+          980,
+          189
+        ],
+        "decisions": [
+          2627,
+          112384,
+          1656,
+          752,
+          213,
+          6,
+          0
+        ]
+      },
+      "kernel_resources": {
+        "rollout_search_decisions": {
+          "REG": 76,
+          "STACK": 0,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 226,
+          "STACK": 2784,
+          "LOCAL": 0
+        },
+        "rollout_normal_search_decisions": {
+          "REG": 55,
+          "STACK": 32,
+          "LOCAL": 0
+        },
+        "rollout_student_inputs": {
+          "REG": 84,
+          "STACK": 2648,
+          "LOCAL": 0
+        }
+      }
+    },
+    {
+      "mode": "control-census",
+      "side": "selection",
+      "steps": 4,
+      "sample": 2.2701,
+      "wall": 2.868626894429326,
+      "queue": 1.14208,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2595,
+        "student_decisions_during_teacher_receipts": 1480491,
+        "device_student_packets": 2957,
+        "host_receipts": 104
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 557,
+              "max_abs": 4.76837158203125e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 978,
+              "max_abs": 0.00018453598022460938
+            },
+            "values": {
+              "elements": 354,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 178,
+              "max_abs": 5.424022674560547e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      },
+      "rule_batches": {
+        "actions": [
+          3038,
+          2096646,
+          677,
+          480,
+          814,
+          809,
+          258
+        ],
+        "effects": [
+          3201,
+          3691224,
+          573,
+          358,
+          615,
+          1019,
+          636
+        ],
+        "normal": [
+          3029,
+          1984262,
+          612,
+          410,
+          807,
+          980,
+          220
+        ],
+        "decisions": [
+          2391,
+          112384,
+          1404,
+          784,
+          194,
+          9,
+          0
+        ]
+      },
+      "kernel_resources": {
+        "rollout_search_decisions": {
+          "REG": 76,
+          "STACK": 0,
+          "LOCAL": 0
+        },
+        "rollout_continue_effects": {
+          "REG": 226,
+          "STACK": 2784,
+          "LOCAL": 0
+        },
+        "rollout_normal_search_decisions": {
+          "REG": 55,
+          "STACK": 32,
+          "LOCAL": 0
+        },
+        "rollout_student_inputs": {
+          "REG": 84,
+          "STACK": 2648,
+          "LOCAL": 0
+        }
+      }
+    },
+    {
+      "mode": "control",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.275,
+      "wall": 2.868445534259081,
+      "queue": 1.16341,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2832,
+        "student_decisions_during_teacher_receipts": 1524752,
+        "device_student_packets": 3149,
+        "host_receipts": 95
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 568,
+              "max_abs": 5.364418029785156e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 999,
+              "max_abs": 0.00019288063049316406
+            },
+            "values": {
+              "elements": 367,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 185,
+              "max_abs": 9.429454803466797e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "selection",
+      "steps": 4,
+      "sample": 2.28705,
+      "wall": 2.868765216320753,
+      "queue": 1.14632,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2520,
+        "student_decisions_during_teacher_receipts": 1449793,
+        "device_student_packets": 2992,
+        "host_receipts": 119
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 556,
+              "max_abs": 3.5762786865234375e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 983,
+              "max_abs": 0.00017547607421875
+            },
+            "values": {
+              "elements": 359,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 177,
+              "max_abs": 8.344650268554688e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "selection",
+      "steps": 4,
+      "sample": 2.38206,
+      "wall": 2.9684123191982508,
+      "queue": 1.18487,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2614,
+        "student_decisions_during_teacher_receipts": 1523107,
+        "device_student_packets": 2915,
+        "host_receipts": 96
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 579,
+              "max_abs": 4.172325134277344e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 997,
+              "max_abs": 0.00018167495727539062
+            },
+            "values": {
+              "elements": 355,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 181,
+              "max_abs": 9.918212890625e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "control",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.23785,
+      "wall": 2.8180367071181536,
+      "queue": 1.09804,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 2474,
+        "student_decisions_during_teacher_receipts": 1481108,
+        "device_student_packets": 2907,
+        "host_receipts": 116
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 603,
+              "max_abs": 6.854534149169922e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 998,
+              "max_abs": 0.00016927719116210938
+            },
+            "values": {
+              "elements": 351,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 181,
+              "max_abs": 0.00011146068572998047
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "base",
+      "steps": 4,
+      "sample": 2.0327,
+      "wall": 2.6178415566682816,
+      "queue": 0.937472,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3557,
+        "student_decisions_during_teacher_receipts": 1724560,
+        "device_student_packets": 3753,
+        "host_receipts": 102
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 587,
+              "max_abs": 5.662441253662109e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 991,
+              "max_abs": 0.00016927719116210938
+            },
+            "values": {
+              "elements": 369,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 182,
+              "max_abs": 0.00014448165893554688
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "selection",
+      "steps": 4,
+      "sample": 1.97144,
+      "wall": 2.5678062606602907,
+      "queue": 0.858494,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3104,
+        "student_decisions_during_teacher_receipts": 1720555,
+        "device_student_packets": 3249,
+        "host_receipts": 96
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 560,
+              "max_abs": 4.76837158203125e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 996,
+              "max_abs": 0.0001430511474609375
+            },
+            "values": {
+              "elements": 350,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 182,
+              "max_abs": 0.00010156631469726562
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "selection",
+      "steps": 4,
+      "sample": 1.97568,
+      "wall": 2.5677798110991716,
+      "queue": 0.861487,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3064,
+        "student_decisions_during_teacher_receipts": 1719766,
+        "device_student_packets": 3237,
+        "host_receipts": 97
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 579,
+              "max_abs": 5.662441253662109e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 999,
+              "max_abs": 0.0001590251922607422
+            },
+            "values": {
+              "elements": 365,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 180,
+              "max_abs": 0.00012993812561035156
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "direct",
+      "side": "base",
+      "steps": 4,
+      "sample": 1.99807,
+      "wall": 2.617932427674532,
+      "queue": 0.870305,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 3167,
+        "student_decisions_during_teacher_receipts": 1728289,
+        "device_student_packets": 3337,
+        "host_receipts": 95
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_game_actions": 2996311,
+        "search_decisions": 1833510,
+        "search_cutoff": 0,
+        "search_exit": 87965,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 609,
+              "max_abs": 4.172325134277344e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 982,
+              "max_abs": 0.00021457672119140625
+            },
+            "values": {
+              "elements": 365,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 178,
+              "max_abs": 6.818771362304688e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "base",
+      "steps": 96,
+      "sample": 21.7892,
+      "wall": 22.395262870937586,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 23415,
+        "student_decisions_during_teacher_receipts": 27208959,
+        "device_student_packets": 37026,
+        "host_receipts": 2977
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681403,
+        "search_decisions": 46051149,
+        "search_cutoff": 0,
+        "search_exit": 2333225,
+        "search_transitions": 52435659,
+        "optimizer_updates": 0
+      },
+      "diff": {},
+      "comparison": {
+        "reference": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "selection",
+      "steps": 96,
+      "sample": 22.4011,
+      "wall": 23.09979292191565,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 28682,
+        "student_decisions_during_teacher_receipts": 28597058,
+        "device_student_packets": 42199,
+        "host_receipts": 2992
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681423,
+        "search_decisions": 46051169,
+        "search_cutoff": 0,
+        "search_exit": 2333225,
+        "search_transitions": 52435663,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "search_game_actions": [
+          76681423,
+          76681403
+        ],
+        "search_decisions": [
+          46051169,
+          46051149
+        ],
+        "search_transitions": [
+          52435663,
+          52435659
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 15748,
+              "max_abs": 0.010608673095703125
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 27467,
+              "max_abs": 2.919099807739258
+            },
+            "values": {
+              "elements": 9583,
+              "max_abs": 1.6093254089355469e-06
+            },
+            "logp": {
+              "elements": 4725,
+              "max_abs": 0.044581636786460876
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "selection",
+      "steps": 96,
+      "sample": 21.5894,
+      "wall": 22.198040081188083,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 24645,
+        "student_decisions_during_teacher_receipts": 26759676,
+        "device_student_packets": 38203,
+        "host_receipts": 3002
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681365,
+        "search_decisions": 46051139,
+        "search_cutoff": 0,
+        "search_exit": 2333224,
+        "search_transitions": 52435643,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "search_game_actions": [
+          76681365,
+          76681403
+        ],
+        "search_decisions": [
+          46051139,
+          46051149
+        ],
+        "search_exit": [
+          2333224,
+          2333225
+        ],
+        "search_transitions": [
+          52435643,
+          52435659
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 16198,
+              "max_abs": 0.0018696486949920654
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 27416,
+              "max_abs": 0.1312570571899414
+            },
+            "values": {
+              "elements": 9564,
+              "max_abs": 1.8477439880371094e-06
+            },
+            "logp": {
+              "elements": 4725,
+              "max_abs": 0.004705309867858887
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "mode": "real",
+      "side": "base",
+      "steps": 96,
+      "sample": 21.7775,
+      "wall": 22.395694747567177,
+      "queue": null,
+      "dispatch": {
+        "student_packets_during_teacher_receipts": 23280,
+        "student_decisions_during_teacher_receipts": 26605632,
+        "device_student_packets": 36480,
+        "host_receipts": 2957
+      },
+      "work": {
+        "real_actions": 12288,
+        "transitions": 8867,
+        "search_roots": 6063,
+        "search_leaves": 2878464,
+        "search_game_actions": 76681378,
+        "search_decisions": 46051131,
+        "search_cutoff": 0,
+        "search_exit": 2333225,
+        "search_transitions": 52435637,
+        "optimizer_updates": 0
+      },
+      "diff": {
+        "search_game_actions": [
+          76681378,
+          76681403
+        ],
+        "search_decisions": [
+          46051131,
+          46051149
+        ],
+        "search_transitions": [
+          52435637,
+          52435659
+        ]
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 16240,
+              "max_abs": 0.002681732177734375
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 27534,
+              "max_abs": 1.2395129203796387
+            },
+            "values": {
+              "elements": 9655,
+              "max_abs": 1.9669532775878906e-06
+            },
+            "logp": {
+              "elements": 4741,
+              "max_abs": 0.07116425037384033
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    }
+  ],
+  "original_actor_streams": [
+    {
+      "rank": 0,
+      "tickets": 98304,
+      "known_actions": 54094,
+      "complete_slots": 18,
+      "final_rng_sha256": "3bb19e68bb5e91b6b1cc21a6e01c08691ef297b6b07bfe375e57176bd2b24086",
+      "ticket_sha256": "ee141275e436d019bdcdb4196860d45261138b4ba425f022165635a3487525a3",
+      "journal_sha256": "7df5d4afc690816e81c4f93250838d8bd06d34f8b124f952ba1c170503b0ef29"
+    },
+    {
+      "rank": 1,
+      "tickets": 98304,
+      "known_actions": 51480,
+      "complete_slots": 14,
+      "final_rng_sha256": "ac83350e7a2f1e7b5f152b8fff823f8e0c6107abcd6f3d991193c8355cda2115",
+      "ticket_sha256": "fc2d9d0c87e869f78b86e81bbffb4b4a23eba76a8fe81df1f281b7a49eefc9cb",
+      "journal_sha256": "1ab87a53895e1d0d9f63b30e25ca83ae6c00dd43b8a8e5c588a37b5f0130d243"
+    },
+    {
+      "rank": 2,
+      "tickets": 98304,
+      "known_actions": 54413,
+      "complete_slots": 17,
+      "final_rng_sha256": "9122d33b38c1c4bb2584306979e2d117cdefc1a1cf830e8565960feeaa827c0f",
+      "ticket_sha256": "44d79fc30b5d7d388a7b5f3676a045159db29fa0349367d9beb8c953cd61055b",
+      "journal_sha256": "368be7fe0d3c25d7317895f49d85d4759225a7841f1b36022788cf2c42402530"
+    },
+    {
+      "rank": 3,
+      "tickets": 98304,
+      "known_actions": 49289,
+      "complete_slots": 15,
+      "final_rng_sha256": "9284bc87f94079d348dfe25d8df46125fc4f1ca519905de08fa02c18ff2ec9fb",
+      "ticket_sha256": "9aee6fa92aeac99d554f1a141b78901935ab6ee143516f1f0ff83990a9510798",
+      "journal_sha256": "df58ecfeabcfa1640221b224249cbf7ef8d8c910d3b449b99e3daff4b492b019"
+    }
+  ],
+  "historical_draw_on_saved_native_probabilities": {
+    "horizon": 768,
+    "rank": 2,
+    "slots": 128,
+    "known_journal_actions": 54413,
+    "full_lanes": [
+      {
+        "slot": 2,
+        "step": 0,
+        "native": 6,
+        "historical": 12,
+        "historical_draw_on_native": 6
+      },
+      {
+        "slot": 6,
+        "step": 4,
+        "native": 12,
+        "historical": 18,
+        "historical_draw_on_native": 18
+      },
+      {
+        "slot": 18,
+        "step": 6,
+        "native": 18,
+        "historical": 24,
+        "historical_draw_on_native": 24
+      },
+      {
+        "slot": 22,
+        "step": 2,
+        "native": 6,
+        "historical": 30,
+        "historical_draw_on_native": 30
+      },
+      {
+        "slot": 23,
+        "step": 17,
+        "native": 24,
+        "historical": 12,
+        "historical_draw_on_native": 12
+      },
+      {
+        "slot": 34,
+        "step": 1,
+        "native": 30,
+        "historical": 48,
+        "historical_draw_on_native": 48
+      },
+      {
+        "slot": 35,
+        "step": 7,
+        "native": 18,
+        "historical": 6,
+        "historical_draw_on_native": 6
+      },
+      {
+        "slot": 36,
+        "step": 1,
+        "native": 12,
+        "historical": 6,
+        "historical_draw_on_native": 6
+      },
+      {
+        "slot": 43,
+        "step": 8,
+        "native": 6,
+        "historical": 24,
+        "historical_draw_on_native": 24
+      },
+      {
+        "slot": 52,
+        "step": 4,
+        "native": 12,
+        "historical": 18,
+        "historical_draw_on_native": 18
+      },
+      {
+        "slot": 63,
+        "step": 1,
+        "native": 12,
+        "historical": 30,
+        "historical_draw_on_native": 12
+      },
+      {
+        "slot": 84,
+        "step": 7,
+        "native": 26,
+        "historical": 32,
+        "historical_draw_on_native": 32
+      },
+      {
+        "slot": 92,
+        "step": 7,
+        "native": 24,
+        "historical": 28,
+        "historical_draw_on_native": 28
+      },
+      {
+        "slot": 96,
+        "step": 1,
+        "native": 18,
+        "historical": 12,
+        "historical_draw_on_native": 12
+      },
+      {
+        "slot": 107,
+        "step": 13,
+        "native": 24,
+        "historical": 6,
+        "historical_draw_on_native": 6
+      },
+      {
+        "slot": 109,
+        "step": 4,
+        "native": 6,
+        "historical": 12,
+        "historical_draw_on_native": 12
+      },
+      {
+        "slot": 121,
+        "step": 1,
+        "native": 18,
+        "historical": 6,
+        "historical_draw_on_native": 12
+      }
+    ],
+    "first_step_known": 17,
+    "first_step_native_agree": 16,
+    "first_step_historical_draw_agree": 16,
+    "fixed_distribution_changed": 20435,
+    "nontrivial_rows": 63932,
+    "first_step_changed": 22,
+    "first_step_nontrivial": 82,
+    "changed_singletons": 0,
+    "conditional_at_first_disagreement": {
+      "lanes_with_divergence": 17,
+      "original_choice_recovered": 14
+    }
+  },
+  "source_and_target": {
+    "short": {
+      "rank": 2,
+      "checkpoint_sha256": "2a871ab6db983a389d09c3b1913a4a6f98e427375dcef9b196903c2ceb120368",
+      "steps": 4,
+      "slots": 128,
+      "search": {
+        "roots": 235,
+        "leaves": 112384,
+        "target_steps": 124,
+        "forced_target_steps": 87,
+        "target_roots": 36,
+        "target_leaves": 17664,
+        "target_roots_at_window_start": 8,
+        "back_to_back_searches": 28,
+        "second_root_leaves": 13312,
+        "normal_pairs": 20,
+        "boss_pairs": 8,
+        "forced_battle_steps": 136,
+        "forced_immediately_before_search": 63,
+        "following_search_leaves": 27648
+      },
+      "pairs_with_field_changed": {
+        "player_scalars": 0,
+        "player_buffs": 0,
+        "combat_counters": 0,
+        "monster_id": 0,
+        "monster_move": 0,
+        "monster_scalars": 0,
+        "monster_buffs": 0,
+        "hand_ids": 0,
+        "hand_costs": 0,
+        "draw_counts": 0,
+        "discard_counts": 0,
+        "exhaust_counts": 0,
+        "potions": 0
+      },
+      "work": {
+        "real_actions": 512,
+        "transitions": 374,
+        "search_roots": 235,
+        "search_leaves": 112384,
+        "search_transitions": 2057661,
+        "optimizer_updates": 0
+      }
+    },
+    "full": {
+      "rank": 2,
+      "checkpoint_sha256": "2a871ab6db983a389d09c3b1913a4a6f98e427375dcef9b196903c2ceb120368",
+      "steps": 768,
+      "slots": 128,
+      "search": {
+        "roots": 48841,
+        "leaves": 21128704,
+        "target_steps": 24016,
+        "forced_target_steps": 16165,
+        "target_roots": 7596,
+        "target_leaves": 2883072,
+        "target_roots_at_window_start": 8,
+        "back_to_back_searches": 7588,
+        "second_root_leaves": 2878720,
+        "normal_pairs": 6369,
+        "boss_pairs": 1219,
+        "forced_battle_steps": 25512,
+        "forced_immediately_before_search": 18958,
+        "following_search_leaves": 9144064
+      },
+      "pairs_with_field_changed": {
+        "player_scalars": 0,
+        "player_buffs": 0,
+        "combat_counters": 0,
+        "monster_id": 0,
+        "monster_move": 0,
+        "monster_scalars": 0,
+        "monster_buffs": 0,
+        "hand_ids": 0,
+        "hand_costs": 0,
+        "draw_counts": 0,
+        "discard_counts": 0,
+        "exhaust_counts": 0,
+        "potions": 0
+      },
+      "work": {
+        "real_actions": 98304,
+        "transitions": 71412,
+        "search_roots": 48841,
+        "search_leaves": 21128704,
+        "search_transitions": 380224771,
+        "optimizer_updates": 0
+      }
+    }
+  },
+  "scope": "A pair requires a searched source followed immediately in the same slot by a searched target, with the previous selected button equal to the encoded source. First-step targets are excluded from pairs. Budgets reconstruct total leaves. Forced-before-search counts adjacent live battle decisions with a single legal action followed by a searched root. Counts quantify exposure to an execution dependency, not time lost. Historical actors are archived raw PCG64 draws and surviving journal suffixes; they do not reconstruct the hidden search draws."
+}
