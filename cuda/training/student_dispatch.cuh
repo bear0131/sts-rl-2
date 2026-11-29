@@ -1,8 +1,11 @@
-// Each block claims one available leaf. The packed student batch contains
-// only genuine choices. A forced button goes straight back to the rule queue.
+// Each block claims one multi-action leaf with a legal set already prepared by the rule worker.
 #pragma once
 #include "training/upper_room.h"
 #include "training/teacher_frame.h"
+#include "training/relic_vector.cuh"
+#define STS_FRAME_SELECTIONS
+#include "training/branch_vector_cache.cuh"
+#undef STS_FRAME_SELECTIONS
 namespace student_dispatch {
 using namespace sts::train;
 using namespace successor_branches;
@@ -23,6 +26,8 @@ extern "C" __global__ void rollout_student_layout(int *out) {
     out[7] = sizeof(sts::train::SearchQueues);
     out[8] = sizeof(sts::train::CombatStep);
     out[9] = sizeof(sts::train::RealWork);
+    out[10] = sizeof(training_battle::LiveInputs);
+    out[11] = sizeof(deck_input::ProjectedButtons);
 }
 extern "C" __global__ void rollout_remaining(int *remaining, int *counts, const int *publishedRooms) {
     counts[3] = atomicAdd(remaining, 0);
@@ -33,7 +38,9 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                        const sts::BattleContext *pages, const sts::rollout::Decision *cursors,
                        const unsigned long long *weights, const sts::train::RunInventory *inventory,
                        const float *contexts, const int *growth, int cap, sts::train::StudentRow *rows,
-                       float *features, bool *present, int *counts, float *rawSpace, int *catSpace) {
+                       float *features, bool *present, int *counts, float *rawSpace, int *catSpace,
+                       training_battle::LiveInputs *cache, const int *positions,
+                       const deck_input::ProjectedButtons *buttons) {
     using namespace student_dispatch;
     static_assert(deck_input::TOKENS == studentSlots && deck_input::RELIC_WIDTH == relicSlots);
     __shared__ unsigned bits[studentButtons], slots[8];
@@ -58,23 +65,16 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     if (!tid) {
         for (auto &value : allocator)
             value = 0;
-        const auto moves = sts::search::autoregressiveActions(b, prefix & split_target::hand_mask);
-        deck_input::prepare<true, true, true>(
-            b, moves, 0, prefix, weights, bits, ids, nullptr, nullptr, nullptr, nullptr, nullptr, meta,
+        const auto &moves = buttons[page];
+        device_state::require(moves.count > 1);
+        deck_input::prepare_projected<true, true, true>(
+            b, moves.by_id, moves.mask, moves.count, 0, prefix, weights, bits, ids, nullptr, nullptr, nullptr, nullptr, nullptr, meta,
             nullptr, allocator, studentButtons, 0, raw, cat, legal, selected, &remaining, false, slots);
         device_state::require(!allocator[2] && meta[3] && meta[0] > 0);
-        if (meta[0] == 1) {
-            ++leaf.forced;
-            returnChoice(queues, leaf, task, bits[0]);
-            row = -1;
-        } else {
-            row = atomicAdd(counts, 1);
-            atomicMax(counts + 1, meta[1]);
-        }
+        row = atomicAdd(counts, 1);
+        atomicMax(counts + 1, meta[1]);
     }
     __syncthreads();
-    if (row < 0)
-        return;
     auto &out = rows[row];
     const auto &inv = inventory[g];
     if (!tid) {
@@ -98,6 +98,11 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     for (int i = tid; i < meta[0]; i += blockDim.x)
         out.bits[ids[i]] = bits[i];
     const bool normal = deck_input::native_turn(b, prefix, false);
+    auto &cached = cache[page];
+    if (!tid) {
+        const auto generation = (static_cast<unsigned long long>(positions[g]) << 32) | unsigned(task);
+        training_battle::follow_rules(cached, b, g, generation, leaf.transitions, prefix, 0);
+    }
     if (normal && tid < 5)
         intent[tid] = deck_input::normal_intent(b, tid);
     __syncthreads();
@@ -113,18 +118,25 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                 present[row * studentSlots + pos] = bool(slots[w] & bit);
             auto *output = features + (row * studentSlots + pos) * 64;
             for (int dim = tid & 31; dim < 64; dim += 32) {
-                output[dim] =
-                    normal
-                        ? deck_input::token<true>(b, weights, deck_input::NormalScalars{b, intent},
-                                                  deck_input::NormalCategories{b, intent}, contexts + g * 68,
-                                                  inv.relics, inv.initialCounters, prefix, slot, dim)
-                        : deck_input::token<true>(b, weights, raw, cat, contexts + g * 68, inv.relics,
-                                                  inv.initialCounters, prefix, slot, dim);
+                auto encode = [&](auto scalars, auto categories) {
+                    if (slot >= training_battle::BranchInputs::cached_slots)
+                        return deck_input::token<true>(b, weights, scalars, categories, contexts + g * 68,
+                                                       inv.relics, inv.initialCounters, prefix, slot, dim);
+                    training_battle::LiveVectors view{{&cached.row, page}, 0, &cached};
+                    view.update(b, weights, scalars, categories, contexts + g * 68, inv.relics,
+                                inv.initialCounters, prefix, slot, dim);
+                    return cached.row.vectors[slot][dim];
+                };
+                output[dim] = normal ? encode(deck_input::NormalScalars{b, intent},
+                                               deck_input::NormalCategories{b, intent}) : encode(raw, cat);
             }
         }
         if (!(tid & 31))
             out.positions[slot] = pos;
     }
+    __syncthreads();
+    if (!tid)
+        cached.row.valid[0] |= (slots[0] | slots[4]) & ((1u << training_battle::BranchInputs::cached_slots) - 1);
 }
 
 extern "C" __global__ void rollout_student_choose_tile(sts::train::SearchQueues queues,

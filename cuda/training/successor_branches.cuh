@@ -160,6 +160,22 @@ extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[7] = sizeof(sts::train::RoomFlow);
 }
 
+// Produce the public choices once, including targets and aliased native moves.
+__device__ __noinline__ unsigned search_buttons(const sts::BattleContext &b, int prefix,
+                                                 deck_input::ProjectedButtons &out) {
+    const auto moves = sts::search::autoregressiveActions(b, prefix & split_target::hand_mask);
+    deck_input::Slots<198> mask{};
+    int count;
+    deck_input::project_buttons(b, moves, prefix, out.by_id, mask, count);
+    device_state::require(count > 0);
+    out.count = count;
+    if (count == 1)
+        for (int i = 0; i < 7; ++i)
+            if (mask.words[i]) return out.by_id[i * 32 + __ffs(mask.words[i]) - 1];
+    out.mask = mask;
+    return ~0u;
+}
+
 // A root publishes its own leaves as soon as its legal choices are ready.
 // remaining counts unadmitted roots and unfinished leaves, including items
 // currently owned by another lane. Empty queues alone cannot end the phase.
@@ -171,9 +187,10 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           unsigned long long *heads, int *next, int shards, int cap,
                           const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
                           sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
-                          sts::train::RealWork real, sts::train::ScoreWork scores) {
+                          sts::train::RealWork real, sts::train::ScoreWork scores,
+                          deck_input::ProjectedButtons *buttons) {
     using namespace successor_branches;
-    const int shard = blockIdx.x % shards;
+    const int shard = (blockIdx.x * blockDim.x + threadIdx.x) % shards;
     // Return idle workers to the SM. A subsequent bounded launch handles
     // newly returned inference work. Never spin on a model using this GPU.
     for (int dispatch = 0; dispatch < 16; ++dispatch) {
@@ -237,19 +254,32 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                 result.prefix &= split_target::mode;
             }
             leaf.prefix = result.prefix;
-        } else if (leaf.stage == 1) {
-            leaf.stage = 0;
-            ++leaf.depth;
-            again = !deck_chain::select_source(leaf.chosen, leaf.prefix);
-            if (again) {
-                ++leaf.transitions;
-                again = begin(b, deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix));
-                leaf.prefix &= split_target::mode;
-            }
         }
-        for (int n = 0; n < 4 && again; ++n)
-            again = step(b);
-        if (again)
+        int effects = 4, choices = 4;
+        for (;;) {
+            if (leaf.stage == 1) {
+                leaf.stage = 0;
+                ++leaf.depth;
+                again = !deck_chain::select_source(leaf.chosen, leaf.prefix);
+                if (again) {
+                    ++leaf.transitions;
+                    again = begin(b, deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix));
+                    leaf.prefix &= split_target::mode;
+                }
+            }
+            while (effects && again) {
+                --effects;
+                again = step(b);
+            }
+            if (again || b.outcome != sts::Outcome::UNDECIDED || leaf.depth == 200) break;
+            const unsigned forced = search_buttons(b, leaf.prefix, buttons[page]);
+            if (buttons[page].count > 1) break;
+            leaf.chosen = forced;
+            ++leaf.forced;
+            leaf.stage = 1;
+            if (!--choices) break;
+        }
+        if (again || leaf.stage == 1)
             pushRange(heads + shard, next, task, task);
         else if (b.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
             pushRange(queues.student + shard, queues.studentNext, task, task);
@@ -291,18 +321,18 @@ extern "C" __global__ void rollout_ready_exits(sts::train::ScoreWork work, const
         dst[i] = src[i];
 }
 
-extern "C" __global__ void rollout_scored_exits(sts::train::ScoreWork work, const int *budgets,
-                                                const sts::train::ExitRow *rows, const float *values,
-                                                int n, int *remaining, sts::train::RoomFlow rooms) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n && rows[i].leaf < 0) {
-        auto &notice = rooms.notice[rows[i].owner];
-        device_state::require(notice.anchor && !notice.ready && isfinite(values[i]));
-        notice.value = values[i];
-        rooms.publish(rows[i].owner);
-    } else if (i < n)
-        accept_leaf_value(work, rows[i].owner, rows[i].leaf, budgets[rows[i].owner], values[i], remaining);
+__device__ inline void deliver_exit_value(sts::train::ScoreWork work, const int *budgets,
+        const sts::train::ExitRow &row, float value, int *remaining, sts::train::RoomFlow rooms) {
+    if (row.leaf < 0) {
+        auto &notice = rooms.notice[row.owner];
+        device_state::require(notice.anchor && !notice.ready && isfinite(value));
+        notice.value = value;
+        rooms.publish(row.owner);
+    } else {
+        accept_leaf_value(work, row.owner, row.leaf, budgets[row.owner], value, remaining);
+    }
 }
+#include "training/exit_memo.cuh"
 
 extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int cap, const int *budgets,
                                                 const successor_branches::ActionOrder *orders, int *remaining) {

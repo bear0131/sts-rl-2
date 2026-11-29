@@ -3,6 +3,7 @@
 #include "rollout/policy_packet.h"
 #include "combat_teacher.h"
 #include "training/battle_entrance.h"
+#include "exit_memo_storage.h"
 #include "run_boundary.h"
 #include "rollout_driver.h"
 #include "student_graph.h"
@@ -230,7 +231,12 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     std::size_t available{}, totalMemory{};
     check(cuMemGetInfo(&available, &totalMemory), "available search memory");
     const auto desired = std::max<std::size_t>(budget, std::size_t(count) * cp.normalBudget);
-    const int physicalPages = int(std::min({leaves, desired, available / 3 / std::size_t(layout[2])}));
+    const auto studentAbi = mem.allocate(12 * sizeof(int));
+    live.run("rollout_student_layout", 1, 1, studentAbi);
+    const auto studentLayout = readback<int>(studentAbi, 12);
+    require(studentLayout[10] > 0 && studentLayout[11] > 0, "missing student page layout");
+    const auto bytesPerPage = std::size_t(layout[2]) + studentLayout[10] + studentLayout[11];
+    const int physicalPages = int(std::min({leaves, desired, available / 3 / bytesPerPage}));
     require(physicalPages > 0, "insufficient memory for a search battle");
     const auto storage = mem.allocate(std::size_t(physicalPages) * layout[2], false);
     const auto leases = mem.allocate(leaves * sizeof(int));
@@ -265,7 +271,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
                          worlds, storage, leases, played, remaining, heads, next, inventory, exits, exitCount,
-                         real, scores, rooms, made, cp, bank, physicalPages);
+                         real, scores, rooms, made, cp, bank, physicalPages, studentLayout);
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);
     const auto upper = readback<sts::train::UpperLane>(search.upperLanes, count);

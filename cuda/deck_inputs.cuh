@@ -27,6 +27,7 @@ template<int Size> struct Slots {
 inline bool native_turn(const BattleContext& b,int prefix,bool value_only){
  return !value_only && b.inputState==InputState::PLAYER_NORMAL && !(prefix&split_target::hand_mask);
 }
+
 // Direct readers share the dense codec's accepted public vocabulary.
 inline void validate_native_turn(const BattleContext& b){
  device_state::require(unsigned(b.cards.cardsInHand)<=compact_leaf::kHandSlots &&
@@ -51,12 +52,14 @@ struct LocalActions {
  inline unsigned set(int, unsigned bits) const {return bits;}
  inline void mask(int, unsigned) const {}
 };
-template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Actions,class Store=LocalActions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
- unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
- int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
- float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
- int na=0;const int pending=split_target::pending(prefix);
- unsigned by_id[198];Slots<198> mask;
+struct ProjectedButtons {
+ Slots<198> mask;
+ unsigned by_id[198];
+ int count;
+};
+template<class Actions> inline void project_buttons(const BattleContext& b,const Actions& actions,int prefix,
+                                                     unsigned* by_id,Slots<198>& mask,int& na){
+ na=0; mask={};
  auto add=[&](const sts::search::Action& a,int id){
   device_state::require(id>=0&&id<198);
   unsigned choice=a.bits;id=split_target::project(id,prefix,choice);
@@ -86,6 +89,12 @@ template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,cla
    add(action,jointActionId(action,b)-kJointEnd);
   }
  }
+}
+template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Store=LocalActions> inline void prepare_projected(const BattleContext&b,const unsigned* by_id,const Slots<198>& mask,int na,int i,int prefix,const unsigned long long*w,
+ unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
+ int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
+ float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
+ const int pending=split_target::pending(prefix);
  device_state::require(na>0&&na<=198);
  int start=atomicAdd(allocator,na);meta[i*4]=na;meta[i*4+1]=0;meta[i*4+2]=start;meta[i*4+3]=0;
  atomicMax(allocator+4,na);
@@ -186,6 +195,17 @@ template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,cla
 
 // These views feed the existing embedding directly. Only the three derived
 // intent fields are shared inside the block; they require rule evaluation.
+template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Actions,class Store=LocalActions> inline void prepare(const BattleContext&b,const Actions&actions,int i,int prefix,const unsigned long long*w,
+ unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
+ int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
+ float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
+ unsigned by_id[198]; Slots<198> mask; int count;
+ project_buttons(b,actions,prefix,by_id,mask,count);
+ prepare_projected<compact_mask,direct,scalar_buttons>(b,by_id,mask,count,i,prefix,w,bits,keys,
+     source_rows,targets,ids,zones,monsters,meta,chunks,allocator,action_capacity,entity_capacity,
+     raw,cat,legal,selected,remaining,value_only,decision_slots,store);
+}
+
 struct IntentFields {int kind,damage,hits;};
 inline IntentFields normal_intent(const BattleContext& b,int slot){
  if(slot>=b.monsters.monsterCount || b.monsters.arr[slot].id==MonsterId::INVALID)return {};

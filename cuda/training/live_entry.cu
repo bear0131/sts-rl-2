@@ -37,11 +37,11 @@ extern "C" __global__ void rollout_enter_battles(sts::BattleContext *states, int
 #include "training/combat_choice.cuh"
 #include "training/room_capture.cuh"
 #include "training/live_archive.cuh"
-#include "training/successor_branches.cuh"
-#include "training/settled_boundary.cuh"
 #define STS_NATIVE_PRINTED_CARDS
 #include "rollout/paired_pcg.cuh"
 #include "../deck_inputs.cuh"
+#include "training/successor_branches.cuh"
+#include "training/settled_boundary.cuh"
 #include "training/student_dispatch.cuh"
 #include "training/teacher_dispatch.cuh"
 #include "training/upper_room.h"

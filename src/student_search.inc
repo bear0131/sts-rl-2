@@ -5,7 +5,7 @@ struct SearchTotals {
     std::vector<sts::train::TimeLimitValue> timeLimits;
     CUdeviceptr upperLanes{};
     long long buttons{}, transitions{}, draws{}, forced{}, cutoffs{}, losses{};
-    int scoredExits{}, scoredCuts{}, policies{};
+    int scoredExits{}, teacherExitRows{}, scoredCuts{}, policies{};
     double maxExitError{}, maxPolicyError{};
     Word digest{14695981039346656037ull};
 };
@@ -17,16 +17,15 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
                               const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
-                              int physicalPages) {
+                              int physicalPages, const std::vector<int> &sizes) {
     using namespace sts::train;
     const auto &rooms = resident.module;
     const auto roomStates = resident.states;
     const int leaves = count * cap, batch = std::min(leaves, 2048);
     for (int p : packet.prefixes)
         require((p & (1 << 15)) != 0, "checkpoint requires the split-target action contract");
-    const auto abi = mem.allocate(10 * sizeof(int));
-    live.run("rollout_student_layout", 1, 1, abi);
-    const auto sizes = readback<int>(abi, 10);
+    const auto pageButtons = mem.allocate(std::size_t(physicalPages) * sizes[11], false);
+    const auto pageInputs = mem.allocate(std::size_t(physicalPages) * sizes[10]);
     require(sizes[0] == sizeof(StudentRow) && sizes[1] == sizeof(SearchLeaf) && sizes[2] > 0 && sizes[3] > 0 &&
                 sizes[4] == sizeof(TeacherRow) && sizes[5] == sizeof(BattleEntrance) &&
                 sizes[6] == sizeof(UpperLane) && sizes[7] == sizeof(SearchQueues) &&
@@ -46,8 +45,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               pool};
     const auto progress = mem.allocate(leaves * sizeof(SearchLeaf)),
                rows = mem.allocate(batch * sizeof(StudentRow), false);
-    const int exitBatch = std::min(128, leaves);
-    const auto exitRows = mem.allocate(exitBatch * sizeof(ExitRow), false);
+    constexpr int exitBatch = 1024, slotsPerOwner = 512;
+    const auto memo = allocateExitMemo(mem, count, exitBatch, slotsPerOwner);
+    const auto exitRows = reinterpret_cast<CUdeviceptr>(memo.unique);
     const int liveBatch = std::min(leaves, 32);
     const auto teacherRows = mem.allocate(std::size_t(liveBatch) * sizeof(TeacherRow));
     const auto teacherRaw = mem.allocate(std::size_t(liveBatch) * sizes[2] * sizeof(float), false);
@@ -111,9 +111,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const auto lengths = data(model.prepareStudentBank(count));
     const auto work = mem.allocate(sizeof(StudentWork));
     const auto ids = mem.allocate(studentGroups * batch * sizeof(int), false);
-    const auto largestTile = std::max_element(std::begin(studentTiles), std::end(studentTiles),
-                                              [](StudentTile a, StudentTile b) { return a.rows < b.rows; });
-    const auto tileRows = mem.allocate(largestTile->rows * sizeof(StudentRow));
+
     auto observeBattles = [&](CUdeviceptr owners, int length, int step, bool bootstrap = false) {
         for (int first = 0; first < length; first += liveBatch) {
             const int n = std::min(liveBatch, length - first);
@@ -186,8 +184,12 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         live.runOn(stream, "rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
         live.runOn(stream, "rollout_finish_decision", std::min(count, 32), 128, real, scores, states, leases, progress,
                  played, worlds, budgets, cap, remaining, inventory, exits, upper);
-        live.runOn(stream, "rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows,
-                 totals + 4 * sizeof(int));
+        check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(memo.rawCount), 0, 1, stream), "clear exit count");
+        check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(memo.table), ~0u, 2 * exitBatch, stream), "clear exit lookup");
+        live.runOn(stream, "rollout_ready_exits", exitBatch, 128, scores, exits, shards, memo.raw, memo.rawCount);
+        live.runOn(stream, "rollout_key_exits", exitBatch / 4, 128, memo, inventory);
+        live.runOn(stream, "rollout_lookup_exits", exitBatch / 4, 128, memo, totals + 4 * sizeof(int),
+                   scores, budgets, remaining, real.rooms);
         live.runOn(stream, "rollout_remaining", 1, 1, remaining, totals, real.rooms.published);
         rooms.runOn(stream, "room_prepare", (count + 7) / 8, 8, roomStates, upper, upperRows, dispatch, entryOwners,
                   entranceRows, count, remaining, real.rooms.clock, expired, expiryRows);
@@ -199,7 +201,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     auto runRules = [&](CUstream stream) {
         live.runOn(stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets,
                    order, worlds, storage, leases, played, remaining, heads, next, shards, cap, inventory,
-                   exits, exitCount, progress, queues, real, scores);
+                   exits, exitCount, progress, queues, real, scores, pageButtons);
     };
     auto ruleCondition = [&](CUstream stream, CUgraphConditionalHandle flag) {
         rooms.runOn(stream, "room_rule_queue_condition", 1, 32, flag, real.window.open,
@@ -209,20 +211,27 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         runRules(stream);
         ruleCondition(stream, flag);
     });
+    std::array<CUdeviceptr, studentGroups> groupRows;
+    for (int group = 0; group < studentGroups; ++group)
+        groupRows[group] = mem.allocate(studentTiles[group].rows * sizeof(StudentRow));
     std::vector<at::Tensor> tileStorage;
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
         const auto outer = root.condition(1);
         auto pass = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
+        auto rulesPass = pass;
+        rulesPass.kernels(runRules);
+
         pass.kernels([&](CUstream s) {
-            runRules(s);
             check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student bins");
             check(cuMemsetD8Async(visible, 0, batch * studentSlots, s), "clear student visibility");
             live.runOn(s, "rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
-                       inputs, growing, cap, rows, vectors, visible, work, raw, cat);
+                       inputs, growing, cap, rows, vectors, visible, work, raw, cat, pageInputs, real.window.position, pageButtons);
             rooms.runOn(s, "room_group_students", batch, 32, work, rows, lengths, ids, batch);
         });
         for (int group = 0; group < studentGroups; ++group) {
+
             const auto tile = studentTiles[group];
+            const auto tileRows = groupRows[group];
             auto x = at::zeros({tile.rows, tile.width, 64}, options.dtype(at::kFloat));
             auto mask = at::zeros({tile.rows, tile.width}, options.dtype(at::kBool));
             tileStorage.push_back(x);
@@ -243,6 +252,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 rooms.runOn(s, "room_next_student_tile", 1, 1, flag, work, group, tile.rows);
             });
         }
+        // Rule execution and student work have no precedence edge. Reuse a packet
+        // only after both consumers are finished with its queues and buffers.
+        pass.join({rulesPass.last, pass.last});
         const auto deliver = pass.condition();
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, outer, deliver, work); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);
@@ -298,6 +310,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             require(opening.count <= count, "invalid room entrance packet");
             if (archive.observations)
                 rooms.run("room_archive_bases", opening.count, 128, archive, entranceRows, CUdeviceptr{});
+            live.run("rollout_exit_scope", (opening.count + 63) / 64, 64, memo, entryOwners, opening.count);
             model.enterRooms(reinterpret_cast<const UpperRow *>(entranceRows), opening, count);
             rooms.run("room_write_entrances", opening.count, 64, roomStates, entryOwners, entries);
             live.run("rollout_enter_battles", (opening.count + 7) / 8, 8, states, made, entries, entryOwners,
@@ -318,9 +331,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             require(diff < 0.0001, "online exit differs from full teacher");
             result.maxExitError = std::max(result.maxExitError, diff);
 #endif
-            live.run("rollout_scored_exits", (done + 31) / 32, 32, scores, budgets, exitRows, data(values),
-                     done, remaining, real.rooms);
-            result.scoredExits += done;
+            live.run("rollout_publish_exits", exitBatch / 4, 128, memo, data(values), scores, budgets,
+                     remaining, real.rooms);
+            result.teacherExitRows += done;
         }
         const int liveRows = size[5];
         if (liveRows) {
@@ -355,6 +368,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             break;
     }
     rules.finish();
+    result.scoredExits = static_cast<int>(readback<Word>(reinterpret_cast<CUdeviceptr>(memo.delivered), 1).front());
+    std::cout << "exit_rows=" << result.scoredExits << " teacher_exit_rows=" << result.teacherExitRows << std::endl;
     if (archive.observations) {
         rooms.run("room_boundary_views", (count + 7) / 8, 8, roomStates, upper, baseViews, count);
         rooms.run("room_archive_upper", count, 128, archive, baseViews, real.window.limit);

@@ -30,6 +30,9 @@ struct GraphBody {
               "append student phase");
         last = next;
     }
+    void join(const std::vector<CUgraphNode> &producers) {
+        check(cuGraphAddEmptyNode(&last, graph, producers.data(), producers.size()), "join student and rule workers");
+    }
     template<class F> void kernels(F launch) {
         GraphOwner batch;
         check(cuStreamBeginCaptureToGraph(stream, batch.graph, nullptr, nullptr, 0, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL),
@@ -72,9 +75,12 @@ public:
         check(cuGraphInstantiateWithFlags(&exec, root.graph, 0), "instantiate student/teacher dispatch graph");
     }
     template<class F> CUdeviceptr model(GraphBody &body, F score) {
-        // Warm up library kernels and workspaces before capture on this same stream.
+        // Independent model branches need distinct library workspaces during replay.
+        check(cuStreamSynchronize(body.stream), "initialize student tile inputs");
+        const auto modelStream = c10::cuda::getStreamFromPool();
+        c10::cuda::CUDAStreamGuard guard(modelStream);
         score();
-        check(cuStreamSynchronize(body.stream), "warm student operators");
+        check(cuStreamSynchronize(modelStream.stream()), "warm student operators");
         auto tile = std::make_unique<ModelTile>();
         tile->graph.capture_begin();
         try { tile->logits = score(); } catch (...) { tile->graph.capture_end(); throw; }
