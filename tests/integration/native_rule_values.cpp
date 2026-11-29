@@ -17,6 +17,15 @@ static_assert(std::is_same_v<decltype(Actions::MakeTempCardInDiscard(CardInstanc
 static_assert(std::is_same_v<decltype(Actions::GainBlock(1)), PendingInstruction>);
 #endif
 
+void snapshot(BattleContext &b) {
+    std::vector<unsigned long long> words(8192);
+    device_state::Archive<false> archive{words.data(), int(words.size())};
+    archive.field(b);
+    if (!archive.portable) throw std::runtime_error("nonportable drained boundary");
+    for (int i = 0; i < archive.at; ++i) std::cout << words[i] << ' ';
+    std::cout << '\n';
+}
+
 // Compare the canonical logical state once the queue has drained. Include the
 // ordered intermediate observations so an incorrectly commuted effect is seen.
 void drain(BattleContext &b) {
@@ -26,12 +35,77 @@ void drain(BattleContext &b) {
                   << b.player.getStatus<PS::WEAK>() << ' ' << b.cardRandomRng.counter << ' '
                   << b.cards.drawPile.size() << ' ' << b.cards.discardPile.size() << '\n';
     }
-    std::vector<unsigned long long> words(8192);
-    device_state::Archive<false> archive{words.data(), int(words.size())};
-    archive.field(b);
-    if (!archive.portable) throw std::runtime_error("nonportable drained boundary");
-    for (int i = 0; i < archive.at; ++i) std::cout << words[i] << ' ';
-    std::cout << '\n';
+    snapshot(b);
+}
+
+// Compare externally visible turn boundaries. A power or inserted effect may
+// observe the hand before discard, open a selection, or delay the enemy.
+void checkTurn(int scenario) {
+    BattleContext b{};
+    b.cardRandomRng = Random(267);
+    b.inputState = InputState::EXECUTING_ACTIONS;
+    b.outcome = Outcome::UNDECIDED;
+    b.player.curHp = b.player.maxHp = 45;
+    b.monsterTurnIdx = 2;
+    b.skipMonsterTurn = scenario == 1;
+    b.player.setHasRelic<R::RUNIC_PYRAMID>(scenario == 2);
+    if (scenario == 3) b.player.buff<PS::EQUILIBRIUM>(1);
+    if (scenario == 4) b.player.buff<PS::CORRUPTION>(1);
+    if (scenario == 5) b.player.buff<PS::METALLICIZE>(3);
+    b.cards.moveToHand(CardInstance(CardId::MIND_BLAST));
+    b.cards.moveToHand(CardInstance(CardId::DEFEND_RED));
+    b.cards.moveToDrawPileTop(CardInstance(CardId::STRIKE_RED));
+    if (scenario == 6) b.cards.hand[0].retain = true;
+    if (scenario == 7) b.cards.moveToHand(CardInstance(CardId::DAZED));
+    if (scenario == 8) {
+        b.addToBot(Action([](BattleContext &bc) {
+            if (bc.turnHasEnded || bc.cards.cardsInHand != 2)
+                throw std::runtime_error("turn interrupted after handoff");
+            bc.inputState = InputState::CARD_SELECT;
+            bc.addToBot(Action([](BattleContext &after) {
+                if (after.turnHasEnded || after.cards.cardsInHand)
+                    throw std::runtime_error("turn closed before queued callback");
+            }));
+        }));
+    }
+    b.onTurnEnding();
+#ifdef CHECK_RULE_VALUES
+    if (scenario <= 2 && !b.actionQueue.isEmpty())
+        throw std::runtime_error("ordinary handoff was not settled at the native entry");
+#endif
+    while (!b.actionQueue.isEmpty()) {
+        ++b.loopCount;
+        b.actionQueue.runFront(b);
+        if (b.inputState == InputState::CARD_SELECT) {
+            std::cout << "selection " << b.loopCount << ' ' << b.cards.cardsInHand
+                      << ' ' << b.turnHasEnded << '\n';
+            b.inputState = InputState::EXECUTING_ACTIONS;
+        }
+    }
+    std::cout << "end " << b.loopCount << '\n';
+    snapshot(b);
+}
+
+void checkDraw(int scenario) {
+    BattleContext b{};
+    b.cardRandomRng = Random(37);
+    b.player.energy = 3;
+    if (scenario == 1) b.player.buff<PS::CORRUPTION>(1);
+    if (scenario == 2) b.player.buff<PS::CONFUSED>(1);
+    if (scenario == 3) {
+        b.player.buff<PS::EVOLVE>(1);
+        b.player.buff<PS::FIRE_BREATHING>(2);
+    }
+    b.cards.moveToHand(CardInstance(CardId::MIND_BLAST));
+    if (scenario == 4)
+        while (b.cards.cardsInHand < CardManager::MAX_HAND_SIZE)
+            b.cards.moveToHand(CardInstance(CardId::STRIKE_RED));
+    for (auto id : {CardId::MIND_BLAST, CardId::VOID, CardId::DEFEND_RED})
+        b.cards.moveToDrawPileTop(CardInstance(id));
+    b.cards.draw(b, 3);
+    // Include the ordered deferred draw/damage/energy effects without
+    // starting a new game step or drawing from an empty pile.
+    snapshot(b);
 }
 
 int main() {
@@ -79,4 +153,6 @@ int main() {
         drain(copy);
         drain(b);
     }
+    for (int i = 0; i < 9; ++i) checkTurn(i);
+    for (int i = 0; i < 5; ++i) checkDraw(i);
 }

@@ -99,11 +99,15 @@ def object_instructions(source):
 
 
 def emit_native_rules(game, program):
-    emit(game, program, flat=True, plain=True)
+    emit(game, program, flat=True, plain=True, turns=True)
     api = program / "combat/Actions.h"
     battle = program / "combat/BattleContext.h"
     actions = program / "src/combat/Actions.cpp"
     battle_src, status_helpers, cases = status_instructions(game, battle.read_text())
+    # The native search and committed-game steppers both call onTurnEnding().
+    # Enable the existing ordered turn handoff at that public entry point.
+    battle_src = replace_once(battle_src, "void onTurnEnding(bool settleNow = false);",
+                             "void onTurnEnding(bool settleNow = true);")
     for method, end in (("addToBot", "pushBack"), ("addToTop", "pushFront")):
         prototype = f"void {method}(const Action &a);"
         battle_src = replace_once(battle_src, prototype, prototype + f"\n        void {method}(PendingInstruction op) {{ actionQueue.{end}(op); }}")
