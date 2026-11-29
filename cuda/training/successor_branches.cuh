@@ -6,6 +6,7 @@
 #include "training/student_frame.h"
 #include "training/ready_pages.cuh"
 #include "training/normal_projection.h"
+#include "training/selection_projection.h"
 #include "rollout/root_results.cuh"
 
 namespace successor_branches {
@@ -153,22 +154,6 @@ extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[7] = sizeof(sts::train::RoomFlow);
 }
 
-// Produce the public choices once, including targets and aliased native moves.
-__device__ __noinline__ unsigned search_buttons(const sts::BattleContext &b, int prefix,
-                                                 deck_input::ProjectedButtons &out) {
-    const auto moves = sts::search::autoregressiveActions(b, prefix & split_target::hand_mask);
-    deck_input::Slots<198> mask{};
-    int count;
-    deck_input::project_buttons(b, moves, prefix, out.by_id, mask, count, out.sourceTargets);
-    device_state::require(count > 0);
-    out.count = count;
-    if (count == 1)
-        for (int i = 0; i < 7; ++i)
-            if (mask.words[i]) return out.by_id[i * 32 + __ffs(mask.words[i]) - 1];
-    out.mask = mask;
-    return ~0u;
-}
-
 // The root keeps its outstanding ticket until its leaves or policy have taken ownership.
 extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decision *cursors,
         sts::BattleContext *states, const int *prefixes, const int *budgets,
@@ -214,9 +199,8 @@ extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cur
 
 __device__ inline void publishSettledDecision(sts::train::SearchQueues queues,
         const sts::train::SearchLeaf &leaf, const sts::BattleContext &battle) {
-    const bool normal = leaf.depth < 200 && battle.outcome == sts::Outcome::UNDECIDED
-                        && battle.inputState == sts::InputState::PLAYER_NORMAL;
-    publishPage(normal ? queues.normal : queues.decisions, leaf.page);
+    const bool needsButtons = leaf.depth < 200 && battle.outcome == sts::Outcome::UNDECIDED;
+    publishPage(needsButtons ? queues.normal : queues.decisions, leaf.page);
 }
 // Every selected button, including the first button of a new world, enters here once.
 // Complex cards retain their enqueued item. Only their outstanding effects transfer.
@@ -282,6 +266,25 @@ extern "C" __global__ void rollout_normal_search_decisions(sts::train::RuleBatch
         const int page = leaf.page, prefix = leaf.prefix, pending = split_target::pending(prefix);
         const auto &battle = storage[page];
         auto &out = buttons[page];
+        if (battle.inputState == sts::InputState::CARD_SELECT) {
+            if (!lane) {
+                sts::train::projectSelection(battle, prefix, out);
+                if (out.count == 1) {
+                    for (int word = 0; word < 7; ++word) {
+                        if (!out.mask.words[word]) continue;
+                        leaf.chosen = out.by_id[32 * word + __ffs(out.mask.words[word]) - 1];
+                        break;
+                    }
+                    ++leaf.forced;
+                    publishPage(queues.rules, page);
+                } else {
+                    leaf.selectionScreen = true;
+                    publishPage(queues.student.pages, page);
+                }
+            }
+            continue;
+        }
+        device_state::require(battle.inputState == sts::InputState::PLAYER_NORMAL);
         device_state::require(!(prefix & split_target::hand_mask) && unsigned(battle.monsters.monsterCount) <= 5
                               && unsigned(battle.potionCapacity) <= 5 && unsigned(battle.cards.cardsInHand) <= 10);
         const unsigned enemies = __ballot_sync(~0u, lane < unsigned(battle.monsters.monsterCount)
@@ -316,11 +319,11 @@ extern "C" __global__ void rollout_normal_search_decisions(sts::train::RuleBatch
     }
 }
 
-// Enumeration and terminal capture operate on settled states. Neither the common
-// card kernel nor the effect worker carries the legal-action enumerator's frame.
+// Only terminal and depth-cutoff leaves enter this kernel. No policy inputs
+// are read or written after the last transition. Keep the module ABI stable.
 extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
         sts::BattleContext *storage, sts::train::SearchLeaf *progress, int *ownership,
-        deck_input::ProjectedButtons *buttons, const sts::train::RunInventory *inventory,
+        deck_input::ProjectedButtons *, const sts::train::RunInventory *inventory,
         sts::train::ExitRow *exits, int *exitCount, int anchorCount, int cap, const int *budgets,
         int *remaining, sts::train::SearchQueues queues, sts::train::ScoreWork scores) {
     using namespace successor_branches;
@@ -330,18 +333,7 @@ extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
     auto &leaf = progress[task];
     const int page = leaf.page;
     auto &battle = storage[page];
-    if (battle.outcome == sts::Outcome::UNDECIDED && leaf.depth < 200) {
-        const unsigned forced = search_buttons(battle, leaf.prefix, buttons[page]);
-        if (buttons[page].count == 1) {
-            leaf.chosen = forced;
-            ++leaf.forced;
-            publishPage(queues.rules, page);
-        } else {
-            leaf.selectionScreen = true;
-            publishPage(queues.student.pages, page);
-        }
-        return;
-    }
+    device_state::require(battle.outcome != sts::Outcome::UNDECIDED || leaf.depth == 200);
     leaf.outcome = int(battle.outcome);
     device_state::require(changeOwner(ownership + task, -1, 1));
     if (battle.outcome == sts::Outcome::PLAYER_VICTORY || battle.outcome == sts::Outcome::PLAYER_ESCAPE) {

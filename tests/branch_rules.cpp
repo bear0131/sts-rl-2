@@ -9,6 +9,7 @@ bool executeSingleCardSelectActionHelper(sts::BattleContext &, sts::search::Acti
 void executeMultiCardSelectActionHelper(sts::BattleContext &, sts::search::Action);
 #include "training/branch_rules.h"
 #include "training/normal_projection.h"
+#include "training/selection_projection.h"
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -136,9 +137,84 @@ void compareNormal(const sts::BattleContext &state) {
         if (actual != expected) throw std::runtime_error("normal turn differs from native enumeration");
     }
 }
+void compareSelection(const sts::BattleContext &b, int selected = 0) {
+    using namespace sts::search;
+    if (b.inputState != sts::InputState::CARD_SELECT || b.outcome != sts::Outcome::UNDECIDED) return;
+    const auto canonical = combatChoices(b);
+    deck_input::ProjectedButtons projected{};
+    sts::train::projectSelection(b, split_target::mode | selected, projected);
+    const sts::train::SelectionCards published{b, projected};
+    if (canonical.zone != projected.selection.zone || int(canonical.cards.size()) != published.size())
+        throw std::runtime_error("published selection dimensions differ");
+    for (int i = 0; i < published.size(); ++i) {
+        const auto a = published[i], e = canonical.cards[i];
+        if (a.id != e.id || a.cost != e.cost || a.upgrades != e.upgrades || a.nativeIndex != e.nativeIndex ||
+            a.skip != e.skip) throw std::runtime_error("student candidate differs from canonical observation");
+    }
+    int count = 0;
+    for (const auto action : autoregressiveActions(b, selected)) {
+        const int id = jointActionId(action, b) - kJointEnd;
+        if (id < 0 || id >= 198 || !projected.mask.has(id) || projected.by_id[id] != action.bits)
+            throw std::runtime_error("selection button differs from native action");
+        ++count;
+    }
+    int maskSize = 0;
+    for (int i = 0; i < 198; ++i) maskSize += projected.mask.has(i);
+    if (maskSize != count || projected.count != count) throw std::runtime_error("extra selection button");
+}
+
+void checkSelections() {
+    using namespace sts;
+    using Task = CardSelectTask;
+    BattleContext b{};
+    b.inputState = InputState::CARD_SELECT;
+    b.outcome = Outcome::UNDECIDED;
+    for (int i = 0; i < 5; ++i) {
+        CardInstance card(i % 2 ? CardId::DEFEND_RED : CardId::STRIKE_RED);
+        card.uniqueId = i;
+        b.cards.hand[i] = card;
+        b.cards.drawPile.push_back(card);
+        b.cards.discardPile.push_back(card);
+        b.cards.exhaustPile.push_back(card);
+    }
+    b.cards.cardsInHand = 5;
+    b.cardSelectInfo.cards = {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::HEADBUTT};
+    for (auto task : {Task::ARMAMENTS, Task::DUAL_WIELD, Task::EXHUME, Task::EXHAUST_ONE, Task::FORETHOUGHT,
+                      Task::WARCRY, Task::HEADBUTT, Task::LIQUID_MEMORIES_POTION, Task::SECRET_TECHNIQUE,
+                      Task::SECRET_WEAPON, Task::DISCOVERY, Task::CODEX}) {
+        b.cardSelectInfo.cardSelectTask = task;
+        compareSelection(b);
+    }
+    b.cardSelectInfo.cardSelectTask = Task::LIQUID_MEMORIES_POTION;
+    b.cardSelectInfo.pickCount = 2;
+    b.cardSelectInfo.selectedCount = 1;
+    b.cardSelectInfo.selectedUids[0] = 2;
+    compareSelection(b);
+    b.cardSelectInfo.selectedCount = 0;
+    b.cardSelectInfo.canPickAnyNumber = true;
+    for (auto task : {Task::GAMBLE, Task::EXHAUST_MANY, Task::FORETHOUGHT}) {
+        b.cardSelectInfo.cardSelectTask = task;
+        for (int prefix = 0; prefix < 32; ++prefix) {
+            if (task == Task::EXHAUST_MANY && std::bitset<5>(prefix).count() > 2) continue;
+            compareSelection(b, prefix);
+        }
+    }
+    b.cardSelectInfo.cardSelectTask = Task::SECRET_WEAPON;
+    for (int i = 0; i < 100; ++i) {
+        CardInstance card(i % 3 ? CardId::STRIKE_RED : CardId::HEADBUTT, i % 4 == 0);
+        card.costForTurn = i % 3;
+        card.freeToPlayOnce = i % 7 == 0;
+        b.cards.drawPile.push_back(card);
+    }
+    compareSelection(b);
+}
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--selections") {
+            checkSelections();
+            return 0;
+        }
         if (argc != 2)
             throw std::invalid_argument("expected a corpus of combat roots");
         checkHits();
@@ -161,6 +237,7 @@ int main(int argc, char **argv) {
             if (in.at != int(n))
                 throw std::runtime_error("incomplete decode");
             compareNormal(root);
+            compareSelection(root);
             for (auto action : sts::search::Action::enumerateCombatActions(root)) {
                 auto reference = root, queued = root;
                 action.execute(reference);
@@ -172,6 +249,7 @@ int main(int argc, char **argv) {
                     throw std::runtime_error("mismatched battle " + std::to_string(i) + " action " +
                                              std::to_string(action.bits));
                 compareNormal(queued);
+                compareSelection(queued);
                 ++compared;
             }
         }

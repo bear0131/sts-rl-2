@@ -92,10 +92,13 @@ template<class Actions> inline void project_buttons(const BattleContext& b,const
   }
  }
 }
-template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Store=LocalActions> inline void prepare_projected(const BattleContext&b,const unsigned* by_id,const Slots<198>& mask,int na,int i,int prefix,const unsigned long long*w,
+struct ObservationFromBattle {
+ template<class Row> void operator()(const BattleContext& b, Row& row) const { compact_leaf::packInto<false>(b,row); }
+};
+template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,class Store=LocalActions,class Pack=ObservationFromBattle> inline void prepare_projected(const BattleContext&b,const unsigned* by_id,const Slots<198>& mask,int na,int i,int prefix,const unsigned long long*w,
  unsigned*bits,int*keys,int*source_rows,int*targets,int*ids,int*zones,int*monsters,
  int*meta,int*chunks,int*allocator,int action_capacity,int entity_capacity,
- float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={}){
+ float*raw,int*cat,int*legal,float*selected,int*remaining,bool value_only,unsigned*decision_slots=nullptr,Store store={},Pack pack={}){
  const int pending=split_target::pending(prefix);
  device_state::require(na>0&&na<=198);
  int start=atomicAdd(allocator,na);meta[i*4]=na;meta[i*4+1]=0;meta[i*4+2]=start;meta[i*4+3]=0;
@@ -137,7 +140,7 @@ template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,cla
   for(int j=0;j<HAND+20;++j)packed.scalars[j]=0.f;
   for(int j=PICK;j<RAW;++j)packed.scalars[j]=0.f;
   for(int j=0;j<CAT;++j)packed.categorical[j]=0;
-  compact_leaf::packInto<false>(b,packed);
+  pack(b,packed);
  }
  int needed=1;
  for(int j=0;j<b.cards.cardsInHand;++j)needed=max(needed,b.cards.hand[j].getUpgradeCount()+1);
