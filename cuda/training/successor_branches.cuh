@@ -2,6 +2,7 @@
 #include "training/paired_first.cuh"
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
+#include "training/exit_row.h"
 
 namespace successor_branches {
 using namespace sts::rollout;
@@ -89,6 +90,8 @@ extern "C" __global__ void rollout_successor_layout(int *sizes) {
     sizes[0] = sizeof(successor_branches::ActionOrder);
     sizes[1] = sizeof(successor_branches::FirstAction);
     sizes[2] = sizeof(sts::BattleContext);
+    sizes[3] = sizeof(sts::train::RunInventory);
+    sizes[4] = sizeof(sts::train::ExitRow);
 }
 
 // A root publishes its own leaves as soon as its legal choices are ready.
@@ -99,7 +102,8 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           const int *prefixes, const int *budgets, successor_branches::ActionOrder *order,
                           int *worlds, sts::BattleContext *storage, int *ownership,
                           successor_branches::FirstAction *first, int *nextRoot, int *remaining,
-                          unsigned long long *heads, int *next, int shards, int cap) {
+                          unsigned long long *heads, int *next, int shards, int cap,
+                          const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount) {
     using namespace successor_branches;
     const int shard = blockIdx.x % shards;
     const unsigned mask = __activemask();
@@ -146,26 +150,10 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         if (again)
             pushRange(heads + shard, next, task, task);
         else {
+            if (b.outcome == sts::Outcome::PLAYER_VICTORY || b.outcome == sts::Outcome::PLAYER_ESCAPE)
+                sts::train::writeExit(b, inventory[g], g, task, exits[atomicAdd(exitCount,1)]);
             device_state::require(changeOwner(ownership + page, -1, 1));
             atomicSub(remaining, 1);
         }
     }
-}
-
-// The equivalence executable reconstructs read-only sample origins after
-// execution. Only the test executable looks up this kernel. No worker can
-// obtain actions or states from these independent oracle pages.
-extern "C" __global__ void audit_branch_origins(const sts::BattleContext *states,
-                                                const sts::rollout::Decision *cursors,
-                                                const successor_branches::ActionOrder *order,
-                                                const int *slots, int cap, sts::BattleContext *scratch,
-                                                unsigned long long *words, int *headers, int count) {
-    const int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= count)
-        return;
-    const int page = slots[row], g = page / cap / 2, j = page % cap;
-    auto &b = *new (scratch + row) sts::BattleContext(states[g]);
-    sts::search::noslRedeterminize(b, successor_branches::worldSeed(cursors[g], j / order[g].count));
-    export_battle(b, words + row * 8192, headers + row * 5);
-    b.~BattleContext();
 }

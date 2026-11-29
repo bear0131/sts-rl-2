@@ -37,5 +37,8 @@ class Checkpoint {
     std::vector<Episode> episodes;
     std::vector<rollout::Decision> lanes;
     static Checkpoint read(const std::filesystem::path &path);
+    static Checkpoint readModel(const std::filesystem::path &path);
+  private:
+    static Checkpoint decode(const std::filesystem::path&, bool includeJournals);
 };
 } // namespace sts::train

@@ -1,18 +1,20 @@
 // Import the actual rank and open searches at its live combat decisions.
-#include "journal_restore.h"
+#include "combat_snapshot.h"
+#include "rollout/policy_packet.h"
+#include "combat_teacher.h"
+#include <ATen/ATen.h>
+#include <c10/core/InferenceMode.h>
 #include <cuda.h>
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
-#ifdef STS_VERIFY_BRANCH_STATES
-#include "../tests/checkpoint_digest.h"
-#include "sim/search/CombatChoices.h"
-#include "native/include/state_codec.h"
-#include "split_targets.cuh"
+#ifdef STS_VERIFY_MODEL
+#include "sim/search/Action.h"
 #endif
 
 namespace {
@@ -51,11 +53,29 @@ struct Module {
         require(active > 0, "worker block cannot reside on the GPU");
         return sms * std::min(active, 2);
     }
-    template <class... T> void run(const char *name, int blocks, int threads, T... values) const {
+    template <class... T>
+    void runOn(CUstream stream, const char *name, int blocks, int threads, T... values) const {
         CUfunction fn;
         check(cuModuleGetFunction(&fn, handle, name), name);
         void *args[] = {static_cast<void *>(&values)...};
-        check(cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr), name);
+        check(cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr), name);
+    }
+    template <class... T> void run(const char *name, int blocks, int threads, T... values) const {
+        runOn(nullptr, name, blocks, threads, values...);
+    }
+};
+struct RuleStream {
+    CUstream stream{};
+    CUevent restored{};
+    RuleStream() {
+        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rules stream");
+        check(cuEventCreate(&restored, CU_EVENT_DISABLE_TIMING), "create restoration event");
+        check(cuEventRecord(restored, nullptr), "record restored roots");
+        check(cuStreamWaitEvent(stream, restored, 0), "make restored roots visible to rules");
+    }
+    ~RuleStream() {
+        cuEventDestroy(restored);
+        cuStreamDestroy(stream);
     }
 };
 struct Arena {
@@ -84,50 +104,97 @@ template <class T> std::vector<T> readback(CUdeviceptr ptr, std::size_t count) {
     check(cuMemcpyDtoH(result.data(), ptr, count * sizeof(T)), "packet receipt");
     return result;
 }
-struct Roots {
-    std::vector<int> lengths, prefixes, budgets;
-    std::vector<sts::rollout::Decision> lanes;
-    std::vector<Word> words;
-    int upper = 0, exits = 0;
-    explicit Roots(const sts::train::Checkpoint &cp) {
-        for (std::size_t i = 0; i < cp.episodes.size(); ++i) {
-            sts::train::RestoredGame game(cp.episodes[i]);
-            if (game.exitAnchor) {
-                ++exits;
-                continue;
-            }
-            if (!game.battle) {
-                ++upper;
-                continue;
-            }
-            const auto snapshot = game.battleWords();
-            const auto offset = words.size();
-            words.resize(offset + maxWords);
-            std::copy(snapshot.begin(), snapshot.end(), words.begin() + offset);
-            lengths.push_back(int(snapshot.size()));
-            lanes.push_back(cp.lanes.at(i));
-            prefixes.push_back(game.prefix);
-            budgets.push_back(game.run.curRoom == sts::Room::BOSS ? cp.bossBudget : cp.normalBudget);
-        }
-    }
-};
-
-#ifdef STS_VERIFY_BRANCH_STATES
-#include "../tests/branch_equivalence.h"
+using Roots = sts::train::CombatSnapshot;
+#ifdef STS_VERIFY_MODEL
+#include "../tests/current_gpu_boundary.h"
 #endif
-void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live) {
+void scorePublished(sts::train::CombatTeacher &model, CUdeviceptr published, int rows, int slots) {
+    auto options = at::TensorOptions().device(at::Device(at::kCUDA, 0));
+    auto leafValues = at::full({slots}, NAN, options.dtype(at::kFloat));
+    double maxError = 0;
+    static_assert(offsetof(sts::train::ExitRow, leaf) == sizeof(int));
+    for (int start = 0; start < rows; start += 128) {
+        const int n = std::min(128, rows - start);
+        auto *batch = reinterpret_cast<sts::train::ExitRow *>(published) + start;
+        auto score = model.scoreExits(batch, n);
+        auto ids =
+            at::from_blob(batch, {n, std::int64_t(sizeof(*batch) / sizeof(int))}, options.dtype(at::kInt))
+                .select(1, 1)
+                .to(at::kLong);
+        leafValues.index_copy_(0, ids, score);
+#ifdef STS_VERIFY_MODEL
+        auto full = model.scoreExits(batch, n, true);
+        maxError = std::max(maxError, (score - full).abs().max().item<double>());
+        require(at::isfinite(full).all().item<bool>() && maxError < 0.0001,
+                "cached teacher differs from full sequence");
+#endif
+    }
+    require(leafValues.isfinite().sum().item<int>() == rows, "exit leaf value missing or duplicate");
+    std::cout << "teacher_exit_values=" << rows << " value_sum=" << leafValues.nansum().item<double>()
+              << " prefix_rows=" << model.roots.present.size(0)
+              << " prefix_width=" << model.roots.present.size(1)
+              << " student_kv_banks=" << model.roots.student.size();
+#ifdef STS_VERIFY_MODEL
+    std::cout << " cached_full_max_abs=" << maxError;
+#endif
+    std::cout << '\n';
+}
+void restoreExits(Arena &mem, const Module &module, const Roots &packet, int stateBytes, int leafBase,
+                  CUdeviceptr output) {
+    const int n = int(packet.anchorGames.size());
+    if (!n)
+        return;
+    std::vector<Word> words(std::size_t(n) * Roots::maxWords);
+    std::vector<int> lengths;
+    std::vector<sts::train::RunInventory> inventory;
+    for (int i = 0; i < n; ++i) {
+        const auto &state = packet.rooms.at(packet.anchorGames[i]).battleWords;
+        lengths.push_back(int(state.size()));
+        std::copy(state.begin(), state.end(), words.begin() + std::size_t(i) * Roots::maxWords);
+        inventory.push_back(packet.anchorContexts[i].inventory);
+    }
+    const auto saved = mem.upload(words), sizes = mem.upload(lengths), items = mem.upload(inventory);
+    const auto states = mem.allocate(std::size_t(n) * stateBytes, false),
+               made = mem.allocate(n * sizeof(int));
+    module.run("rollout_restore_exits", (n + 7) / 8, 8, states, made, saved, sizes, items, output,
+               int(packet.games.size()), leafBase, n);
+    module.run("rollout_destroy_battles", (n + 7) / 8, 8, states, made, n);
+#ifdef STS_VERIFY_MODEL
+    auto actual = readback<sts::train::ExitRow>(output, n);
+    for (int i = 0; i < n; ++i) {
+        const auto &wanted = packet.anchors[i];
+        require(actual[i].owner == wanted.owner && actual[i].leaf == wanted.leaf &&
+                    std::memcmp(&actual[i], &wanted, sizeof(wanted)) == 0,
+                "GPU boundary resources differ from saved room");
+    }
+#endif
+}
+void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live,
+             const char *handoffFile) {
     Arena mem;
+    c10::InferenceMode inference;
+    auto contexts = packet.contexts;
+    contexts.insert(contexts.end(), packet.anchorContexts.begin(), packet.anchorContexts.end());
     const int count = int(packet.lengths.size());
+    auto abi = mem.allocate(5 * sizeof(int));
+    live.run("rollout_successor_layout", 1, 1, abi);
+    auto layout = readback<int>(abi, 5);
+    require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0 &&
+                layout[3] == sizeof(sts::train::RunInventory) && layout[4] == sizeof(sts::train::ExitRow),
+            "incompatible battle kernels");
     if (!count) {
-        std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=0 upper=" << packet.upper
-                  << " exits=" << packet.exits << " search_roots=0 branch_buttons=0 branch_transitions=0\n";
+        if (!packet.anchors.empty()) {
+            sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
+            const auto exits = mem.allocate(packet.anchors.size() * sizeof(sts::train::ExitRow));
+            restoreExits(mem, live, packet, layout[2], 0, exits);
+            scorePublished(model, exits, int(packet.anchors.size()), int(packet.anchors.size()));
+        }
+        std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=0 upper=" << packet.upper()
+                  << " exits=" << packet.anchors.size()
+                  << " search_roots=0 branch_buttons=0 branch_transitions=0\n";
         return;
     }
     const int budget = *std::max_element(packet.budgets.begin(), packet.budgets.end());
-    auto abi = mem.allocate(3 * sizeof(int));
-    live.run("rollout_successor_layout", 1, 1, abi);
-    auto layout = readback<int>(abi, 3);
-    require(layout[0] > 0 && layout[1] == sizeof(Played) && layout[2] > 0, "incompatible battle kernels");
     std::vector<int> indices(count);
     std::iota(indices.begin(), indices.end(), 0);
     const auto states = mem.allocate(std::size_t(count) * layout[2], false);
@@ -145,23 +212,28 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto nextRoot = mem.allocate(sizeof(int)), remaining = mem.upload(std::vector<int>{count});
     const auto heads = mem.allocate(shards * sizeof(Word));
     const auto next = mem.allocate(leaves * sizeof(int), false);
+    const int capacity = int(leaves + packet.anchors.size());
+    const auto inventory = mem.upload(packet.inventories);
+    const auto exits = mem.allocate(std::size_t(capacity) * sizeof(sts::train::ExitRow));
+    const auto exitCount = mem.upload(std::vector<int>{int(packet.anchors.size())});
+    restoreExits(mem, live, packet, layout[2], int(leaves), exits);
 
     live.run("rollout_restore_battles", (count + 7) / 8, 8, states, made, words, lengths, count);
     constexpr int threads = 32;
     const int blocks = live.workerBlocks("rollout_run_first_actions", threads);
-    live.run("rollout_run_first_actions", blocks, threads, count, lanes, states, prefix, budgets, order,
-             worlds, storage, leases, played, nextRoot, remaining, heads, next, shards, budget);
+    RuleStream rules;
+    live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states, prefix,
+               budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads, next, shards,
+               budget, inventory, exits, exitCount);
+    sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
+    check(cuStreamSynchronize(rules.stream), "finish first actions");
+    const int resolved = readback<int>(exitCount, 1)[0];
+    require(resolved >= int(packet.anchors.size()) && resolved <= capacity, "invalid published exit count");
+    scorePublished(model, exits, resolved, capacity);
     require(readback<int>(remaining, 1)[0] == 0, "unfinished branch work");
     const auto counts = readback<int>(worlds, count);
     const auto published = readback<int>(leases, leaves * 2);
     const auto outputs = readback<Played>(played, leaves);
-#ifdef STS_VERIFY_BRANCH_STATES
-    BranchEquivalence audit(packet, budget, counts, outputs);
-    audit.compare(live, storage, states, lanes, order, budget, layout[2], false);
-    audit.compare(live, storage, states, lanes, order, budget, layout[2], true);
-    std::cout << "verified_state_words=" << audit.wordsCompared << " checked_branches=" << audit.slots.size()
-              << '\n';
-#endif
     int searched = 0, transitions = 0, allocations = 0;
     Word digest = 14695981039346656037ull;
     for (int i : indices) {
@@ -183,20 +255,40 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 digest = (digest ^ value) * 1099511628211ull;
         }
     }
+#ifdef STS_VERIFY_MODEL
+    if (handoffFile)
+        checkCurrentHandoff(live, states, packet, handoffFile);
+#endif
     live.run("rollout_destroy_battles", (2 * leaves + 7) / 8, 8, storage, leases, int(2 * leaves));
     live.run("rollout_destroy_battles", (count + 7) / 8, 8, states, made, count);
     check(cuCtxSynchronize(), "retire battle packet");
     std::cout << "rank=" << cp.rank << " round=" << cp.round << " battles=" << count
-              << " search_roots=" << searched << " upper=" << packet.upper << " exits=" << packet.exits
-              << " branch_buttons=" << allocations << " branch_transitions=" << transitions
-              << " first_action_digest=" << std::hex << digest << '\n';
+              << " search_roots=" << searched << " upper=" << packet.upper()
+              << " exits=" << packet.anchors.size() << " branch_buttons=" << allocations
+              << " branch_transitions=" << transitions << " first_action_digest=" << std::hex << digest
+              << '\n';
 }
 } // namespace
 int main(int argc, char **argv) {
     try {
-        require(argc == 3, "expected checkpoint and live cubin");
-        const auto checkpoint = sts::train::Checkpoint::read(argv[1]);
-        const Roots packet(checkpoint);
+        const char *handoffFile = nullptr;
+#ifdef STS_VERIFY_MODEL
+        if (argc == 6 && std::string(argv[4]) == "--save-test-boundary")
+            handoffFile = argv[5];
+#endif
+        require(argc == 4 || handoffFile, "expected model.pt current-state.stsbat live.cubin");
+        std::ifstream snapshot(argv[2], std::ios::binary);
+        require(bool(snapshot), "cannot open current-state snapshot");
+        auto packet = Roots::read(snapshot);
+        const auto checkpoint = sts::train::Checkpoint::readModel(argv[1]);
+        require(checkpoint.rank == packet.rank && checkpoint.round == packet.round,
+                "model and snapshot rank or round differ");
+        const int cap =
+            packet.budgets.empty() ? 0 : *std::max_element(packet.budgets.begin(), packet.budgets.end());
+        for (std::size_t i = 0; i < packet.anchors.size(); ++i) {
+            packet.anchors[i].owner = int(packet.games.size() + i);
+            packet.anchors[i].leaf = int(packet.games.size()) * cap + int(i);
+        }
         check(cuInit(0), "CUDA init");
         CUdevice device;
         CUcontext context;
@@ -206,8 +298,8 @@ int main(int argc, char **argv) {
         check(cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 65536), "rule stack");
         check(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 512ull << 20), "device heap");
         {
-            Module live(argv[2]);
-            execute(checkpoint, packet, live);
+            Module live(argv[3]);
+            execute(checkpoint, packet, live, handoffFile);
         }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &error) {

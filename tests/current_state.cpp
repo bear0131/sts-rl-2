@@ -1,0 +1,143 @@
+#include "../src/combat_snapshot.h"
+#include "native/include/state_codec.h"
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+using namespace sts;
+namespace {
+void require(bool ok, const char *reason) {
+    if (!ok)
+        throw std::runtime_error(reason);
+}
+void checkRejected(std::string bytes) {
+    std::istringstream in(bytes, std::ios::binary);
+    try {
+        train::CombatSnapshot::read(in);
+    } catch (const std::runtime_error &) {
+        return;
+    }
+    throw std::runtime_error("invalid snapshot accepted");
+}
+void archivedWords(const char *path) {
+    std::ifstream in(path, std::ios::binary);
+    auto read = [&](auto *dst, int bytes) {
+        require(bool(in.read(reinterpret_cast<char *>(dst), bytes)), "truncated saved battle");
+    };
+    unsigned count = 0;
+    read(&count, 4);
+    require(count > 0 && count <= 4096, "invalid battle count");
+    std::vector<unsigned long long> input(8192), output(8192);
+    std::size_t total = 0;
+    for (unsigned j = 0; j < count; ++j) {
+        unsigned n;
+        read(&n, 4);
+        require(n > 0 && n <= 8192, "invalid word count");
+        read(input.data(), int(n * 8));
+        BattleContext state{};
+        device_state::Archive<true> load{input.data(), int(n)};
+        load.field(state);
+        device_state::Archive<false> save{output.data(), 8192};
+        save.field(state);
+        require(load.at == int(n) && save.at == int(n) && save.portable &&
+                    std::equal(input.begin(), input.begin() + n, output.begin()),
+                "saved state changed during import");
+        total += n;
+    }
+    require(in.peek() == std::char_traits<char>::eof(), "trailing data");
+    std::cout << "archived_current_battles=" << count << " state_words=" << total
+              << " historical_actions_executed=0\n";
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        if (argc == 3 && std::string(argv[1]) == "--consume-won") {
+            std::ifstream file(argv[2], std::ios::binary);
+            auto saved = train::CombatSnapshot::read(file);
+            require(saved.slots == 5 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{2} &&
+                        !saved.upper(),
+                    "the completed game did not retain its original slot");
+            auto &row = saved.rooms.at(2);
+            auto final = row.battle();
+            require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == 9,
+                    "wrong boundary outcome or next decision");
+            final->exitBattle(row.room);
+            require(row.room.screenState == ScreenState::REWARDS &&
+                        row.room.info.rewardsContainer.goldRewardCount == 1 &&
+                        row.room.info.rewardsContainer.gold[0] == 37 &&
+                        row.room.shuffleRng.seed0 == final->shuffleRng.seed0,
+                    "saved real exit did not open its pending reward");
+            std::cout << "fresh_process=1 historical_buttons=0 next_screen=REWARDS reward_gold=37\n";
+            return 0;
+        }
+        require(argc == 1 || argc == 5,
+                "expected optional rank, model round, output fixture and archived battle words");
+        train::CombatSnapshot state;
+        state.slots = 5;
+        state.rank = argc == 5 ? std::stoi(argv[1]) : 0;
+        state.round = argc == 5 ? std::stoi(argv[2]) : 0;
+        GameContext run(CharacterClass::IRONCLAD, 4209, 0);
+        state.captureRoom(1, run, {23, 4}, {1, 2, 0, 0, 1, 0});
+        run.curRoom = Room::EVENT;
+        run.enterBattle(MonsterEncounter::CULTIST);
+        run.regainControlAction = GameContextAction::eventReward(37);
+        BattleContext battle{};
+        battle.init(run, MonsterEncounter::CULTIST);
+        battle.monsters.arr[0].curHp = 1;
+        state.capture(2, run, battle, 0, 256, {19, 8});
+        // A deliberately constructed exit exercises the model input independently
+        // of any path through the historical training game.
+        battle.outcome = Outcome::PLAYER_VICTORY;
+        state.capture(0, run, battle, 0, 256, {31, 11});
+        battle.outcome = Outcome::PLAYER_ESCAPE;
+        state.capture(3, run, battle, 0, 256, {41, 27});
+        battle.outcome = Outcome::PLAYER_LOSS;
+        battle.player.curHp = 0;
+        state.capture(4, run, battle, 0, 256, {43, 29});
+        std::ostringstream encoded(std::ios::binary);
+        state.write(encoded);
+        const auto bytes = encoded.str();
+        std::istringstream input(bytes, std::ios::binary);
+        auto decoded = train::CombatSnapshot::read(input);
+        require(decoded.losses == 1 && decoded.rooms.at(4).battle()->outcome == Outcome::PLAYER_LOSS &&
+                    decoded.rooms.at(3).battle()->outcome == Outcome::PLAYER_ESCAPE &&
+                    decoded.games == state.games && decoded.anchorGames == state.anchorGames &&
+                    decoded.upper() == 1 && decoded.lanes[0].ordinal == 8 && decoded.words == state.words,
+                "current slot or RNG cursor changed");
+        std::ostringstream second(std::ios::binary);
+        decoded.write(second);
+        require(second.str() == bytes, "current-state snapshot did not roundtrip");
+        checkRejected(bytes.substr(0, bytes.size() - 1));
+        checkRejected(bytes + "x");
+        checkRejected("journal only");
+        auto &edge = decoded.rooms.at(0);
+        auto finished = edge.battle();
+        require(finished && finished->outcome == Outcome::PLAYER_VICTORY &&
+                    edge.room.regainControlAction.frame && edge.lane.ordinal == 11 &&
+                    decoded.rooms.at(1).cursor.gold == 1,
+                "incomplete exit or upper-room boundary");
+        finished->exitBattle(edge.room);
+        require(edge.room.screenState == ScreenState::REWARDS &&
+                    edge.room.info.rewardsContainer.goldRewardCount == 1 &&
+                    edge.room.info.rewardsContainer.gold[0] == 37 &&
+                    edge.room.shuffleRng.seed0 == finished->shuffleRng.seed0,
+                "direct boundary failed to open the saved rewards");
+        bool rejected = false;
+        try {
+            decoded.captureRoom(1, edge.room, {23, 4});
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        require(rejected, "duplicate environment accepted");
+        if (argc == 5) {
+            archivedWords(argv[4]);
+            std::ofstream out(argv[3], std::ios::binary);
+            state.write(out);
+        }
+        std::cout << "snapshot_roundtrip=ok\n";
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

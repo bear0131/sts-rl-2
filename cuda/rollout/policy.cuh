@@ -1,17 +1,10 @@
 #pragma once
 #include "mailbox.cuh"
+#include "policy_packet.h"
 
 namespace sts::rollout {
 // model_row addresses this inference packet; game addresses the live arena.
 // They can differ even when this is the first action for the environment.
-struct ReadyPolicy {
-    U64 ordinal;
-    int game;
-    int model_row;
-};
-
-// Zero-filled storage at ordinal zero must never advertise model output.
-enum class Stage : U64 { WaitingPolicy, Scored, Sampling, Chosen, Applying, ObserveCombat, SettleCombat };
 
 __device__ inline U64 stamp(U64 ordinal, Stage stage) {
     if (ordinal >= (1ull << 61)) asm volatile("trap;");

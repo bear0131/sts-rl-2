@@ -21,6 +21,7 @@
 #include "training/combat_choice.cuh"
 #include "training/live_archive.cuh"
 #include "training/successor_branches.cuh"
+#include "training/settled_boundary.cuh"
 
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
                                                    unsigned long long *words, const int *lengths, int count) {
@@ -40,4 +41,23 @@ extern "C" __global__ void rollout_destroy_battles(sts::BattleContext *states, i
         return;
     states[i].~BattleContext();
     made[i] = 0;
+}
+// Recover a pre-reward real game directly from its finished battle. The
+// original rules and callbacks are never executed during this operation.
+extern "C" __global__ void rollout_restore_exits(sts::BattleContext *states, int *made,
+                                                 unsigned long long *words, const int *lengths,
+                                                 const sts::train::RunInventory *inventory,
+                                                 sts::train::ExitRow *output, int rootBase, int leafBase,
+                                                 int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    device_state::require(!made[i] && lengths[i] > 0 && lengths[i] <= 8192);
+    auto &battle = *new (states + i) sts::BattleContext{};
+    device_state::Archive<true> in{words + i * 8192, lengths[i]};
+    in.field(battle);
+    device_state::require(in.at == lengths[i] && (battle.outcome == sts::Outcome::PLAYER_VICTORY ||
+                                                  battle.outcome == sts::Outcome::PLAYER_ESCAPE));
+    made[i] = 1;
+    sts::train::writeExit(battle, inventory[i], rootBase + i, leafBase + i, output[i]);
 }

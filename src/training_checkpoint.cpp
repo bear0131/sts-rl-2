@@ -363,7 +363,9 @@ Parameter tensor(const Records &records, const std::string &name, const N &value
             std::size_t(extent * it->second)};
 }
 } // namespace
-Checkpoint Checkpoint::read(const std::filesystem::path &path) {
+Checkpoint Checkpoint::read(const std::filesystem::path &path) { return decode(path,true); }
+Checkpoint Checkpoint::readModel(const std::filesystem::path &path) { return decode(path,false); }
+Checkpoint Checkpoint::decode(const std::filesystem::path &path, bool includeJournals) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     require(bool(in), "cannot open input");
     const auto length = in.tellg();
@@ -392,6 +394,7 @@ Checkpoint Checkpoint::read(const std::filesystem::path &path) {
     require(!weights.empty() && weights.size() % 2 == 0, "invalid weights");
     for (std::size_t i = 0; i < weights.size(); i += 2)
         cp.parameters.push_back(tensor(records, text(weights[i]), weights[i + 1]));
+    if (!includeJournals) return cp;
     auto &games = field(root, "games")->items;
     auto &random = field(root, "rng")->items;
     require(!games.empty() && random.size() == games.size() + 2 &&

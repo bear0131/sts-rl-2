@@ -44,6 +44,8 @@ class CombatCommitCheck(CombatActor):
         self.mailboxes = torch.zeros_like(self.cursors[:, 1]).contiguous()
         self.moved = torch.zeros(len(states), device=self.device, dtype=torch.int32)
         self.outcomes = torch.zeros_like(self.moved)
+        self.boundary_words = torch.empty((len(states), 8192), device=self.device, dtype=torch.int64)
+        self.boundary_headers = torch.empty((len(states), 5), device=self.device, dtype=torch.int32)
         self.step = 0
 
     def advance(self, logp, slots, index, actions, transitions, *, draw=True):
@@ -60,7 +62,8 @@ class CombatCommitCheck(CombatActor):
             self.mailboxes.index_fill_(0, index, (self.step << 3) | 3)
             self.reader.module.launch("rollout_commit_combat", [
                 jobs, count, self.arena.arena, self.cursors, self.prefix, self.bits, actions,
-                self.arena.revisions, self.moved, self.outcomes, self.mailboxes], grid=n, threads=2)
+                self.arena.revisions, self.moved, self.outcomes, self.mailboxes,
+                self.boundary_words, self.boundary_headers], grid=n, threads=2)
             transitions.copy_(self.moved.index_select(0, index))
             self.reader.publish(self.arena, slots, self.prefix.index_select(0, index))
             self.bits.index_copy_(0, index, self.reader.bits[:n])

@@ -1,0 +1,31 @@
+#pragma once
+#include "combat_context.h"
+#include "training_checkpoint.h"
+#include <ATen/core/Tensor.h>
+
+namespace sts::train {
+// Storage is owned by the model for the lifetime of the collection. Each
+// branch addresses the teacher and student memories by its original owner.
+struct PrefixBank {
+    at::Tensor tokens, present;
+    std::vector<std::pair<at::Tensor, at::Tensor>> teacher, student;
+};
+class CombatTeacher {
+    std::map<std::string, at::Tensor> weights;
+    at::Tensor deckIds, deckUpgrades, deckMisc, relics, runKeys;
+    at::Device device;
+    const at::Tensor &w(const std::string &key) const;
+    at::Tensor linear(const at::Tensor &x, const std::string &name, bool bias = true) const;
+    at::Tensor cards(const at::Tensor &ids, const at::Tensor &upgrades, const at::Tensor &misc) const;
+    PrefixBank encodePrefix(at::Tensor x, at::Tensor present, bool projectStudent) const;
+    at::Tensor value(const PrefixBank &, const at::Tensor &owners, const at::Tensor &resources,
+                     const at::Tensor &present, bool independent) const;
+
+  public:
+    PrefixBank roots;
+    CombatTeacher(const Checkpoint &, const std::vector<CombatContext> &, at::Device);
+    // Rows use the public ExitRow ABI in device memory. Returns one trained
+    // teacher value per row in publication order.
+    at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false) const;
+};
+} // namespace sts::train

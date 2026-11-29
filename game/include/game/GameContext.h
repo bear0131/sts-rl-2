@@ -198,7 +198,7 @@ namespace sts {
 
         GameOutcome outcome = GameOutcome::UNDECIDED;
         ScreenState screenState = ScreenState::INVALID;
-        ScreenStateInfo info;
+        ScreenStateInfo info{};
 
         Room lastRoom = Room::INVALID;
         Event curEvent = Event::INVALID;

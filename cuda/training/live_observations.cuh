@@ -12,6 +12,7 @@
 #include "rollout/policy.cuh"
 
 #include "training/live_archive.cuh"
+#include "training/settled_boundary.cuh"
 
 // One warp exponentiates a public distribution. Its ordered FP64 sum follows
 // the rollout's button order, including holes and the partial trailing sum.
@@ -23,14 +24,6 @@ extern "C" __global__ void live_sample_button(const float* logp, const unsigned 
     __shared__ double cdf[sts::rollout::public_buttons];
     const int button = sts::rollout::chooseButton(logp + 198 * slot, random[slot], cdf);
     if (threadIdx.x == 0) chosen[row] = button;
-}
-
-__device__ inline bool apply_live_choice(sts::BattleContext& state, int& prefix, unsigned bits) {
-    device_state::require(bits != 0xffffffffu && state.outcome == sts::Outcome::UNDECIDED);
-    if (deck_chain::select_source(bits, prefix)) return false;
-    deck_chain::resolve_choice(sts::search::Action(bits), prefix).execute(state);
-    prefix &= split_target::mode;
-    return true;
 }
 
 // Each admitted row names one exclusive, constructed real fight. The public
@@ -45,33 +38,6 @@ extern "C" __global__ void live_apply_button(sts::BattleContext* states, const i
     const unsigned bits = unsigned(actionBits[198 * row + button]);
     transitions[row] = apply_live_choice(states[slot], prefixes[row], bits);
     revisions[slot] += transitions[row];
-}
-
-// The policy packet owns the named games. Input rows can be in any model order
-// or at different trajectory positions. Every public button advances ordinal,
-// including target prefixes which leave the simulator revision unchanged.
-extern "C" __global__ void rollout_commit_combat(const sts::rollout::ReadyPolicy* ready, const int* count,
-                                                 sts::BattleContext* games, sts::rollout::Decision* cursors,
-                                                 int* prefixes, const int* bitsByGame, const int* chosen,
-                                                 unsigned long long* revisions, int* transitions, int* outcomes,
-                                                 unsigned long long* mailboxes) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= *count) return;
-    const auto job = ready[i];
-    if (!sts::rollout::claim(mailboxes + job.game, job.ordinal, sts::rollout::Stage::Chosen,
-                             sts::rollout::Stage::Applying)) return;
-    auto& cursor = cursors[job.game];
-    const int button = chosen[job.game];
-    device_state::require(cursor.ordinal == job.ordinal && button >= 0 && button < sts::rollout::public_buttons);
-    const unsigned bits = unsigned(bitsByGame[job.game * sts::rollout::public_buttons + button]);
-    const bool moved = apply_live_choice(games[job.game], prefixes[job.game], bits);
-    revisions[job.game] += moved;
-    transitions[job.game] = moved;
-    outcomes[job.game] = int(games[job.game].outcome);
-    ++cursor.ordinal;
-    const auto next = games[job.game].outcome == sts::Outcome::UNDECIDED
-        ? sts::rollout::Stage::ObserveCombat : sts::rollout::Stage::SettleCombat;
-    sts::rollout::publish(mailboxes + job.game, cursor.ordinal, next);
 }
 
 extern "C" __global__ void live_public_layout(int* out) {

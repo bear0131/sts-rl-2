@@ -226,6 +226,8 @@ class LiveActor(settled.Settled):
         self.ordinal = search.steps - 1
         self.cursors[:, 1].fill_(self.ordinal)
         self.mailboxes = zeros(self.owners, torch.int64)
+        self.boundary_words = torch.empty((self.owners, 8192), device="cuda", dtype=torch.int64)
+        self.boundary_headers = torch.empty((self.owners, 5), device="cuda", dtype=torch.int32)
         self.bits = array(bits)
         self.moved, self.outcomes = zeros(self.owners), zeros(self.owners)
         self.tickets = self.archive_tickets[self.ordinal]
@@ -320,6 +322,8 @@ class LiveActor(settled.Settled):
                 self.moved,
                 self.outcomes,
                 self.mailboxes,
+                self.boundary_words,
+                self.boundary_headers,
             ],
             grid=self.n,
             threads=2,
