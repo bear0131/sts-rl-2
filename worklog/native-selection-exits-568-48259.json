@@ -1,0 +1,2932 @@
+{
+ "hardware": "C48259 RTX 5090, NVRTC 13.2.86 sm_120, driver 595.91.07",
+ "input": {
+  "round": 568,
+  "rank": 2,
+  "games": 128,
+  "normal_budget": 256,
+  "boss_budget": 1024,
+  "optimizer_updates": 0,
+  "staged_input_sha256": "1a287a1212917c898623571ec5a7b68614a8d8e9b915c2d17fbc8dd7d5d94db9"
+ },
+ "source": {
+  "base": "de184dd",
+  "selection": "72f350e",
+  "warp": "e8ecb50"
+ },
+ "baseline_dispatch": {
+  "data": "native-owned-effects-568-48259.json, base control-census; 32 threads per block and one row per thread",
+  "limits": {
+   "effects": {
+    "batches": 3009,
+    "rows": 4165617,
+    "below_128": 661,
+    "upper_bound_mean_nonempty_blocks": 44.23064140910601
+   },
+   "decisions": {
+    "batches": 2526,
+    "rows": 188193,
+    "below_128": 2093,
+    "upper_bound_mean_nonempty_blocks": 3.2969121140142517
+   }
+  },
+  "meaning": "Per-kernel count of blocks that have any useful input. This bound is averaged per non-empty kernel call, not time weighted. Other kernels may overlap."
+ },
+ "measurement": {
+  "control": "4 steps, normal student forward and normal action-selection kernel with choices constrained by the archived tape. Queue timing after graph capture and warm-up, before archive verification.",
+  "direct": "4 steps with recorded choices, without student inference or student encoding; rules, teachers, exits and rooms retained. Same bounds as control.",
+  "real": "96 steps, natural student and teacher, sampler start to completion of trajectory, including initialization. Trajectories may differ.",
+  "rule_batches": [
+   "nonempty_batches",
+   "total_rows",
+   "size_1_31",
+   "size_32_127",
+   "size_128_511",
+   "size_512_2047",
+   "size_2048_plus"
+  ],
+  "control-census": "Separate four-step controls record nonempty batches. Excluded from the timing medians.",
+  "nonfinite": "The literal string Infinity preserves an infinite maximum absolute difference returned by the comparator in diverged natural 96-step windows. All fixed four-step differences are finite."
+ },
+ "cpu_regression": "sts-branch-rules-test --selections on 48259; regular, multi, generated, partially selected and >96 legal choices compared with canonical policy and candidate observation",
+ "gpu_regression": "test_leaf_growth on 48259; duplicate IDs within a warp, across tiles and piles, empty pile, negative and out-of-range indices, and unaffected deck slots",
+ "objects": {
+  "base": "4af3a87891bf54063b8094699ef71ca652fd4476db1aeadad6255908403727af",
+  "selection": "95829c6aabda92c66e3dcc50efc56f63f7f83b645465cd375b29906d4f0e0602",
+  "warp": "b16a2d84bbafee4610ca9093609ba4defe5cd605f1cec3c3bb63cc33ed6fb766",
+  "cuda_probe": "e136c19eae198a74df3214779cf57332758720def720698f694cce96208ef6f2"
+ },
+ "remote_directories": {
+  "selection": "/root/autodl-tmp/sts-selection-N1tp1U",
+  "growth": "/root/autodl-tmp/sts-leaf-exit-OovnTI"
+ },
+ "median_seconds": {
+  "selection": {
+   "control": {
+    "base": 1.286855,
+    "selection": 1.210685
+   },
+   "direct": {
+    "base": 0.9700695,
+    "selection": 0.9425669999999999
+   },
+   "real": {
+    "base": 25.14965,
+    "selection": 23.57735
+   }
+  },
+  "warp": {
+   "control": {
+    "selection": 1.2699799999999999,
+    "warp": 1.219565
+   },
+   "direct": {
+    "selection": 0.985671,
+    "warp": 0.917773
+   },
+   "real": {
+    "selection": 23.74985,
+    "warp": 22.9423
+   }
+  }
+ },
+ "max_abs_four_steps": 0.00020766258239746094,
+ "runs": {
+  "selection": [
+   {
+    "mode": "control-census",
+    "side": "base",
+    "steps": 4,
+    "sample": 2.5162,
+    "wall": 3.1691692043095827,
+    "queue": 1.23257,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2436,
+     "student_decisions_during_teacher_receipts": 1405816,
+     "device_student_packets": 2870,
+     "host_receipts": 101
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 620,
+        "max_abs": 5.960464477539062e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 998,
+        "max_abs": 0.00016021728515625
+       },
+       "values": {
+        "elements": 363,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 185,
+        "max_abs": 9.131431579589844e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    },
+    "rule_batches": {
+     "actions": [
+      3105,
+      2096646,
+      626,
+      535,
+      855,
+      834,
+      255
+     ],
+     "effects": [
+      3256,
+      4165617,
+      454,
+      358,
+      646,
+      1054,
+      744
+     ],
+     "normal": [
+      3086,
+      1908453,
+      558,
+      463,
+      832,
+      1057,
+      176
+     ],
+     "decisions": [
+      2662,
+      188193,
+      1345,
+      898,
+      386,
+      33,
+      0
+     ]
+    },
+    "kernel_resources": {
+     "rollout_student_inputs": {
+      "REG": 144,
+      "STACK": 13584,
+      "LOCAL": 0
+     },
+     "rollout_search_decisions": {
+      "REG": 201,
+      "STACK": 31632,
+      "LOCAL": 0
+     },
+     "rollout_continue_effects": {
+      "REG": 218,
+      "STACK": 10432,
+      "LOCAL": 0
+     },
+     "rollout_normal_search_decisions": {
+      "REG": 44,
+      "STACK": 8,
+      "LOCAL": 0
+     }
+    }
+   },
+   {
+    "mode": "control-census",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.40105,
+    "wall": 3.1192635037004948,
+    "queue": 1.17166,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2413,
+     "student_decisions_during_teacher_receipts": 1470751,
+     "device_student_packets": 2798,
+     "host_receipts": 98
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 580,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 984,
+        "max_abs": 0.00020170211791992188
+       },
+       "values": {
+        "elements": 363,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 174,
+        "max_abs": 9.322166442871094e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    },
+    "rule_batches": {
+     "actions": [
+      2895,
+      2096646,
+      590,
+      439,
+      796,
+      795,
+      275
+     ],
+     "effects": [
+      3077,
+      4165617,
+      480,
+      285,
+      515,
+      1047,
+      750
+     ],
+     "normal": [
+      2875,
+      1984262,
+      527,
+      381,
+      718,
+      1052,
+      197
+     ],
+     "decisions": [
+      2371,
+      112384,
+      1392,
+      764,
+      208,
+      7,
+      0
+     ]
+    },
+    "kernel_resources": {
+     "rollout_search_decisions": {
+      "REG": 76,
+      "STACK": 0,
+      "LOCAL": 0
+     },
+     "rollout_continue_effects": {
+      "REG": 218,
+      "STACK": 10432,
+      "LOCAL": 0
+     },
+     "rollout_normal_search_decisions": {
+      "REG": 55,
+      "STACK": 32,
+      "LOCAL": 0
+     },
+     "rollout_student_inputs": {
+      "REG": 84,
+      "STACK": 2648,
+      "LOCAL": 0
+     }
+    }
+   },
+   {
+    "mode": "control",
+    "side": "base",
+    "steps": 4,
+    "sample": 2.4985,
+    "wall": 3.2196698877960443,
+    "queue": 1.29845,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2713,
+     "student_decisions_during_teacher_receipts": 1451761,
+     "device_student_packets": 3183,
+     "host_receipts": 114
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 606,
+        "max_abs": 5.960464477539062e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 993,
+        "max_abs": 0.00018358230590820312
+       },
+       "values": {
+        "elements": 363,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 178,
+        "max_abs": 0.00010538101196289062
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.31056,
+    "wall": 2.969111744314432,
+    "queue": 1.14423,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2242,
+     "student_decisions_during_teacher_receipts": 1387824,
+     "device_student_packets": 2658,
+     "host_receipts": 116
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 588,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 988,
+        "max_abs": 0.00018930435180664062
+       },
+       "values": {
+        "elements": 357,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 178,
+        "max_abs": 3.886222839355469e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.43235,
+    "wall": 3.0693342201411724,
+    "queue": 1.27714,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3076,
+     "student_decisions_during_teacher_receipts": 1528952,
+     "device_student_packets": 3527,
+     "host_receipts": 112
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 538,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 997,
+        "max_abs": 0.00019478797912597656
+       },
+       "values": {
+        "elements": 359,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 182,
+        "max_abs": 6.23464584350586e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "base",
+    "steps": 4,
+    "sample": 2.4533,
+    "wall": 3.169658398255706,
+    "queue": 1.27526,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2656,
+     "student_decisions_during_teacher_receipts": 1419574,
+     "device_student_packets": 3069,
+     "host_receipts": 107
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 588,
+        "max_abs": 5.066394805908203e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 991,
+        "max_abs": 0.00020766258239746094
+       },
+       "values": {
+        "elements": 353,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 183,
+        "max_abs": 5.6624412536621094e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "base",
+    "steps": 4,
+    "sample": 2.15992,
+    "wall": 2.819407720118761,
+    "queue": 1.00824,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3971,
+     "student_decisions_during_teacher_receipts": 1724332,
+     "device_student_packets": 4169,
+     "host_receipts": 94
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 546,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 982,
+        "max_abs": 0.0001773834228515625
+       },
+       "values": {
+        "elements": 366,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 174,
+        "max_abs": 3.635883331298828e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.07234,
+    "wall": 2.6689666267484426,
+    "queue": 0.898237,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2928,
+     "student_decisions_during_teacher_receipts": 1726323,
+     "device_student_packets": 3116,
+     "host_receipts": 99
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 563,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 989,
+        "max_abs": 0.00017881393432617188
+       },
+       "values": {
+        "elements": 361,
+        "max_abs": 1.4603137969970703e-06
+       },
+       "logp": {
+        "elements": 181,
+        "max_abs": 8.928775787353516e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.15199,
+    "wall": 2.769072748720646,
+    "queue": 0.986897,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3366,
+     "student_decisions_during_teacher_receipts": 1702449,
+     "device_student_packets": 3519,
+     "host_receipts": 95
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 587,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 987,
+        "max_abs": 0.00018930435180664062
+       },
+       "values": {
+        "elements": 370,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 175,
+        "max_abs": 8.296966552734375e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "base",
+    "steps": 4,
+    "sample": 2.12182,
+    "wall": 2.769387288019061,
+    "queue": 0.931899,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3827,
+     "student_decisions_during_teacher_receipts": 1715891,
+     "device_student_packets": 4044,
+     "host_receipts": 94
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 583,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 997,
+        "max_abs": 0.0001747608184814453
+       },
+       "values": {
+        "elements": 360,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 185,
+        "max_abs": 6.67572021484375e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "base",
+    "steps": 96,
+    "sample": 25.0568,
+    "wall": 25.704889649525285,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 16795,
+     "student_decisions_during_teacher_receipts": 21381973,
+     "device_student_packets": 30436,
+     "host_receipts": 3221
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8867,
+     "search_roots": 6063,
+     "search_leaves": 2878464,
+     "search_game_actions": 76681402,
+     "search_decisions": 46051150,
+     "search_cutoff": 0,
+     "search_exit": 2333225,
+     "search_transitions": 52435654,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "reference": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "selection",
+    "steps": 96,
+    "sample": 23.6455,
+    "wall": 24.251404520124197,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 17585,
+     "student_decisions_during_teacher_receipts": 24147041,
+     "device_student_packets": 30087,
+     "host_receipts": 3102
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8868,
+     "search_roots": 6061,
+     "search_leaves": 2876416,
+     "search_game_actions": 76647821,
+     "search_decisions": 46018437,
+     "search_cutoff": 0,
+     "search_exit": 2333026,
+     "search_transitions": 52400113,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "transitions": [
+      8868,
+      8867
+     ],
+     "search_roots": [
+      6061,
+      6063
+     ],
+     "search_leaves": [
+      2876416,
+      2878464
+     ],
+     "search_game_actions": [
+      76647821,
+      76681402
+     ],
+     "search_decisions": [
+      46018437,
+      46051150
+     ],
+     "search_exit": [
+      2333026,
+      2333225
+     ],
+     "search_transitions": [
+      52400113,
+      52435654
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "phase": {
+        "elements": 5,
+        "max_abs": 7.0
+       },
+       "arg_step": {
+        "elements": 18,
+        "max_abs": 1.0
+       },
+       "gold": {
+        "elements": 4,
+        "max_abs": 0.09509508311748505
+       },
+       "run_hp": {
+        "elements": 64,
+        "max_abs": 0.260869562625885
+       },
+       "deck_ids": {
+        "elements": 2,
+        "max_abs": 119.0
+       },
+       "deck_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "potions": {
+        "elements": 3,
+        "max_abs": 4.0
+       },
+       "offer_card_ids": {
+        "elements": 3,
+        "max_abs": 189.0
+       },
+       "offer_card_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "reward_potion_ids": {
+        "elements": 1,
+        "max_abs": 4.0
+       },
+       "reward_gold": {
+        "elements": 1,
+        "max_abs": 0.09509509801864624
+       },
+       "boss_relic_ids": {
+        "elements": 3,
+        "max_abs": 109.0
+       },
+       "combat_legal": {
+        "elements": 151,
+        "max_abs": 1.0
+       },
+       "floor": {
+        "elements": 1,
+        "max_abs": 0.017857134342193604
+       },
+       "reward_stage": {
+        "elements": 4,
+        "max_abs": 1.0
+       },
+       "combat_exit_anchor": {
+        "elements": 2,
+        "max_abs": 1.0
+       },
+       "pending_card_slot": {
+        "elements": 22,
+        "max_abs": 5.0
+       },
+       "player_scalars": {
+        "elements": 146,
+        "max_abs": 0.5333333611488342
+       },
+       "player_buffs": {
+        "elements": 113,
+        "max_abs": 0.5333333611488342
+       },
+       "combat_counters": {
+        "elements": 153,
+        "max_abs": 1.5000000596046448
+       },
+       "combat_is_boss": {
+        "elements": 5,
+        "max_abs": 1.0
+       },
+       "monster_id": {
+        "elements": 5,
+        "max_abs": 58.0
+       },
+       "monster_move": {
+        "elements": 14,
+        "max_abs": 168.0
+       },
+       "monster_intent_cat": {
+        "elements": 12,
+        "max_abs": 3.0
+       },
+       "monster_scalars": {
+        "elements": 120,
+        "max_abs": 1.0
+       },
+       "monster_buffs": {
+        "elements": 87,
+        "max_abs": 0.3333333432674408
+       },
+       "hand_ids": {
+        "elements": 199,
+        "max_abs": 349.0
+       },
+       "hand_upgrades": {
+        "elements": 126,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_costs": {
+        "elements": 139,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_damage": {
+        "elements": 149,
+        "max_abs": 0.2199999988079071
+       },
+       "hand_block": {
+        "elements": 116,
+        "max_abs": 0.1599999964237213
+       },
+       "draw_counts": {
+        "elements": 328,
+        "max_abs": 2.0
+       },
+       "discard_counts": {
+        "elements": 266,
+        "max_abs": 2.0
+       },
+       "exhaust_counts": {
+        "elements": 376,
+        "max_abs": 1.0
+       },
+       "pile_upgraded_counts": {
+        "elements": 717,
+        "max_abs": 2.0
+       },
+       "pile_upgrade_sums": {
+        "elements": 717,
+        "max_abs": 0.4000000059604645
+       },
+       "search_mean": {
+        "elements": 16336,
+        "max_abs": 0.8263472318649292
+       },
+       "search_seen": {
+        "elements": 128,
+        "max_abs": 1.0
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "actions": {
+        "elements": 43,
+        "max_abs": 178.0
+       },
+       "behavior": {
+        "elements": 27533,
+        "max_abs": "Infinity"
+       },
+       "values": {
+        "elements": 9650,
+        "max_abs": 0.04089772701263428
+       },
+       "logp": {
+        "elements": 4723,
+        "max_abs": 3.851964235305786
+       },
+       "rewards": {
+        "elements": 1,
+        "max_abs": 0.0020000000949949026
+       },
+       "environment_reward": {
+        "elements": 1,
+        "max_abs": 0.002
+       },
+       "end_act": {
+        "elements": 5,
+        "max_abs": 2.0
+       },
+       "end_floor": {
+        "elements": 5,
+        "max_abs": 34.0
+       }
+      }
+     },
+     "boundary_equal": false,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "selection",
+    "steps": 96,
+    "sample": 23.5092,
+    "wall": 24.09924472682178,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 16856,
+     "student_decisions_during_teacher_receipts": 24423072,
+     "device_student_packets": 28995,
+     "host_receipts": 3038
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8868,
+     "search_roots": 6061,
+     "search_leaves": 2876416,
+     "search_game_actions": 76647792,
+     "search_decisions": 46018420,
+     "search_cutoff": 0,
+     "search_exit": 2333025,
+     "search_transitions": 52400088,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "transitions": [
+      8868,
+      8867
+     ],
+     "search_roots": [
+      6061,
+      6063
+     ],
+     "search_leaves": [
+      2876416,
+      2878464
+     ],
+     "search_game_actions": [
+      76647792,
+      76681402
+     ],
+     "search_decisions": [
+      46018420,
+      46051150
+     ],
+     "search_exit": [
+      2333025,
+      2333225
+     ],
+     "search_transitions": [
+      52400088,
+      52435654
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "phase": {
+        "elements": 5,
+        "max_abs": 7.0
+       },
+       "arg_step": {
+        "elements": 18,
+        "max_abs": 1.0
+       },
+       "gold": {
+        "elements": 4,
+        "max_abs": 0.09509508311748505
+       },
+       "run_hp": {
+        "elements": 64,
+        "max_abs": 0.260869562625885
+       },
+       "deck_ids": {
+        "elements": 2,
+        "max_abs": 119.0
+       },
+       "deck_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "potions": {
+        "elements": 3,
+        "max_abs": 4.0
+       },
+       "offer_card_ids": {
+        "elements": 3,
+        "max_abs": 189.0
+       },
+       "offer_card_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "reward_potion_ids": {
+        "elements": 1,
+        "max_abs": 4.0
+       },
+       "reward_gold": {
+        "elements": 1,
+        "max_abs": 0.09509509801864624
+       },
+       "boss_relic_ids": {
+        "elements": 3,
+        "max_abs": 109.0
+       },
+       "combat_legal": {
+        "elements": 151,
+        "max_abs": 1.0
+       },
+       "floor": {
+        "elements": 1,
+        "max_abs": 0.017857134342193604
+       },
+       "reward_stage": {
+        "elements": 4,
+        "max_abs": 1.0
+       },
+       "combat_exit_anchor": {
+        "elements": 2,
+        "max_abs": 1.0
+       },
+       "pending_card_slot": {
+        "elements": 22,
+        "max_abs": 5.0
+       },
+       "player_scalars": {
+        "elements": 146,
+        "max_abs": 0.5333333611488342
+       },
+       "player_buffs": {
+        "elements": 113,
+        "max_abs": 0.5333333611488342
+       },
+       "combat_counters": {
+        "elements": 153,
+        "max_abs": 1.5000000596046448
+       },
+       "combat_is_boss": {
+        "elements": 5,
+        "max_abs": 1.0
+       },
+       "monster_id": {
+        "elements": 5,
+        "max_abs": 58.0
+       },
+       "monster_move": {
+        "elements": 14,
+        "max_abs": 168.0
+       },
+       "monster_intent_cat": {
+        "elements": 12,
+        "max_abs": 3.0
+       },
+       "monster_scalars": {
+        "elements": 120,
+        "max_abs": 1.0
+       },
+       "monster_buffs": {
+        "elements": 87,
+        "max_abs": 0.3333333432674408
+       },
+       "hand_ids": {
+        "elements": 199,
+        "max_abs": 349.0
+       },
+       "hand_upgrades": {
+        "elements": 126,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_costs": {
+        "elements": 139,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_damage": {
+        "elements": 149,
+        "max_abs": 0.2199999988079071
+       },
+       "hand_block": {
+        "elements": 116,
+        "max_abs": 0.1599999964237213
+       },
+       "draw_counts": {
+        "elements": 328,
+        "max_abs": 2.0
+       },
+       "discard_counts": {
+        "elements": 266,
+        "max_abs": 2.0
+       },
+       "exhaust_counts": {
+        "elements": 376,
+        "max_abs": 1.0
+       },
+       "pile_upgraded_counts": {
+        "elements": 717,
+        "max_abs": 2.0
+       },
+       "pile_upgrade_sums": {
+        "elements": 717,
+        "max_abs": 0.4000000059604645
+       },
+       "search_mean": {
+        "elements": 16378,
+        "max_abs": 0.8263472318649292
+       },
+       "search_seen": {
+        "elements": 128,
+        "max_abs": 1.0
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "actions": {
+        "elements": 43,
+        "max_abs": 178.0
+       },
+       "behavior": {
+        "elements": 27723,
+        "max_abs": "Infinity"
+       },
+       "values": {
+        "elements": 9606,
+        "max_abs": 0.0408976674079895
+       },
+       "logp": {
+        "elements": 4756,
+        "max_abs": 3.851964235305786
+       },
+       "rewards": {
+        "elements": 1,
+        "max_abs": 0.0020000000949949026
+       },
+       "environment_reward": {
+        "elements": 1,
+        "max_abs": 0.002
+       },
+       "end_act": {
+        "elements": 5,
+        "max_abs": 2.0
+       },
+       "end_floor": {
+        "elements": 5,
+        "max_abs": 34.0
+       }
+      }
+     },
+     "boundary_equal": false,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "base",
+    "steps": 96,
+    "sample": 25.2425,
+    "wall": 25.903413919731975,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 17967,
+     "student_decisions_during_teacher_receipts": 22740272,
+     "device_student_packets": 31275,
+     "host_receipts": 3234
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8868,
+     "search_roots": 6061,
+     "search_leaves": 2876416,
+     "search_game_actions": 76647812,
+     "search_decisions": 46018428,
+     "search_cutoff": 0,
+     "search_exit": 2333024,
+     "search_transitions": 52400106,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "transitions": [
+      8868,
+      8867
+     ],
+     "search_roots": [
+      6061,
+      6063
+     ],
+     "search_leaves": [
+      2876416,
+      2878464
+     ],
+     "search_game_actions": [
+      76647812,
+      76681402
+     ],
+     "search_decisions": [
+      46018428,
+      46051150
+     ],
+     "search_exit": [
+      2333024,
+      2333225
+     ],
+     "search_transitions": [
+      52400106,
+      52435654
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "phase": {
+        "elements": 5,
+        "max_abs": 7.0
+       },
+       "arg_step": {
+        "elements": 18,
+        "max_abs": 1.0
+       },
+       "gold": {
+        "elements": 4,
+        "max_abs": 0.09509508311748505
+       },
+       "run_hp": {
+        "elements": 64,
+        "max_abs": 0.260869562625885
+       },
+       "deck_ids": {
+        "elements": 2,
+        "max_abs": 119.0
+       },
+       "deck_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "potions": {
+        "elements": 3,
+        "max_abs": 4.0
+       },
+       "offer_card_ids": {
+        "elements": 3,
+        "max_abs": 189.0
+       },
+       "offer_card_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "reward_potion_ids": {
+        "elements": 1,
+        "max_abs": 4.0
+       },
+       "reward_gold": {
+        "elements": 1,
+        "max_abs": 0.09509509801864624
+       },
+       "boss_relic_ids": {
+        "elements": 3,
+        "max_abs": 109.0
+       },
+       "combat_legal": {
+        "elements": 151,
+        "max_abs": 1.0
+       },
+       "floor": {
+        "elements": 1,
+        "max_abs": 0.017857134342193604
+       },
+       "reward_stage": {
+        "elements": 4,
+        "max_abs": 1.0
+       },
+       "combat_exit_anchor": {
+        "elements": 2,
+        "max_abs": 1.0
+       },
+       "pending_card_slot": {
+        "elements": 22,
+        "max_abs": 5.0
+       },
+       "player_scalars": {
+        "elements": 146,
+        "max_abs": 0.5333333611488342
+       },
+       "player_buffs": {
+        "elements": 113,
+        "max_abs": 0.5333333611488342
+       },
+       "combat_counters": {
+        "elements": 153,
+        "max_abs": 1.5000000596046448
+       },
+       "combat_is_boss": {
+        "elements": 5,
+        "max_abs": 1.0
+       },
+       "monster_id": {
+        "elements": 5,
+        "max_abs": 58.0
+       },
+       "monster_move": {
+        "elements": 14,
+        "max_abs": 168.0
+       },
+       "monster_intent_cat": {
+        "elements": 12,
+        "max_abs": 3.0
+       },
+       "monster_scalars": {
+        "elements": 120,
+        "max_abs": 1.0
+       },
+       "monster_buffs": {
+        "elements": 87,
+        "max_abs": 0.3333333432674408
+       },
+       "hand_ids": {
+        "elements": 199,
+        "max_abs": 349.0
+       },
+       "hand_upgrades": {
+        "elements": 126,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_costs": {
+        "elements": 139,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_damage": {
+        "elements": 149,
+        "max_abs": 0.2199999988079071
+       },
+       "hand_block": {
+        "elements": 116,
+        "max_abs": 0.1599999964237213
+       },
+       "draw_counts": {
+        "elements": 328,
+        "max_abs": 2.0
+       },
+       "discard_counts": {
+        "elements": 266,
+        "max_abs": 2.0
+       },
+       "exhaust_counts": {
+        "elements": 376,
+        "max_abs": 1.0
+       },
+       "pile_upgraded_counts": {
+        "elements": 717,
+        "max_abs": 2.0
+       },
+       "pile_upgrade_sums": {
+        "elements": 717,
+        "max_abs": 0.4000000059604645
+       },
+       "search_mean": {
+        "elements": 16704,
+        "max_abs": 0.8263472318649292
+       },
+       "search_seen": {
+        "elements": 128,
+        "max_abs": 1.0
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "actions": {
+        "elements": 43,
+        "max_abs": 178.0
+       },
+       "behavior": {
+        "elements": 27554,
+        "max_abs": "Infinity"
+       },
+       "values": {
+        "elements": 9655,
+        "max_abs": 0.0408976674079895
+       },
+       "logp": {
+        "elements": 4733,
+        "max_abs": 3.851964235305786
+       },
+       "rewards": {
+        "elements": 1,
+        "max_abs": 0.0020000000949949026
+       },
+       "environment_reward": {
+        "elements": 1,
+        "max_abs": 0.002
+       },
+       "end_act": {
+        "elements": 5,
+        "max_abs": 2.0
+       },
+       "end_floor": {
+        "elements": 5,
+        "max_abs": 34.0
+       }
+      }
+     },
+     "boundary_equal": false,
+     "episode_starts_equal": true
+    }
+   }
+  ],
+  "warp": [
+   {
+    "mode": "control-census",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.35652,
+    "wall": 2.917831329628825,
+    "queue": 1.2223,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2812,
+     "student_decisions_during_teacher_receipts": 1529449,
+     "device_student_packets": 3254,
+     "host_receipts": 110
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 552,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 983,
+        "max_abs": 0.000171661376953125
+       },
+       "values": {
+        "elements": 350,
+        "max_abs": 1.3113021850585938e-06
+       },
+       "logp": {
+        "elements": 177,
+        "max_abs": 7.605552673339844e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    },
+    "rule_batches": {
+     "actions": [
+      3311,
+      2096646,
+      836,
+      517,
+      866,
+      855,
+      237
+     ],
+     "effects": [
+      3588,
+      4165617,
+      717,
+      409,
+      617,
+      1127,
+      718
+     ],
+     "normal": [
+      3295,
+      1984262,
+      768,
+      472,
+      816,
+      1051,
+      188
+     ],
+     "decisions": [
+      2543,
+      112384,
+      1593,
+      761,
+      177,
+      12,
+      0
+     ]
+    },
+    "kernel_resources": {
+     "rollout_search_decisions": {
+      "REG": 76,
+      "STACK": 0,
+      "LOCAL": 0
+     },
+     "rollout_continue_effects": {
+      "REG": 218,
+      "STACK": 10432,
+      "LOCAL": 0
+     },
+     "rollout_normal_search_decisions": {
+      "REG": 55,
+      "STACK": 32,
+      "LOCAL": 0
+     },
+     "rollout_student_inputs": {
+      "REG": 84,
+      "STACK": 2648,
+      "LOCAL": 0
+     }
+    }
+   },
+   {
+    "mode": "control-census",
+    "side": "warp",
+    "steps": 4,
+    "sample": 2.292,
+    "wall": 2.968614213168621,
+    "queue": 1.16989,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2578,
+     "student_decisions_during_teacher_receipts": 1496654,
+     "device_student_packets": 3007,
+     "host_receipts": 97
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 567,
+        "max_abs": 5.364418029785156e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 987,
+        "max_abs": 0.00014257431030273438
+       },
+       "values": {
+        "elements": 347,
+        "max_abs": 1.1920928955078125e-06
+       },
+       "logp": {
+        "elements": 181,
+        "max_abs": 9.679794311523438e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    },
+    "rule_batches": {
+     "actions": [
+      3138,
+      2096646,
+      711,
+      488,
+      840,
+      839,
+      260
+     ],
+     "effects": [
+      3344,
+      4165617,
+      613,
+      333,
+      496,
+      1168,
+      734
+     ],
+     "normal": [
+      3132,
+      1984262,
+      655,
+      356,
+      840,
+      1101,
+      180
+     ],
+     "decisions": [
+      2476,
+      112384,
+      1490,
+      782,
+      199,
+      5,
+      0
+     ]
+    },
+    "kernel_resources": {
+     "rollout_search_decisions": {
+      "REG": 76,
+      "STACK": 0,
+      "LOCAL": 0
+     },
+     "rollout_continue_effects": {
+      "REG": 218,
+      "STACK": 10432,
+      "LOCAL": 0
+     },
+     "rollout_normal_search_decisions": {
+      "REG": 55,
+      "STACK": 32,
+      "LOCAL": 0
+     },
+     "rollout_student_inputs": {
+      "REG": 84,
+      "STACK": 2648,
+      "LOCAL": 0
+     }
+    }
+   },
+   {
+    "mode": "control",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.33492,
+    "wall": 3.018541444092989,
+    "queue": 1.23251,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2854,
+     "student_decisions_during_teacher_receipts": 1520003,
+     "device_student_packets": 3362,
+     "host_receipts": 111
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 559,
+        "max_abs": 5.960464477539062e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 986,
+        "max_abs": 0.00016880035400390625
+       },
+       "values": {
+        "elements": 345,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 179,
+        "max_abs": 0.00013327598571777344
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "warp",
+    "steps": 4,
+    "sample": 2.32895,
+    "wall": 3.01851867698133,
+    "queue": 1.21452,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2753,
+     "student_decisions_during_teacher_receipts": 1493467,
+     "device_student_packets": 3093,
+     "host_receipts": 96
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 586,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 995,
+        "max_abs": 0.00017762184143066406
+       },
+       "values": {
+        "elements": 350,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 183,
+        "max_abs": 0.0001354217529296875
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "warp",
+    "steps": 4,
+    "sample": 2.32793,
+    "wall": 2.918568529188633,
+    "queue": 1.22461,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2740,
+     "student_decisions_during_teacher_receipts": 1410761,
+     "device_student_packets": 3222,
+     "host_receipts": 121
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 567,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 984,
+        "max_abs": 0.00017690658569335938
+       },
+       "values": {
+        "elements": 366,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 178,
+        "max_abs": 7.200241088867188e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "control",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.4148,
+    "wall": 3.018514385446906,
+    "queue": 1.30745,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 2958,
+     "student_decisions_during_teacher_receipts": 1445407,
+     "device_student_packets": 3446,
+     "host_receipts": 117
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 553,
+        "max_abs": 5.066394805908203e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 986,
+        "max_abs": 0.00016021728515625
+       },
+       "values": {
+        "elements": 350,
+        "max_abs": 1.4603137969970703e-06
+       },
+       "logp": {
+        "elements": 179,
+        "max_abs": 3.6835670471191406e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.10845,
+    "wall": 2.7182569820433855,
+    "queue": 0.982621,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3344,
+     "student_decisions_during_teacher_receipts": 1711170,
+     "device_student_packets": 3496,
+     "host_receipts": 95
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 564,
+        "max_abs": 4.76837158203125e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 986,
+        "max_abs": 0.00016927719116210938
+       },
+       "values": {
+        "elements": 360,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 180,
+        "max_abs": 0.00011563301086425781
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "warp",
+    "steps": 4,
+    "sample": 2.00744,
+    "wall": 2.61818128824234,
+    "queue": 0.905598,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3204,
+     "student_decisions_during_teacher_receipts": 1722959,
+     "device_student_packets": 3394,
+     "host_receipts": 96
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 588,
+        "max_abs": 5.662441253662109e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 987,
+        "max_abs": 0.00016117095947265625
+       },
+       "values": {
+        "elements": 351,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 181,
+        "max_abs": 0.0001049041748046875
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "warp",
+    "steps": 4,
+    "sample": 2.03575,
+    "wall": 2.668025253340602,
+    "queue": 0.929948,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3119,
+     "student_decisions_during_teacher_receipts": 1718657,
+     "device_student_packets": 3270,
+     "host_receipts": 99
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 562,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 978,
+        "max_abs": 0.0001583099365234375
+       },
+       "values": {
+        "elements": 348,
+        "max_abs": 1.4901161193847656e-06
+       },
+       "logp": {
+        "elements": 177,
+        "max_abs": 8.296966552734375e-05
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "direct",
+    "side": "selection",
+    "steps": 4,
+    "sample": 2.10763,
+    "wall": 2.7184213399887085,
+    "queue": 0.988721,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 3527,
+     "student_decisions_during_teacher_receipts": 1738388,
+     "device_student_packets": 3766,
+     "host_receipts": 102
+    },
+    "work": {
+     "real_actions": 512,
+     "transitions": 374,
+     "search_roots": 235,
+     "search_leaves": 112384,
+     "search_game_actions": 2996311,
+     "search_decisions": 1833510,
+     "search_cutoff": 0,
+     "search_exit": 87965,
+     "search_transitions": 2057661,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 624,
+        "max_abs": 4.172325134277344e-07
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 983,
+        "max_abs": 0.00018930435180664062
+       },
+       "values": {
+        "elements": 358,
+        "max_abs": 1.4007091522216797e-06
+       },
+       "logp": {
+        "elements": 177,
+        "max_abs": 0.00011014938354492188
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "selection",
+    "steps": 96,
+    "sample": 23.8131,
+    "wall": 24.399469947442412,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 18399,
+     "student_decisions_during_teacher_receipts": 24270332,
+     "device_student_packets": 31408,
+     "host_receipts": 3272
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8867,
+     "search_roots": 6063,
+     "search_leaves": 2878464,
+     "search_game_actions": 76681338,
+     "search_decisions": 46051120,
+     "search_cutoff": 0,
+     "search_exit": 2333225,
+     "search_transitions": 52435621,
+     "optimizer_updates": 0
+    },
+    "diff": {},
+    "comparison": {
+     "reference": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "warp",
+    "steps": 96,
+    "sample": 23.2135,
+    "wall": 23.798370575532317,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 19696,
+     "student_decisions_during_teacher_receipts": 25186954,
+     "device_student_packets": 31957,
+     "host_receipts": 3012
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8867,
+     "search_roots": 6063,
+     "search_leaves": 2878464,
+     "search_game_actions": 76681348,
+     "search_decisions": 46051127,
+     "search_cutoff": 0,
+     "search_exit": 2333227,
+     "search_transitions": 52435630,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "search_game_actions": [
+      76681348,
+      76681338
+     ],
+     "search_decisions": [
+      46051127,
+      46051120
+     ],
+     "search_exit": [
+      2333227,
+      2333225
+     ],
+     "search_transitions": [
+      52435630,
+      52435621
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 16552,
+        "max_abs": 0.005321413278579712
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 27277,
+        "max_abs": 1.4169034957885742
+       },
+       "values": {
+        "elements": 9541,
+        "max_abs": 2.205371856689453e-06
+       },
+       "logp": {
+        "elements": 4711,
+        "max_abs": 0.037007272243499756
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "warp",
+    "steps": 96,
+    "sample": 22.6711,
+    "wall": 23.24600581265986,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 18479,
+     "student_decisions_during_teacher_receipts": 24669620,
+     "device_student_packets": 30695,
+     "host_receipts": 2940
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8868,
+     "search_roots": 6061,
+     "search_leaves": 2876416,
+     "search_game_actions": 76647802,
+     "search_decisions": 46018436,
+     "search_cutoff": 0,
+     "search_exit": 2333027,
+     "search_transitions": 52400101,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "transitions": [
+      8868,
+      8867
+     ],
+     "search_roots": [
+      6061,
+      6063
+     ],
+     "search_leaves": [
+      2876416,
+      2878464
+     ],
+     "search_game_actions": [
+      76647802,
+      76681338
+     ],
+     "search_decisions": [
+      46018436,
+      46051120
+     ],
+     "search_exit": [
+      2333027,
+      2333225
+     ],
+     "search_transitions": [
+      52400101,
+      52435621
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "phase": {
+        "elements": 5,
+        "max_abs": 7.0
+       },
+       "arg_step": {
+        "elements": 18,
+        "max_abs": 1.0
+       },
+       "gold": {
+        "elements": 4,
+        "max_abs": 0.09509508311748505
+       },
+       "run_hp": {
+        "elements": 64,
+        "max_abs": 0.260869562625885
+       },
+       "deck_ids": {
+        "elements": 2,
+        "max_abs": 119.0
+       },
+       "deck_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "potions": {
+        "elements": 3,
+        "max_abs": 4.0
+       },
+       "offer_card_ids": {
+        "elements": 3,
+        "max_abs": 189.0
+       },
+       "offer_card_upgrades": {
+        "elements": 2,
+        "max_abs": 0.20000000298023224
+       },
+       "reward_potion_ids": {
+        "elements": 1,
+        "max_abs": 4.0
+       },
+       "reward_gold": {
+        "elements": 1,
+        "max_abs": 0.09509509801864624
+       },
+       "boss_relic_ids": {
+        "elements": 3,
+        "max_abs": 109.0
+       },
+       "combat_legal": {
+        "elements": 151,
+        "max_abs": 1.0
+       },
+       "floor": {
+        "elements": 1,
+        "max_abs": 0.017857134342193604
+       },
+       "reward_stage": {
+        "elements": 4,
+        "max_abs": 1.0
+       },
+       "combat_exit_anchor": {
+        "elements": 2,
+        "max_abs": 1.0
+       },
+       "pending_card_slot": {
+        "elements": 22,
+        "max_abs": 5.0
+       },
+       "player_scalars": {
+        "elements": 146,
+        "max_abs": 0.5333333611488342
+       },
+       "player_buffs": {
+        "elements": 113,
+        "max_abs": 0.5333333611488342
+       },
+       "combat_counters": {
+        "elements": 153,
+        "max_abs": 1.5000000596046448
+       },
+       "combat_is_boss": {
+        "elements": 5,
+        "max_abs": 1.0
+       },
+       "monster_id": {
+        "elements": 5,
+        "max_abs": 58.0
+       },
+       "monster_move": {
+        "elements": 14,
+        "max_abs": 168.0
+       },
+       "monster_intent_cat": {
+        "elements": 12,
+        "max_abs": 3.0
+       },
+       "monster_scalars": {
+        "elements": 120,
+        "max_abs": 1.0
+       },
+       "monster_buffs": {
+        "elements": 87,
+        "max_abs": 0.3333333432674408
+       },
+       "hand_ids": {
+        "elements": 199,
+        "max_abs": 349.0
+       },
+       "hand_upgrades": {
+        "elements": 126,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_costs": {
+        "elements": 139,
+        "max_abs": 0.20000000298023224
+       },
+       "hand_damage": {
+        "elements": 149,
+        "max_abs": 0.2199999988079071
+       },
+       "hand_block": {
+        "elements": 116,
+        "max_abs": 0.1599999964237213
+       },
+       "draw_counts": {
+        "elements": 328,
+        "max_abs": 2.0
+       },
+       "discard_counts": {
+        "elements": 266,
+        "max_abs": 2.0
+       },
+       "exhaust_counts": {
+        "elements": 376,
+        "max_abs": 1.0
+       },
+       "pile_upgraded_counts": {
+        "elements": 717,
+        "max_abs": 2.0
+       },
+       "pile_upgrade_sums": {
+        "elements": 717,
+        "max_abs": 0.4000000059604645
+       },
+       "search_mean": {
+        "elements": 16253,
+        "max_abs": 0.8263472318649292
+       },
+       "search_seen": {
+        "elements": 128,
+        "max_abs": 1.0
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "actions": {
+        "elements": 43,
+        "max_abs": 178.0
+       },
+       "behavior": {
+        "elements": 27588,
+        "max_abs": "Infinity"
+       },
+       "values": {
+        "elements": 9635,
+        "max_abs": 0.04089772701263428
+       },
+       "logp": {
+        "elements": 4750,
+        "max_abs": 3.851935625076294
+       },
+       "rewards": {
+        "elements": 1,
+        "max_abs": 0.0020000000949949026
+       },
+       "environment_reward": {
+        "elements": 1,
+        "max_abs": 0.002
+       },
+       "end_act": {
+        "elements": 5,
+        "max_abs": 2.0
+       },
+       "end_floor": {
+        "elements": 5,
+        "max_abs": 34.0
+       }
+      }
+     },
+     "boundary_equal": false,
+     "episode_starts_equal": true
+    }
+   },
+   {
+    "mode": "real",
+    "side": "selection",
+    "steps": 96,
+    "sample": 23.6866,
+    "wall": 24.2966168243438,
+    "queue": null,
+    "dispatch": {
+     "student_packets_during_teacher_receipts": 18373,
+     "student_decisions_during_teacher_receipts": 23897629,
+     "device_student_packets": 30740,
+     "host_receipts": 3039
+    },
+    "work": {
+     "real_actions": 12288,
+     "transitions": 8867,
+     "search_roots": 6063,
+     "search_leaves": 2878464,
+     "search_game_actions": 76681370,
+     "search_decisions": 46051128,
+     "search_cutoff": 0,
+     "search_exit": 2333226,
+     "search_transitions": 52435633,
+     "optimizer_updates": 0
+    },
+    "diff": {
+     "search_game_actions": [
+      76681370,
+      76681338
+     ],
+     "search_decisions": [
+      46051128,
+      46051120
+     ],
+     "search_exit": [
+      2333226,
+      2333225
+     ],
+     "search_transitions": [
+      52435633,
+      52435621
+     ]
+    },
+    "comparison": {
+     "observations": {
+      "fields": 89,
+      "changed": {
+       "search_mean": {
+        "elements": 16243,
+        "max_abs": 0.005321383476257324
+       }
+      }
+     },
+     "targets": {
+      "fields": 10,
+      "changed": {
+       "behavior": {
+        "elements": 27471,
+        "max_abs": 1.416905403137207
+       },
+       "values": {
+        "elements": 9555,
+        "max_abs": 2.3245811462402344e-06
+       },
+       "logp": {
+        "elements": 4718,
+        "max_abs": 0.00824880599975586
+       }
+      }
+     },
+     "boundary_equal": true,
+     "episode_starts_equal": true
+    }
+   }
+  ]
+ },
+ "rule_compilation": {
+  "toolchain": "NVRTC 13.2.86, compute_120, same frozen training inputs and preprocessing flags as sm_120. Repeat with --generate-line-info for instruction attribution.",
+  "ir": {
+   "ptx_sha256": "37b083d2ebb8b2fafaddda8e9f55770813e666f4701dea6bf39dc86ebe6329e6",
+   "entry_points": {
+    "rollout_continue_effects": {
+     "reachable_direct_functions": 291,
+     "largest": [
+      {
+       "local_depot_bytes": 9744,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::MonsterGroup::doMonsterTurn(sts::BattleContext&)",
+        "sts::Monster::takeTurn(sts::BattleContext&)"
+       ]
+      },
+      {
+       "local_depot_bytes": 5968,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::begin(sts::BattleContext&, sts::search::Action)",
+        "sts::BattleContext::drinkPotion(int, int)"
+       ]
+      },
+      {
+       "local_depot_bytes": 3344,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::playCardQueueItem(sts::CardQueueItem, bool)",
+        "sts::BattleContext::useCard(bool)",
+        "sts::BattleContext::useSkillCard()"
+       ]
+      },
+      {
+       "local_depot_bytes": 2576,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::onTurnEnding()",
+        "sts::Player::applyEndOfTurnPowers(sts::BattleContext&)"
+       ]
+      },
+      {
+       "local_depot_bytes": 2544,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::playCardQueueItem(sts::CardQueueItem, bool)",
+        "sts::BattleContext::useCard(bool)",
+        "sts::BattleContext::usePowerCard()"
+       ]
+      },
+      {
+       "local_depot_bytes": 1392,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::afterMonsterTurns()",
+        "sts::Player::applyStartOfTurnPowers(sts::BattleContext&)"
+       ]
+      },
+      {
+       "local_depot_bytes": 1312,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::playCardQueueItem(sts::CardQueueItem, bool)",
+        "sts::BattleContext::useCard(bool)",
+        "sts::BattleContext::useAttackCard()"
+       ]
+      },
+      {
+       "local_depot_bytes": 1280,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::playCardQueueItem(sts::CardQueueItem, bool)",
+        "sts::BattleContext::useCard(bool)",
+        "sts::BattleContext::onUsePowerCard()",
+        "sts::BattleContext::onUseCardRelics()"
+       ]
+      },
+      {
+       "local_depot_bytes": 1248,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::ActionQueue<50>::runFront(sts::BattleContext&)",
+        "sts::Monster::attacked(sts::BattleContext&, int)",
+        "sts::Monster::attackedUnblockedHelper(sts::BattleContext&, int)"
+       ]
+      },
+      {
+       "local_depot_bytes": 1136,
+       "chain": [
+        "rollout_continue_effects",
+        "successor_branches::step(sts::BattleContext&)",
+        "sts::BattleContext::afterMonsterTurns()",
+        "sts::Player::applyStartOfTurnRelics(sts::BattleContext&)"
+       ]
+      }
+     ]
+    },
+    "rollout_search_decisions": {
+     "reachable_direct_functions": 2,
+     "largest": [
+      {
+       "local_depot_bytes": 8,
+       "chain": [
+        "rollout_search_decisions",
+        "gpu_fail(int)"
+       ]
+      },
+      {
+       "local_depot_bytes": 0,
+       "chain": [
+        "rollout_search_decisions"
+       ]
+      }
+     ]
+    },
+    "rollout_student_inputs": {
+     "reachable_direct_functions": 4,
+     "largest": [
+      {
+       "local_depot_bytes": 2640,
+       "chain": [
+        "rollout_student_inputs"
+       ]
+      },
+      {
+       "local_depot_bytes": 8,
+       "chain": [
+        "rollout_student_inputs",
+        "gpu_fail(int)"
+       ]
+      },
+      {
+       "local_depot_bytes": 0,
+       "chain": [
+        "rollout_student_inputs",
+        "sts::CardInstance::updateCost(int)"
+       ]
+      },
+      {
+       "local_depot_bytes": 0,
+       "chain": [
+        "rollout_student_inputs",
+        "float deck_input::token<true, sts::BattleContext, deck_input::NormalScalars, deck_input::NormalCategories>(sts::BattleContext const&, unsigned long long const*, deck_input::NormalScalars, deck_input::NormalCategories, float const*, int const*, float const*, int, int, int)"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "line_info_sha256": "964650f89e7f77cda6bc0a5df644615434f9c00dbd8f5686e12ed75c8215463a",
+  "inlined_local_ops": {
+   "Monster8takeTurn": {
+    "static_local_instructions": 1338,
+    "direct_source_files": {
+     "program_effect.h": 371,
+     "ActionQueue.h": 67,
+     "device_std.h": 482,
+     "MonsterSpecific.cpp": 44,
+     "Actions.cpp": 334,
+     "MonsterGroup.cpp": 40
+    }
+   },
+   "BattleContext11drinkPotion": {
+    "static_local_instructions": 367,
+    "direct_source_files": {
+     "program_effect.h": 103,
+     "device_std.h": 243,
+     "ActionQueue.h": 21
+    }
+   },
+   "BattleContext12useSkillCard": {
+    "static_local_instructions": 242,
+    "direct_source_files": {
+     "program_effect.h": 118,
+     "device_std.h": 69,
+     "ActionQueue.h": 21,
+     "CardInstance.cpp": 13,
+     "BattleContext.cpp": 21
+    }
+   }
+  },
+  "method": "From each entry visit unique directly named PTX calls (including the entry); sum .local .align N .b8 declarations within each function. Attribute static ld.local and st.local to their source using .loc (direct inlined source). These are static code counts, not run-time frequencies or individual latency.",
+  "generated_rule_sites": {
+   "method": "In the emitted function, exclude comments. Count direct addToBot/addToTop(Actions::factory(...)) sites, including templated calls. Count actionQueue.pushFront/Back(emit_...) separately; helper functions are not included.",
+   "Monster::takeTurn": {
+    "move_cases_including_invalid": 197,
+    "via_generic_action": 59,
+    "templated_of_generic": 43,
+    "direct_emit": 159
+   },
+   "BattleContext::drinkPotion": {
+    "potion_cases": 44,
+    "via_generic_action": 41,
+    "templated_of_generic": 18,
+    "direct_emit": 0
+   },
+   "BattleContext::useSkillCard": {
+    "via_generic_action": 25,
+    "templated_of_generic": 21,
+    "direct_emit": 55
+   },
+   "example": "ACID_SLIME_L_LICK constructs Actions::DebuffPlayer<PS::WEAK>(2,true) and passes it to addToBot. Its next RollMove is a direct write of a numbered PendingInstruction."
+  }
+ },
+ "historical_long_action_ablation": {
+  "source": "skipped-actions-568-20261128.json.gz",
+  "scope": "Four old, fixed-input GPU search frames. The metric is rule time summed over per-frame medians. This differs from the native 4-step whole queue and from the 768-step recovery target.",
+  "all_rows": 84915,
+  "skipped_per_group": 8486,
+  "rule_time_drop_percent": {
+   "shortest": 0.69,
+   "random": 2.35,
+   "longest": 26.5,
+   "all_end_turns": 32.11
+  },
+  "median_rule_iterations": {
+   "play_card": 4,
+   "end_turn": 18
+  }
+ }
+}
