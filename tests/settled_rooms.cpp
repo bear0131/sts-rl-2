@@ -116,6 +116,21 @@ void checkSearchService(Arena &mem, const Module &module) {
             check(cuMemsetD32Async(chosen + i * sizeof(unsigned), 1, 1, s), "mark student grid");
         });
     }
+    // Drive admission with ready rows and independently runnable pages.
+    // The five bitmaps must be disjoint from the page-pool status.
+    const auto pending = mem.allocate(sizeof(unsigned));
+    const auto idle = mem.allocate(sizeof(unsigned));
+    auto upstream = queues;
+    upstream.rules.words = reinterpret_cast<unsigned *>(pending);
+    upstream.pages.freeWords = reinterpret_cast<unsigned *>(idle);
+    upstream.pages.unseeded = reinterpret_cast<unsigned *>(idle);
+    const auto advance = body.condition();
+    const auto fillMarker = mem.allocate(sizeof(unsigned));
+    body.kernels([&](CUstream s) {
+        module.runOn(s, "room_fill_student_from_rules", 1, 32, advance, open, upstream, 64, service);
+    });
+    auto rule = body.branch(advance, CU_GRAPH_COND_TYPE_IF);
+    rule.kernels([&](CUstream s) { check(cuMemsetD32Async(fillMarker, 1, 1, s), "mark independent rule work"); });
     CUgraphExec exec;
     check(cuGraphInstantiateWithFlags(&exec, graph.graph, 0), "instantiate scheduler test");
     auto run = [&](SearchService state, int n, int wave, int queued, int remaining, int teacherRows,
@@ -155,6 +170,22 @@ void checkSearchService(Arena &mem, const Module &module) {
     run({1, 1, 0}, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, 0);
     run({1, 0, 0}, 0, 0, 0, 1, 0, 0, {1, 0, 0, 1}, 0, 2);
     run({1, 1, 0}, 0, 0, 0, 1, 0, 0, {1, 0, 0, 0}, 0, 2);
+    auto checkFill = [&](unsigned queued, unsigned runnable, bool wanted) {
+        SearchService state{};
+        const StudentCursor fifo{0x100000001ull, 0x100000001ull + queued};
+        check(cuMemcpyHtoD(cursor, &fifo, sizeof(fifo)), "set wide cursor");
+        check(cuMemcpyHtoD(service, &state, sizeof(state)), "release teacher");
+        check(cuMemcpyHtoD(pending, &runnable, sizeof(runnable)), "set runnable pages");
+        check(cuMemsetD32Async(fillMarker, 0, 1, nullptr), "reset refill decision");
+        check(cuGraphLaunch(exec, nullptr), "check packet refill");
+        require(readback<unsigned>(fillMarker, 1)[0] == unsigned(wanted), "incorrect rule refill decision");
+    };
+    checkFill(0, 0, false);
+    checkFill(0, 1, true);
+    checkFill(20, 1, false);
+    checkFill(20, ~0u, true);
+    checkFill(63, 1, true);
+    checkFill(64, ~0u, false);
     auto checkGrid = [&](int rows, int tokens, int queries, int actions, int expected) {
         const int totals[] = {tokens, queries, 0, 0, rows, actions};
         check(cuMemcpyHtoD(frameTotals, totals, sizeof(totals)), "set packed frame totals");

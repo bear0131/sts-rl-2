@@ -64,6 +64,37 @@ extern "C" __global__ void room_student_grid(unsigned long long tiny, unsigned l
 extern "C" __global__ void room_need_student_frame(unsigned long long flag, const sts::train::StudentWork *work) {
     cudaGraphSetConditional(flag, !work->counts[0]);
 }
+// Estimate the number of independent pages that another rule sweep can
+// advance. One slow effect must not hold a ready packet at the tail.
+extern "C" __global__ void room_fill_student_from_rules(unsigned long long advance,
+        const unsigned long long *open, sts::train::SearchQueues q, int preferredRows,
+        const sts::train::SearchService *service) {
+    using namespace rule_conditions;
+    const int ready = static_cast<int>(q.student.cursor->tail - q.student.cursor->head);
+    bool more = false;
+    unsigned returned = 0;
+    if (!threadIdx.x && service->teacherOwnsReceipt) returned = readyWord(&service->teacherFinished);
+    if (ready < preferredRows && !__shfl_sync(~0u, returned, 0)) {
+        const int words = (q.pages.count + 31) / 32;
+        int pages = 0, free = 0, unseeded = 0;
+        for (int i = threadIdx.x; i < words; i += 32) {
+            pages += __popc(readyWord(q.rules.words + i) | readyWord(q.effects.words + i) |
+                            readyWord(q.normal.words + i) | readyWord(q.decisions.words + i));
+            free += __popc(readyWord(q.pages.freeWords + i));
+        }
+        for (int g = threadIdx.x; g < q.pages.games; g += 32)
+            unseeded += readyWord(q.pages.unseeded + g);
+        pages = __reduce_add_sync(~0u, pages);
+        free = __reduce_add_sync(~0u, free);
+        unseeded = __reduce_add_sync(~0u, unseeded);
+        const bool opening = openRoot(open);
+        // With no ready row, advance any runnable work. With an underfilled
+        // frame, ask for enough producers to double it or fill the deficit.
+        const int needed = ready ? min(preferredRows - ready, max(32, ready)) : 1;
+        more = pages + min(free, unseeded) >= needed || (opening && (!ready || free));
+    }
+    if (!threadIdx.x) cudaGraphSetConditional(advance, more);
+}
 extern "C" __global__ void room_prefetch_student_frame(unsigned long long flag, sts::train::StudentReady ready,
         int preferredRows) {
     cudaGraphSetConditional(flag, ready.cursor->tail - ready.cursor->head >= preferredRows);
@@ -97,6 +128,5 @@ extern "C" __global__ void room_student_delivery(unsigned long long drain, unsig
     const bool overlap = service->teacherOwnsReceipt != 0;
     const bool returned = overlap && rule_conditions::readyWord(&service->teacherFinished);
     cudaGraphSetConditional(dispatch, collect && !overlap);
-    cudaGraphSetConditional(drain, issued && !returned && !collect &&
-                            rule_conditions::readyWord(&service->independentRulesRunning));
+    cudaGraphSetConditional(drain, issued && !returned && !collect);
 }

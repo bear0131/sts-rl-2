@@ -297,19 +297,27 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             rooms.runOn(s, "room_begin_search_service", 1, 1, outer, service, totals);
         });
         auto epoch = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
-        auto ruleSweep = epoch;
-        runRules(ruleSweep, packetRules);
-        // Drain model packets while the sibling rule sweep can still be running.
+        // The input producer runs its own rule work, including during a forward pass.
         const auto drain = epoch.condition();
         epoch.kernels([&](CUstream s) { rooms.runOn(s, "room_begin_student_drain", 1, 1, drain); });
         auto pass = epoch.branch(drain, CU_GRAPH_COND_TYPE_WHILE);
+        auto gather = [&](GraphBody &producer) {
+            const auto advance = producer.condition();
+            auto inspect = [&](CUstream s) {
+                live.runOn(s, "rollout_collect_students", pageBlocks, 128, studentReady);
+                rooms.runOn(s, "room_fill_student_from_rules", 1, 32, advance, real.window.open, queues,
+                            batch, service);
+            };
+            producer.kernels(inspect);
+            auto fill = producer.branch(advance, CU_GRAPH_COND_TYPE_WHILE);
+            runRules(fill, packetRules);
+            fill.kernels(inspect);
+        };
         auto encode = [&](GraphBody &producer, const InputBank &bank, bool ahead) {
             const auto &[frame, work, variants] = bank;
             producer.kernels([&](CUstream s) {
                 check(cuMemsetD8Async(work, 0, sizeof(StudentWork), s), "reset student input bank");
                 check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "reset packed totals");
-                if (!ahead)
-                    live.runOn(s, "rollout_collect_students", pageBlocks, 128, studentReady);
                 live.runOn(s, "rollout_student_charges", (batch + 127) / 128, 128, studentReady, progress, growing,
                            cap, batch, charges);
                 live.runOn(s, "rollout_admit_student_packet", 1, studentAdmissionThreads, studentReady, charges,
@@ -354,6 +362,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         auto need = pass.condition();
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_need_student_frame", 1, 1, need, front.work); });
         auto refill = pass.branch(need, CU_GRAPH_COND_TYPE_IF);
+        gather(refill);
         encode(refill, front, false);
 
         // Fork from one graph node. The encoder and forward pass operate on
@@ -363,10 +372,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             pass.kernels([&](CUstream s) { rooms.runOn(s, "room_consume_student_frame", 1, 1, run, current.work); });
             auto busy = pass.branch(run, CU_GRAPH_COND_TYPE_IF);
             auto producer = busy;
+            gather(producer);
             const auto ready = producer.condition();
             producer.kernels([&](CUstream s) {
-                live.runOn(s, "rollout_collect_students", pageBlocks, 128, studentReady);
-                rooms.runOn(s, "room_prefetch_student_frame", 1, 1, ready, studentReady, std::min(2048, batch));
+                rooms.runOn(s, "room_prefetch_student_frame", 1, 1, ready, studentReady, 1);
             });
             auto fill = producer.branch(ready, CU_GRAPH_COND_TYPE_IF);
             encode(fill, next, true);
@@ -379,7 +388,6 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, traffic, service); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);
         harvest.kernels([&](CUstream s) { preparePacket(s, outer, drain); });
-        epoch.join({ruleSweep.last, epoch.last});
         epoch.kernels([&](CUstream s) {
             rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service, front.work);
         });
