@@ -13,7 +13,7 @@ class StudentDeviceGraph {
     std::vector<std::unique_ptr<ModelTile>> models;
     CUgraphExec exec{};
 public:
-    template<class Build> explicit StudentDeviceGraph(Build build) {
+    template<class Build> explicit StudentDeviceGraph(Build build, bool upload = false) {
         CUcontext context{};
         check(cuCtxGetCurrent(&context), "get student context");
         GraphOwner root;
@@ -23,6 +23,10 @@ public:
         GraphBody body{root.graph, context, stream.stream()};
         build(body, *this);
         check(cuGraphInstantiateWithFlags(&exec, root.graph, 0), "instantiate student/teacher dispatch graph");
+        if (upload) {
+            check(cuGraphUpload(exec, stream.stream()), "upload device-sized rule graph");
+            check(cuStreamSynchronize(stream.stream()), "publish device rule handles");
+        }
     }
     template<class F> CUdeviceptr model(GraphBody &body, F score) {
         // Independent model branches need distinct library workspaces during replay.

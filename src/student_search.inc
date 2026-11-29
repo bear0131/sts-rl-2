@@ -223,6 +223,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const int normalBlocks = std::min((physicalPages + 3) / 4, live.residentBlocks("rollout_normal_search_decisions", 128));
     const int inputBlocks = std::min(batch, live.residentBlocks("rollout_student_inputs", 128));
     auto runRules = [&](GraphBody &body, RuleBatches batches) {
+        std::vector<CUgraphDeviceNode> nodes(4);
+        const auto deviceNodes = mem.allocate(nodes.size() * sizeof(CUgraphDeviceNode), false);
         const auto roots = body.condition(), seeds = body.condition(), actions = body.condition();
         const auto effects = body.condition(), normal = body.condition(), decisions = body.condition();
         body.kernels([&](CUstream s) {
@@ -231,7 +233,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_collect_rule_stages", pageBlocks, 128, queues.rules, queues.effects,
                        queues.normal, queues.decisions, batches);
             rooms.runOn(s, "room_select_rule_stages", 1, 32, roots, seeds, actions, effects, normal, decisions,
-                        real.window.open, pool, batches);
+                        real.window.open, pool, batches, deviceNodes, normalBlocks);
         });
         // The service phases own disjoint work. Fork each from the same snapshot.
         auto job = [&](CUgraphConditionalHandle flag, auto launch) {
@@ -248,23 +250,23 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
                        order, cap, storage, leases, progress, queues);
         });
-        const auto started = job(actions, [&](CUstream s) {
-            live.runOn(s, "rollout_start_search_actions", pageBlocks, 128, batches.actions, storage, progress,
-                       played, queues);
-        });
-        const auto settled = job(effects, [&](CUstream s) {
-            live.runOn(s, "rollout_continue_effects", (physicalPages + 31) / 32, 32, batches.effects,
-                       storage, progress, queues);
-        });
-        const auto observed = job(decisions, [&](CUstream s) {
-            live.runOn(s, "rollout_search_decisions", (physicalPages + 31) / 32, 32, batches.decisions, storage,
-                       progress, leases, pageButtons, inventory, exits, exitCount, real.window.anchorCount, cap,
-                       budgets, remaining, queues, scores);
-        });
-        const auto hands = job(normal, [&](CUstream s) {
-            live.runOn(s, "rollout_normal_search_decisions", normalBlocks, 128, batches.normal, storage,
-                       progress, pageButtons, queues);
-        });
+        auto rule = [&](int index, CUgraphConditionalHandle flag, const char *name,
+                        int blocks, int threads, auto... args) {
+            auto parent = body;
+            auto child = parent.branch(flag, CU_GRAPH_COND_TYPE_IF);
+            nodes[index] = child.sizedKernel(live.functions.at(name), blocks, threads, args...);
+            return parent.last;
+        };
+        const auto started = rule(0, actions, "rollout_start_search_actions", pageBlocks, 128,
+                                  batches.actions, storage, progress, played, queues);
+        const auto settled = rule(1, effects, "rollout_continue_effects", (physicalPages + 31) / 32, 32,
+                                  batches.effects, storage, progress, queues);
+        const auto hands = rule(2, normal, "rollout_normal_search_decisions", normalBlocks, 128,
+                                batches.normal, storage, progress, pageButtons, queues);
+        const auto observed = rule(3, decisions, "rollout_search_decisions", (physicalPages + 31) / 32, 32,
+                                   batches.decisions, storage, progress, leases, pageButtons, inventory, exits,
+                                   exitCount, real.window.anchorCount, cap, budgets, remaining, queues, scores);
+        check(cuMemcpyHtoD(deviceNodes, nodes.data(), nodes.size() * sizeof(nodes[0])), "bind rule nodes");
         body.join({opened, seeded, started, settled, hands, observed});
     };
     StudentDeviceGraph ruleGraph([&](GraphBody &root, StudentDeviceGraph &) {
@@ -276,7 +278,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         auto sweep = root.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
         runRules(sweep, independentRules);
         sweep.kernels(condition);
-    });
+    }, true);
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
         const auto outer = root.condition();
         root.kernels([&](CUstream s) {
@@ -333,7 +335,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         epoch.kernels([&](CUstream s) {
             rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service);
         });
-    });
+    }, true);
     SearchStream rules, continuation;
     PinnedReceipt<DispatchCounts> mailbox;
     SearchTotals result;

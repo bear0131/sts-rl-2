@@ -161,6 +161,56 @@ void checkSearchService(Arena &mem, const Module &module) {
     check(cuGraphExecDestroy(exec), "destroy scheduler test");
     check(cuStreamDestroy(stream), "destroy scheduler test stream");
 }
+// Exercise the production selector and kernel-node handles in conditional
+// bodies on consecutive launches, including work disappearing and returning.
+void checkRuleGrids(Arena &mem, const Module &room, const Module &probe) {
+    using namespace sts::train;
+    GraphOwner owner;
+    CUcontext context{};
+    CUstream stream{};
+    check(cuCtxGetCurrent(&context), "rule grid context");
+    check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "rule grid stream");
+    GraphBody graph{owner.graph, context, stream};
+    const auto open = mem.allocate(sizeof(Word)), word = mem.allocate(sizeof(unsigned));
+    auto *zero = reinterpret_cast<unsigned *>(word);
+    const BattlePages pool{zero, zero, 1, 1};
+    const auto handles = mem.allocate(4 * sizeof(CUgraphDeviceNode), false);
+    const auto output = mem.allocate(4 * sizeof(unsigned)), charges = mem.allocate(4 * sizeof(unsigned));
+    auto *n = reinterpret_cast<unsigned *>(charges);
+    const RuleBatches batches{{n, nullptr}, {n + 1, nullptr}, {n + 2, nullptr}, {n + 3, nullptr}};
+    CUgraphConditionalHandle gates[6];
+    for (auto &gate : gates) gate = graph.condition();
+    graph.kernels([&](CUstream s) {
+        room.runOn(s, "room_select_rule_stages", 1, 32, gates[0], gates[1], gates[2], gates[3], gates[4], gates[5],
+                   open, pool, batches, handles, 17);
+    });
+    for (int i = 0; i < 2; ++i) {
+        auto path = graph;
+        auto skipped = path.branch(gates[i], CU_GRAPH_COND_TYPE_IF);
+        skipped.kernels([&](CUstream s) { check(cuMemsetD32Async(output, 0, 1, s), "empty root fixture"); });
+    }
+    CUgraphDeviceNode nodes[4];
+    for (int i = 0; i < 4; ++i) {
+        auto path = graph;
+        auto selected = path.branch(gates[i + 2], CU_GRAPH_COND_TYPE_IF);
+        nodes[i] = selected.sizedKernel(probe.functions.at("observe_grid"), 1024, 32, output + i * sizeof(unsigned));
+    }
+    check(cuMemcpyHtoD(handles, nodes, sizeof(nodes)), "bind test rule nodes");
+    CUgraphExec exec{};
+    check(cuGraphInstantiateWithFlags(&exec, owner.graph, 0), "instantiate rule grid regression");
+    check(cuGraphUpload(exec, stream), "upload rule grid regression");
+    for (auto counts : {std::vector<unsigned>{0,1,1000,33}, {129,0,1,32768}, {1,65,0,0}}) {
+        check(cuMemcpyHtoD(charges, counts.data(), 4 * sizeof(unsigned)), "set rule counts");
+        check(cuMemsetD32Async(output, 0, 4, stream), "reset observed grids");
+        check(cuGraphLaunch(exec, stream), "run rule grids");
+        check(cuStreamSynchronize(stream), "wait for grid observations");
+        const std::vector<unsigned> expected{(counts[0]+127)/128, (counts[1]+31)/32,
+                                             std::min(17u,(counts[2]+3)/4), (counts[3]+31)/32};
+        require(readback<unsigned>(output,4) == expected, "rule grid differs from its claimed batch");
+    }
+    check(cuGraphExecDestroy(exec), "release grid regression");
+    check(cuStreamDestroy(stream), "release grid regression stream");
+}
 void compare(Arena &mem, const Module &module, const Roots &packet) {
     ResidentRooms rooms(mem, module, packet);
     require(packet.games.empty() && !packet.anchors.empty() && !packet.lossGames.empty(),
@@ -195,7 +245,8 @@ void compare(Arena &mem, const Module &module, const Roots &packet) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        require(argc == 2 || argc == 3, "expected room.cubin [ended-rooms.bin]");
+        require(argc == 2 || argc == 3 || (argc == 4 && std::string_view(argv[2]) == "--rule-grids"),
+                "expected room.cubin [ended-rooms.bin | --rule-grids probe.cubin]");
         CUdevice device;
         CUcontext context;
         check(cuInit(0), "initialize CUDA");
@@ -208,6 +259,7 @@ int main(int argc, char **argv) {
             Module module(argv[1]);
             checkSearchService(mem, module);
             checkStudentTiles(mem, module);
+            if (argc == 4) checkRuleGrids(mem, module, Module(argv[3]));
             if (argc == 3) {
                 std::ifstream file(argv[2], std::ios::binary);
                 compare(mem, module, Roots::read(file));

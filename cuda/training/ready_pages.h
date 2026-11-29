@@ -15,6 +15,9 @@ struct RuleBatch {
     unsigned *count;
     int *tasks;
 };
+// A claim freezes its four counts until all its consumers have retired.
+// Actions, effects and special decisions own one row per thread. Normal
+// decisions own one row per warp and may stride beyond a resident grid.
 struct RuleBatches {
     RuleBatch actions, effects, normal, decisions;
 };

@@ -76,13 +76,25 @@ extern "C" __global__ void room_continue_search_service(unsigned long long flag,
     if (!threadIdx.x) cudaGraphSetConditional(flag, ready);
 }
 
+struct CUgraphDeviceUpdatableNode_st;
+extern "C" __device__ __attribute__((cudart_builtin)) int cudaGraphKernelNodeSetGridDim(CUgraphDeviceUpdatableNode_st *, dim3);
 extern "C" __global__ void room_select_rule_stages(unsigned long long roots, unsigned long long seeds,
         unsigned long long actions, unsigned long long effects, unsigned long long normal, unsigned long long decisions,
-        const unsigned long long *open, sts::train::BattlePages pool, sts::train::RuleBatches batches) {
+        const unsigned long long *open, sts::train::BattlePages pool, sts::train::RuleBatches batches, CUgraphDeviceUpdatableNode_st *const *nodes, int normalBlocks) {
     using namespace rule_conditions;
     const bool root = openRoot(open);
     const bool canSeed = hasWords(pool.unseeded, pool.games) && hasWords(pool.freeWords, (pool.count + 31) / 32);
     if (!threadIdx.x) {
+        // The claim snapshot is immutable until every selected consumer retires.
+        const unsigned counts[] = {*batches.actions.count, *batches.effects.count,
+                                   *batches.normal.count, *batches.decisions.count};
+        const unsigned perBlock[] = {128, 32, 4, 32};
+        for (int i = 0; i < 4; ++i) {
+            if (!counts[i]) continue;
+            unsigned blocks = (counts[i] + perBlock[i] - 1) / perBlock[i];
+            if (i == 2) blocks = min(blocks, unsigned(normalBlocks));
+            if (cudaGraphKernelNodeSetGridDim(nodes[i], dim3(blocks, 1, 1))) asm volatile("trap;");
+        }
         cudaGraphSetConditional(roots, root);
         cudaGraphSetConditional(seeds, canSeed);
         cudaGraphSetConditional(actions, *batches.actions.count != 0);
