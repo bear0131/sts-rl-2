@@ -243,6 +243,20 @@ class TrainingWatchdogTest(unittest.TestCase):
         state["wall_reported_through"] = 2
         self.assertNotIn("round_wall", assess(config, page, state, 12))
 
+    def test_speed_alerts_off_ignores_live_and_completed_times_but_reports_trainer_failure(self):
+        config = dict(run_id="run", first_round=1, target_round=None, ranks=2, stall_seconds=1000,
+                      numeric_keys=[], win_window=400, optimizer_steps=16, trend_window=12,
+                      anchor_round=1, normal_budget=256, sampling_limit=None, round_wall_limit=None)
+        row = rows([160])[0]
+        row.update(rollout_sec=800, iteration_wall_sec=900,
+                   **{"token/search_roots": 1, "token/search_leaves": 256})
+        ranks = [dict(rank=0, alive=True, saved_round=1, progress=dict(event="sampling", round=2)),
+                 dict(rank=1, alive=False, saved_round=1)]
+        page = dict(run_id="run", rows=[row], ranks=ranks, updated_at=900)
+        state = dict(sampling_since={"0/2": 1}, checked_at=890)
+        self.assertEqual(set(assess(config, page, state, 900)), {"trainer"})
+        self.assertFalse(state.get("sampling_since"))
+
     def test_trend_uses_complete_windows_and_rearms_after_recovery(self):
         flat = rows([160] * 36)
         self.assertIsNone(trend(flat[:35], 12))

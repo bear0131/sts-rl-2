@@ -164,8 +164,10 @@ def assess(config, page, state, now):
                     wrong_budget |= not 0 <= bosses <= roots or leaves != expected
             if wrong_budget or (not active and (roots or leaves)):
                 issues["search_phase"] = {"round": n, "expected_search": active, "roots": roots, "leaves": leaves}
-        limit = config["sampling_limit"]
-        if config.get("anchor_round"):
+        limit = config.get("sampling_limit")
+        if limit is None:
+            state.pop("sampling_since", None)
+        elif config.get("anchor_round"):
             active_sampling = {}
             for rank in ranks if fresh else ():
                 progress = rank.get("progress", {})
@@ -180,8 +182,8 @@ def assess(config, page, state, now):
                     issues["sampling"] = {"round": number, "rank": rank["rank"],
                                           "observed_seconds": int(now - since), "seconds_limit": limit}
             state["sampling_since"] = active_sampling
-        if max((r.get(k) or 0) for k in ("rollout_sec", "monitor/second_slowest/rollout_sec",
-                                         "monitor/slowest/rollout_sec")) > limit:
+        if limit is not None and max((r.get(k) or 0) for k in (
+                "rollout_sec", "monitor/second_slowest/rollout_sec", "monitor/slowest/rollout_sec")) > limit:
             issues["sampling"] = {"seconds_limit": limit}
         if "sampling" in issues and config.get("search_profile_keys") and r.get("token/profile_sampled_batches"):
             issues["sampling"]["profile_round"] = n
