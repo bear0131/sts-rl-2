@@ -70,6 +70,7 @@ class Settled:
             return
         self.current = search.exits
         self.roots.fill_(-1)
+        self.rows.zero_()
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):
             self.cache.begin(
@@ -96,7 +97,26 @@ class Settled:
             ),
         )
         # Some worlds terminate on their first forced action, before any frame.
+        self.read_previous()
+        torch.cuda.current_stream().wait_stream(self.stream)
         self.collect()
+
+    def read_previous(self):
+        # An iteration only needs the prior packet to be consumed before reusing
+        # its storage. Its regular student and battle kernels do not read the
+        # exit values. Capture those two independent chains on separate streams.
+        self.stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.stream):
+            self.cache.check(
+                self.cache.lib.stsExitReceiveOnStream(
+                    self.cache.handle,
+                    self.inputs.data_ptr(),
+                    self.ids.data_ptr(),
+                    self.rows.data_ptr(),
+                    self.capacity,
+                    self.stream.cuda_stream,
+                )
+            )
 
     def collect(self):
         p = self.pool
@@ -124,23 +144,13 @@ class Settled:
             p.m,
             threads=128,
         )
-        self.cache.check(
-            self.cache.lib.stsExitReceiveOnStream(
-                self.cache.handle,
-                self.inputs.data_ptr(),
-                self.ids.data_ptr(),
-                self.rows.data_ptr(),
-                self.capacity,
-                torch.cuda.current_stream().cuda_stream,
-            )
-        )
         self.counters[0].add_(self.rows)
         self.counters[1].add_(self.rows * (p.step_status[0] > 0))
 
     def finish(self, exits, values):
         assert exits is self.current
         main = torch.cuda.current_stream()
-        self.stream.wait_stream(main)
+        self.read_previous()
         with torch.cuda.stream(self.stream):
             n, features = self.cache.seal()
         main.wait_stream(self.stream)
@@ -224,7 +234,7 @@ def run(
     prepare, submit, frame = (
         TokenSearch.prepare_roots,
         BattlePool.submit,
-        StepPipeline.apply_frame,
+        StepPipeline.execute_step,
     )
     host = None
 
@@ -241,7 +251,9 @@ def run(
         return handles
 
     def frame_done(pipeline):
+        native.read_previous()
         frame(pipeline)
+        torch.cuda.current_stream().wait_stream(native.stream)
         native.collect()
 
     leaves = []
@@ -261,7 +273,7 @@ def run(
                 patch.object(TokenSearch, "prepare_roots", prepare_roots)
             )
             stack.enter_context(patch.object(BattlePool, "submit", submit_roots))
-            stack.enter_context(patch.object(StepPipeline, "apply_frame", frame_done))
+            stack.enter_context(patch.object(StepPipeline, "execute_step", frame_done))
             stack.enter_context(
                 patch.object(TokenSearch, "complete_values", finish_remaining)
             )

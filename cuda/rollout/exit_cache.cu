@@ -73,11 +73,8 @@ __global__ void openPacket(const Batch *current, const int *rows, int capacity) 
     }
     *b.packet = make_int2(first, first + n);
 }
-__global__ void indexPacket(const Batch *current, const float *features, const std::int64_t *ids) {
-    const auto &b = *current;
-    int i = blockIdx.x * blockDim.x + threadIdx.x, firstRow = b.packet->x, row = firstRow + i;
-    if (row >= b.packet->y || b.counts->invalid)
-        return;
+__device__ void indexRow(const Batch &b, const float *features, const std::int64_t *ids, int row, int firstRow) {
+    int i = row - firstRow;
     const float *src = features + size_t(i) * b.width;
     b.source[row] = src;
     b.leafIds[row] = ids[i];
@@ -90,12 +87,8 @@ __global__ void indexPacket(const Batch *current, const float *features, const s
     if (prev != -1 && prev != firstRow)
         atomicExch(&b.counts->invalid, 1);
 }
-__global__ void groupRows(const Batch *current) {
-    const auto &b = *current;
+__device__ void groupRow(const Batch &b, int row) {
     int lane = threadIdx.x & 31;
-    int row = b.packet->x + (blockIdx.x * blockDim.x + threadIdx.x) / 32;
-    if (row >= b.packet->y || b.counts->invalid)
-        return;
     const float *input = b.source[row];
     int owner = int(input[0]);
     int index = warpHash(input, b.width, true) & (b.buckets - 1);
@@ -135,11 +128,7 @@ __global__ void groupRows(const Batch *current) {
     }
 }
 
-__global__ void lookup(const Batch *current, Storage s) {
-    const auto &b = *current;
-    int row = b.packet->x + (blockIdx.x * blockDim.x + threadIdx.x) / 32;
-    if (row >= b.packet->y || b.counts->invalid)
-        return;
+__device__ void lookupRow(const Batch &b, Storage s, int row) {
     int g = b.rawGroup[row];
     if (b.first[g] != row)
         return;
@@ -170,6 +159,24 @@ __global__ void lookup(const Batch *current, Storage s) {
             s.touched[hit] = 1;
             b.resolved[g] = s.value[hit];
         }
+    }
+}
+__global__ void indexPacket(const Batch *current, const float *features, const std::int64_t *ids) {
+    const auto &b = *current;
+    if (b.counts->invalid) return;
+    const int2 packet = *b.packet;
+    for (int row = packet.x + blockIdx.x * blockDim.x + threadIdx.x; row < packet.y;
+         row += gridDim.x * blockDim.x)
+        indexRow(b, features, ids, row, packet.x);
+}
+template<bool probe> __global__ void processPacket(const Batch *current, Storage storage) {
+    const auto &b = *current;
+    if (b.counts->invalid) return;
+    const int2 packet = *b.packet;
+    for (int row = packet.x + (blockIdx.x * blockDim.x + threadIdx.x) / 32; row < packet.y;
+         row += gridDim.x * blockDim.x / 32) {
+        if constexpr (probe) lookupRow(b, storage, row);
+        else groupRow(b, row);
     }
 }
 __device__ bool greaterGroup(Batch b, int left, int right) {
@@ -250,12 +257,14 @@ __global__ void compact(Batch b, Storage s) {
 }
 template <bool hits> __global__ void publish(const Batch *current, const float *scores) {
     const auto &b = *current;
-    int row = (hits ? b.packet->x : 0) + blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= b.packet->y || b.counts->invalid)
-        return;
-    int g = b.rawGroup[row];
-    if ((b.cacheSlot[g] >= 0) == hits)
-        b.values[b.leafIds[row]] = hits ? b.resolved[g] : scores[b.position[g]];
+    if (b.counts->invalid) return;
+    const int2 packet = *b.packet;
+    for (int row = (hits ? packet.x : 0) + blockIdx.x * blockDim.x + threadIdx.x; row < packet.y;
+         row += gridDim.x * blockDim.x) {
+        int g = b.rawGroup[row];
+        if ((b.cacheSlot[g] >= 0) == hits)
+            b.values[b.leafIds[row]] = hits ? b.resolved[g] : scores[b.position[g]];
+    }
 }
 __device__ void storeOne(Batch b, Storage s, const float *scores, int m) {
     int row = b.missingRows[m], slot = s.intermediate[m % s.capacity], lane = threadIdx.x & 31;
@@ -304,7 +313,7 @@ __global__ void reindex(Batch b, Storage s) {
 } // namespace
 
 struct ExitCache {
-    int maxOwners, maxRows;
+    int maxOwners, maxRows, workerBlocks;
     cudaStream_t stream;
     Batch b{};
     Batch *current = nullptr;
@@ -340,6 +349,9 @@ static cudaError_t allocateCache(ExitCache &c, int owners, int limit, int width,
     auto &s = c.s;
     c.maxOwners = owners;
     c.maxRows = owners * limit;
+    int device;
+    TRY(cudaGetDevice(&device));
+    TRY(cudaDeviceGetAttribute(&c.workerBlocks, cudaDevAttrMultiProcessorCount, device));
     b.width = s.width = width;
     b.limit = limit;
     b.buckets = powerOfTwo(limit * 2);
@@ -444,10 +456,16 @@ extern "C" cudaError_t stsExitReceiveOnStream(ExitCache *c, const float *feature
     const auto *b = c->current;
     openPacket<<<1, 1, 0, st>>>(b, rows, capacity);
     if (capacity) {
-        indexPacket<<<blocks(capacity), threads, 0, st>>>(b, features, leafIds);
-        groupRows<<<blocks(capacity * 32), threads, 0, st>>>(b);
-        lookup<<<blocks(capacity * 32), threads, 0, st>>>(b, c->s);
-        publish<true><<<blocks(capacity), threads, 0, st>>>(b, nullptr);
+        // The rules that produce the next packet can be running on another
+        // stream. Bound receiver CTAs by the device's SM count and walk only
+        // this packet. A zero-row frame must not schedule one warp for every
+        // leaf that could fit in the entire arena.
+        int rowsGrid = std::min(blocks(capacity), c->workerBlocks);
+        int warpGrid = std::min(blocks(capacity * 32), c->workerBlocks);
+        indexPacket<<<rowsGrid, threads, 0, st>>>(b, features, leafIds);
+        processPacket<false><<<warpGrid, threads, 0, st>>>(b, c->s);
+        processPacket<true><<<warpGrid, threads, 0, st>>>(b, c->s);
+        publish<true><<<rowsGrid, threads, 0, st>>>(b, nullptr);
     }
     return cudaGetLastError();
 }

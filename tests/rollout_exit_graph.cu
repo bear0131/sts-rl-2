@@ -16,7 +16,7 @@ void check(cudaError_t error) {
 struct Fixture {
     std::int64_t scopes[3], ids[3];
     long long loop[29];
-    int rows, early[4];
+    int rows, early[4], otherLane;
     ExitCounts counts;
     float features[6], values[3], requests[6], scores[3];
 };
@@ -49,8 +49,12 @@ __global__ void produce(Fixture *f) {
 }
 __global__ void observe(Fixture *f) {
     int step = int(f->loop[5]++);
-    f->early[step] = f->values[2] == 9 && f->values[1] == -1 && f->values[0] == (step == 3 ? 7 : -1);
+    f->early[step] = f->otherLane == step + 1 && f->values[2] == 9 && f->values[1] == -1 &&
+                     f->values[0] == (step == 3 ? 7 : -1);
     // The final producer row overwrites the only address the miss used.
+}
+__global__ void advanceOtherLane(Fixture *f) {
+    ++f->otherLane;
 }
 void verify(cudaStream_t stream) {
     Fixture *f = nullptr;
@@ -66,14 +70,26 @@ void verify(cudaStream_t stream) {
 
     arm<<<1, 1, 0, stream>>>(f);
     check(stsExitBegin(cache, f->scopes, f->values, 3, &f->counts));
-    cudaStream_t producer;
+    cudaStream_t producer, receiver;
+    cudaEvent_t packetReady, packetRead;
     check(cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking));
+    check(cudaStreamCreateWithFlags(&receiver, cudaStreamNonBlocking));
+    check(cudaEventCreateWithFlags(&packetReady, cudaEventDisableTiming));
+    check(cudaEventCreateWithFlags(&packetRead, cudaEventDisableTiming));
     check(cudaStreamBeginCapture(producer, cudaStreamCaptureModeThreadLocal));
     produce<<<1, 1, 0, producer>>>(f);
-    check(stsExitReceiveOnStream(cache, f->features, f->ids, &f->rows, 1, producer));
+    check(cudaEventRecord(packetReady, producer));
+    check(cudaStreamWaitEvent(receiver, packetReady, 0));
+    check(stsExitReceiveOnStream(cache, f->features, f->ids, &f->rows, 1, receiver));
+    check(cudaEventRecord(packetRead, receiver));
+    advanceOtherLane<<<1, 1, 0, producer>>>(f);
+    check(cudaStreamWaitEvent(producer, packetRead, 0));
     observe<<<1, 1, 0, producer>>>(f);
     cudaGraph_t frame;
     check(cudaStreamEndCapture(producer, &frame));
+    check(cudaEventDestroy(packetRead));
+    check(cudaEventDestroy(packetReady));
+    check(cudaStreamDestroy(receiver));
     check(cudaStreamDestroy(producer));
     FrameLoop *loop = nullptr;
     check(cudaError_t(make_loop(&loop, frame, f->loop, 0)));
@@ -96,13 +112,15 @@ void verify(cudaStream_t stream) {
         f->values[i] = -17;
     }
     f->loop[5] = 0;
+    f->otherLane = 0;
     check(stsExitBegin(cache, second->scopes, second->values, 3, &second->counts));
     check(cudaError_t(run_loop(loop, stream)));
     check(stsExitSeal(cache));
     check(stsExitGather(cache, second->requests));
     check(stsExitFinish(cache, f->scores));
     check(cudaStreamSynchronize(stream));
-    ok &= second->counts.distinct == 3 && second->counts.misses == 3 && !second->counts.invalid;
+    ok &= second->counts.distinct == 3 && second->counts.misses == 3 && !second->counts.invalid &&
+          f->otherLane == 4;
     for (int i = 0; i < 3; ++i)
         ok &= second->values[i] == i + 7 && f->values[i] == -17;
     check(cudaFree(second));
