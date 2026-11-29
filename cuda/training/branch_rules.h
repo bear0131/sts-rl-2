@@ -43,8 +43,8 @@ STS_BRANCH_FUNCTION bool begin(sts::BattleContext &b, sts::search::Action a) {
     return true;
 }
 
-// A scheduled item owns exactly one battle. Finish at the same loop boundary
-// as the simulator. The task can give up the worker between any two effects.
+// One deterministic rules iteration. False means the caller must publish the
+// game boundary, including an interrupted choice or an exhausted game limit.
 STS_BRANCH_FUNCTION bool step(sts::BattleContext &b) {
     using training_battle::Phase;
     using namespace sts;

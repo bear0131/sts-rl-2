@@ -84,28 +84,9 @@ extern "C" __global__ void rollout_admit_room_roots(
     if(!t && publish)successor_branches::pushRange(real.window.open,real.window.openNext,g,g);
 }
 
-// Only committed game work enters this queue. Keep the game on its own GPU
-// page and yield a long effect chain without holding any search worker.
-extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::BattleContext *games,
-                                              sts::rollout::Decision *cursors, int *prefixes, int *remaining) {
-    const int game = successor_branches::popTask(work.head, work.next);
-    if (game < 0)
-        return;
+__device__ inline void publishRealBoundary(sts::train::RealWork work, int game, sts::BattleContext &state,
+                                           sts::rollout::Decision *cursors, int *remaining) {
     auto &row = work.rows[game];
-    auto &state = games[game];
-    bool pending = true;
-    if (!row.started) {
-        bool moved;
-        pending = begin_live_choice(state, prefixes[game], row.bits, moved);
-        row.moved = moved;
-        row.started = 1;
-    }
-    for (int effect = 0; effect < 4 && pending; ++effect)
-        pending = successor_branches::step(state);
-    if (pending) {
-        successor_branches::pushRange(work.head, work.next, game, game);
-        return;
-    }
     if (state.outcome != sts::Outcome::UNDECIDED) {
         int *header = work.boundaryHeaders + 5 * game;
         export_battle(state, work.boundaryWords + 8192 * game, header);
@@ -115,6 +96,28 @@ extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::Ba
     row.otherWork = atomicAdd(remaining,0) - (2-atomicAdd(work.window.arrivals+game,0));
     device_state::require(row.otherWork >= 0);
     release_decision(work.window,game,remaining);
+}
+
+// This queue contains committed real actions. A lane publishes its game's
+// boundary before looking for more work, independently of unfinished games.
+extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::BattleContext *games,
+                                              sts::rollout::Decision *cursors, int *prefixes, int *remaining) {
+    int game = successor_branches::popTask(work.head, work.next);
+    while (__any_sync(0xffffffffu, game >= 0)) {
+        if (game < 0) continue;
+        auto &row = work.rows[game];
+        auto &state = games[game];
+        bool pending = true;
+        if (!row.started) {
+            bool moved;
+            pending = begin_live_choice(state, prefixes[game], row.bits, moved);
+            row.moved = moved;
+            row.started = 1;
+        }
+        if (pending && successor_branches::step(state)) continue;
+        publishRealBoundary(work, game, state, cursors, remaining);
+        game = successor_branches::popTask(work.head, work.next);
+    }
 }
 
 #include "training/combat_window.cuh"

@@ -2,6 +2,7 @@
 #include "training/paired_first.cuh"
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
+#include "training/effect_workers.cuh"
 #include "training/exit_row.h"
 #include "training/student_frame.h"
 #include "training/ready_pages.cuh"
@@ -253,21 +254,31 @@ extern "C" __global__ void rollout_start_search_actions(sts::train::RuleBatch ba
     publishPage(queues.effects, leaf.page);
 }
 
+namespace successor_branches {
+struct BattleEffectWorker {
+    sts::BattleContext *storage;
+    sts::train::SearchLeaf *progress;
+    sts::train::SearchQueues queues;
+    __device__ bool advance(int task, bool fresh) {
+        auto &leaf = progress[task];
+        auto &battle = storage[leaf.page];
+        if (fresh && leaf.beginEffect) {
+            leaf.beginEffect = false;
+            if (!begin(battle, sts::search::Action(leaf.chosen))) return false;
+        }
+        return step(battle);
+    }
+    __device__ void publish(int task) {
+        auto &leaf = progress[task];
+        publishSettledDecision(queues, leaf, storage[leaf.page]);
+    }
+};
+} // namespace successor_branches
+
 extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
         sts::BattleContext *storage, sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
-    using namespace successor_branches;
-    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= *batch.count) return;
-    auto &leaf = progress[batch.tasks[row]];
-    auto &battle = storage[leaf.page];
-    bool pending = true;
-    if (leaf.beginEffect) {
-        leaf.beginEffect = false;
-        pending = begin(battle, sts::search::Action(leaf.chosen));
-    }
-    for (int i = 0; i < 4 && pending; ++i) pending = step(battle);
-    if (pending) publishPage(queues.effects, leaf.page);
-    else publishSettledDecision(queues, leaf, battle);
+    successor_branches::BattleEffectWorker worker{storage, progress, queues};
+    sts::train::runEffectWorkers(batch, worker);
 }
 
 // One warp owns one settled hand. Lanes enumerate card and potion sources in

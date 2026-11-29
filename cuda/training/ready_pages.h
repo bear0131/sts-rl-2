@@ -12,6 +12,8 @@ struct ReadyPages {
 };
 
 struct RuleBatch {
+    // The collector fills this snapshot before selection. The effect kernel
+    // consumes its private count as a cursor after the selector has read it.
     unsigned *count;
     int *tasks;
 };

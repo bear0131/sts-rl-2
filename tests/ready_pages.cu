@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 #include "training/ready_pages.cuh"
 #include "training/student_admission.cuh"
+#include "integration/effect_workers_probe.cu"
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -181,6 +182,17 @@ int main() {
         check(cudaStreamCreateWithFlags(&a, cudaStreamNonBlocking));
         check(cudaStreamCreateWithFlags(&b, cudaStreamNonBlocking));
         exercise(*data, a, b);
+        effect_probe::Case *effects;
+        check(cudaMalloc(&effects, sizeof(*effects)));
+        for (int rows : {0, 1, 32, 33, effect_probe::capacity}) {
+            for (int warps : {1, 4}) {
+                effect_worker_probe<<<4,32,0,a>>>(effects, rows, 0, warps == 1);
+                effect_worker_probe<<<warps,32,0,a>>>(effects, rows, 1, warps == 1);
+                effect_worker_probe<<<4,32,0,a>>>(effects, rows, 2, warps == 1);
+            }
+        }
+        check(cudaStreamSynchronize(a));
+        check(cudaFree(effects));
         check(cudaStreamDestroy(a));
         check(cudaStreamDestroy(b));
         check(cudaFree(data));
