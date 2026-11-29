@@ -2,7 +2,7 @@
 namespace sts {
 struct PendingInstruction {
     RuleOperands op;
-    bool clears;
+    bool clears = true;
 
     static PendingInstruction fromAction(const Action &a) {
         if (auto *numbered = a.actFunc.operands())
@@ -13,6 +13,10 @@ struct PendingInstruction {
     }
     OpeningAction opening() const {
         return {static_cast<OpeningAction::Kind>(-1 - op.id), op.args[0], op.args[1], op.args[2]};
+    }
+    void actFunc(BattleContext &battle) const {
+        if (op.id > 0) ProgramEffect::applyNumbered(op, battle);
+        else { assert(op.id < 0); opening()(battle); }
     }
     Action action() const {
         assert(op.id != 0);

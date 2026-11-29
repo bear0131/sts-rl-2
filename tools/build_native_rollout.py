@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from build_cuda import search_rule_overlay, sha
-from training_rule_program import emit
+from native_rule_instructions import emit_native_rules
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,7 +59,7 @@ def build(inputs, output, compiler, architecture, student_modules=None):
         patched = search_rule_overlay(continuation, stage / "base")
         shutil.copyfile(patched / "src/combat/BattleContext.cpp", game / "src/combat/BattleContext.cpp")
         program = stage / "program"
-        emit(game, program, flat=True, plain=True)
+        emit_native_rules(game, program)
         emit_projected_observation(deck, program)
         cuda = ROOT / "cuda"
         subprocess.run(
