@@ -2,6 +2,7 @@
 #include "combat_context.h"
 #include "training/student_frame.h"
 #include "training/student_tiles.h"
+#include "training/packed_student.h"
 #include "training/teacher_frame.h"
 #include "training/upper_room.h"
 #include "training_checkpoint.h"
@@ -33,7 +34,8 @@ class CombatTeacher {
     at::Tensor cardEntities(const at::Tensor &ids, const at::Tensor &upgrades) const;
     struct Resources { at::Tensor vectors, present, potions; };
     Resources resourceTokens(const at::Tensor &owners, const at::Tensor &hp, const at::Tensor &gold,
-                             const at::Tensor &flags, const at::Tensor &counters, const at::Tensor &potions) const;
+                             const at::Tensor &flags, const at::Tensor &counters, const at::Tensor &potions,
+                             const ExitShape *shape = nullptr) const;
     PrefixBank encodePrefix(at::Tensor x, at::Tensor present, bool projectStudent) const;
     PrefixBank combatPrefix(const at::Tensor &run, const at::Tensor &characters, const at::Tensor &bosses,
                             const at::Tensor &deck, const at::Tensor &up, const at::Tensor &misc,
@@ -47,9 +49,12 @@ class CombatTeacher {
     CombatTeacher(const Checkpoint &, const std::vector<CombatContext> &, at::Device);
     // Rows use the public ExitRow ABI in device memory. Returns one trained
     // teacher value per row in publication order.
-    at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false) const;
+    at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false,
+                          const ExitShape *shape = nullptr) const;
     at::Tensor bindStudentInputs();
-    const at::Tensor &prepareStudentBank(int owners);
+    const at::Tensor &prepareStudentBank(int owners, int extraPrefixes = 0);
+    std::map<std::string, at::Tensor> packedStudentWeights() const;
+    at::Tensor updateVariantPrefix(const PrefixVariant *variant);
     std::pair<at::Tensor, at::Tensor> scoreLive(const TeacherRow *, int rows, int piles, int picks, int actions,
                                                 bool changedDeck, bool independent = false) const;
     at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,

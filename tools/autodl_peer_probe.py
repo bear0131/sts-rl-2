@@ -90,9 +90,9 @@ CLIENT = (
     COMMON
     + """
 import json, pathlib, statistics, subprocess
-root,user,host,port,listener,challenge,size=sys.argv[1:]
+root,identity,user,host,port,listener,challenge,size=sys.argv[1:]
 size=int(size)
-keys=[]
+keys=[identity] if identity and pathlib.Path(identity).is_file() else []
 for cfg in sorted(pathlib.Path(root).glob('*/cluster.json'),key=lambda p:p.stat().st_mtime,reverse=True):
     key=json.loads(cfg.read_bytes()).get('key')
     if key and key not in keys and pathlib.Path(key).is_file(): keys.append(key)
@@ -131,18 +131,24 @@ with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as tunne
 def probe(source, target, cfg, known, size=16 * 1024 * 1024):
     nonce = secrets.token_hex(24)
     key = cfg["ssh_key"]
-    listener_cmd = shlex.join(["python3", "-u", "-c", SERVER, nonce, str(size)])
+    interpreter = cfg.get("remote_python", "python3")
+    listener_cmd = shlex.join([interpreter, "-u", "-", nonce, str(size)])
     with subprocess.Popen(
         ssh(target, key, known) + [listener_cmd],
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     ) as listener:
         try:
+            listener.stdin.write(SERVER.encode())
+            listener.stdin.close()
             with concurrent.futures.ThreadPoolExecutor(1) as pool:
                 line = pool.submit(listener.stdout.readline)
                 try:
-                    port = int(line.result(timeout=20))
+                    reply = line.result(timeout=20)
+                    if not reply:
+                        raise RuntimeError(listener.stderr.read().decode(errors="replace").strip() or "peer listener exited")
+                    port = int(reply)
                 except Exception:
                     listener.kill()
                     raise
@@ -150,10 +156,10 @@ def probe(source, target, cfg, known, size=16 * 1024 * 1024):
                 [
                     "timeout",
                     "65",
-                    "python3",
-                    "-c",
-                    CLIENT,
+                    interpreter,
+                    "-",
                     cfg["root"],
+                    cfg.get("peer_key", ""),
                     target["user"],
                     target["host"],
                     str(target["port"]),
@@ -163,7 +169,7 @@ def probe(source, target, cfg, known, size=16 * 1024 * 1024):
                 ]
             )
             result = subprocess.run(
-                ssh(source, key, known) + [command], capture_output=True, check=True, timeout=80
+                ssh(source, key, known) + [command], input=CLIENT.encode(), capture_output=True, check=True, timeout=80
             )
             if listener.wait(timeout=15):
                 raise RuntimeError("peer listener did not acknowledge the transfer")
@@ -190,9 +196,16 @@ def main():
         print(json.dumps(dict(peer=name, **info)), flush=True)
         if not info["matches"]:
             raise SystemExit("GPU or driver differs from the requested hardware")
+    failures = 0
     for source, target in itertools.permutations(peers, 2):
-        result = probe(peers[source], peers[target], cfg, known)
+        try:
+            result = probe(peers[source], peers[target], cfg, known)
+        except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
+            detail = exc.stderr.decode(errors="replace").strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+            result = {"error": detail}
+            failures += 1
         print(json.dumps(dict(source=source, target=target, **result)), flush=True)
+    raise SystemExit(int(failures != 0))
 
 
 if __name__ == "__main__":

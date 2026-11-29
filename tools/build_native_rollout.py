@@ -13,7 +13,7 @@ from training_rule_program import emit
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(inputs, output, compiler, architecture):
+def build(inputs, output, compiler, architecture, student_modules=None):
     manifest = json.loads((ROOT / "cuda/inputs.json").read_bytes())
     for name, expected in manifest.items():
         if sha(inputs / name) != expected:
@@ -73,6 +73,14 @@ def build(inputs, output, compiler, architecture):
             ],
             check=True,
         )
+        if student_modules is None:
+            from build_packed_student import build as compile_student
+            compile_student(result / "packed-student", 410, architecture)
+        else:
+            spec = json.loads((student_modules / "target.json").read_bytes())
+            if spec["architecture"] != architecture or spec["prefix_capacity"] != 410:
+                raise ValueError("student module target differs from the sampler")
+            shutil.copytree(student_modules, result / "packed-student")
         result.rename(output)
 
 
@@ -82,5 +90,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--compiler", default="sts-compile-rollout")
     parser.add_argument("--architecture", default="sm_120")
+    parser.add_argument("--student-modules", type=Path, help="use a previously compiled packed student directory")
     args = parser.parse_args()
-    build(args.inputs.resolve(), args.output.resolve(), args.compiler, args.architecture)
+    build(args.inputs.resolve(), args.output.resolve(), args.compiler, args.architecture, args.student_modules)

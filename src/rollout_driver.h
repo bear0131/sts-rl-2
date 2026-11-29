@@ -22,7 +22,8 @@ inline void require(bool condition, const char *error) {
 struct Module {
     CUmodule handle{};
     std::unordered_map<std::string_view, CUfunction> functions;
-    explicit Module(const char *file) {
+    std::string filename;
+    explicit Module(const char *file) : filename(file) {
         check(cuModuleLoad(&handle, file), file);
         try {
             unsigned int count = 0;

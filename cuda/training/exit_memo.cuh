@@ -101,6 +101,29 @@ extern "C" __global__ void rollout_lookup_exits(sts::train::ExitMemo memo, int *
     }
 }
 
+// Plan widths for all cache misses in the receipt that already goes to the host.
+extern "C" __global__ void rollout_exit_shapes(const sts::train::ExitRow *rows, const int *misses,
+        const sts::train::RunInventory *inventory, sts::train::ExitShape *shapes) {
+    using namespace sts::train;
+    const int lane = threadIdx.x % 32, row = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    if (row >= *misses) return;
+    const auto &out = rows[row];
+    const auto &inv = inventory[out.owner];
+    int relics = 0;
+    for (int k = lane; k < inv.relicCount; k += 32)
+        relics += (inv.relics[k] != 0 && out.counters[k] != 0);
+    relics = __reduce_add_sync(0xffffffffu, relics);
+    const int potions = __popc(__ballot_sync(0xffffffffu, lane < 5 && out.potions[lane] != 0));
+    bool different = false;
+    for (int k = lane; k < inv.deckCount; k += 32) different |= inv.misc[k] != out.misc[k];
+    const int changed = __any_sync(0xffffffffu, different);
+    if (!lane) {
+        auto &group = shapes[row / exitBlockRows];
+        atomicMax(&group.relics, relics);
+        atomicMax(&group.resources, 3 + relics + potions);
+        if (changed) atomicExch(&group.changed, 1);
+    }
+}
 extern "C" __global__ void rollout_publish_exits(sts::train::ExitMemo memo, const float *values,
         sts::train::ScoreWork scores, const int *budgets, int *remaining, sts::train::RoomFlow rooms) {
     using namespace exit_memo;

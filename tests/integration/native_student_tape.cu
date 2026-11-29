@@ -3,6 +3,9 @@
 #include "training/task_queue.cuh"
 #include "training/search_leaf.h"
 #include "projected_buttons.h"
+#ifdef STS_AUDIT_DRAWS
+#include "student_draw_audit.cuh"
+#endif
 
 // Counterfactual: deliver the recorded button from the published legal set.
 // This excludes observation encoding, shape grouping, model tiles and sampling math.
@@ -32,50 +35,55 @@ extern "C" __global__ void fixed_ready_choices(unsigned long long *student, int 
     atomicAdd(counts, 1);
     successor_branches::pushRange(rules + task % shards, ruleNext, task, task);
 }
-extern "C" __global__ void fixed_student_choices(const char *rows, float *scores, const char *leaves,
-        const int *position, unsigned char *tape, int record, int tasks, int horizon,
-        int rowBytes, int taskOffset, int ownerOffset, int legalOffset, int leafBytes, int depthOffset,
-        int buttons) {
+extern "C" __global__ void fixed_packed_choices(const int *tasks, const int *meta, const int *keys,
+        const int *counts, float *scores, const sts::train::SearchLeaf *leaves, const int *position,
+        unsigned char *tape, int record, int stride, int nTasks, int horizon) {
     const int i = blockIdx.x;
-    const char *row = rows + i * rowBytes;
-    const int task = *reinterpret_cast<const int *>(row + taskOffset);
-    if (task < 0) return;
-    if (task >= tasks) asm("trap;");
-    const int owner = *reinterpret_cast<const int *>(row + ownerOffset);
-    const int *legal = reinterpret_cast<const int *>(row + legalOffset);
-    const char *leaf = leaves + task * leafBytes;
-    const int depth = *reinterpret_cast<const int *>(leaf + depthOffset);
-    const int step = position[owner];
-    if (step < 0 || step >= horizon || depth < 1 || depth >= 200) asm("trap;");
-    auto *entry = tape + ((static_cast<unsigned long long>(step) * tasks + task) * 200 + depth);
-    auto *x = scores + i * buttons;
+    if (i >= counts[4]) return;
+    const int task = tasks[i];
+    if (task < 0 || task >= nTasks) asm("trap;");
+    const int step = position[task / stride], depth = leaves[task].depth;
+    if (step < 0 || step >= horizon || depth <= 0 || depth >= 200) asm("trap;");
+    auto *entry = tape + (static_cast<unsigned long long>(step) * nTasks + task) * 200 + depth;
+    const int n = meta[4 * i], start = meta[4 * i + 2];
+    auto *x = scores + start;
     if (record) {
         if (threadIdx.x) return;
         unsigned long long rng[4];
-        for (int j = 0; j < 4; ++j) rng[j] = reinterpret_cast<const unsigned long long *>(leaf)[j];
+        for (int j = 0; j < 4; ++j) rng[j] = leaves[task].rng[j];
         double sum = 0;
         float high = -__int_as_float(0x7f800000);
-        for (int j = 0; j < buttons; ++j) if (legal[j]) high = fmaxf(high, x[j]);
-        for (int j = 0; j < buttons; ++j) if (legal[j]) sum += exp(double(x[j]) - double(high));
+        for (int j = 0; j < n; ++j) high = fmaxf(high, x[j]);
+        for (int j = 0; j < n; ++j) sum += exp(double(x[j]) - double(high));
         const double threshold = paired_pcg::uniform(rng) * sum;
         double scanned = 0;
-        int pick = -1;
-        for (int j = 0; j < buttons; ++j) if (legal[j]) {
-            pick = j;
+        int j = 0;
+        for (; j < n - 1; ++j) {
             scanned += exp(double(x[j]) - double(high));
             if (scanned > threshold) break;
         }
-        if (pick < 0 || *entry) asm("trap;");
-        *entry = static_cast<unsigned char>(pick + 1);
-    } else {
-        __shared__ int chosen;
-        if (!threadIdx.x) {
-            chosen = int(*entry) - 1;
-            if (chosen < 0 || chosen >= buttons || !legal[chosen]) asm("trap;");
-            *entry = 0;
-        }
-        __syncthreads();
-        for (int j = threadIdx.x; j < buttons; j += blockDim.x)
-            x[j] = (j == chosen) ? 0.f : -__int_as_float(0x7f800000);
+        if (*entry) asm("trap;");
+        *entry = static_cast<unsigned char>(keys[start + j] + 1);
+        return;
     }
+#ifdef STS_AUDIT_DRAWS
+    if (!threadIdx.x)
+        auditDraw(static_cast<unsigned long long>(entry - tape), int(*entry) - 1, n, leaves[task].rng,
+                  x, [&](int k) { return keys[start + k]; }, [](int) { return true; });
+    __syncthreads();
+#endif
+    __shared__ int chosen, found;
+    if (!threadIdx.x) {
+        chosen = int(*entry) - 1;
+        found = 0;
+        *entry = 0;
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < n; j += blockDim.x) {
+        const bool match = keys[start + j] == chosen;
+        x[j] = match ? 0.f : -__int_as_float(0x7f800000);
+        if (match) atomicAdd(&found, 1);
+    }
+    __syncthreads();
+    if (!threadIdx.x && found != 1) asm("trap;");
 }

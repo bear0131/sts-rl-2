@@ -150,20 +150,67 @@ PrefixBank CombatTeacher::combatPrefix(const Tensor &run,const Tensor &character
         present, width);
     return encodePrefix(compact.first, compact.second, true);
 }
-const Tensor &CombatTeacher::prepareStudentBank(int owners) {
+const Tensor &CombatTeacher::prepareStudentBank(int owners, int extraPrefixes) {
     const auto options = w("teacher.value_token").options();
     studentBank.tokens = at::zeros({owners, maxPrefix, w("teacher.value_token").size(-1)}, options);
     studentBank.present = at::zeros({owners, maxPrefix}, options.dtype(at::kBool));
     studentDeck = at::zeros({owners, sts::Deck::MAX_SIZE}, options.dtype(at::kLong));
     studentUp = at::zeros_like(studentDeck, options);
-    studentLengths = at::zeros({owners}, options.dtype(at::kInt));
+    studentLengths = at::zeros({owners + extraPrefixes}, options.dtype(at::kInt));
+    studentBank.student.clear();
     for (int layer = 0; layer < 2; ++layer) {
-        auto keys = at::zeros({owners, 4, maxPrefix, 16}, options.dtype(at::kHalf));
+        auto keys = at::zeros({owners + extraPrefixes, 4, maxPrefix, 16}, options.dtype(at::kHalf));
         studentBank.student.emplace_back(keys, at::zeros_like(keys));
     }
     if (roots.present.defined())
         updateStudentBank(at::arange(roots.present.size(0), studentDeck.options()), roots, deckIds, deckUpgrades);
     return studentLengths;
+}
+std::map<std::string, Tensor> CombatTeacher::packedStudentWeights() const {
+    std::map<std::string, Tensor> out;
+    const std::string prefix = "student.combat.";
+    for (const auto &[name, t] : weights)
+        if (name.starts_with(prefix)) out.emplace(name.substr(prefix.size()), t);
+    auto get = [&](const char *name) { return out.at(name); };
+    auto opt = get("norm.weight").options();
+    TORCH_CHECK(get("norm.weight").scalar_type() == at::kFloat &&
+                get("blocks.0.ff1.weight").sizes() == at::IntArrayRef({128, 64}) &&
+                get("blocks.1.ff1.weight").sizes() == at::IntArrayRef({128, 64}),
+                "packed student requires the archived FP32 64x128 two-block architecture");
+    out["head.weight"] = at::cat({at::eye(64, opt), get("pointer_key.weight"),
+        get("complete_head.source_query.weight"), get("complete_head.target_key.weight"),
+        get("complete_head.subset.hand.weight")});
+    out["head.bias"] = at::cat({at::zeros({64}, opt), get("pointer_key.bias"), at::zeros({128}, opt),
+        get("complete_head.subset.hand.bias")});
+    out["state.weight"] = at::cat({get("pointer_query.weight"), get("complete_head.global_query.weight"),
+        get("complete_head.subset.state.weight"), get("end.weight"), get("value_head.0.weight")});
+    out["state.bias"] = at::cat({get("pointer_query.bias"), at::zeros({64}, opt),
+        get("complete_head.subset.state.bias"), get("end.bias"), get("value_head.0.bias")});
+    out["completions"] = completionCounts;
+    out["lengths"] = studentLengths;
+    for (int layer = 0; layer < 2; ++layer) {
+        out["keys" + std::to_string(layer)] = studentBank.student.at(layer).first;
+        out["values" + std::to_string(layer)] = studentBank.student.at(layer).second;
+    }
+    return out;
+}
+Tensor CombatTeacher::updateVariantPrefix(const PrefixVariant *variant) {
+    auto raw = at::from_blob(const_cast<PrefixVariant *>(variant), {1, I(sizeof(PrefixVariant) / sizeof(int))},
+                             studentLengths.options());
+    auto owner = raw.select(1, offsetof(PrefixVariant, owner) / 4).to(at::kLong);
+    auto dest = raw.select(1, offsetof(PrefixVariant, destination) / 4).to(at::kLong);
+    auto ids = studentDeck.index_select(0, owner);
+    auto growth = raw.narrow(1, offsetof(PrefixVariant, misc) / 4, ids.size(1)).to(at::kFloat) / 100;
+    auto tokens = studentBank.tokens.index_select(0, owner);
+    auto deck = tokens.narrow(1, 1, ids.size(1));
+    deck.copy_(at::where(ids.ne(0).unsqueeze(2), cards(ids, studentUp.index_select(0, owner), growth), deck));
+    auto bank = encodePrefix(tokens, studentBank.present.index_select(0, owner), true);
+    for (int layer = 0; layer < 2; ++layer) {
+        studentBank.student[layer].first.index_copy_(0, dest, bank.student[layer].first);
+        studentBank.student[layer].second.index_copy_(0, dest, bank.student[layer].second);
+    }
+    studentLengths.index_copy_(0, dest, studentLengths.index_select(0, owner));
+    return dest;
 }
 void CombatTeacher::updateStudentBank(const Tensor &owners, const PrefixBank &fresh, const Tensor &deck,
                                       const Tensor &up) {
@@ -331,28 +378,42 @@ Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &feature
     return logits.masked_fill(~legal, -INFINITY);
 }
 CombatTeacher::Resources CombatTeacher::resourceTokens(const Tensor &owner, const Tensor &hp, const Tensor &goldInput,
-                                                       const Tensor &flags, const Tensor &counter, const Tensor &potion) const {
+                                                       const Tensor &flags, const Tensor &counter, const Tensor &potion,
+                                                       const ExitShape *shape) const {
     auto ratio = at::where(hp.select(1, 1) > 0, hp.select(1, 0) / hp.select(1, 1).clamp_min(1e-8), 0);
     auto h = linear(at::cat({hp, ratio.unsqueeze(1)}, 1), "teacher.hp");
     auto gold = linear(goldInput, "teacher.gold");
     auto keys =
         linear(at::cat({runKeys.index_select(0, owner), flags}, 1), "teacher.keys_and_exit");
     auto rid = relics.index_select(0, owner);
-    auto relicVectors =
-        linear(at::cat({embed(w("teacher.entities.relic.weight"), rid), counter.unsqueeze(2)}, 2),
-               "teacher.entities.relic_projection") +
-        w("teacher.counter_role") + w("teacher.position.relic").narrow(0, 0, rid.size(1));
+    auto active = rid.ne(0) & counter.ne(0);
+    auto positions = w("teacher.position.relic").narrow(0, 0, rid.size(1));
+    auto counts = counter;
+    if (shape) {
+        auto ord = at::arange(rid.size(1), rid.options()).expand_as(rid);
+        auto indices = (ord + active.logical_not().to(at::kLong) * rid.size(1)).argsort(I{1}, false).narrow(1, 0, shape->relics);
+        positions = positions.index_select(0, indices.flatten()).reshape({rid.size(0), shape->relics, positions.size(1)});
+        rid = rid.gather(1, indices);
+        counts = counts.gather(1, indices);
+        active = active.gather(1, indices);
+    }
+    auto relicVectors = linear(at::cat({embed(w("teacher.entities.relic.weight"), rid), counts.unsqueeze(2)}, 2),
+                               "teacher.entities.relic_projection") + w("teacher.counter_role") + positions;
     auto potionVectors =
         linear(embed(w("teacher.entities.potion.weight"), potion), "teacher.entities.potion_projection") +
         w("teacher.position.potion") + w("teacher.roles.potion");
     auto mask = at::cat(
-        {at::ones({owner.size(0), 3}, rid.options().dtype(at::kBool)), rid.ne(0) & counter.ne(0), potion.ne(0)}, 1);
+        {at::ones({owner.size(0), 3}, rid.options().dtype(at::kBool)), active, potion.ne(0)}, 1);
     // Unoccupied slots are masked on device, preserving the published physical
     // counter/potion slot. The value query attends all and only the valid keys.
     auto resources = at::cat({at::stack({h, gold, keys}, 1), relicVectors, potionVectors}, 1);
+    if (shape) {
+        auto compact = pack(resources, mask, shape->resources);
+        return {compact.first, compact.second, potionVectors};
+    }
     return {resources,mask,potionVectors};
 }
-Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independent) const {
+Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independent, const ExitShape *shape) const {
     static_assert(sizeof(ExitRow) % 4 == 0 && sizeof(int) == 4);
     auto opt = at::TensorOptions().device(device);
     auto ptr = const_cast<ExitRow *>(rows);
@@ -364,8 +425,9 @@ Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independen
     auto tokens = resourceTokens(owner, floats.narrow(1,column(offsetof(ExitRow,hp)),2),
                         floats.narrow(1,column(offsetof(ExitRow,gold)),1),at::cat({1-escape,escape},1),
                         floats.narrow(1,column(offsetof(ExitRow,counters)),relics.size(1)),
-                        ints.narrow(1,column(offsetof(ExitRow,potions)),5).to(at::kLong));
+                        ints.narrow(1,column(offsetof(ExitRow,potions)),5).to(at::kLong), shape);
     auto &resources=tokens.vectors, &mask=tokens.present;
+    if (shape && !shape->changed) return value(roots, owner, resources, mask, independent);
     auto growth = ints.narrow(1, column(offsetof(ExitRow, misc)), deckIds.size(1)).to(at::kFloat) / 100;
     auto ids = deckIds.index_select(0, owner);
     auto changed = at::nonzero(((growth != deckMisc.index_select(0, owner)) & ids.ne(0)).any(1)).flatten();

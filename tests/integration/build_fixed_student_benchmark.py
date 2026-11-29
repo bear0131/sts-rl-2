@@ -19,11 +19,7 @@ def build(source, configured, out):
     out.mkdir()
     production = source / "src"
     main = (production / "branch_packet.cpp").read_text()
-    graph = (production / "student_graph.h").read_text()
     search = (production / "student_search.inc").read_text()
-    graph = replace_once(graph, "F score) {", "F score, bool attach) {")
-    graph = replace_once(graph, "body.child(tile->graph.raw_cuda_graph());",
-                         "if (attach) body.child(tile->graph.raw_cuda_graph());")
     setup = r"""
     static_assert(offsetof(SearchLeaf, rng) == 0 && studentButtons < 255);
     require(real.window.limit == 4, "fixed-action experiment is limited to four steps");
@@ -46,8 +42,8 @@ def build(source, configured, out):
     }
     const auto tape = mem.upload(frozen);
     """
-    search = replace_once(search, "    std::vector<at::Tensor> tileStorage;", setup + "\n    std::vector<at::Tensor> tileStorage;")
-    search = replace_once(search, "x, mask, tile);\n            });", "x, mask, tile);\n            }, mode != \"fixed\");")
+    anchor = "    StudentDeviceGraph packetGraph("
+    search = replace_once(search, anchor, setup + "\n" + anchor)
     direct = r"""
             if (mode == "direct") {
                 probe.runOn(s, "fixed_ready_choices", (batch + 3) / 4, 128, queues.student, queues.studentNext,
@@ -56,19 +52,15 @@ def build(source, configured, out):
                 return;
             }
     """
-    clear = "            check(cuMemsetD8Async(visible"
-    search = replace_once(search, clear, direct + "\n" + clear)
-    groups = "        for (int group = 0; group < studentGroups; ++group) {"
-    search = replace_once(search, groups, groups + '\n            if (mode == "direct") break;')
+    entry = '            live.runOn(s, "rollout_student_inputs",'
+    search = replace_once(search, entry, direct + "\n" + entry)
     hook = r"""
-                probe.runOn(s, "fixed_student_choices", tile.rows, 128, tileRows, logits, progress,
-                            real.window.position, tape, int(recording), leaves, real.window.limit,
-                            int(sizeof(StudentRow)), int(offsetof(StudentRow, task)), int(offsetof(StudentRow, owner)),
-                            int(offsetof(StudentRow, legal)), int(sizeof(SearchLeaf)), int(offsetof(SearchLeaf, depth)),
-                            int(studentButtons));
+            if (mode != "fixed") packed.forward(s, pageInputs);
+            probe.runOn(s, "fixed_packed_choices", batch, 128, frame.tasks, frame.meta, frame.keys,
+                        frame.totals, frame.scores, progress, real.window.position, tape, int(recording),
+                        cap, leaves, real.window.limit);
     """
-    search = replace_once(search, '                live.runOn(s, "rollout_student_choose_tile",',
-                          hook + '\n                live.runOn(s, "rollout_student_choose_tile",')
+    search = replace_once(search, "            packed.forward(s, pageInputs);", hook)
     search = replace_once(search, "    for (;;) {", """    check(cuCtxSynchronize(), "initialize experiment");
     const auto queueBegin = std::chrono::steady_clock::now();
     for (;;) {""")
@@ -88,7 +80,7 @@ def build(source, configured, out):
     std::cout << "mode=" << mode << " remaining_tape_entries=" << remainingEntries << std::endl;
     """
     search = replace_once(search, "    return result;", audit + "\n    return result;")
-    for name, contents in [("branch_packet.cpp", main), ("student_search.inc", search), ("student_graph.h", graph)]:
+    for name, contents in [("branch_packet.cpp", main), ("student_search.inc", search)]:
         (out / name).write_text(contents)
     gpu_source = Path(__file__).with_name("native_student_tape.cu")
     subprocess.run([configured / "sts-compile-rollout", gpu_source, out / "tape.cubin", "sm_120", source / "cuda"], check=True)

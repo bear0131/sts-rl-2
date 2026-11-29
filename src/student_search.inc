@@ -43,8 +43,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               reinterpret_cast<int *>(studentNext),
                               shards,
                               pool};
-    const auto progress = mem.allocate(leaves * sizeof(SearchLeaf)),
-               rows = mem.allocate(batch * sizeof(StudentRow), false);
+    const auto progress = mem.allocate(leaves * sizeof(SearchLeaf));
     constexpr int exitBatch = 1024, slotsPerOwner = 512;
     const auto memo = allocateExitMemo(mem, count, exitBatch, slotsPerOwner);
     const auto exitRows = reinterpret_cast<CUdeviceptr>(memo.unique);
@@ -56,6 +55,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         int search[12];
         RoomBatch rooms;
         Word studentPackets, studentDecisions;
+        ExitShape exitShapes[(exitBatch + exitBlockRows - 1) / exitBlockRows];
     };
     const auto totals = mem.allocate(sizeof(DispatchCounts));
     const auto dispatch = totals + offsetof(DispatchCounts, rooms);
@@ -102,15 +102,23 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 packet.rooms.at(packet.anchorGames[i]).room.curRoom == sts::Room::BOSS;
         check(cuMemcpyHtoD(boss, isBoss.data(), count * sizeof(int)), "restore anchor room types");
     }
-    auto options = at::TensorOptions().device(at::Device(at::kCUDA, 0));
-    auto features = at::zeros({batch, studentSlots, 64}, options.dtype(at::kFloat));
-    auto present = at::zeros({batch, studentSlots}, options.dtype(at::kBool));
     auto bindings = model.bindStudentInputs();
     auto data = [](const at::Tensor &t) { return reinterpret_cast<CUdeviceptr>(t.data_ptr()); };
-    auto weights = data(bindings), vectors = data(features), visible = data(present);
-    const auto lengths = data(model.prepareStudentBank(count));
+    const auto weights = data(bindings);
     const auto work = mem.allocate(sizeof(StudentWork));
-    const auto ids = mem.allocate(studentGroups * batch * sizeof(int), false);
+    constexpr int variantsPerOwner = 4;
+    model.prepareStudentBank(count, count * variantsPerOwner + batch);
+    PackedStudentModel packed(mem, batch, std::filesystem::path(live.filename).parent_path() / "packed-student",
+                              model.packedStudentWeights());
+    const auto frame = packed.frame;
+    auto variantRows = [&](int n, bool clear = false) {
+        return reinterpret_cast<PrefixVariant *>(mem.allocate(n * sizeof(PrefixVariant), clear));
+    };
+    PrefixVariant warm{};
+    warm.destination = count;
+    const VariantCache variants{variantRows(batch), variantRows(count * variantsPerOwner, true),
+        variantRows(batch), reinterpret_cast<PrefixVariant *>(mem.upload(std::vector<PrefixVariant>{warm})),
+        reinterpret_cast<int *>(mem.allocate(batch * sizeof(int), false)), count, variantsPerOwner};
 
     auto observeBattles = [&](CUdeviceptr owners, int length, int step, bool bootstrap = false) {
         for (int first = 0; first < length; first += liveBatch) {
@@ -190,6 +198,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         live.runOn(stream, "rollout_key_exits", exitBatch / 4, 128, memo, inventory);
         live.runOn(stream, "rollout_lookup_exits", exitBatch / 4, 128, memo, totals + 4 * sizeof(int),
                    scores, budgets, remaining, real.rooms);
+        live.runOn(stream, "rollout_exit_shapes", exitBatch / 4, 128, memo.unique, totals + 4 * sizeof(int),
+                   inventory, totals + offsetof(DispatchCounts, exitShapes));
         live.runOn(stream, "rollout_remaining", 1, 1, remaining, totals, real.rooms.published);
         rooms.runOn(stream, "room_prepare", (count + 7) / 8, 8, roomStates, upper, upperRows, dispatch, entryOwners,
                   entranceRows, count, remaining, real.rooms.clock, expired, expiryRows);
@@ -211,47 +221,32 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         runRules(stream);
         ruleCondition(stream, flag);
     });
-    std::array<CUdeviceptr, studentGroups> groupRows;
-    for (int group = 0; group < studentGroups; ++group)
-        groupRows[group] = mem.allocate(studentTiles[group].rows * sizeof(StudentRow));
-    std::vector<at::Tensor> tileStorage;
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
         const auto outer = root.condition(1);
         auto pass = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
         auto rulesPass = pass;
         rulesPass.kernels(runRules);
-
         pass.kernels([&](CUstream s) {
-            check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student bins");
-            check(cuMemsetD8Async(visible, 0, batch * studentSlots, s), "clear student visibility");
-            live.runOn(s, "rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
-                       inputs, growing, cap, rows, vectors, visible, work, raw, cat, pageInputs, real.window.position, pageButtons);
-            rooms.runOn(s, "room_group_students", batch, 32, work, rows, lengths, ids, batch);
+            check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student dispatch");
+            check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "clear student frame");
+            live.runOn(s, "rollout_student_inputs", batch, 128, queues, progress, storage, weights, inventory,
+                       inputs, growing, cap, frame, work, raw, cat, pageInputs, real.window.position, pageButtons, variants);
+            live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes);
         });
-        for (int group = 0; group < studentGroups; ++group) {
+        const auto altered = pass.condition();
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, altered, work, 5); });
+        auto refresh = pass.branch(altered, CU_GRAPH_COND_TYPE_WHILE);
+        refresh.kernels([&](CUstream s) { live.runOn(s, "rollout_load_variant", 1, 1, variants, work); });
+        engine.model(refresh, [&] { return model.updateVariantPrefix(variants.input); });
+        refresh.kernels([&](CUstream s) { rooms.runOn(s, "room_next_student_tile", 1, 1, altered, work, 5, 1); });
 
-            const auto tile = studentTiles[group];
-            const auto tileRows = groupRows[group];
-            auto x = at::zeros({tile.rows, tile.width, 64}, options.dtype(at::kFloat));
-            auto mask = at::zeros({tile.rows, tile.width}, options.dtype(at::kBool));
-            tileStorage.push_back(x);
-            tileStorage.push_back(mask);
-            const auto flag = pass.condition();
-            pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, flag, work, group); });
-            auto loop = pass.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
-            loop.kernels([&](CUstream s) {
-                rooms.runOn(s, "room_load_student_tile", tile.rows, 128, work, group, batch, ids, rows,
-                            vectors, visible, tileRows, data(x), data(mask), tile.width);
-            });
-            auto logits = engine.model(loop, [&] {
-                return model.scoreStudent(reinterpret_cast<const StudentRow *>(tileRows), x, mask, tile);
-            });
-            loop.kernels([&](CUstream s) {
-                live.runOn(s, "rollout_student_choose_tile", (tile.rows + 31) / 32, 32, queues, progress,
-                           tileRows, logits, tile.rows);
-                rooms.runOn(s, "room_next_student_tile", 1, 1, flag, work, group, tile.rows);
-            });
-        }
+        const auto ready = pass.condition();
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, ready, work, 0); });
+        auto student = pass.branch(ready, CU_GRAPH_COND_TYPE_IF);
+        student.kernels([&](CUstream s) {
+            packed.forward(s, pageInputs);
+            live.runOn(s, "rollout_student_choose", (batch + 31) / 32, 32, queues, progress, frame, pageButtons);
+        });
         // Rule execution and student work have no precedence edge. Reuse a packet
         // only after both consumers are finished with its queues and buffers.
         pass.join({rulesPass.last, pass.last});
@@ -324,7 +319,13 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         require(done >= 0 && done <= exitBatch, "invalid exit value packet");
         if (done) {
             auto *batchRows = reinterpret_cast<const ExitRow *>(exitRows);
-            auto values = model.scoreExits(batchRows, done);
+            std::vector<at::Tensor> parts;
+            for (int first = 0; first < done; first += exitBlockRows) {
+                const auto &shape = receipt.exitShapes[first / exitBlockRows];
+                require(shape.resources >= 3 && shape.resources <= 8 + shape.relics, "invalid exit resource width");
+                parts.push_back(model.scoreExits(batchRows + first, std::min(exitBlockRows, done - first), false, &shape));
+            }
+            auto values = parts.size() == 1 ? parts.front() : at::cat(parts);
 #ifdef STS_VERIFY_MODEL
             auto independent = model.scoreExits(batchRows, done, true);
             auto diff = (values - independent).abs().max().item<double>();

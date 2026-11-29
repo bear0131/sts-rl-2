@@ -6,6 +6,27 @@
 namespace {
 using namespace sts::train;
 using namespace sts::train::driver;
+void exitShapes(const Module &live) {
+    Arena mem;
+    RunInventory inventory{};
+    inventory.relicCount = 4;
+    inventory.relics[1] = 11;
+    inventory.relics[3] = 9;
+    inventory.deckCount = 2;
+    constexpr int n = exitBlockRows + 1;
+    std::vector<ExitRow> rows(n);
+    rows[0].counters[0] = 1; // physical hole
+    rows[1].counters[1] = rows[1].counters[3] = 1;
+    rows[17].potions[0] = rows[17].potions[2] = rows[17].potions[4] = 2;
+    rows.back().misc[1] = 15;
+    const auto shapes = mem.allocate(2 * sizeof(ExitShape));
+    live.run("rollout_exit_shapes", (n + 3) / 4, 128, mem.upload(rows), mem.upload(std::vector{n}),
+             mem.upload(std::vector{inventory}), shapes);
+    auto out = readback<ExitShape>(shapes, 2);
+    require(out[0].relics == 2 && out[0].resources == 6 && !out[0].changed,
+            "block widths must use the largest individual exit");
+    require(!out[1].relics && out[1].resources == 3 && out[1].changed, "incorrect tail exit plan");
+}
 void exercise(const Module &live) {
     Arena mem;
     constexpr int capacity = 8;
@@ -72,7 +93,9 @@ int main(int argc, char **argv) {
         check(cuDeviceGet(&device, 0), "select device");
         check(cuDevicePrimaryCtxRetain(&context, device), "retain context");
         check(cuCtxSetCurrent(context), "set context");
-        exercise(Module(argv[1]));
+        const Module live(argv[1]);
+        exercise(live);
+        exitShapes(live);
         std::cout << "exact exit memo: collisions, fan-out, owner and room isolation passed\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

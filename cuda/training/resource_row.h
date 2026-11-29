@@ -9,6 +9,8 @@ struct RunInventory {
     float initialCounters[relicSlots];
     int misc[sts::Deck::MAX_SIZE]; // physical deck slots, before this branch
 };
+constexpr int exitBlockRows = 128;
+struct ExitShape { int relics = 0, resources = 0, changed = 0; };
 struct ExitRow {
     int owner, leaf;
     float hp, maxHp, gold;
