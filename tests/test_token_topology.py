@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from sts2.learning.cluster import Cluster
-from tools.merge_token_checkpoints import merge
+from tools.merge_token_checkpoints import common_weights, merge, split
 
 
 class TokenTopologyTest(TestCase):
@@ -43,6 +43,34 @@ class TokenTopologyTest(TestCase):
         for pair in ([a, other], [b, a], [a, a]):
             with self.assertRaises(ValueError):
                 merge(pair, "new", 2)
+
+    def test_expand_preserves_games_and_separates_rank_rng(self):
+        src = self.shard(1)
+        src["rng"][-2:] = [np.random.PCG64(seed).state for seed in (17, 19)]
+        a, b = [split(src, "new", 8, rank) for rank in (2, 3)]
+        self.assertEqual(a["games"] + b["games"], src["games"])
+        self.assertEqual(a["rng"][:-2] + b["rng"][:-2], src["rng"][:-2])
+        self.assertEqual(a["rng"][-2:], src["rng"][-2:])
+        self.assertEqual(b["rng"][-1], np.random.PCG64(19).jumped().state)
+        self.assertEqual(a["completed"] + b["completed"], src["completed"])
+        np.testing.assert_array_equal(np.concatenate([a["balances"], b["balances"]]), src["balances"])
+        self.assertEqual(b["recent_slots"][0], (*src["recent_slots"][1][:-1], 0))
+        self.assertEqual(a["recent"], [a["recent_slots"][0]])
+        self.assertEqual(a["signature"]["config"]["slots"], 1)
+        self.assertNotIn("fork_from", a["signature"])
+        self.assertTrue(torch.equal(a["delta"], b["delta"]))
+        with self.assertRaises(ValueError):
+            split(src, "new", 8, 1)
+
+    def test_expansion_attests_the_weight_digest_used_by_trajectories(self):
+        states = [self.shard(0), self.shard(1)]
+        reports = [dict(run_id="old", world=4, round=569, rank=i, weight_sha256="e" * 64) for i in (0, 1)]
+        self.assertEqual(common_weights(states, reports), "e" * 64)
+        with self.assertRaises(ValueError):
+            common_weights(states, reports[::-1])
+        reports[1]["weight_sha256"] = "a" * 64
+        with self.assertRaises(ValueError):
+            common_weights(states, reports)
 
     def test_gather_exchanges_one_peer_on_a_two_rank_ring(self):
         c = Cluster.__new__(Cluster)
