@@ -1,5 +1,6 @@
 #pragma once
 #include "game/Deck.h"
+#include "training/search_leaf.h"
 #include "training/room_result.h"
 namespace sts::train {
 constexpr int studentSlots = 121, studentButtons = 198;
@@ -9,14 +10,7 @@ struct StudentRow {
     unsigned bits[studentButtons];
     int misc[sts::Deck::MAX_SIZE], changed;
 };
-// One owner at a time. The rule queue and student queue release/acquire this
-// record together with the corresponding battle page.
-struct SearchLeaf {
-    unsigned long long rng[4];
-    int depth, transitions, draws, forced, prefix, stage;
-    unsigned chosen;
-    int outcome, page;
-};
+
 struct BattlePages {
     unsigned long long *freeHeads, *newHeads;
     int *freeNext;

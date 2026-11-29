@@ -33,7 +33,7 @@ def build(source, configured, out):
         return p;
     };
     const auto mode = setting("STS_EXPERIMENT_MODE");
-    require(mode == "record" || mode == "control" || mode == "fixed", "unknown benchmark mode");
+    require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct", "unknown benchmark mode");
     const bool recording = mode == "record";
     Module probe(setting("STS_EXPERIMENT_CUBIN").c_str());
     const auto tapeFile = setting("STS_EXPERIMENT_TAPE");
@@ -48,6 +48,18 @@ def build(source, configured, out):
     """
     search = replace_once(search, "    std::vector<at::Tensor> tileStorage;", setup + "\n    std::vector<at::Tensor> tileStorage;")
     search = replace_once(search, "x, mask, tile);\n            });", "x, mask, tile);\n            }, mode != \"fixed\");")
+    direct = r"""
+            if (mode == "direct") {
+                probe.runOn(s, "fixed_ready_choices", (batch + 3) / 4, 128, queues.student, queues.studentNext,
+                            queues.rules, queues.ruleNext, queues.shards, progress, pageButtons, real.window.position,
+                            tape, cap, leaves, real.window.limit, work, batch);
+                return;
+            }
+    """
+    clear = "            check(cuMemsetD8Async(visible"
+    search = replace_once(search, clear, direct + "\n" + clear)
+    groups = "        for (int group = 0; group < studentGroups; ++group) {"
+    search = replace_once(search, groups, groups + '\n            if (mode == "direct") break;')
     hook = r"""
                 probe.runOn(s, "fixed_student_choices", tile.rows, 128, tileRows, logits, progress,
                             real.window.position, tape, int(recording), leaves, real.window.limit,

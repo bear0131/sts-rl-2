@@ -1,5 +1,37 @@
 // Diagnostic module only. The training sampler never loads this module.
 #include "rollout/paired_pcg.cuh"
+#include "training/task_queue.cuh"
+#include "training/search_leaf.h"
+#include "projected_buttons.h"
+
+// Counterfactual: deliver the recorded button from the published legal set.
+// This excludes observation encoding, shape grouping, model tiles and sampling math.
+extern "C" __global__ void fixed_ready_choices(unsigned long long *student, int *studentNext,
+        unsigned long long *rules, int *ruleNext, int shards, sts::train::SearchLeaf *progress,
+        const deck_input::ProjectedButtons *buttons, const int *position, unsigned char *tape,
+        int cap, int leaves, int horizon, int *counts, int batch) {
+    if (threadIdx.x % 32) return;
+    int index = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    if (index >= batch) return;
+    int task = -1;
+    for (int k = 0; k < shards && task < 0; ++k)
+        task = successor_branches::popTask(student + (index + k) % shards, studentNext);
+    if (task < 0) return;
+    auto &leaf = progress[task];
+    const int step = position[task / cap];
+    if (step < 0 || step >= horizon || leaf.depth <= 0 || leaf.depth >= 200) asm("trap;");
+    auto *entry = tape + (static_cast<unsigned long long>(step) * leaves + task) * 200 + leaf.depth;
+    const int pick = int(*entry) - 1;
+    const auto &publicMoves = buttons[leaf.page];
+    if (pick < 0 || pick >= 198 || !publicMoves.mask.has(pick) || publicMoves.count <= 1) asm("trap;");
+    *entry = 0;
+    paired_pcg::uniform(leaf.rng);
+    leaf.chosen = publicMoves.by_id[pick];
+    ++leaf.draws;
+    leaf.stage = 1;
+    atomicAdd(counts, 1);
+    successor_branches::pushRange(rules + task % shards, ruleNext, task, task);
+}
 extern "C" __global__ void fixed_student_choices(const char *rows, float *scores, const char *leaves,
         const int *position, unsigned char *tape, int record, int tasks, int horizon,
         int rowBytes, int taskOffset, int ownerOffset, int legalOffset, int leafBytes, int depthOffset,

@@ -1,6 +1,7 @@
 // Current model input consumer for the original prepare/features/pack pipeline.
 #pragma once
 #include "deck_schema.h"
+#include "projected_buttons.h"
 #include "compact-observation-device.h"
 #include "split_targets.cuh"
 
@@ -17,11 +18,7 @@ constexpr int PICK=HAND+20+3*compact_leaf::kCardIds;
 inline float scaled_cost(float cost){return (cost==-3.f?-2.f:cost)/ENERGY_SCALE;}
 inline int physical(const int*chunks,int row,int slot){return chunks[row*16+slot/64]+slot%64;}
 
-template<int Size> struct Slots {
- unsigned words[(Size+31)/32]{};
- void add(int i){words[i/32]|=1u<<(i%32);}
- bool has(int i)const{return (words[i/32]>>(i%32))&1u;}
-};
+
 
 // For normal combat, selection metadata is empty even during the synthetic target step.
 inline bool native_turn(const BattleContext& b,int prefix,bool value_only){
@@ -52,11 +49,7 @@ struct LocalActions {
  inline unsigned set(int, unsigned bits) const {return bits;}
  inline void mask(int, unsigned) const {}
 };
-struct ProjectedButtons {
- Slots<198> mask;
- unsigned by_id[198];
- int count;
-};
+
 template<class Actions> inline void project_buttons(const BattleContext& b,const Actions& actions,int prefix,
                                                      unsigned* by_id,Slots<198>& mask,int& na){
  na=0; mask={};
