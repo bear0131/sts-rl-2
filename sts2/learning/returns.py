@@ -83,7 +83,7 @@ def room_gae(
 
 def dual_gae(rewards, values, episode_starts, phases, anchors, *, last_values, last_dones,
              last_phases, last_anchors, lam):
-    """Gamma-one GAE on two clocks. Forced pre-reward observations tick neither clock."""
+    """Whole-game targets use lambda one. The combat clock uses lam and its original cutoffs."""
     rewards, values = (np.asarray(x, dtype=np.float64) for x in (rewards, values))
     shape = rewards.shape
     if (len(shape) != 2 or not 0 <= lam <= 1 or
@@ -109,9 +109,7 @@ def dual_gae(rewards, values, episode_starts, phases, anchors, *, last_values, l
         macro = rewards[t] + np.where(done, 0., macro_tail)
         targets[t] = np.where(active, micro, macro)
         micro_tail = np.where(anchors[t], micro, values[t] + lam * (micro - values[t]))
-        # All intervening rewards accrue to the last upper action, regardless of fight length.
-        upper = phases[t] != combat
-        macro_tail = np.where(upper, values[t] + lam * (macro - values[t]), macro)
+        macro_tail = macro
         next_value, next_phase, next_anchor = values[t], phases[t], anchors[t]
         done = np.asarray(episode_starts[t], dtype=bool)
     if not np.isfinite(targets).all() or not np.isfinite(values).all():

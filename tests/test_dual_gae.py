@@ -8,7 +8,7 @@ from sts2.learning.token_ppo import EXIT, normalize_advantages
 
 
 class DualGAE(unittest.TestCase):
-    def targets(self, screens, rewards, values, *, starts=None, tail=0., done=True):
+    def targets(self, screens, rewards, values, *, starts=None, tail=0., done=True, lam=.5):
         def column(data):
             return np.asarray(data)[:, None]
 
@@ -16,7 +16,7 @@ class DualGAE(unittest.TestCase):
         starts = [True] + [False] * (len(values) - 1) if starts is None else starts
         adv, target = dual_gae(column(rewards), column(values), column(starts), np.where(phase < 0, EXIT, phase),
                                phase < 0, last_values=[tail], last_dones=[done], last_phases=[EXIT],
-                               last_anchors=[False], lam=.5)
+                               last_anchors=[False], lam=lam)
         np.testing.assert_allclose((target - adv)[:, 0], values)
         return target[:, 0]
 
@@ -24,7 +24,7 @@ class DualGAE(unittest.TestCase):
         pick, route = (vocab.PHASE_VOCAB_INDEX[k] for k in ("combat_reward", "map"))
         targets = self.targets([pick, EXIT, EXIT, -1, pick, route, EXIT],
                                [0, 0, 2, .25, 4, 1, 8], [1, 2, 3, 91, 4, 10, .7])
-        np.testing.assert_allclose(targets, [11, 7.125, 11.25, 9, 13.5, 9, 8])
+        np.testing.assert_allclose(targets, [15.25, 7.125, 11.25, 13.25, 13, 9, 8])
         for steps in (1, 17):
             target = self.targets([pick] + [EXIT]*steps, [1] + [0]*(steps-1) + [2], [0]*(steps+1),
                                   tail=5, done=False)
@@ -37,6 +37,18 @@ class DualGAE(unittest.TestCase):
         target = self.targets([pick, EXIT, pick], [1, 3, 40], [0, 2, 100],
                               starts=[True, False, True], tail=400, done=True)
         np.testing.assert_allclose(target, [4, 3, 40])
+
+    def test_upper_value_drops_out_until_unfinished_rollout_tail(self):
+        pick, route = (vocab.PHASE_VOCAB_INDEX[k] for k in ("combat_reward", "map"))
+        for intermediate in (-70., 0., 80.):
+            target = self.targets([route, pick, route], [1, 2, 3], [5, intermediate, 4],
+                                  tail=7., done=False)
+            np.testing.assert_array_equal(target, [13., 12., 10.])
+
+    def test_combat_keeps_point_nine_five_and_map_bootstrap(self):
+        route = vocab.PHASE_VOCAB_INDEX["map"]
+        target = self.targets([route, EXIT, EXIT, route], [1, 0, 2, 5], [7, 4, 3, 10], lam=.95)
+        np.testing.assert_allclose(target, [8., 3 + .95 * (12 - 3), 12., 5.])
 
     def test_distributed_standardization_weights_observations_and_excludes_anchors(self):
         class Exchange:
