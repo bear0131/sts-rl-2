@@ -97,6 +97,18 @@ void checkSearchService(Arena &mem, const Module &module) {
         module.runOn(s, "room_continue_search_service", 1, 32, outer, open, queues, service);
     });
     mark(outer, 3);
+    CUgraphConditionalHandle grids[4];
+    for (auto &h : grids) h = body.condition();
+    const auto frameTotals = mem.allocate(6 * sizeof(int)), chosen = mem.allocate(4 * sizeof(unsigned));
+    body.kernels([&](CUstream s) {
+        module.runOn(s, "room_student_grid", 1, 1, grids[0], grids[1], grids[2], grids[3], frameTotals);
+    });
+    for (int i = 0; i < 4; ++i) {
+        auto grid = body.branch(grids[i], CU_GRAPH_COND_TYPE_IF);
+        grid.kernels([&](CUstream s) {
+            check(cuMemsetD32Async(chosen + i * sizeof(unsigned), 1, 1, s), "mark student grid");
+        });
+    }
     CUgraphExec exec;
     check(cuGraphInstantiateWithFlags(&exec, graph.graph, 0), "instantiate scheduler test");
     auto run = [&](SearchService state, int n, int wave, int queued, int remaining, int teacherRows,
@@ -131,6 +143,21 @@ void checkSearchService(Arena &mem, const Module &module) {
     run({1, 0, 0}, 0, 0, 0, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 1}, 3, 0, 4, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 0}, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, 0);
+    auto checkGrid = [&](int rows, int tokens, int queries, int actions, int expected) {
+        const int totals[] = {tokens, queries, 0, 0, rows, actions};
+        check(cuMemcpyHtoD(frameTotals, totals, sizeof(totals)), "set packed frame totals");
+        check(cuMemsetD32Async(chosen, 0, 4, nullptr), "reset model grids");
+        check(cuGraphLaunch(exec, nullptr), "select model grid");
+        std::vector<unsigned> wanted(4, 0);
+        if (expected >= 0) wanted[expected] = 1;
+        require(readback<unsigned>(chosen, 4) == wanted, "wrong number or size of active model grids");
+    };
+    checkGrid(0, 0, 0, 0, -1);
+    checkGrid(32, 24 * 32, 8 * 32, 8 * 32, 0);
+    checkGrid(32, 24 * 32 + 1, 7, 32, 1);
+    checkGrid(256, 256, 8 * 256 + 1, 256, 2);
+    checkGrid(1024, 1024, 1024, 8 * 1024 + 1, 3);
+    checkGrid(16384, 320000, 90000, 65000, 3);
     check(cuGraphExecDestroy(exec), "destroy scheduler test");
     check(cuStreamDestroy(stream), "destroy scheduler test stream");
 }

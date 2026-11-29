@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
         constexpr int rows = 3, width = 7;
         model.prepareStudentBank(packet.slots, 1);
         Arena mem;
-        PackedStudentModel packed(mem, rows, argv[3], model.packedStudentWeights());
+        PackedStudentModel packed(mem, rows, rows * width, argv[3], model.packedStudentWeights());
         const auto &f = packed.frame;
         std::vector<StudentRow> reference(rows);
         const std::vector<std::vector<int>> publicKeys{{0, 6}, {187, 188, 197}, {0, 1, 2, 6, 66}};
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
         const auto full = at::from_blob(dense.data(), {rows, width, 64}, at::kFloat).to(opts.dtype(at::kFloat));
         const auto mask = at::from_blob(present.data(), {rows, width}, at::kInt).to(opts.dtype(at::kBool));
         StudentDeviceGraph graph([&](GraphBody &body, StudentDeviceGraph &) {
-            body.kernels([&](CUstream s) { packed.forward(s, bytes); });
+            body.kernels([&](CUstream s) { packed.forward(s, bytes, 1); });
         });
         for (int pass = 0; pass < 2; ++pass) {
             graph.launch();

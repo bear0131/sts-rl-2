@@ -73,7 +73,9 @@ def qkv_project(X, NW, NB, W, B, Y, COUNTS, EPS: tl.constexpr):
 
 @triton.jit
 def attend(
-    QKV, PRESENT, QUERY, STARTS, LENS, BLOCKS, OUT, COUNTS, SECOND: tl.constexpr
+    QKV, PRESENT, QUERY, STARTS, LENS, BLOCKS, OUT, COUNTS, SECOND: tl.constexpr,
+    PK=None, PV=None, LENGTHS=None, OWNER=None, LIVE=None,
+    CAPACITY: tl.constexpr = 0, MAX_DYNAMIC: tl.constexpr = 256,
 ):
     nb = tl.load(COUNTS + (3 if SECOND else 2))
     for taskhead in range(tl.program_id(0), nb * 4, tl.num_programs(0)):
@@ -90,23 +92,28 @@ def attend(
             nq = tl.load(LENS + sid * 4 + 1)
         if nt <= 16:
             y = attention_tile(
-                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16
+                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 16,
+                PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
             )
         elif nt <= 32:
             y = attention_tile(
-                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32
+                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 32,
+                PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
             )
         elif nt <= 64:
             y = attention_tile(
-                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64
+                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 64,
+                PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
             )
-        elif nt <= 128:
+        elif MAX_DYNAMIC <= 128 or nt <= 128:
             y = attention_tile(
-                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 128
+                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 128,
+                PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
             )
         else:
             y = attention_tile(
-                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 256
+                QKV, PRESENT, QUERY, ts, qs, nt, nq, local, h, 4, 16, SECOND, 256,
+                PK, PV, LENGTHS, OWNER, LIVE, sid, CAPACITY,
             )
         qi = local + tl.arange(0, 16)
         di = tl.arange(0, 16)

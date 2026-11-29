@@ -78,7 +78,7 @@ def build(inputs, output, compiler, architecture, student_modules=None):
             compile_student(result / "packed-student", 410, architecture)
         else:
             spec = json.loads((student_modules / "target.json").read_bytes())
-            if spec["architecture"] != architecture or spec["prefix_capacity"] != 410:
+            if spec.get("version") != 2 or spec["architecture"] != architecture or spec["prefix_capacity"] != 410:
                 raise ValueError("student module target differs from the sampler")
             shutil.copytree(student_modules, result / "packed-student")
         result.rename(output)

@@ -308,13 +308,23 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         engine.model(refresh, [&] { return model.updateVariantPrefix(variants.input); });
         refresh.kernels([&](CUstream s) { rooms.runOn(s, "room_next_student_tile", 1, 1, altered, work, 5, 1); });
 
-        const auto ready = pass.condition();
-        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, ready, work, 0); });
-        auto student = pass.branch(ready, CU_GRAPH_COND_TYPE_IF);
-        student.kernels([&](CUstream s) {
-            packed.forward(s, pageInputs);
-            live.runOn(s, "rollout_student_choose", (batch + 31) / 32, 32, queues, progress, frame, pageButtons);
+        CUgraphConditionalHandle grid[4];
+        for (auto &handle : grid) handle = pass.condition();
+        pass.kernels([&](CUstream s) {
+            rooms.runOn(s, "room_student_grid", 1, 1, grid[0], grid[1], grid[2], grid[3], frame.totals);
         });
+        std::vector<CUgraphNode> completed;
+        for (int i = 0; i < 4; ++i) {
+            auto parent = pass;
+            auto selected = parent.branch(grid[i], CU_GRAPH_COND_TYPE_IF);
+            const int rows = std::min(batch, studentGridRows[i]);
+            selected.kernels([&](CUstream s) {
+                packed.forward(s, pageInputs, rows);
+                live.runOn(s, "rollout_student_choose", (rows + 31) / 32, 32, queues, progress, frame, pageButtons);
+            });
+            completed.push_back(parent.last);
+        }
+        pass.join(completed);
         const auto deliver = pass.condition();
         pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, work, service); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);

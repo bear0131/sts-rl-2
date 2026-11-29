@@ -46,10 +46,9 @@ def build(output, prefix_capacity, architecture=None):
              {"ENCODED": True, "BRANCH_OFFSETS": True, "FRAME_SELECTIONS": True}, 4)
         emit("qkv", kernels.qkv_project, "fp32 fp32 fp32 fp32 fp32 fp32 i32", {"EPS": 1e-5}, 4)
         for layer in (0, 1):
-            for bucket in range(3):
-                emit(f"attention{layer}_{bucket}", kernels.attend_bucket,
-                     "fp32 i1 i64 i64 i64 i32 fp32 i32 fp16 fp16 i32 i32 i32",
-                     {"SECOND": bool(layer), "BUCKET": bucket, "CAPACITY": prefix_capacity}, 1)
+            emit(f"attention{layer}", kernels.attend,
+                 "fp32 i1 i64 i64 i64 i32 fp32 i32 fp16 fp16 i32 i32 i32",
+                 {"SECOND": bool(layer), "CAPACITY": prefix_capacity, "MAX_DYNAMIC": 128}, 1)
             emit(f"mix{layer}", kernels.mix_feed, "fp32 fp32 i64 fp32 fp32 fp32 fp32 fp32 fp32 fp32 fp32 fp32 i32",
                  {"SECOND": bool(layer), "EPS": 1e-5}, 4)
         emit("head", kernels.final_head, "fp32 fp32 fp32 fp32 fp32 i32 fp32",
@@ -61,11 +60,11 @@ def build(output, prefix_capacity, architecture=None):
         emit("actions", kernels.deck_actions, "i32 i32 i32 i32 i64 fp32 fp32 fp32 i32 fp32 i32 i32",
              {"SPLIT_TARGETS": True, "POLICY_ONLY": True, "LEGAL_STRIDE": 7, "BUTTON_STRIDE": 1}, 4)
         with (stage / "launch.txt").open("w") as file:
-            print("packed-student-v1", prefix_capacity, file=file)
+            print("packed-student-v2", prefix_capacity, file=file)
             for name, spec in manifest.items():
                 print(name, spec["symbol"], spec["threads"], spec["shared"], len(spec["args"]), file=file)
         (stage / "arguments.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        (stage / "target.json").write_text(json.dumps({"architecture": active, "prefix_capacity": prefix_capacity}) + "\n")
+        (stage / "target.json").write_text(json.dumps({"architecture": active, "prefix_capacity": prefix_capacity, "version": 2}) + "\n")
         stage.rename(output)
 
 

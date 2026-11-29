@@ -1,5 +1,6 @@
 #pragma once
 #include "training/student_tiles.h"
+#include "training/student_admission.h"
 #include "training/queue_conditions.cuh"
 extern "C" __global__ void room_group_students(sts::train::StudentWork *work,
         const sts::train::StudentRow *rows, const int *prefixLengths, int *ids, int capacity) {
@@ -44,6 +45,19 @@ extern "C" __global__ void room_next_student_tile(unsigned long long flag, sts::
                                                    int group, int rows) {
     work->offsets[group] += rows;
     cudaGraphSetConditional(flag, work->offsets[group] < work->sizes[group]);
+}
+extern "C" __global__ void room_student_grid(unsigned long long tiny, unsigned long long small,
+        unsigned long long medium, unsigned long long large, const int *totals) {
+    using namespace sts::train;
+    const int rows = totals[4];
+    // All tiers share one packed frame. Wide selection rows can promote a packet.
+    int demand = max(rows, (totals[0] + 23) / 24);
+    demand = max(demand, (totals[1] + 7) / 8);
+    demand = max(demand, (totals[5] + 7) / 8);
+    cudaGraphSetConditional(tiny, rows && demand <= studentGridRows[0]);
+    cudaGraphSetConditional(small, rows && demand > studentGridRows[0] && demand <= studentGridRows[1]);
+    cudaGraphSetConditional(medium, rows && demand > studentGridRows[1] && demand <= studentGridRows[2]);
+    cudaGraphSetConditional(large, rows && demand > studentGridRows[2]);
 }
 extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
         sts::train::StudentWork *work, sts::train::SearchService *service) {

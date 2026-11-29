@@ -1,0 +1,356 @@
+{
+  "gpu": "RTX 5090",
+  "driver": "595.91.07",
+  "checkpoint": 568,
+  "original_rank": 2,
+  "slots": 128,
+  "steps": 4,
+  "real_actions": 512,
+  "search_roots": 235,
+  "leaves": 112384,
+  "search_transitions": 2057661,
+  "student_decisions": 1833510,
+  "optimizer_updates": 0,
+  "real_models": true,
+  "phase1": "dc1ef6a",
+  "both_vs_prechange": {
+    "prechange": [
+      2.12105,
+      2.1351
+    ],
+    "both": [
+      2.27393,
+      2.20457
+    ]
+  },
+  "isolated_runs": [
+    {
+      "kind": "overlap",
+      "wall": 3.0183620136231184,
+      "sample": 2.40431,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2450,
+        "student_decisions_during_teacher_receipts": 1377902,
+        "device_student_packets": 2912,
+        "host_receipts": 100
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 561,
+              "max_abs": 4.172325134277344e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 997,
+              "max_abs": 0.00015926361083984375
+            },
+            "values": {
+              "elements": 353,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 184,
+              "max_abs": 4.0411949157714844e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "grid",
+      "wall": 2.968529900535941,
+      "sample": 2.32384,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2676,
+        "student_decisions_during_teacher_receipts": 1420711,
+        "device_student_packets": 3156,
+        "host_receipts": 111
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 588,
+              "max_abs": 5.662441253662109e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 981,
+              "max_abs": 0.0002040863037109375
+            },
+            "values": {
+              "elements": 361,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 180,
+              "max_abs": 0.00011932849884033203
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "grid",
+      "wall": 2.8682410921901464,
+      "sample": 2.24207,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2243,
+        "student_decisions_during_teacher_receipts": 1369462,
+        "device_student_packets": 2645,
+        "host_receipts": 96
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 580,
+              "max_abs": 4.470348358154297e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 997,
+              "max_abs": 0.0001583099365234375
+            },
+            "values": {
+              "elements": 361,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 182,
+              "max_abs": 6.175041198730469e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "overlap",
+      "wall": 2.8681746032088995,
+      "sample": 2.25645,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2388,
+        "student_decisions_during_teacher_receipts": 1367889,
+        "device_student_packets": 2770,
+        "host_receipts": 94
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 546,
+              "max_abs": 7.152557373046875e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 976,
+              "max_abs": 0.00014543533325195312
+            },
+            "values": {
+              "elements": 358,
+              "max_abs": 9.5367431640625e-07
+            },
+            "logp": {
+              "elements": 179,
+              "max_abs": 4.9114227294921875e-05
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "grid",
+      "wall": 2.9185929391533136,
+      "sample": 2.25962,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2638,
+        "student_decisions_during_teacher_receipts": 1442073,
+        "device_student_packets": 3062,
+        "host_receipts": 98
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 577,
+              "max_abs": 4.76837158203125e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 995,
+              "max_abs": 0.0001811981201171875
+            },
+            "values": {
+              "elements": 348,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 181,
+              "max_abs": 0.00013375282287597656
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "overlap",
+      "wall": 3.068592892959714,
+      "sample": 2.39534,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2581,
+        "student_decisions_during_teacher_receipts": 1422993,
+        "device_student_packets": 3046,
+        "host_receipts": 104
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 581,
+              "max_abs": 6.854534149169922e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 984,
+              "max_abs": 0.00019073486328125
+            },
+            "values": {
+              "elements": 355,
+              "max_abs": 1.1920928955078125e-06
+            },
+            "logp": {
+              "elements": 179,
+              "max_abs": 0.0001704692840576172
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "overlap",
+      "wall": 2.91814436763525,
+      "sample": 2.27768,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2329,
+        "student_decisions_during_teacher_receipts": 1364927,
+        "device_student_packets": 2802,
+        "host_receipts": 110
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 581,
+              "max_abs": 5.960464477539062e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 987,
+              "max_abs": 0.0001621246337890625
+            },
+            "values": {
+              "elements": 353,
+              "max_abs": 1.4901161193847656e-06
+            },
+            "logp": {
+              "elements": 181,
+              "max_abs": 0.0001373291015625
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    },
+    {
+      "kind": "grid",
+      "wall": 2.9697086419910192,
+      "sample": 2.34943,
+      "counters": {
+        "student_packets_during_teacher_receipts": 2922,
+        "student_decisions_during_teacher_receipts": 1438185,
+        "device_student_packets": 3468,
+        "host_receipts": 113
+      },
+      "comparison": {
+        "observations": {
+          "fields": 89,
+          "changed": {
+            "search_mean": {
+              "elements": 602,
+              "max_abs": 5.066394805908203e-07
+            }
+          }
+        },
+        "targets": {
+          "fields": 10,
+          "changed": {
+            "behavior": {
+              "elements": 995,
+              "max_abs": 0.00016307830810546875
+            },
+            "values": {
+              "elements": 352,
+              "max_abs": 1.4007091522216797e-06
+            },
+            "logp": {
+              "elements": 178,
+              "max_abs": 0.00013494491577148438
+            }
+          }
+        },
+        "boundary_equal": true,
+        "episode_starts_equal": true
+      }
+    }
+  ]
+}

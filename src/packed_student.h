@@ -36,7 +36,7 @@ public:
         std::ifstream manifest(directory / "launch.txt");
         std::string version, key, symbol;
         int prefix = 0, threads, shared, args;
-        require(bool(manifest >> version >> prefix) && version == "packed-student-v1" && prefix == maxPrefix,
+        require(bool(manifest >> version >> prefix) && version == "packed-student-v2" && prefix == maxPrefix,
                 "missing or incompatible packed-student launch manifest");
         while (manifest >> key >> symbol >> threads >> shared >> args) {
             Kernel kernel{std::make_unique<Module>((directory / (key + ".cubin")).string().c_str()),
@@ -53,7 +53,7 @@ public:
                       "configure student shared memory");
             require(kernels.emplace(key, std::move(kernel)).second, "duplicate student module");
         }
-        require(manifest.eof() && kernels.size() == 14, "incomplete packed-student module set");
+        require(manifest.eof() && kernels.size() == 10, "incomplete packed-student module set");
         CUdevice gpu;
         check(cuCtxGetDevice(&gpu), "student GPU");
         check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, gpu), "student SM count");
@@ -76,11 +76,12 @@ public:
         x = floats(nt * 64); attention = floats(nt * 64); second = floats(nt * 64);
         z = floats(rows * 225); coef = floats(rows * 24);
     }
-    void forward(CUstream stream, CUdeviceptr pageInputs) const {
+    static_assert(studentSlots <= 128, "attention modules support up to 128 dynamic keys per row");
+    void forward(CUstream stream, CUdeviceptr pageInputs, int gridRows) const {
         const auto &f = frame;
         const auto c = address(f.totals), queries = address(f.queries), starts = address(f.starts);
         const auto map = address(f.queryMap), meta = address(f.meta), identity = address(f.identity);
-        const int rows = f.capacity;
+        const int rows = std::min(gridRows, f.capacity);
         auto grid = [&](int n, int tile = 32) { return std::min((n + tile - 1) / tile, sms * 8); };
         auto w = [&](const char *name) { return weight(name); };
         launch(stream, "input", grid(24 * rows), 1, {pageInputs, address(f.symbols), address(f.slots),
@@ -91,12 +92,11 @@ public:
             launch(stream, "qkv", grid(24 * rows), 3, {x, b("norm1.weight"), b("norm1.bias"),
                    b("qkv.weight"), b("qkv.bias"), workspace, c});
             const int n = (layer ? 8 : 24) * rows;
-            for (int bucket = 0; bucket < 3; ++bucket)
-                launch(stream, "attention" + l + "_" + std::to_string(bucket),
-                       std::min(sms * 32, 4 * ((n + 15) / 16 + rows)), 1,
-                       {workspace, address(f.present), queries, starts, address(f.lengths),
-                        address(layer ? f.blocks2 : f.blocks1), attention, c, weight("keys" + l), weight("values" + l),
-                        w("lengths"), address(f.prefixOwners), identity});
+            launch(stream, "attention" + l,
+                   std::min(sms * 32, 4 * ((n + 15) / 16 + rows)), 1,
+                   {workspace, address(f.present), queries, starts, address(f.lengths),
+                    address(layer ? f.blocks2 : f.blocks1), attention, c, weight("keys" + l), weight("values" + l),
+                    w("lengths"), address(f.prefixOwners), identity});
             launch(stream, "mix" + l, grid(n), 1, {attention, x, queries, b("mix.weight"), b("mix.bias"),
                    b("norm2.weight"), b("norm2.bias"), b("ff1.weight"), b("ff1.bias"), b("ff2.weight"),
                    b("ff2.bias"), layer ? second : x, c});

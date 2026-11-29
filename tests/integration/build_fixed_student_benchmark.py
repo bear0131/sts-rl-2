@@ -59,16 +59,16 @@ def build(source, configured, out):
     entry = '            live.runOn(s, "rollout_student_inputs",'
     search = replace_once(search, entry, direct + "\n" + entry)
     hook = r"""
-            if (mode != "fixed") packed.forward(s, pageInputs);
-            if (auditTargets)
-                probe.runOn(s, "count_target_choices", (batch + 127) / 128, 128, frame.tasks, frame.totals,
+                if (mode != "fixed") packed.forward(s, pageInputs, rows);
+                if (auditTargets)
+                    probe.runOn(s, "count_target_choices", (batch + 127) / 128, 128, frame.tasks, frame.totals,
                             progress, real.window.position, tape, cap, leaves, real.window.limit,
                             pageButtons, targetCounts);
-            probe.runOn(s, "fixed_packed_choices", batch, 128, frame.tasks, frame.meta, frame.keys,
+                probe.runOn(s, "fixed_packed_choices", rows, 128, frame.tasks, frame.meta, frame.keys,
                         frame.totals, frame.scores, progress, real.window.position, tape, int(recording),
                         cap, leaves, real.window.limit);
     """
-    search = replace_once(search, "            packed.forward(s, pageInputs);", hook)
+    search = replace_once(search, "                packed.forward(s, pageInputs, rows);", hook)
     search = replace_once(search, "    for (;;) {", """    check(cuCtxSynchronize(), "initialize experiment");
     const auto queueBegin = std::chrono::steady_clock::now();
     for (;;) {""")
