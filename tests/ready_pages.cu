@@ -2,6 +2,7 @@
 #include "training/ready_pages.cuh"
 #include "training/student_admission.cuh"
 #include "leaf_growth_probe.cuh"
+#include "effect_refill_probe.cuh"
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -196,6 +197,12 @@ int main() {
             if (growth[slot] != expected) throw std::runtime_error("deck growth write order");
         }
         check(cudaFree(growth));
+        RefillCheck *refill;
+        check(cudaMallocManaged(&refill, sizeof(RefillCheck)));
+        test_live_refill<<<1,128,0,a>>>(refill);
+        check(cudaStreamSynchronize(a));
+        if (refill->errors) throw std::runtime_error("fresh effect work lost, duplicated or replaced an active lane");
+        check(cudaFree(refill));
         check(cudaStreamDestroy(a));
         check(cudaStreamDestroy(b));
         check(cudaFree(data));

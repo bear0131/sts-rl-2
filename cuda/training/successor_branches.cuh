@@ -5,7 +5,7 @@
 #include "training/exit_row.h"
 #include "training/leaf_exit.cuh"
 #include "training/student_frame.h"
-#include "training/ready_pages.cuh"
+#include "training/effect_refill.cuh"
 #include "training/normal_projection.h"
 #include "training/selection_projection.h"
 #include "rollout/root_results.cuh"
@@ -242,17 +242,27 @@ extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
         sts::BattleContext *storage, sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
     using namespace successor_branches;
     const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= *batch.count) return;
-    auto &leaf = progress[batch.tasks[row]];
-    auto &battle = storage[leaf.page];
-    bool pending = true;
-    if (leaf.beginEffect) {
-        leaf.beginEffect = false;
-        pending = begin(battle, sts::search::Action(leaf.chosen));
+    int task = row < *batch.count ? batch.tasks[row] : -1;
+    const unsigned tiles = (queues.effects.count + 1023u) / 1024u;
+    unsigned tile = ((row / 32) % tiles) * 32;
+    for (;;) {
+        task = sts::train::refillEffect(queues.effects, tile, task);
+        if (!__any_sync(0xffffffffu, task >= 0)) return;
+        if (task >= 0) {
+            auto &leaf = progress[task];
+            auto &battle = storage[leaf.page];
+            bool pending = true;
+            if (leaf.beginEffect) {
+                leaf.beginEffect = false;
+                pending = begin(battle, sts::search::Action(leaf.chosen));
+            }
+            for (int i = 0; i < 4 && pending; ++i) pending = step(battle);
+            if (!pending) {
+                publishSettledDecision(queues, leaf, battle);
+                task = -1;
+            }
+        }
     }
-    for (int i = 0; i < 4 && pending; ++i) pending = step(battle);
-    if (pending) publishPage(queues.effects, leaf.page);
-    else publishSettledDecision(queues, leaf, battle);
 }
 
 // One warp owns one settled hand. Lanes enumerate card and potion sources in
