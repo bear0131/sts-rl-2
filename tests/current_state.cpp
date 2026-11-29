@@ -1,5 +1,6 @@
 #include "../src/combat_snapshot.h"
 #include "native/include/state_codec.h"
+#include "sim/search/Action.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -52,15 +53,18 @@ void archivedWords(const char *path) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        if (argc == 3 && std::string(argv[1]) == "--consume-won") {
+        if (argc == 3 && (std::string(argv[1]) == "--consume-won" ||
+                          std::string(argv[1]) == "--consume-forced")) {
+            const bool forced = std::string(argv[1]) == "--consume-forced";
+            const int slot = forced ? 5 : 2;
             std::ifstream file(argv[2], std::ios::binary);
             auto saved = train::CombatSnapshot::read(file);
-            require(saved.slots == 5 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{2} &&
+            require(saved.slots == 6 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{slot} &&
                         !saved.upper(),
                     "the completed game did not retain its original slot");
-            auto &row = saved.rooms.at(2);
+            auto &row = saved.rooms.at(slot);
             auto final = row.battle();
-            require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == 10,
+            require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == (forced ? 14 : 10),
                     "wrong boundary outcome or next decision");
             final->exitBattle(row.room);
             require(row.room.screenState == ScreenState::REWARDS &&
@@ -74,7 +78,7 @@ int main(int argc, char **argv) {
         require(argc == 1 || argc == 5,
                 "expected optional rank, model round, output fixture and archived battle words");
         train::CombatSnapshot state;
-        state.slots = 5;
+        state.slots = 6;
         state.rank = argc == 5 ? std::stoi(argv[1]) : 0;
         state.round = argc == 5 ? std::stoi(argv[2]) : 0;
         GameContext run(CharacterClass::IRONCLAD, 4209, 0);
@@ -86,6 +90,15 @@ int main(int argc, char **argv) {
         battle.init(run, MonsterEncounter::CULTIST);
         battle.monsters.arr[0].curHp = 1;
         state.capture(2, run, battle, 1 << 15, 256, {19, 8});
+        int card = 0;
+        while (card < battle.cards.cardsInHand) {
+            const search::Action attack(search::ActionType::CARD, card, 0);
+            if (battle.cards.hand[card].getType() == CardType::ATTACK && attack.isValidAction(battle))
+                break;
+            ++card;
+        }
+        require(card < battle.cards.cardsInHand, "missing playable targeted attack");
+        state.capture(5, run, battle, (1 << 15) | ((card + 1) << 10), 256, {61, 13});
         // A deliberately constructed exit exercises the model input independently
         // of any path through the historical training game.
         battle.outcome = Outcome::PLAYER_VICTORY;

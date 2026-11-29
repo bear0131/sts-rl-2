@@ -9,7 +9,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr worlds, CUdeviceptr storage, CUdeviceptr leases, CUdeviceptr played,
                               CUdeviceptr nextRoot, CUdeviceptr remaining, CUdeviceptr heads,
                               CUdeviceptr next, CUdeviceptr inventory, CUdeviceptr exits,
-                              CUdeviceptr exitCount) {
+                              CUdeviceptr exitCount, sts::train::RealWork real) {
     using namespace sts::train;
     const int leaves = count * cap, batch = std::min(leaves, 256);
     for (int p : packet.prefixes)
@@ -56,11 +56,12 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         if (status == CUDA_SUCCESS) {
             live.runOn(rules.stream, "rollout_run_first_actions", blocks, threads, count, lanes, states,
                        prefix, budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads,
-                       next, shards, cap, inventory, exits, exitCount, progress, queues);
+                       next, shards, cap, inventory, exits, exitCount, progress, queues, real);
             check(cuEventRecord(quantum, rules.stream), "publish rule quantum");
             submitted = true;
         } else if (status != CUDA_ERROR_NOT_READY)
             check(status, "rule quantum");
+        live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
         check(cuMemsetD8Async(totals, 0, 4 * sizeof(int), nullptr), "clear packet counts");
         check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
         live.run("rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,

@@ -2,7 +2,8 @@
 // reward pending. Execute one legal attack, consume the device-produced exit,
 // then open that saved reward. No historical button is available to this test.
 void checkCurrentHandoff(const Module &live, CUdeviceptr states, const Roots &packet, const char *output) {
-    require(packet.games.size() == 1, "handoff fixture needs one current encounter");
+    require(packet.games.size() == 2 && packet.games.front() == 2,
+            "handoff fixture needs the search encounter followed by the forced target");
     Arena scratch;
     const auto &source = packet.rooms.at(packet.games.front());
     auto before = source.battle();

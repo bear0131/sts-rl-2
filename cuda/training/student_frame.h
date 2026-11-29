@@ -21,4 +21,16 @@ struct SearchQueues {
     int *ruleNext, *studentNext;
     int shards;
 };
+struct RealReceipt {
+    int button, started, moved, otherWork;
+    unsigned bits;
+    unsigned long long nextOrdinal;
+};
+struct RealWork {
+    unsigned long long *head;
+    int *next;
+    RealReceipt *rows;
+    unsigned long long *boundaryWords;
+    int *boundaryHeaders;
+};
 } // namespace sts::train

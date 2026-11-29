@@ -27,6 +27,38 @@
 #include "../deck_inputs.cuh"
 #include "training/student_dispatch.cuh"
 
+// Only committed game work enters this queue. Keep the game on its own GPU
+// page and yield a long effect chain without holding any search worker.
+extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::BattleContext *games,
+                                              sts::rollout::Decision *cursors, int *prefixes, int *remaining) {
+    const int game = successor_branches::popTask(work.head, work.next);
+    if (game < 0)
+        return;
+    auto &row = work.rows[game];
+    auto &state = games[game];
+    bool pending = true;
+    if (!row.started) {
+        bool moved;
+        pending = begin_live_choice(state, prefixes[game], row.bits, moved);
+        row.moved = moved;
+        row.started = 1;
+    }
+    for (int effect = 0; effect < 4 && pending; ++effect)
+        pending = successor_branches::step(state);
+    if (pending) {
+        successor_branches::pushRange(work.head, work.next, game, game);
+        return;
+    }
+    if (state.outcome != sts::Outcome::UNDECIDED) {
+        int *header = work.boundaryHeaders + 5 * game;
+        export_battle(state, work.boundaryWords + 8192 * game, header);
+        device_state::require(header[0] > 0 && header[0] <= 8192 && header[4]);
+    }
+    row.nextOrdinal = ++cursors[game].ordinal;
+    row.otherWork = atomicSub(remaining, 1) - 1;
+    device_state::require(row.otherWork >= 0);
+}
+
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
                                                    unsigned long long *words, const int *lengths, int count) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;

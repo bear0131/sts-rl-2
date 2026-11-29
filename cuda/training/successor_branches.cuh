@@ -19,7 +19,7 @@ struct FirstAction {
 };
 __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleContext *states,
                                    const int *prefixes, const int *budgets, ActionOrder *input,
-                                   int *worldCount) {
+                                   int *worldCount, sts::train::RealReceipt &choice) {
     auto &state = states[g];
     if (state.outcome != sts::Outcome::UNDECIDED)
         return;
@@ -43,8 +43,13 @@ __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleCo
     for (int i = 0; i < public_buttons; ++i)
         if (bits[i] != ~0u)
             ids[n++] = i;
-    if (n < 2)
+    device_state::require(n > 0);
+    if (n == 1) {
+        input[g].count = 1;
+        choice.button = ids[0];
+        choice.bits = bits[ids[0]];
         return;
+    }
     shuffleButtons(cursors[g], ids, n);
     auto &root = input[g];
     root.count = n;
@@ -105,7 +110,8 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                           successor_branches::FirstAction *first, int *nextRoot, int *remaining,
                           unsigned long long *heads, int *next, int shards, int cap,
                           const sts::train::RunInventory *inventory, sts::train::ExitRow *exits, int *exitCount,
-                          sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
+                          sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
+                          sts::train::RealWork real) {
     using namespace successor_branches;
     const int shard = blockIdx.x % shards;
     // Return idle workers to the SM. A subsequent bounded launch handles
@@ -114,7 +120,12 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
         if (atomicAdd(nextRoot, 0) < count) {
             const int g = atomicAdd(nextRoot, 1);
             if (g < count) {
-                admit(g, cursors, states, prefixes, budgets, order, worlds);
+                admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g]);
+                if (order[g].count == 1) {
+                    // Transfer the root's outstanding ticket to the real rule worker.
+                    pushRange(real.head, real.next, g, g);
+                    continue;
+                }
                 if (worlds[g]) {
                     const int budget = budgets[g];
                     device_state::require(budget > 0 && budget <= cap);

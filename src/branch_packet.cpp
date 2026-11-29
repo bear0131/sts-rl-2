@@ -171,7 +171,7 @@ void restoreExits(Arena &mem, const Module &module, const Roots &packet, int sta
 #endif
 }
 void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live,
-             const char *handoffFile) {
+             const char *handoffFile, const char *advancedFile) {
     Arena mem;
     c10::InferenceMode inference;
     auto contexts = packet.contexts;
@@ -184,6 +184,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 layout[3] == sizeof(sts::train::RunInventory) && layout[4] == sizeof(sts::train::ExitRow),
             "incompatible battle kernels");
     if (!count) {
+        require(!advancedFile, "no live combat decision to save");
         if (!packet.anchors.empty()) {
             sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
             const auto exits = mem.allocate(packet.anchors.size() * sizeof(sts::train::ExitRow));
@@ -203,6 +204,15 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto words = mem.upload(packet.words), lengths = mem.upload(packet.lengths);
     const auto lanes = mem.upload(packet.lanes);
     const auto prefix = mem.upload(packet.prefixes), budgets = mem.upload(packet.budgets);
+    using sts::train::RealReceipt;
+    const auto receipts = mem.allocate(count * sizeof(RealReceipt));
+    const auto boundaryWords = mem.allocate(std::size_t(count) * Roots::maxWords * sizeof(Word), false);
+    const auto headers = mem.allocate(count * 5 * sizeof(int));
+    const sts::train::RealWork real{
+        reinterpret_cast<Word *>(mem.allocate(sizeof(Word))),
+        reinterpret_cast<int *>(mem.allocate(count * sizeof(int), false)),
+        reinterpret_cast<RealReceipt *>(receipts), reinterpret_cast<Word *>(boundaryWords),
+        reinterpret_cast<int *>(headers)};
     const auto order = mem.allocate(std::size_t(count) * layout[0]);
     const auto worlds = mem.allocate(count * sizeof(int));
     const auto leaves = std::size_t(count) * budget;
@@ -223,7 +233,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
     const auto search=runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix,
                    budgets, order, worlds, storage, leases, played, nextRoot, remaining, heads, next,
-                   inventory, exits, exitCount);
+                   inventory, exits, exitCount, real);
     const int resolved = readback<int>(exitCount, 1)[0];
     require(resolved >= int(packet.anchors.size()) && resolved <= capacity, "invalid published exit count");
     scorePublished(model, exits, resolved, capacity);
@@ -255,10 +265,62 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(search.buttons == allocations + search.draws + search.forced &&
                 allocations == resolved - int(packet.anchors.size()) + search.cutoffs + search.losses,
             "search decisions or outcomes do not account for every allocated leaf");
+    const auto actual = readback<RealReceipt>(receipts, count);
+    const auto cursors = readback<sts::rollout::Decision>(lanes, count);
+    int actions = 0, moves = 0, concurrent = 0;
+    std::vector<int> advanced;
+    for (int g = 0; g < count; ++g) {
+        const auto &r = actual[g];
+        if (counts[g] > 0) {
+            require(!r.started && cursors[g].ordinal == packet.lanes[g].ordinal,
+                    "multi-choice game advanced without teacher decision");
+            continue;
+        }
+        require(r.started && r.nextOrdinal == packet.lanes[g].ordinal + 1 &&
+                    r.nextOrdinal == cursors[g].ordinal && (r.moved == 0 || r.moved == 1),
+                "missing forced real action");
+        ++actions;
+        moves += r.moved;
+        concurrent += r.otherWork > 0;
+        advanced.push_back(g);
+    }
+    if (advancedFile) {
+        require(!advanced.empty(), "no advanced game boundary to save");
+        Roots saved;
+        saved.rank = packet.rank;
+        saved.round = packet.round;
+        saved.slots = packet.slots;
+        const auto prefixes = readback<int>(prefix, count);
+        auto header = readback<int>(headers, count * 5);
+        for (int g : advanced) {
+            const auto &source = packet.rooms.at(packet.games[g]);
+            auto wordsAt = boundaryWords + std::size_t(g) * Roots::maxWords * sizeof(Word);
+            if (!header[5 * g]) {
+                auto which = mem.upload(std::vector<int>{g});
+                auto outHeader = headers + 5 * g * sizeof(int);
+                live.run("live_export_battles", 1, 1, states, which, wordsAt, outHeader, 1);
+                auto result = readback<int>(outHeader, 5);
+                std::copy(result.begin(), result.end(), header.begin() + 5 * g);
+            }
+            require(header[5*g] > 0 && header[5*g] <= Roots::maxWords && header[5*g+4],
+                    "unrepresentable real game boundary");
+            saved.captureDevice(source.slot, source.room, prefixes[g], source.budget, cursors[g], source.cursor,
+                                readback<Word>(wordsAt, header[5*g]));
+        }
+        std::ofstream file(advancedFile, std::ios::binary);
+        saved.write(file);
+        file.close();
+        require(bool(file), "could not write advanced game boundaries");
+    }
+    std::cout << "real_actions=" << actions << " real_transitions=" << moves
+              << " advanced_with_other_work=" << concurrent << '\n';
 #ifdef STS_VERIFY_MODEL
     if (handoffFile) {
         require(search.draws > 0 && search.forced > 0 && search.transitions > transitions,
                 "fixture did not exercise student choices and forced successors");
+        require(actions == 1 && moves == 1 && concurrent == 1 &&
+                    readback<int>(headers, count*5)[advanced.front()*5+3] == int(sts::Outcome::PLAYER_VICTORY),
+                "forced real game waited for the multi-choice search or failed to win");
         checkCurrentHandoff(live, states, packet, handoffFile);
     }
 #endif
@@ -279,11 +341,15 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
 int main(int argc, char **argv) {
     try {
         const char *handoffFile = nullptr;
+        const char *advancedFile = nullptr;
+        if (argc == 6 && std::string(argv[4]) == "--save-advanced")
+            advancedFile = argv[5];
 #ifdef STS_VERIFY_MODEL
         if (argc == 6 && std::string(argv[4]) == "--save-test-boundary")
             handoffFile = argv[5];
 #endif
-        require(argc == 4 || handoffFile, "expected model.pt current-state.stsbat live.cubin");
+        require(argc == 4 || handoffFile || advancedFile,
+                "expected model.pt current-state.stsbat live.cubin [--save-advanced next.stsbat]");
         std::ifstream snapshot(argv[2], std::ios::binary);
         require(bool(snapshot), "cannot open current-state snapshot");
         auto packet = Roots::read(snapshot);
@@ -306,7 +372,7 @@ int main(int argc, char **argv) {
         check(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 512ull << 20), "device heap");
         {
             Module live(argv[3]);
-            execute(checkpoint, packet, live, handoffFile);
+            execute(checkpoint, packet, live, handoffFile, advancedFile);
         }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &error) {
