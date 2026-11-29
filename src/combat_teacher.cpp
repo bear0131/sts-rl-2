@@ -51,16 +51,31 @@ const Tensor &CombatTeacher::w(const std::string &s) const { return weights.at(s
 Tensor CombatTeacher::linear(const Tensor &x, const std::string &n, bool bias) const {
     return at::linear(x, w(n + ".weight"), bias ? w(n + ".bias") : Tensor{});
 }
-Tensor CombatTeacher::cards(const Tensor &ids, const Tensor &up, const Tensor &misc) const {
+Tensor CombatTeacher::cardEntities(const Tensor &ids, const Tensor &up) const {
     auto table = w("teacher.entities.card.weight").flatten(0, 1);
     auto c = embed(table, 2 * ids + up.gt(0).to(at::kLong));
-    auto x = linear(at::cat({c, up.unsqueeze(2)}, 2), "teacher.entities.card_projection");
-    return x + linear(misc.unsqueeze(2), "teacher.card_misc", false) +
+    return linear(at::cat({c * ids.ne(0).unsqueeze(2), up.unsqueeze(2)}, 2), "teacher.entities.card_projection");
+}
+Tensor CombatTeacher::cards(const Tensor &ids, const Tensor &up, const Tensor &misc) const {
+    return cardEntities(ids,up) + linear(misc.unsqueeze(2), "teacher.card_misc", false) +
            w("teacher.position.deck").narrow(0, 0, ids.size(1)) + w("teacher.roles.deck");
 }
 CombatTeacher::CombatTeacher(const Checkpoint &cp, const std::vector<CombatContext> &contexts, at::Device d)
-    : device(d) {
+    : sharedHandSlot(cp.sharedHandSlot), device(d) {
     TORCH_CHECK(!contexts.empty(), "the combat prefix requires a root");
+    std::vector<int64_t> ref;
+    for (int id=0; id<198; ++id) {
+        int verb=0,source=0,target=0;
+        if (id>=1 && id<=5) { verb=6; target=id; }
+        else if (id>=6 && id<=90) {
+            source=1+(id-1)/6; verb=source<=10?1:2;
+            target=(id-1)%6==5?0:1+(id-1)%6;
+        } else if (id>=91 && id<187) { verb=3; source=16+id-91; }
+        else if (id>=187 && id<197) { verb=4; source=1+id-187; }
+        else if (id==197) verb=5;
+        ref.insert(ref.end(),{verb,source,target});
+    }
+    references=upload(ref,{198,3},d);
     for (const auto &v : cp.parameters) {
         if (v.dtype != "torch.FloatStorage")
             continue;
@@ -230,6 +245,28 @@ Tensor CombatTeacher::scoreStudent(const StudentRow *rows, const Tensor &feature
     logits.narrow(1, 187, 11).copy_(choices - choices.logsumexp(1, true));
     return logits.masked_fill(~legal, -INFINITY);
 }
+CombatTeacher::Resources CombatTeacher::resourceTokens(const Tensor &owner, const Tensor &hp, const Tensor &goldInput,
+                                                       const Tensor &flags, const Tensor &counter, const Tensor &potion) const {
+    auto ratio = at::where(hp.select(1, 1) > 0, hp.select(1, 0) / hp.select(1, 1).clamp_min(1e-8), 0);
+    auto h = linear(at::cat({hp, ratio.unsqueeze(1)}, 1), "teacher.hp");
+    auto gold = linear(goldInput, "teacher.gold");
+    auto keys =
+        linear(at::cat({runKeys.index_select(0, owner), flags}, 1), "teacher.keys_and_exit");
+    auto rid = relics.index_select(0, owner);
+    auto relicVectors =
+        linear(at::cat({embed(w("teacher.entities.relic.weight"), rid), counter.unsqueeze(2)}, 2),
+               "teacher.entities.relic_projection") +
+        w("teacher.counter_role") + w("teacher.position.relic").narrow(0, 0, rid.size(1));
+    auto potionVectors =
+        linear(embed(w("teacher.entities.potion.weight"), potion), "teacher.entities.potion_projection") +
+        w("teacher.position.potion") + w("teacher.roles.potion");
+    auto mask = at::cat(
+        {at::ones({owner.size(0), 3}, rid.options().dtype(at::kBool)), rid.ne(0) & counter.ne(0), potion.ne(0)}, 1);
+    // Unoccupied slots are masked on device, preserving the published physical
+    // counter/potion slot. The value query attends all and only the valid keys.
+    auto resources = at::cat({at::stack({h, gold, keys}, 1), relicVectors, potionVectors}, 1);
+    return {resources,mask,potionVectors};
+}
 Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independent) const {
     static_assert(sizeof(ExitRow) % 4 == 0 && sizeof(int) == 4);
     auto opt = at::TensorOptions().device(device);
@@ -238,28 +275,12 @@ Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independen
     auto floats = at::from_blob(ptr, {count, I(sizeof(ExitRow) / 4)}, opt.dtype(at::kFloat));
     auto column = [](std::size_t offset) { return I(offset / 4); };
     auto owner = ints.select(1, column(offsetof(ExitRow, owner))).to(at::kLong);
-    auto hp = floats.narrow(1, column(offsetof(ExitRow, hp)), 2);
-    auto ratio = at::where(hp.select(1, 1) > 0, hp.select(1, 0) / hp.select(1, 1).clamp_min(1e-8), 0);
-    auto h = linear(at::cat({hp, ratio.unsqueeze(1)}, 1), "teacher.hp");
-    auto gold = linear(floats.narrow(1, column(offsetof(ExitRow, gold)), 1), "teacher.gold");
     auto escape = ints.narrow(1, column(offsetof(ExitRow, escaped)), 1).to(at::kFloat);
-    auto keys =
-        linear(at::cat({runKeys.index_select(0, owner), 1 - escape, escape}, 1), "teacher.keys_and_exit");
-    auto rid = relics.index_select(0, owner);
-    auto counter = floats.narrow(1, column(offsetof(ExitRow, counters)), rid.size(1));
-    auto relicVectors =
-        linear(at::cat({embed(w("teacher.entities.relic.weight"), rid), counter.unsqueeze(2)}, 2),
-               "teacher.entities.relic_projection") +
-        w("teacher.counter_role") + w("teacher.position.relic").narrow(0, 0, rid.size(1));
-    auto potion = ints.narrow(1, column(offsetof(ExitRow, potions)), 5).to(at::kLong);
-    auto potionVectors =
-        linear(embed(w("teacher.entities.potion.weight"), potion), "teacher.entities.potion_projection") +
-        w("teacher.position.potion") + w("teacher.roles.potion");
-    auto mask = at::cat(
-        {at::ones({count, 3}, rid.options().dtype(at::kBool)), rid.ne(0) & counter.ne(0), potion.ne(0)}, 1);
-    // Unoccupied slots are masked on device, preserving the published physical
-    // counter/potion slot. The value query attends all and only the valid keys.
-    auto resources = at::cat({at::stack({h, gold, keys}, 1), relicVectors, potionVectors}, 1);
+    auto tokens = resourceTokens(owner, floats.narrow(1,column(offsetof(ExitRow,hp)),2),
+                        floats.narrow(1,column(offsetof(ExitRow,gold)),1),at::cat({1-escape,escape},1),
+                        floats.narrow(1,column(offsetof(ExitRow,counters)),relics.size(1)),
+                        ints.narrow(1,column(offsetof(ExitRow,potions)),5).to(at::kLong));
+    auto &resources=tokens.vectors, &mask=tokens.present;
     auto growth = ints.narrow(1, column(offsetof(ExitRow, misc)), deckIds.size(1)).to(at::kFloat) / 100;
     auto ids = deckIds.index_select(0, owner);
     auto changed = at::nonzero(((growth != deckMisc.index_select(0, owner)) & ids.ne(0)).any(1)).flatten();
@@ -279,4 +300,5 @@ Tensor CombatTeacher::scoreExits(const ExitRow *rows, int count, bool independen
     }
     return result;
 }
+#include "live_teacher.inc"
 } // namespace sts::train

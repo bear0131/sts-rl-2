@@ -59,10 +59,14 @@ int main(int argc, char **argv) {
             const int slot = forced ? 5 : 2;
             std::ifstream file(argv[2], std::ios::binary);
             auto saved = train::CombatSnapshot::read(file);
-            require(saved.slots == 7 && saved.rooms.size() == 1 && saved.anchorGames == std::vector<int>{slot} &&
-                        !saved.upper(),
+            require(saved.slots == 9 && saved.rooms.size() == (forced ? 5u : 1u) &&
+                        std::find(saved.anchorGames.begin(),saved.anchorGames.end(),slot)!=saved.anchorGames.end() && !saved.upper(),
                     "the completed game did not retain its original slot");
             auto &row = saved.rooms.at(slot);
+            if (forced)
+                require(saved.rooms.at(2).lane.ordinal==9 && saved.rooms.at(6).lane.ordinal==26 &&
+                            saved.rooms.at(7).lane.ordinal==41 && saved.rooms.at(8).lane.ordinal==17,
+                        "a teacher-selected action did not produce a resumable next decision");
             auto final = row.battle();
             require(final && final->outcome == Outcome::PLAYER_VICTORY && row.lane.ordinal == (forced ? 14 : 10),
                     "wrong boundary outcome or next decision");
@@ -78,7 +82,7 @@ int main(int argc, char **argv) {
         require(argc == 1 || argc == 5,
                 "expected optional rank, model round, output fixture and archived battle words");
         train::CombatSnapshot state;
-        state.slots = 7;
+        state.slots = 9;
         state.rank = argc == 5 ? std::stoi(argv[1]) : 0;
         state.round = argc == 5 ? std::stoi(argv[2]) : 0;
         GameContext run(CharacterClass::IRONCLAD, 4209, 0);
@@ -107,9 +111,19 @@ int main(int argc, char **argv) {
         battle.monsters.arr[0].curHp = 800;
         battle.monsters.arr[0].maxHp = 800;
         state.capture(6, run, battle, 1 << 15, 7, {17, 25});
+        const auto maxHp=battle.player.maxHp;
+        battle.player.curHp=battle.player.maxHp=10000;
+        battle.monsters.arr[0].curHp=battle.monsters.arr[0].maxHp=10000;
+        state.capture(7,run,battle,1<<15,2,{91,40});
+        battle.player.maxHp=maxHp;
         battle.player.curHp = hp;
         battle.monsters.arr[0].curHp = 1;
         battle.monsters.arr[0].maxHp = enemyMaxHp;
+        auto domeRun = run.clone();
+        domeRun.obtainRelic(RelicId::RUNIC_DOME);
+        BattleContext dome{};
+        dome.init(domeRun,MonsterEncounter::CULTIST);
+        state.capture(8,domeRun,dome,1<<15,256,{77,16});
         // A deliberately constructed exit exercises the model input independently
         // of any path through the historical training game.
         battle.outcome = Outcome::PLAYER_VICTORY;

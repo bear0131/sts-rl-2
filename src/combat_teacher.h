@@ -1,6 +1,7 @@
 #pragma once
 #include "combat_context.h"
 #include "training/student_frame.h"
+#include "training/teacher_frame.h"
 #include "training_checkpoint.h"
 #include <ATen/core/Tensor.h>
 
@@ -16,10 +17,16 @@ class CombatTeacher {
     at::Tensor deckIds, deckUpgrades, deckMisc, relics, runKeys;
     std::vector<at::Tensor> inputTables;
     at::Tensor completionCounts;
+    at::Tensor references;
+    bool sharedHandSlot;
     at::Device device;
     const at::Tensor &w(const std::string &key) const;
     at::Tensor linear(const at::Tensor &x, const std::string &name, bool bias = true) const;
     at::Tensor cards(const at::Tensor &ids, const at::Tensor &upgrades, const at::Tensor &misc) const;
+    at::Tensor cardEntities(const at::Tensor &ids, const at::Tensor &upgrades) const;
+    struct Resources { at::Tensor vectors, present, potions; };
+    Resources resourceTokens(const at::Tensor &owners, const at::Tensor &hp, const at::Tensor &gold,
+                             const at::Tensor &flags, const at::Tensor &counters, const at::Tensor &potions) const;
     PrefixBank encodePrefix(at::Tensor x, at::Tensor present, bool projectStudent) const;
     at::Tensor value(const PrefixBank &, const at::Tensor &owners, const at::Tensor &resources,
                      const at::Tensor &present, bool independent) const;
@@ -31,6 +38,8 @@ class CombatTeacher {
     // teacher value per row in publication order.
     at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false) const;
     at::Tensor bindStudentInputs();
+    std::pair<at::Tensor, at::Tensor> scoreLive(const TeacherRow *, int rows, int piles, int picks, int actions,
+                                                bool changedDeck, bool independent = false) const;
     at::Tensor scoreStudent(const StudentRow *, const at::Tensor &features, const at::Tensor &present,
                             bool changedDecks) const;
 };

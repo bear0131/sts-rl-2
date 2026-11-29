@@ -1,8 +1,8 @@
 // Included alongside the CUDA driver ownership types in branch_packet.cpp.
 struct SearchTotals {
     long long buttons{}, transitions{}, draws{}, forced{}, cutoffs{}, losses{};
-    int scoredExits{};
-    double maxExitError{};
+    int scoredExits{}, scoredCuts{}, policies{};
+    double maxExitError{}, maxPolicyError{};
     Word digest{14695981039346656037ull};
 };
 SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::CombatTeacher &model,
@@ -30,19 +30,26 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                rows = mem.allocate(batch * sizeof(StudentRow), false);
     const int exitBatch = std::min(128, leaves);
     const auto exitRows = mem.allocate(exitBatch * sizeof(ExitRow), false);
-    const auto totals = mem.allocate(5 * sizeof(int));
+    const int liveBatch = std::min(leaves, 32);
+    const auto teacherRows = mem.allocate(std::size_t(liveBatch) * sizeof(TeacherRow));
+    const auto teacherRaw = mem.allocate(std::size_t(liveBatch) * sizes[2] * sizeof(float), false);
+    const auto teacherCat = mem.allocate(std::size_t(liveBatch) * sizes[3] * sizeof(int), false);
+    const auto totals = mem.allocate(11 * sizeof(int));
     const auto raw = mem.allocate(std::size_t(batch) * sizes[2] * sizeof(float), false);
     const auto cat = mem.allocate(std::size_t(batch) * sizes[3] * sizeof(int), false);
     std::vector<float> rootInputs(count * 68);
     std::vector<int> growth(count);
+    std::vector<int> isBoss(count);
     for (int g = 0; g < count; ++g) {
         auto &ctx = packet.contexts[g];
+        isBoss[g] = packet.rooms.at(packet.games[g]).room.curRoom == sts::Room::BOSS;
         std::copy(ctx.keys.begin(), ctx.keys.end(), rootInputs.begin() + g * 68 + 64);
         rootInputs[g * 68 + 67] = ctx.run[0];
         growth[g] = std::find(ctx.cards.begin(), ctx.cards.begin() + ctx.inventory.deckCount,
                               int(sts::CardId::RITUAL_DAGGER)) != ctx.cards.begin() + ctx.inventory.deckCount;
     }
     const auto inputs = mem.upload(rootInputs), growing = mem.upload(growth);
+    const auto boss = mem.upload(isBoss);
     auto options = at::TensorOptions().device(at::Device(at::kCUDA, 0));
     auto features = at::zeros({batch, studentSlots, 64}, options.dtype(at::kFloat));
     auto present = at::zeros({batch, studentSlots}, options.dtype(at::kBool));
@@ -67,15 +74,19 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             submitted = true;
         } else if (status != CUDA_ERROR_NOT_READY)
             check(status, "rule quantum");
-        live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
         live.run("rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
-        check(cuMemsetD8Async(totals, 0, 5 * sizeof(int), nullptr), "clear packet counts");
-        live.run("rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows, totals + 4*sizeof(int));
+        check(cuMemsetD8Async(totals, 0, 11 * sizeof(int), nullptr), "clear packet counts");
+        live.run("rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
+                 progress, cap, weights, inventory, boss, teacherRows, totals + 5 * sizeof(int), teacherRaw,
+                 teacherCat, remaining);
+        live.run("rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
+        live.run("rollout_ready_exits", exitBatch, 128, scores, exits, shards, exitRows,
+                 totals + 4 * sizeof(int));
         check(cuMemsetD8Async(visible, 0, batch * studentSlots, nullptr), "clear student key mask");
         live.run("rollout_student_inputs", batch, 128, queues, progress, storage, lanes, weights, inventory,
                  inputs, growing, cap, rows, vectors, visible, totals, raw, cat);
         live.run("rollout_remaining", 1, 1, remaining, totals);
-        const auto size = readback<int>(totals, 5);
+        const auto size = readback<int>(totals, 11);
         const int n = size[0], width = size[1];
         require(n >= 0 && n <= batch && width >= 0 && width <= studentSlots && size[3] >= 0,
                 "invalid student work packet");
@@ -100,6 +111,32 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.run("rollout_scored_exits", (done + 31) / 32, 32, scores, budgets, exitRows, data(values),
                      done, remaining);
             result.scoredExits += done;
+        }
+        const int liveRows = size[5];
+        if (liveRows) {
+            require(liveRows <= liveBatch && size[6] <= 3 * teacherCards && size[7] <= 96 && size[8] > 0 &&
+                        size[8] <= 198 && size[9] <= liveRows,
+                    "invalid live teacher packet");
+            auto *ptr = reinterpret_cast<const TeacherRow *>(teacherRows);
+            const bool policy = size[9] < liveRows;
+            auto [logp, values] =
+                model.scoreLive(ptr, liveRows, size[6], size[7], policy ? size[8] : 0, size[10] != 0);
+#ifdef STS_VERIFY_MODEL
+            auto [full, fullValue] =
+                model.scoreLive(ptr, liveRows, size[6], size[7], size[8], size[10] != 0, true);
+            double error = (values - fullValue).abs().max().item<double>();
+            if (policy) {
+                auto finite = logp.isfinite();
+                require(at::equal(finite, full.isfinite()), "live teacher legal mask changed");
+                error = std::max(error, (logp - full).masked_select(finite).abs().max().item<double>());
+            }
+            require(error < 0.001, "live teacher prefix differs from full sequence");
+            result.maxPolicyError = std::max(result.maxPolicyError, error);
+#endif
+            live.run("rollout_teacher_choose", liveRows, 32, scores, real, lanes, budgets, teacherRows,
+                     policy ? data(logp) : CUdeviceptr{}, data(values), remaining);
+            result.scoredCuts += size[9];
+            result.policies += liveRows - size[9];
         }
         if (!size[3])
             break;

@@ -25,6 +25,7 @@ struct RealReceipt {
     int button, started, moved, otherWork;
     unsigned bits;
     unsigned long long nextOrdinal;
+    float value, logp;
 };
 struct RealWork {
     unsigned long long *head;
@@ -37,5 +38,8 @@ struct ScoreWork {
     unsigned long long *exitHeads, *rootHead;
     int *exitNext, *rootNext, *received, *publicOrder, *visits, *published;
     float *values, *means;
+    unsigned long long *policyHead, *cutHead;
+    int *policyNext, *cutNext;
+    float *behavior;
 };
 } // namespace sts::train

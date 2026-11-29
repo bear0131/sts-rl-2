@@ -7,6 +7,7 @@
 #include <cuda.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -230,7 +231,8 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
     const sts::train::ScoreWork scores{epochs(shards), epochs(1), ints(capacity), ints(count),
                                        ints(count), ints(columns), ints(columns), ints(count),
-                                       floats(leaves), floats(columns)};
+                                       floats(leaves), floats(columns),epochs(1),epochs(1),ints(count),
+                                       ints(leaves),floats(columns)};
     const auto inventory = mem.upload(packet.inventories);
     const auto exits = mem.allocate(std::size_t(capacity) * sizeof(sts::train::ExitRow));
     const auto exitCount = mem.upload(std::vector<int>{int(packet.anchors.size())});
@@ -284,16 +286,19 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(search.buttons == allocations + search.draws + search.forced &&
                 allocations == resolved - int(packet.anchors.size()) + search.cutoffs + search.losses,
             "search decisions or outcomes do not account for every allocated leaf");
-    require(std::accumulate(received.begin(), received.end(), 0LL) == search.scoredExits + search.losses,
+    require(search.scoredCuts==search.cutoffs && search.policies==count &&
+                std::accumulate(received.begin(), received.end(), 0LL) ==
+                            search.scoredExits + search.losses + search.scoredCuts,
             "leaf value count disagrees with search outcomes");
     std::cout << "online_teacher_exits=" << search.scoredExits
-              << " valued_losses=" << search.losses << " unvalued_cutoffs=" << search.cutoffs
+              << " valued_losses=" << search.losses << " valued_cutoffs=" << search.scoredCuts
+              << " teacher_real_policies=" << search.policies
               << " ready_search_roots=" << std::count_if(rootReady.begin(), rootReady.end(),
                                                          [](int n) { return n > 0; })
               << " ready_with_other_work=" << std::count_if(rootReady.begin(), rootReady.end(),
                                                             [](int n) { return n > 1; });
 #ifdef STS_VERIFY_MODEL
-    std::cout << " online_cached_full_max_abs=" << search.maxExitError;
+    std::cout << " online_cached_full_max_abs=" << search.maxExitError << " live_cached_full_max_abs=" << search.maxPolicyError;
 #endif
     std::cout << '\n';
     const auto actual = readback<RealReceipt>(receipts, count);
@@ -302,14 +307,10 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     std::vector<int> advanced;
     for (int g = 0; g < count; ++g) {
         const auto &r = actual[g];
-        if (counts[g] > 0) {
-            require(!r.started && cursors[g].ordinal == packet.lanes[g].ordinal,
-                    "multi-choice game advanced without teacher decision");
-            continue;
-        }
         require(r.started && r.nextOrdinal == packet.lanes[g].ordinal + 1 &&
-                    r.nextOrdinal == cursors[g].ordinal && (r.moved == 0 || r.moved == 1),
-                "missing forced real action");
+                    r.nextOrdinal == cursors[g].ordinal && (r.moved == 0 || r.moved == 1) &&
+                    std::isfinite(r.value) && std::isfinite(r.logp),
+                "missing teacher policy or real action");
         ++actions;
         moves += r.moved;
         concurrent += r.otherWork > 0;
@@ -347,7 +348,32 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
               << " advanced_with_other_work=" << concurrent << '\n';
 #ifdef STS_VERIFY_MODEL
     if (handoffFile) {
-        require(searched == 2 && search.losses > 0 && !search.cutoffs &&
+        const auto logp = readback<float>(reinterpret_cast<CUdeviceptr>(scores.behavior), columns);
+        int multiWhileSearching = 0;
+        for (int g = 0; g < count; ++g) {
+            const auto *p = logp.data() + g * sts::train::studentButtons;
+            const auto &receipt = actual[g];
+            if (packet.games[g] == 8)
+                require(!counts[g] && !rootReady[g] &&
+                            std::count_if(p,p+sts::train::studentButtons,[](float lp){return std::isfinite(lp);})>1,
+                        "Runic Dome must take a multi-choice policy action with zero search visits");
+            double total = 0;
+            for (int i=0; i<sts::train::studentButtons; ++i) total += std::exp(double(p[i]));
+            require(std::abs(total - 1.) < 1e-5, "saved behavior distribution is not normalized");
+            const auto random = sts::rollout::ticket(packet.lanes[g],sts::rollout::Draw::RealAction);
+            const auto threshold = double(random >> 11) * 0x1.0p-53 * total;
+            int selected = 0;
+            double sum = std::exp(double(p[0]));
+            while (sum <= threshold && selected+1 < sts::train::studentButtons)
+                sum += std::exp(double(p[++selected]));
+            require(receipt.button == selected && receipt.logp == p[selected],
+                    "device action or saved behavior log-prob differs from original ticket");
+            multiWhileSearching += counts[g] && receipt.otherWork>0;
+        }
+        require(multiWhileSearching>0, "multi-choice teacher waited for the entire packet");
+        std::cout << "independent_ticket_checks=" << count << " searched_actions_with_other_work="
+                  << multiWhileSearching << '\n';
+        require(searched == 3 && search.losses > 0 && search.cutoffs==2 &&
                     std::count_if(rootReady.begin(), rootReady.end(), [](int n) { return n > 1; }) >= 1,
                 "fixture did not publish a scored root while another game had outstanding work");
         const auto means = readback<float>(reinterpret_cast<CUdeviceptr>(scores.means), columns);
@@ -372,10 +398,14 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
         }
         require(search.draws > 0 && search.forced > 0 && search.transitions > transitions,
                 "fixture did not exercise student choices and forced successors");
-        require(actions == 1 && moves == 1 && concurrent == 1 &&
-                    readback<int>(headers, count*5)[advanced.front()*5+3] == int(sts::Outcome::PLAYER_VICTORY),
+        const auto forced=std::find(packet.games.begin(),packet.games.end(),5)-packet.games.begin();
+        require(actions == count && moves >= 1 && concurrent >= 1 && forced<count && actual[forced].otherWork>0 &&
+                    readback<int>(headers, count*5)[forced*5+3] == int(sts::Outcome::PLAYER_VICTORY),
                 "forced real game waited for the multi-choice search or failed to win");
-        checkCurrentHandoff(live, states, packet, handoffFile);
+        const auto original=mem.allocate(layout[2], false), fresh=mem.allocate(sizeof(int));
+        live.run("rollout_restore_battles",1,1,original,fresh,words,lengths,1);
+        checkCurrentHandoff(live, original, packet, handoffFile);
+        live.run("rollout_destroy_battles",1,1,original,fresh,1);
     }
 #endif
     live.run("rollout_destroy_battles", (2 * leaves + 7) / 8, 8, storage, leases, int(2 * leaves));

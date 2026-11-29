@@ -33,6 +33,7 @@ class Checkpoint {
 
   public:
     int rank, round, normalBudget, bossBudget;
+    bool sharedHandSlot{};
     std::vector<Parameter> parameters;
     std::vector<Episode> episodes;
     std::vector<rollout::Decision> lanes;

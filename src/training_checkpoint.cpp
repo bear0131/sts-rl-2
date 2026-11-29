@@ -106,11 +106,15 @@ std::string text(const N &n) {
     require(n->kind == Kind::String, "expected text");
     return n->text;
 }
-N field(const N &dict, const std::string &name) {
+N lookup(const N &dict, const std::string &name) {
     require(dict->kind == Kind::Dictionary && !(dict->items.size() % 2), "expected dictionary for " + name);
     for (std::size_t i = 0; i < dict->items.size(); i += 2)
         if (dict->items[i]->kind == Kind::String && dict->items[i]->text == name)
             return dict->items[i + 1];
+    return {};
+}
+N field(const N &dict, const std::string &name) {
+    if (auto entry = lookup(dict, name)) return entry;
     throw std::runtime_error("checkpoint: missing field " + name);
 }
 class Pickle {
@@ -385,7 +389,10 @@ Checkpoint Checkpoint::decode(const std::filesystem::path &path, bool includeJou
     cp.archive = contents;
     cp.rank = integerField(root, "rank");
     cp.round = integerField(root, "round");
-    const auto config = field(field(root, "signature"), "config");
+    const auto signature = field(root, "signature");
+    if (auto shared = lookup(signature, "shared_hand_slot"))
+        cp.sharedHandSlot = natural(shared) != 0;
+    const auto config = field(signature, "config");
     cp.normalBudget = integerField(config, "normal_budget");
     cp.bossBudget = integerField(config, "boss_budget");
     require(cp.normalBudget > 0 && cp.bossBudget >= cp.normalBudget && cp.bossBudget <= 100000,

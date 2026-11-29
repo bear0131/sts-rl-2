@@ -26,6 +26,7 @@
 #include "rollout/paired_pcg.cuh"
 #include "../deck_inputs.cuh"
 #include "training/student_dispatch.cuh"
+#include "training/teacher_dispatch.cuh"
 
 // Only committed game work enters this queue. Keep the game on its own GPU
 // page and yield a long effect chain without holding any search worker.

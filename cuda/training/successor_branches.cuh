@@ -47,8 +47,14 @@ __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleCo
     device_state::require(n > 0);
     if (n == 1) {
         input[g].count = 1;
+        input[g].bits[0] = bits[ids[0]];
+        publicOrder[g * public_buttons] = ids[0];
         choice.button = ids[0];
         choice.bits = bits[ids[0]];
+        return;
+    }
+    if (state.player.hasRelicRuntime(sts::RelicId::RUNIC_DOME)) {
+        input[g].count = n;
         return;
     }
     shuffleButtons(cursors[g], ids, n);
@@ -139,9 +145,8 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
             const int g = atomicAdd(nextRoot, 1);
             if (g < count) {
                 admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
-                if (order[g].count == 1) {
-                    // Transfer the root's outstanding ticket to the real rule worker.
-                    pushRange(real.head, real.next, g, g);
+                if (!worlds[g]) {
+                    pushRange(scores.policyHead, scores.policyNext, g, g);
                     continue;
                 }
                 if (worlds[g]) {
@@ -209,9 +214,7 @@ rollout_run_first_actions(int count, const sts::rollout::Decision *cursors, sts:
                 accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
             } else {
                 device_state::require(b.outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
-                // The live teacher value is still required. A root containing
-                // a depth cut must never publish a partial mean to the policy.
-                atomicSub(remaining, 1);
+                pushRange(scores.cutHead, scores.cutNext, task, task);
             }
         }
     }
@@ -266,6 +269,6 @@ extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int 
         // the amount of unfinished packet work (including this reduction).
         const int outstanding = atomicAdd(remaining, 0);
         device_state::require(successor_branches::changeOwner(work.published + root, 0, outstanding));
-        atomicSub(remaining, 1);
+        successor_branches::pushRange(work.policyHead, work.policyNext, root, root);
     }
 }
