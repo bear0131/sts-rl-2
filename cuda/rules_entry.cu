@@ -134,20 +134,7 @@ extern "C" __global__ void paired_pcg_probe(unsigned long long*state,unsigned lo
 
 // Keep action enumeration and semantic validation out of the execution frame.
 // Their temporary vectors must be destroyed before nested game callbacks execute.
-namespace battle_actions {
-__noinline__ bool legal(const sts::BattleContext &state,unsigned bits){
- for(auto action:device_state::legal_actions(state))if(action.bits==bits)return true;
- return false;
-}
-__noinline__ unsigned resolve(const sts::BattleContext &state,unsigned bits,unsigned long long wanted){
- sts::search::Action action(bits);
- if(action.isValidAction(state)&&mirror_semantics::publicActionKey<mirror_semantics::StrongPublicHash>(state,action)==wanted)return bits;
- for(auto candidate:device_state::legal_actions(state)){
-  if(mirror_semantics::publicActionKey<mirror_semantics::StrongPublicHash>(state,candidate)==wanted)return candidate.bits;
- }
- device_state::require(false);return 0;
-}
-}
+#include "training/paired_first.cuh"
 
 // Finite root-action-world jobs. All states and queued callbacks belong to this module.
 namespace finite_search {
