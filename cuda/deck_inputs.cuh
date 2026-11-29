@@ -51,12 +51,21 @@ struct LocalActions {
 };
 
 template<class Actions> inline void project_buttons(const BattleContext& b,const Actions& actions,int prefix,
-                                                     unsigned* by_id,Slots<198>& mask,int& na){
+                                                     unsigned* by_id,Slots<198>& mask,int& na,unsigned char* sourceTargets=nullptr){
  na=0; mask={};
  auto add=[&](const sts::search::Action& a,int id){
   device_state::require(id>=0&&id<198);
+  const int nativeId=id;
   unsigned choice=a.bits;id=split_target::project(id,prefix,choice);
   if(id<0)return;
+  if(sourceTargets && (choice>>29)==7){
+   const int group=(nativeId-1)/6, target=(nativeId-1)%6;
+   // Source IDs are multiples of six. The five other slots in each group
+   // are free to keep the exact native handles for the next target decision.
+   if(!mask.has(id))sourceTargets[group]=0;
+   sourceTargets[group]|=static_cast<unsigned char>(1u<<target);
+   by_id[nativeId]=a.bits;
+  }
   if(mask.has(id)){device_state::require((choice>>29)==7&&by_id[id]==choice);return;}
   mask.add(id);by_id[id]=choice;++na;
  };

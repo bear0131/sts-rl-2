@@ -9,5 +9,20 @@ struct ProjectedButtons {
  Slots<198> mask;
  unsigned by_id[198];
  int count;
+ unsigned char sourceTargets[15];
+
+ // A source choice changes only the policy prefix. All native target handles
+ // were enumerated on this same battle page before source IDs were collapsed.
+ void selectTargets(int group) {
+     const unsigned targets = sourceTargets[group];
+     mask = {};
+     count = 0;
+     for (int t = 0; t < 5; ++t) {
+         if (!(targets & (1u << t))) continue;
+         by_id[1 + t] = by_id[1 + 6 * group + t];
+         mask.add(1 + t);
+         ++count;
+     }
+ }
 };
 }

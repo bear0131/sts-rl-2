@@ -29,7 +29,9 @@ def build(source, configured, out):
         return p;
     };
     const auto mode = setting("STS_EXPERIMENT_MODE");
-    require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct", "unknown benchmark mode");
+    const bool auditTargets = mode == "audit-targets";
+    require(mode == "record" || mode == "control" || mode == "fixed" || mode == "direct" || auditTargets,
+            "unknown benchmark mode");
     const bool recording = mode == "record";
     Module probe(setting("STS_EXPERIMENT_CUBIN").c_str());
     const auto tapeFile = setting("STS_EXPERIMENT_TAPE");
@@ -41,6 +43,7 @@ def build(source, configured, out):
                 input.peek() == EOF, "wrong size or missing fixed student actions");
     }
     const auto tape = mem.upload(frozen);
+    const auto targetCounts = auditTargets ? mem.allocate(4 * sizeof(Word)) : CUdeviceptr{};
     """
     anchor = "    StudentDeviceGraph packetGraph("
     search = replace_once(search, anchor, setup + "\n" + anchor)
@@ -56,6 +59,10 @@ def build(source, configured, out):
     search = replace_once(search, entry, direct + "\n" + entry)
     hook = r"""
             if (mode != "fixed") packed.forward(s, pageInputs);
+            if (auditTargets)
+                probe.runOn(s, "count_target_choices", (batch + 127) / 128, 128, frame.tasks, frame.totals,
+                            progress, real.window.position, tape, cap, leaves, real.window.limit,
+                            pageButtons, targetCounts);
             probe.runOn(s, "fixed_packed_choices", batch, 128, frame.tasks, frame.meta, frame.keys,
                         frame.totals, frame.scores, progress, real.window.position, tape, int(recording),
                         cap, leaves, real.window.limit);
@@ -68,6 +75,12 @@ def build(source, configured, out):
     std::cout << "queue_seconds=" << std::chrono::duration<double>(
         std::chrono::steady_clock::now() - queueBegin).count() << std::endl;""")
     audit = r"""
+    if (auditTargets) {
+        const auto counts = readback<Word>(targetCounts, 4);
+        std::cout << "forced_target=" << counts[0] << " multiple_targets=" << counts[1]
+                  << " source_at_cutoff=" << counts[2] << " other_draws=" << counts[3] << std::endl;
+        require(counts[0] + counts[1] + counts[2] + counts[3] == studentDecisions, "missing target decision");
+    }
     check(cuMemcpyDtoH(frozen.data(), tape, tapeSize), "check fixed action consumption");
     const auto remainingEntries = std::count_if(frozen.begin(), frozen.end(), [](unsigned char b) {return b != 0;});
     require(static_cast<Word>(remainingEntries) == (recording ? studentDecisions : 0), "incomplete fixed action table");

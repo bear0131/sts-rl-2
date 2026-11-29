@@ -1,0 +1,306 @@
+{
+  "checkpoint": 568,
+  "horizon": 4,
+  "owners": 128,
+  "ordinary_budget": 256,
+  "boss_budget": 1024,
+  "optimizer_updates": 0,
+  "hardware": "RTX 5090, driver 595.71.05",
+  "baseline": "dbb81df native sampler",
+  "experiment": "Keep exact native target handles when publishing a source choice",
+  "order": "Each site used its own archived weights, boundary and game rank. A/B/B/A for control and real. Control runs the real student and fixes its chosen actions. Wall includes process startup and output. queue_seconds excludes initialization.",
+  "sites": {
+    "E19861": {
+      "site": "E19861",
+      "boundary": "88282761e20b9982d6f69ba673e5c0b062c2e2a8fb58f05ade470daf15086720",
+      "model": "2a871ab6db983a389d09c3b1913a4a6f98e427375dcef9b196903c2ceb120368",
+      "runs": [
+        {
+          "label": "record",
+          "wall": 5.672013685107231,
+          "queue_seconds": "3.76208",
+          "device_student_packets": "1032",
+          "host_receipts": "139",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        },
+        {
+          "label": "ctrl-base1",
+          "wall": 5.621751371771097,
+          "queue_seconds": "3.85615",
+          "device_student_packets": "1032",
+          "host_receipts": "139",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        },
+        {
+          "label": "ctrl-target1",
+          "wall": 5.671834290958941,
+          "queue_seconds": "3.73973",
+          "device_student_packets": "1049",
+          "host_receipts": "137",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 5.960464477539062e-7,
+            "behavior": 0.000141143798828125,
+            "values": 0.0000015497207641601562,
+            "logp": 0.00009298324584960938
+          }
+        },
+        {
+          "label": "ctrl-target2",
+          "wall": 5.721492976881564,
+          "queue_seconds": "3.62746",
+          "device_student_packets": "1034",
+          "host_receipts": "136",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 3.5762786865234375e-7,
+            "behavior": 0.00015497207641601562,
+            "values": 0.0000013709068298339844,
+            "logp": 0.00012445449829101562
+          }
+        },
+        {
+          "label": "ctrl-base2",
+          "wall": 5.821840195916593,
+          "queue_seconds": "4.04275",
+          "device_student_packets": "1045",
+          "host_receipts": "144",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 4.76837158203125e-7,
+            "behavior": 0.0001544952392578125,
+            "values": 0.0000010728836059570312,
+            "logp": 0.00010538101196289062
+          }
+        },
+        {
+          "label": "real-base1",
+          "wall": 5.621964631602168,
+          "device_student_packets": "1038",
+          "host_receipts": "140",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        },
+        {
+          "label": "real-target1",
+          "wall": 5.57237914018333,
+          "device_student_packets": "1023",
+          "host_receipts": "137",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        },
+        {
+          "label": "real-target2",
+          "wall": 5.371404655277729,
+          "device_student_packets": "999",
+          "host_receipts": "132",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        },
+        {
+          "label": "real-base2",
+          "wall": 5.671928654424846,
+          "device_student_packets": "1018",
+          "host_receipts": "137",
+          "student_draws": "1833510",
+          "real_actions": "512",
+          "real_transitions": "374",
+          "branch_buttons": "112384",
+          "search_transitions": "2057661",
+          "boundary_sha256": "2ec0c6cf2458259d6d2e745e9d9e5af7a8b424a5ea66bb2a006a28ce118e560b"
+        }
+      ],
+      "source_counts": "forced_target=641359 multiple_targets=258306 source_at_cutoff=0 other_draws=933845",
+      "source_counts_tape": "candidate precheck"
+    },
+    "B31714": {
+      "site": "B31714",
+      "boundary": "3305b24ff3121c1ea71d78aa901f899e7d1171457b71ace12c1268a2cf464669",
+      "model": "1ffe48cc10ff101d876eb62de0e697a61ceddf5a7b4a9aba3a9e87e0e6dc412d",
+      "runs": [
+        {
+          "label": "record",
+          "wall": 5.272039532661438,
+          "queue_seconds": "3.41686",
+          "device_student_packets": "1070",
+          "host_receipts": "132",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        },
+        {
+          "label": "ctrl-base1",
+          "wall": 5.171264443546534,
+          "queue_seconds": "3.48104",
+          "device_student_packets": "1090",
+          "host_receipts": "131",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        },
+        {
+          "label": "ctrl-target1",
+          "wall": 4.720441032201052,
+          "queue_seconds": "3.05948",
+          "device_student_packets": "1016",
+          "host_receipts": "122",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 8.344650268554688e-7,
+            "behavior": 0.00018596649169921875,
+            "values": 7.152557373046875e-7,
+            "logp": 0.0000858306884765625
+          }
+        },
+        {
+          "label": "ctrl-target2",
+          "wall": 5.0208138562738895,
+          "queue_seconds": "3.11091",
+          "device_student_packets": "989",
+          "host_receipts": "121",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 8.046627044677734e-7,
+            "behavior": 0.00013685226440429688,
+            "values": 6.556510925292969e-7,
+            "logp": 0.00009202957153320312
+          }
+        },
+        {
+          "label": "ctrl-base2",
+          "wall": 5.32109259814024,
+          "queue_seconds": "3.42805",
+          "device_student_packets": "1058",
+          "host_receipts": "135",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538",
+          "boundary_equal": true,
+          "starts_equal": true,
+          "floating_max_abs": {
+            "search_mean": 4.470348358154297e-7,
+            "behavior": 0.00008702278137207031,
+            "values": 5.960464477539062e-7,
+            "logp": 0.00003898143768310547
+          }
+        },
+        {
+          "label": "real-base1",
+          "wall": 5.1710001192986965,
+          "device_student_packets": "1082",
+          "host_receipts": "137",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        },
+        {
+          "label": "real-target1",
+          "wall": 4.670317098498344,
+          "device_student_packets": "1016",
+          "host_receipts": "121",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        },
+        {
+          "label": "real-target2",
+          "wall": 4.770277816802263,
+          "device_student_packets": "1005",
+          "host_receipts": "120",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        },
+        {
+          "label": "real-base2",
+          "wall": 5.070955511182547,
+          "device_student_packets": "1090",
+          "host_receipts": "137",
+          "student_draws": "1464824",
+          "real_actions": "512",
+          "real_transitions": "361",
+          "branch_buttons": "110592",
+          "search_transitions": "1668131",
+          "boundary_sha256": "d63c2ace11bb350a0d88236238ddba083d2418a0c892e560e8dda7c1c49c1538"
+        }
+      ],
+      "source_counts": "forced_target=571854 multiple_targets=201639 source_at_cutoff=0 other_draws=691331",
+      "source_counts_tape": "candidate precheck"
+    }
+  }
+}

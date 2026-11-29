@@ -166,7 +166,7 @@ __device__ __noinline__ unsigned search_buttons(const sts::BattleContext &b, int
     const auto moves = sts::search::autoregressiveActions(b, prefix & split_target::hand_mask);
     deck_input::Slots<198> mask{};
     int count;
-    deck_input::project_buttons(b, moves, prefix, out.by_id, mask, count);
+    deck_input::project_buttons(b, moves, prefix, out.by_id, mask, count, out.sourceTargets);
     device_state::require(count > 0);
     out.count = count;
     if (count == 1)

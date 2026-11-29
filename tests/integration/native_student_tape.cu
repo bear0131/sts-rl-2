@@ -35,6 +35,30 @@ extern "C" __global__ void fixed_ready_choices(unsigned long long *student, int 
     atomicAdd(counts, 1);
     successor_branches::pushRange(rules + task % shards, ruleNext, task, task);
 }
+extern "C" __global__ void count_target_choices(const int *tasks, const int *counts,
+        const sts::train::SearchLeaf *leaves, const int *position, const unsigned char *tape,
+        int stride, int nTasks, int horizon, const deck_input::ProjectedButtons *buttons,
+        unsigned long long *targetCounts) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= counts[4]) return;
+    const int task = tasks[row];
+    if (task < 0 || task >= nTasks) asm("trap;");
+    const auto &leaf = leaves[task];
+    const int step = position[task / stride];
+    if (step < 0 || step >= horizon || leaf.depth <= 0 || leaf.depth >= 200) asm("trap;");
+    const int pick = int(tape[(static_cast<unsigned long long>(step) * nTasks + task) * 200 + leaf.depth]) - 1;
+    const auto &moves = buttons[leaf.page];
+    if (pick < 0 || pick >= 198 || !moves.mask.has(pick)) asm("trap;");
+    const unsigned bits = moves.by_id[pick];
+    int bucket = 3;
+    if ((bits >> 29) == 7) {
+        const int group = int(bits & 0xffffu);
+        if (group >= 15 || !moves.sourceTargets[group]) asm("trap;");
+        bucket = leaf.depth + 1 == 200 ? 2 : int(__popc(unsigned(moves.sourceTargets[group])) > 1);
+    }
+    atomicAdd(targetCounts + bucket, 1ull);
+}
+
 extern "C" __global__ void fixed_packed_choices(const int *tasks, const int *meta, const int *keys,
         const int *counts, float *scores, const sts::train::SearchLeaf *leaves, const int *position,
         unsigned char *tape, int record, int stride, int nTasks, int horizon) {

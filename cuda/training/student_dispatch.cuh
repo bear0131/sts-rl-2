@@ -151,7 +151,7 @@ extern "C" __global__ void rollout_load_variant(sts::train::VariantCache v, cons
     if (!threadIdx.x) *v.input = v.pending[work->offsets[5]];
 }
 extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queues, sts::train::SearchLeaf *progress,
-                                                  sts::train::PackedStudent frame, const deck_input::ProjectedButtons *buttons) {
+                                                  sts::train::PackedStudent frame, deck_input::ProjectedButtons *buttons) {
     using namespace student_dispatch;
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= frame.totals[4]) return;
@@ -171,6 +171,23 @@ extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queue
         if (accumulated > threshold) break;
     }
     ++leaf.draws;
-    const auto chosen = buttons[leaf.page].by_id[frame.keys[start + pick]];
+    auto &moves = buttons[leaf.page];
+    unsigned chosen = moves.by_id[frame.keys[start + pick]];
+    if ((chosen >> 29) == 7 && leaf.depth + 1 < 200) {
+        const int group = int(chosen & 0xffffu);
+        device_state::require(group < 15 && leaf.prefix == split_target::mode);
+        deck_chain::select_source(chosen, leaf.prefix);
+        ++leaf.depth;
+        moves.selectTargets(group);
+        device_state::require(moves.count > 0);
+        if (moves.count > 1) {
+            leaf.chosen = chosen;
+            leaf.stage = 0;
+            pushRange(queues.student + task % queues.shards, queues.studentNext, task, task);
+            return;
+        }
+        ++leaf.forced;
+        chosen = moves.by_id[__ffs(moves.mask.words[0]) - 1];
+    }
     returnChoice(queues, leaf, task, chosen);
 }
