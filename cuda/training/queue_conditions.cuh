@@ -62,7 +62,7 @@ extern "C" __global__ void room_return_teacher_receipt(sts::train::SearchService
 // The two local producers have joined. Finish on quiescence even if the
 // teacher stream hasn't run yet, so forward progress never requires overlap.
 extern "C" __global__ void room_continue_search_service(unsigned long long flag, const unsigned long long *open,
-        sts::train::SearchQueues queues, const sts::train::SearchService *service) {
+        sts::train::SearchQueues queues, const sts::train::SearchService *service, const int *sealedRows) {
     using namespace rule_conditions;
     if (!service->teacherOwnsReceipt) return;
     bool done = false;
@@ -70,7 +70,7 @@ extern "C" __global__ void room_continue_search_service(unsigned long long flag,
     done = __shfl_sync(~0u, int(done), 0);
     bool ready = false;
     if (!done) {
-        ready = rulesReady(open, queues) || queues.student.cursor->head != queues.student.cursor->tail ||
+        ready = *sealedRows || rulesReady(open, queues) || queues.student.cursor->head != queues.student.cursor->tail ||
                 hasWords(queues.student.pages.words, (queues.pages.count + 31) / 32);
     }
     if (!threadIdx.x) cudaGraphSetConditional(flag, ready);

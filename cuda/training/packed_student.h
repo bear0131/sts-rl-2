@@ -2,8 +2,10 @@
 #include "training/student_tiles.h"
 #include "training/student_admission.h"
 namespace sts::train {
-// Row and action indices belong to one device queue pass. Static prefix slots
-// outlive that pass. The six totals match the deployed ragged model ABI.
+// The encoder owns a frame until it retires its FIFO range. The consumer
+// holds the frame and all named battle pages through model execution and
+// choice publication. Its work count stays sealed across teacher receipts.
+// The six totals are the ragged model ABI; only matrix scratch is shared.
 struct PackedStudent {
     int capacity, tokenCapacity;
     int *totals, *meta, *keys, *actionOwners, *queryMap, *blocks1, *blocks2;

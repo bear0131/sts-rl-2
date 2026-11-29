@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
         model.prepareStudentBank(packet.slots, 1);
         Arena mem;
         PackedStudentModel packed(mem, rows, rows * width, argv[3], model.packedStudentWeights());
-        const auto &f = packed.frame;
+        const auto f = PackedStudentModel::allocateFrame(mem, rows, rows * width);
         std::vector<StudentRow> reference(rows);
         const std::vector<std::vector<int>> publicKeys{{0, 6}, {187, 188, 197}, {0, 1, 2, 6, 66}};
         const std::vector<std::vector<int>> slots{{0, 1, 11, 21}, {0, 1, 2, 21, 22}, {0, 1, 11, 12, 16, 21, 22}};
@@ -83,13 +83,19 @@ int main(int argc, char **argv) {
         upload(f.selected, selected); upload(f.remaining, std::vector<int>(rows, 2));
         upload(f.prefixOwners, std::vector{0, 1, changed.destination}); upload(f.identity, std::vector{0, 1, 2});
         upload(f.starts, starts); upload(f.lengths, lengths); upload(f.queries, query);
+        // The selection embedding is private to this packet and must survive
+        // every QKV/head write, including repeated launches of the same graph.
+        std::vector<float> selections(symbols.size() * 128);
+        std::copy_n(encoded.begin() + symbols.back(), 64, selections.end() - 128);
+        symbols.back() = -1;
+        upload(f.features, selections);
         upload(f.symbols, symbols); upload(f.slots, slotIds);
         check(cuMemsetD8(reinterpret_cast<CUdeviceptr>(f.present), 1, visibility.size()), "mark dynamic keys");
         const auto original = reinterpret_cast<StudentRow *>(mem.upload(reference));
         const auto full = at::from_blob(dense.data(), {rows, width, 64}, at::kFloat).to(opts.dtype(at::kFloat));
         const auto mask = at::from_blob(present.data(), {rows, width}, at::kInt).to(opts.dtype(at::kBool));
         StudentDeviceGraph graph([&](GraphBody &body, StudentDeviceGraph &) {
-            body.kernels([&](CUstream s) { packed.forward(s, bytes, 1); });
+            body.kernels([&](CUstream s) { packed.forward(s, bytes, f, 1); });
         });
         for (int pass = 0; pass < 2; ++pass) {
             graph.launch();

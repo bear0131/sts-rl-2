@@ -15,7 +15,7 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def build(source, configured, out):
+def write_driver(source, out):
     out.mkdir()
     production = source / "src"
     main = (production / "branch_packet.cpp").read_text()
@@ -56,10 +56,10 @@ def build(source, configured, out):
                 return;
             }
     """
-    entry = '            live.runOn(s, "rollout_student_inputs",'
+    entry = '                live.runOn(s, "rollout_student_inputs",'
     search = replace_once(search, entry, direct + "\n" + entry)
     hook = r"""
-                if (mode != "fixed") packed.forward(s, pageInputs, rows);
+                if (mode != "fixed") packed.forward(s, pageInputs, frame, rows);
                 if (auditTargets)
                     probe.runOn(s, "count_target_choices", (batch + 127) / 128, 128, frame.tasks, frame.totals,
                             progress, real.window.position, tape, cap, leaves, real.window.limit,
@@ -68,7 +68,7 @@ def build(source, configured, out):
                         frame.totals, frame.scores, progress, real.window.position, tape, int(recording),
                         cap, leaves, real.window.limit);
     """
-    search = replace_once(search, "                packed.forward(s, pageInputs, rows);", hook)
+    search = replace_once(search, "                    packed.forward(s, pageInputs, frame, rows);", hook)
     search = replace_once(search, "    for (;;) {", """    check(cuCtxSynchronize(), "initialize experiment");
     const auto queueBegin = std::chrono::steady_clock::now();
     for (;;) {""")
@@ -96,6 +96,11 @@ def build(source, configured, out):
     search = replace_once(search, "    return result;", audit + "\n    return result;")
     for name, contents in [("branch_packet.cpp", main), ("student_search.inc", search)]:
         (out / name).write_text(contents)
+
+
+def build(source, configured, out):
+    write_driver(source, out)
+    production = source / "src"
     gpu_source = Path(__file__).with_name("native_student_tape.cu")
     subprocess.run([configured / "sts-compile-rollout", gpu_source, out / "tape.cubin", "sm_120", source / "cuda"], check=True)
     target = configured / "CMakeFiles/sts-branch-packet.dir"

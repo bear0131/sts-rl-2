@@ -14,7 +14,10 @@ constexpr StudentTile studentTiles[studentGroups] = {
     {64, studentSlots, maxPrefix, false}, {4, studentSlots, maxPrefix, true}
 };
 struct StudentWork {
-    int counts[3], sizes[studentGroups], offsets[studentGroups], wave;
-    unsigned long long packets, decisions;
+    int counts[3], sizes[studentGroups], offsets[studentGroups];
+};
+struct StudentTraffic {
+    int sinceReceipt, issued;
+    unsigned long long packets, decisions, prefetchedPackets, prefetchedRows;
 };
 }

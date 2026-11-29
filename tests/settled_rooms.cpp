@@ -71,6 +71,7 @@ void checkSearchService(Arena &mem, const Module &module) {
     const auto counts = mem.allocate(12 * sizeof(int)), rooms = mem.allocate(sizeof(RoomBatch));
     const auto delivered = mem.allocate(sizeof(int)), marks = mem.allocate(4 * sizeof(unsigned));
     const auto work = mem.allocate(sizeof(StudentWork)), service = mem.allocate(sizeof(SearchService));
+    const auto traffic = mem.allocate(sizeof(StudentTraffic)), sealed = mem.allocate(sizeof(int));
     const auto open = mem.allocate(sizeof(Word)), word = mem.allocate(sizeof(unsigned));
     const auto cursor = mem.allocate(sizeof(StudentCursor));
     const ReadyPages pages{reinterpret_cast<unsigned *>(word), nullptr, 32};
@@ -78,7 +79,13 @@ void checkSearchService(Arena &mem, const Module &module) {
     const SearchQueues queues{pages, pages, pages, pages, fifo, 1, {pages.words, pages.words, 32, 1}};
     body.kernels([&](CUstream s) {
         module.runOn(s, "room_begin_search_service", 1, 1, start, service, counts);
-        module.runOn(s, "room_student_delivery", 1, 1, drain, collect, work, service);
+    });
+    auto active = body.condition();
+    body.kernels([&](CUstream s) { module.runOn(s, "room_consume_student_frame", 1, 1, active, work); });
+    auto consume = body.branch(active, CU_GRAPH_COND_TYPE_IF);
+    consume.kernels([&](CUstream s) { module.runOn(s, "room_retire_student_frame", 1, 1, work, traffic, service); });
+    body.kernels([&](CUstream s) {
+        module.runOn(s, "room_student_delivery", 1, 1, drain, collect, traffic, service);
     });
     auto mark = [&](CUgraphConditionalHandle flag, int column) {
         auto branch = body.branch(flag, CU_GRAPH_COND_TYPE_IF);
@@ -94,7 +101,7 @@ void checkSearchService(Arena &mem, const Module &module) {
         module.runOn(s, "room_packet_condition", 1, 1, outer, drain, counts, rooms, delivered);
     });
     body.kernels([&](CUstream s) {
-        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, queues, service);
+        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, queues, service, sealed);
     });
     mark(outer, 3);
     CUgraphConditionalHandle grids[4];
@@ -112,10 +119,13 @@ void checkSearchService(Arena &mem, const Module &module) {
     CUgraphExec exec;
     check(cuGraphInstantiateWithFlags(&exec, graph.graph, 0), "instantiate scheduler test");
     auto run = [&](SearchService state, int n, int wave, int queued, int remaining, int teacherRows,
-                   int published, std::vector<unsigned> expected, int publishedAfter) {
+                   int published, std::vector<unsigned> expected, int publishedAfter, int sealedRows = 0) {
         StudentWork batch{};
         batch.counts[0] = n;
-        batch.wave = wave;
+        StudentTraffic ledger{};
+        ledger.sinceReceipt = wave;
+        check(cuMemcpyHtoD(traffic, &ledger, sizeof(ledger)), "reset traffic");
+        check(cuMemcpyHtoD(sealed, &sealedRows, sizeof(sealedRows)), "set sealed input");
         const StudentCursor positions{0, static_cast<unsigned>(queued)};
         int counters[12]{};
         counters[3] = remaining;
@@ -143,6 +153,8 @@ void checkSearchService(Arena &mem, const Module &module) {
     run({1, 0, 0}, 0, 0, 0, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 1}, 3, 0, 4, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 0}, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, 0);
+    run({1, 0, 0}, 0, 0, 0, 1, 0, 0, {1, 0, 0, 1}, 0, 2);
+    run({1, 1, 0}, 0, 0, 0, 1, 0, 0, {1, 0, 0, 0}, 0, 2);
     auto checkGrid = [&](int rows, int tokens, int queries, int actions, int expected) {
         const int totals[] = {tokens, queries, 0, 0, rows, actions};
         check(cuMemcpyHtoD(frameTotals, totals, sizeof(totals)), "set packed frame totals");

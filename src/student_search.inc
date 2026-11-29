@@ -111,21 +111,35 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     auto bindings = model.bindStudentInputs();
     auto data = [](const at::Tensor &t) { return reinterpret_cast<CUdeviceptr>(t.data_ptr()); };
     const auto weights = data(bindings);
-    const auto work = mem.allocate(sizeof(StudentWork));
+    const auto traffic = mem.allocate(sizeof(StudentTraffic));
     constexpr int variantsPerOwner = 4;
     model.prepareStudentBank(count, count * variantsPerOwner + variantCapacity);
     const auto charges = mem.allocate(std::size_t((batch + 31) / 32) * sizeof(StudentCharges), false);
     PackedStudentModel packed(mem, batch, tokenCapacity, std::filesystem::path(live.filename).parent_path() / "packed-student",
                               model.packedStudentWeights());
-    const auto frame = packed.frame;
     auto variantRows = [&](int n, bool clear = false) {
         return reinterpret_cast<PrefixVariant *>(mem.allocate(n * sizeof(PrefixVariant), clear));
     };
     PrefixVariant warm{};
     warm.destination = count;
-    const VariantCache variants{variantRows(batch), variantRows(count * variantsPerOwner, true),
-        variantRows(variantCapacity), reinterpret_cast<PrefixVariant *>(mem.upload(std::vector<PrefixVariant>{warm})),
+    struct InputBank {
+        PackedStudent frame;
+        CUdeviceptr work;
+        VariantCache variants;
+    };
+    // The encoder is the only writer of current/changed and the permanent
+    // slot directory. Only the model consumes pending prefix writes, in FIFO
+    // order, so both frames can use the same model K/V destinations.
+    const VariantCache directory{variantRows(batch), variantRows(count * variantsPerOwner, true),
+        nullptr, reinterpret_cast<PrefixVariant *>(mem.upload(std::vector<PrefixVariant>{warm})),
         reinterpret_cast<int *>(mem.allocate(batch * sizeof(int), false)), count, variantsPerOwner};
+    auto inputBank = [&] {
+        auto variants = directory;
+        variants.pending = variantRows(variantCapacity);
+        return InputBank{PackedStudentModel::allocateFrame(mem, batch, tokenCapacity),
+                         mem.allocate(sizeof(StudentWork)), variants};
+    };
+    const auto front = inputBank(), back = inputBank();
 
     auto observeBattles = [&](CUdeviceptr owners, int length, int step, bool bootstrap = false) {
         for (int first = 0; first < length; first += liveBatch) {
@@ -210,7 +224,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                   entranceRows, count, remaining, real.rooms.clock, expired, expiryRows);
         rooms.runOn(stream, "room_packet_condition", 1, 1, flag, drain, totals, dispatch, previousDelivery);
         check(cuMemcpyDtoDAsync(totals + offsetof(DispatchCounts, studentPackets),
-                               work + offsetof(StudentWork, packets), 2 * sizeof(Word), stream),
+                               traffic + offsetof(StudentTraffic, packets), 2 * sizeof(Word), stream),
               "publish cumulative device student counts");
     };
     auto ruleBatches = [&] {
@@ -289,49 +303,85 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         const auto drain = epoch.condition();
         epoch.kernels([&](CUstream s) { rooms.runOn(s, "room_begin_student_drain", 1, 1, drain); });
         auto pass = epoch.branch(drain, CU_GRAPH_COND_TYPE_WHILE);
-        pass.kernels([&](CUstream s) {
-            check(cuMemsetD8Async(work, 0, offsetof(StudentWork, wave), s), "clear student dispatch");
-            check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "clear student frame");
-            live.runOn(s, "rollout_collect_students", (physicalPages + 127) / 128, 128, studentReady);
-            live.runOn(s, "rollout_student_charges", (batch + 127) / 128, 128, studentReady, progress, growing,
-                       cap, batch, charges);
-            live.runOn(s, "rollout_admit_student_packet", 1, studentAdmissionThreads, studentReady, charges, batch,
-                       tokenCapacity, variantCapacity, work);
-            live.runOn(s, "rollout_student_inputs", inputBlocks, 128, queues, progress, storage, weights, inventory,
-                       inputs, growing, cap, frame, work, raw, cat, pageInputs, real.window.position, pageButtons, variants);
-            live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes, studentReady);
-        });
-        const auto altered = pass.condition();
-        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, altered, work, 5); });
-        auto refresh = pass.branch(altered, CU_GRAPH_COND_TYPE_WHILE);
-        refresh.kernels([&](CUstream s) { live.runOn(s, "rollout_load_variant", 1, 1, variants, work); });
-        engine.model(refresh, [&] { return model.updateVariantPrefix(variants.input); });
-        refresh.kernels([&](CUstream s) { rooms.runOn(s, "room_next_student_tile", 1, 1, altered, work, 5, 1); });
-
-        CUgraphConditionalHandle grid[4];
-        for (auto &handle : grid) handle = pass.condition();
-        pass.kernels([&](CUstream s) {
-            rooms.runOn(s, "room_student_grid", 1, 1, grid[0], grid[1], grid[2], grid[3], frame.totals);
-        });
-        std::vector<CUgraphNode> completed;
-        for (int i = 0; i < 4; ++i) {
-            auto parent = pass;
-            auto selected = parent.branch(grid[i], CU_GRAPH_COND_TYPE_IF);
-            const int rows = std::min(batch, studentGridRows[i]);
-            selected.kernels([&](CUstream s) {
-                packed.forward(s, pageInputs, rows);
-                live.runOn(s, "rollout_student_choose", (rows + 31) / 32, 32, queues, progress, frame, pageButtons);
+        auto encode = [&](GraphBody &producer, const InputBank &bank, bool ahead) {
+            const auto &[frame, work, variants] = bank;
+            producer.kernels([&](CUstream s) {
+                check(cuMemsetD8Async(work, 0, sizeof(StudentWork), s), "reset student input bank");
+                check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(frame.totals), 0, 6, s), "reset packed totals");
+                if (!ahead)
+                    live.runOn(s, "rollout_collect_students", pageBlocks, 128, studentReady);
+                live.runOn(s, "rollout_student_charges", (batch + 127) / 128, 128, studentReady, progress, growing,
+                           cap, batch, charges);
+                live.runOn(s, "rollout_admit_student_packet", 1, studentAdmissionThreads, studentReady, charges,
+                           batch, tokenCapacity, variantCapacity, work);
+                live.runOn(s, "rollout_student_inputs", inputBlocks, 128, queues, progress, storage, weights, inventory,
+                           inputs, growing, cap, frame, work, raw, cat, pageInputs, real.window.position, pageButtons, variants);
+                live.runOn(s, "rollout_student_variants", 1, 1, frame, work, variants, memo.scopes, studentReady);
             });
-            completed.push_back(parent.last);
-        }
-        pass.join(completed);
+            if (ahead)
+                producer.kernels([&](CUstream s) { rooms.runOn(s, "room_note_prefetch", 1, 1, work, traffic); });
+        };
+        auto consume = [&](GraphBody &consumer, const InputBank &bank) {
+            const auto &[frame, work, variants] = bank;
+            const auto altered = consumer.condition();
+            consumer.kernels([&](CUstream s) { rooms.runOn(s, "room_student_group_condition", 1, 1, altered, work, 5); });
+            auto refresh = consumer.branch(altered, CU_GRAPH_COND_TYPE_WHILE);
+            refresh.kernels([&](CUstream s) { live.runOn(s, "rollout_load_variant", 1, 1, variants, work); });
+            engine.model(refresh, [&] { return model.updateVariantPrefix(variants.input); });
+            refresh.kernels([&](CUstream s) { rooms.runOn(s, "room_next_student_tile", 1, 1, altered, work, 5, 1); });
+
+            CUgraphConditionalHandle grid[4];
+            for (auto &handle : grid) handle = consumer.condition();
+            consumer.kernels([&](CUstream s) {
+                rooms.runOn(s, "room_student_grid", 1, 1, grid[0], grid[1], grid[2], grid[3], frame.totals);
+            });
+            std::vector<CUgraphNode> completed;
+            for (int i = 0; i < 4; ++i) {
+                auto parent = consumer;
+                auto selected = parent.branch(grid[i], CU_GRAPH_COND_TYPE_IF);
+                const int rows = std::min(batch, studentGridRows[i]);
+                selected.kernels([&](CUstream s) {
+                    packed.forward(s, pageInputs, frame, rows);
+                    live.runOn(s, "rollout_student_choose", (rows + 31) / 32, 32, queues, progress, frame, pageButtons);
+                });
+                completed.push_back(parent.last);
+            }
+            consumer.join(completed);
+            consumer.kernels([&](CUstream s) { rooms.runOn(s, "room_retire_student_frame", 1, 1, work, traffic, service); });
+        };
+        // A receipt can interrupt a drain with front already sealed. The work
+        // count and its page leases live across graph launches until consumed.
+        auto need = pass.condition();
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_need_student_frame", 1, 1, need, front.work); });
+        auto refill = pass.branch(need, CU_GRAPH_COND_TYPE_IF);
+        encode(refill, front, false);
+
+        // Fork from one graph node. The encoder and forward pass operate on
+        // disjoint packet memory. They can make progress in either order.
+        auto pump = [&](const InputBank &current, const InputBank &next) {
+            auto run = pass.condition();
+            pass.kernels([&](CUstream s) { rooms.runOn(s, "room_consume_student_frame", 1, 1, run, current.work); });
+            auto busy = pass.branch(run, CU_GRAPH_COND_TYPE_IF);
+            auto producer = busy;
+            const auto ready = producer.condition();
+            producer.kernels([&](CUstream s) {
+                live.runOn(s, "rollout_collect_students", pageBlocks, 128, studentReady);
+                rooms.runOn(s, "room_prefetch_student_frame", 1, 1, ready, studentReady, std::min(2048, batch));
+            });
+            auto fill = producer.branch(ready, CU_GRAPH_COND_TYPE_IF);
+            encode(fill, next, true);
+            consume(busy, current);
+            busy.join({producer.last, busy.last});
+        };
+        pump(front, back);
+        pump(back, front);
         const auto deliver = pass.condition();
-        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, work, service); });
+        pass.kernels([&](CUstream s) { rooms.runOn(s, "room_student_delivery", 1, 1, drain, deliver, traffic, service); });
         auto harvest = pass.branch(deliver, CU_GRAPH_COND_TYPE_IF);
         harvest.kernels([&](CUstream s) { preparePacket(s, outer, drain); });
         epoch.join({ruleSweep.last, epoch.last});
         epoch.kernels([&](CUstream s) {
-            rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service);
+            rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service, front.work);
         });
     });
     SearchStream rules, continuation;
@@ -346,7 +396,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         rules.afterDefault([&](CUstream s) { ruleGraph.launch(s); });
         packetGraph.launch();
         // Queue the continuation before the CPU receives anything. One graph
-        // instance owns the FIFO, packed frame and variant prefix bank in order.
+        // instance owns the FIFO, its two input frames and the model in order.
         // The frozen receipt and its teacher rows are exclusive to this stream.
         continuation.afterDefault([&](CUstream s) {
             check(cuMemsetD32Async(service + offsetof(SearchService, teacherOwnsReceipt), 1, 1, s),
@@ -465,6 +515,10 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const auto overlap = readback<SearchService>(service, 1).front();
     std::cout << "student_packets_during_teacher_receipts=" << overlap.overlapPackets
               << " student_decisions_during_teacher_receipts=" << overlap.overlapDecisions << std::endl;
+    const auto issued = readback<StudentTraffic>(traffic, 1).front();
+    require(issued.decisions == studentDecisions && issued.packets == packets, "stale student receipt");
+    std::cout << "prefetched_student_packets=" << issued.prefetchedPackets
+              << " prefetched_student_rows=" << issued.prefetchedRows << std::endl;
     result.scoredExits = static_cast<int>(readback<Word>(reinterpret_cast<CUdeviceptr>(memo.delivered), 1).front());
     std::cout << "exit_rows=" << result.scoredExits << " teacher_exit_rows=" << result.teacherExitRows << std::endl;
     if (archive.observations) {

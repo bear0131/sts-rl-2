@@ -59,24 +59,44 @@ extern "C" __global__ void room_student_grid(unsigned long long tiny, unsigned l
     cudaGraphSetConditional(medium, rows && demand > studentGridRows[1] && demand <= studentGridRows[2]);
     cudaGraphSetConditional(large, rows && demand > studentGridRows[2]);
 }
-extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
-        sts::train::StudentWork *work, sts::train::SearchService *service) {
+// Only the producer advances the FIFO. It can defer a small speculative
+// packet while the consumer is busy. The demand path always drains the tail.
+extern "C" __global__ void room_need_student_frame(unsigned long long flag, const sts::train::StudentWork *work) {
+    cudaGraphSetConditional(flag, !work->counts[0]);
+}
+extern "C" __global__ void room_prefetch_student_frame(unsigned long long flag, sts::train::StudentReady ready,
+        int preferredRows) {
+    cudaGraphSetConditional(flag, ready.cursor->tail - ready.cursor->head >= preferredRows);
+}
+extern "C" __global__ void room_consume_student_frame(unsigned long long flag, const sts::train::StudentWork *work) {
+    cudaGraphSetConditional(flag, work->counts[0] != 0);
+}
+extern "C" __global__ void room_retire_student_frame(sts::train::StudentWork *work,
+        sts::train::StudentTraffic *traffic, sts::train::SearchService *service) {
     const int n = work->counts[0];
-    work->packets += n > 0;
-    work->decisions += n;
-    // Drain several student waves between opportunities to collect teacher work.
-    // An empty wave immediately services other queues, including new room entries.
-    const bool collect = !n || ++work->wave >= 8;
-    if (collect) work->wave = 0;
-    const bool overlap = service->teacherOwnsReceipt != 0;
-    const bool returned = overlap && rule_conditions::readyWord(&service->teacherFinished);
-    if (overlap && !returned && n) {
+    ++traffic->packets;
+    traffic->decisions += n;
+    ++traffic->issued;
+    ++traffic->sinceReceipt;
+    if (service->teacherOwnsReceipt && !rule_conditions::readyWord(&service->teacherFinished)) {
         ++service->overlapPackets;
         service->overlapDecisions += n;
     }
+    work->counts[0] = 0;
+}
+extern "C" __global__ void room_note_prefetch(const sts::train::StudentWork *work, sts::train::StudentTraffic *traffic) {
+    traffic->prefetchedPackets += work->counts[0] != 0;
+    traffic->prefetchedRows += work->counts[0];
+}
+extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
+        sts::train::StudentTraffic *traffic, const sts::train::SearchService *service) {
+    const bool issued = traffic->issued != 0;
+    const bool collect = !issued || traffic->sinceReceipt >= 8;
+    traffic->issued = 0;
+    if (collect) traffic->sinceReceipt = 0;
+    const bool overlap = service->teacherOwnsReceipt != 0;
+    const bool returned = overlap && rule_conditions::readyWord(&service->teacherFinished);
     cudaGraphSetConditional(dispatch, collect && !overlap);
-    // If the separate rule worker has retired, give the rules just published
-    // by the student a new sweep immediately, even with a nonempty FIFO.
-    cudaGraphSetConditional(drain, n && !returned && !collect &&
+    cudaGraphSetConditional(drain, issued && !returned && !collect &&
                             rule_conditions::readyWord(&service->independentRulesRunning));
 }

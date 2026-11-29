@@ -30,7 +30,7 @@ class PackedStudentModel {
               name.c_str());
     }
 public:
-    PackedStudent frame{};
+
     PackedStudentModel(Arena &mem, int capacity, int tokenCapacity, const std::filesystem::path &directory,
                        std::map<std::string, at::Tensor> bound) : weights(std::move(bound)) {
         std::ifstream manifest(directory / "launch.txt");
@@ -57,8 +57,15 @@ public:
         CUdevice gpu;
         check(cuCtxGetDevice(&gpu), "student GPU");
         check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, gpu), "student SM count");
+        auto floats = [&](size_t count) { return mem.allocate(sizeof(float) * count, false); };
+        const size_t nt = tokenCapacity, rows = capacity;
+        workspace = floats(nt * 288);
+        x = floats(nt * 64); attention = floats(nt * 64); second = floats(nt * 64);
+        z = floats(rows * 225); coef = floats(rows * 24);
+    }
+    static PackedStudent allocateFrame(Arena &mem, int capacity, int tokenCapacity) {
         auto alloc = [&]<class T>(T *&p, size_t n) { p = reinterpret_cast<T *>(mem.allocate(n * sizeof(T), false)); };
-        auto &f = frame;
+        PackedStudent f{};
         f.capacity = capacity;
         f.tokenCapacity = tokenCapacity;
         const size_t rows = capacity, nt = tokenCapacity, na = rows * studentButtons;
@@ -69,23 +76,20 @@ public:
         alloc(f.prefixOwners, rows); alloc(f.tasks, rows); alloc(f.starts, 4 * rows); alloc(f.lengths, 4 * rows);
         alloc(f.symbols, nt); alloc(f.slots, nt); alloc(f.queries, nt); alloc(f.present, nt);
         alloc(f.selected, rows * 10); alloc(f.scores, na); alloc(f.masks, 8 * rows);
-        // Selection embeddings die before QKV projection, and QKV dies before the final head.
-        auto floats = [&](size_t count) { return mem.allocate(sizeof(float) * count, false); };
-        workspace = floats(nt * 288);
-        f.features = reinterpret_cast<float *>(workspace);
-        x = floats(nt * 64); attention = floats(nt * 64); second = floats(nt * 64);
-        z = floats(rows * 225); coef = floats(rows * 24);
+        // Selection tokens are emitted with a 128-float stride. They may be
+        // written while the other frame is using the model's QKV workspace.
+        alloc(f.features, nt * 128);
+        return f;
     }
     static_assert(studentSlots <= 128, "attention modules support up to 128 dynamic keys per row");
-    void forward(CUstream stream, CUdeviceptr pageInputs, int gridRows) const {
-        const auto &f = frame;
+    void forward(CUstream stream, CUdeviceptr pageInputs, const PackedStudent &f, int gridRows) const {
         const auto c = address(f.totals), queries = address(f.queries), starts = address(f.starts);
         const auto map = address(f.queryMap), meta = address(f.meta), identity = address(f.identity);
         const int rows = std::min(gridRows, f.capacity);
         auto grid = [&](int n, int tile = 32) { return std::min((n + tile - 1) / tile, sms * 8); };
         auto w = [&](const char *name) { return weight(name); };
         launch(stream, "input", grid(24 * rows), 1, {pageInputs, address(f.symbols), address(f.slots),
-               workspace, workspace, workspace, workspace, x, c});
+               address(f.features), workspace, workspace, workspace, x, c});
         for (int layer = 0; layer < 2; ++layer) {
             const auto l = std::to_string(layer);
             const auto b = [&](const char *name) { return weight("blocks." + l + "." + name); };
