@@ -9,6 +9,10 @@ bool executeSingleCardSelectActionHelper(sts::BattleContext &, sts::search::Acti
 void executeMultiCardSelectActionHelper(sts::BattleContext &, sts::search::Action);
 #include "training/branch_rules.h"
 #include "training/normal_projection.h"
+#include "training/paired_battle.h"
+#define __noinline__
+#include "public_action.h"
+#undef __noinline__
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -93,6 +97,93 @@ void checkHits() {
         snapshot(actual) != snapshot(expected)) throw std::runtime_error("wound or retaliation differs");
 
 }
+void compareWorlds(const sts::BattleContext &root) {
+    using namespace sts;
+    const rollout::Decision decision{0x3284ab9e758d953aull, 701};
+    constexpr int count = 4;
+    training_battle::HiddenWorlds hidden{};
+    hidden.open(root.cards.drawPile, count);
+    for (int w = count - 1; w >= 0; --w) hidden.generate(decision, w);
+    for (int w = 0; w < count; ++w) {
+        rollout::U64 words[5];
+        rollout::writeWorld(decision, w, words);
+        auto seed = [&](int i) { return search::noslMix(words[0] ^ search::noslMix(i)); };
+        auto reference = root;
+        reference.aiRng = Random(seed(1));
+        reference.cardRandomRng = Random(seed(2));
+        reference.miscRng = Random(seed(3));
+        reference.monsterHpRng = Random(seed(4));
+        reference.potionRng = Random(seed(5));
+        reference.shuffleRng = Random(seed(6));
+        auto &draw = reference.cards.drawPile;
+        std::sort(draw.begin(), draw.end(), [](const auto &a, const auto &b) {
+            return a.getUniqueId() < b.getUniqueId();
+        });
+        java::Collections::shuffle(draw.begin(), draw.end(), java::Random(seed(7)));
+        for (int sibling = 0; sibling < 2; ++sibling) {
+            auto actual = root;
+            rollout::U64 policy[4];
+            hidden.deal(actual, root, w, policy);
+            if (!std::equal(policy, policy + 4, words + 1) || snapshot(actual) != snapshot(reference))
+                throw std::runtime_error("paired world differs from independent redetermination");
+            actual.aiRng.random(123);
+            actual.cards.drawPile.clear();
+        }
+    }
+    hidden.close();
+}
+
+void checkDrawHandles() {
+    using namespace sts;
+    using namespace sts::search;
+    using sts::search::Action;
+    BattleContext root{};
+    root.inputState = InputState::CARD_SELECT;
+    root.outcome = Outcome::UNDECIDED;
+    const CardId forms[] = {CardId::STRIKE_RED, CardId::DEFEND_RED, CardId::MIND_BLAST,
+                            CardId::RITUAL_DAGGER, CardId::GENETIC_ALGORITHM};
+    for (int count : {23, 247}) {
+        auto &pile = root.cards.drawPile;
+        pile.clear();
+        for (int i = 0; i < count; ++i) {
+            CardInstance card(forms[i % 5]);
+            card.uniqueId = i;
+            card.freeToPlayOnce = (i % 11 == 0);
+            card.cachedBaseDamage = i % 3;
+            pile.push_back(card);
+        }
+        for (auto prompt : {CardSelectTask::SECRET_TECHNIQUE, CardSelectTask::SECRET_WEAPON}) {
+            root.cardSelectInfo.cardSelectTask = prompt;
+            auto key = [](const BattleContext &b, Action a) {
+                return mirror_semantics::publicActionKey<mirror_semantics::StrongPublicHash>(b, a);
+            };
+            std::vector<rollout::U64> keys;
+            for (int i = 0; i < count; ++i) keys.push_back(key(root, Action(ActionType::SINGLE_CARD_SELECT, i)));
+            training_battle::HiddenWorlds table{};
+            table.open(pile, 1);
+            table.generate({9821, 11}, 0);
+            auto leaf = root;
+            rollout::U64 policy[4];
+            table.deal(leaf, root, 0, policy);
+            const auto live = completePolicyCombatActions(leaf, CombatChoiceContract::NativeHandles);
+            const auto initial = completePolicyCombatActions(root, CombatChoiceContract::NativeHandles);
+            if (initial.empty()) throw std::runtime_error("empty draw-choice test");
+            for (auto choice : initial) {
+                const auto wanted = key(root, choice);
+                int expected = choice.getSelectIdx();
+                if (!choice.isValidAction(leaf) || key(leaf, choice) != wanted) {
+                    auto it = std::find_if(live.begin(), live.end(), [&](Action a){ return key(leaf, a) == wanted; });
+                    if (it == live.end()) throw std::runtime_error("lost draw choice in reference");
+                    expected = it->getSelectIdx();
+                }
+                if (table.drawHandle(0, choice.getSelectIdx(), keys.data()) != expected)
+                    throw std::runtime_error("paired draw handle differs from native enumeration");
+            }
+            table.close();
+        }
+    }
+}
+
 void compareNormal(const sts::BattleContext &state) {
     using namespace sts::search;
     if (state.inputState != sts::InputState::PLAYER_NORMAL || state.outcome != sts::Outcome::UNDECIDED) return;
@@ -142,6 +233,7 @@ int main(int argc, char **argv) {
         if (argc != 2)
             throw std::invalid_argument("expected a corpus of combat roots");
         checkHits();
+        checkDrawHandles();
         std::ifstream file(argv[1], std::ios::binary);
         const auto count = number(file);
         if (!count)
@@ -160,6 +252,19 @@ int main(int argc, char **argv) {
             in.field(root);
             if (in.at != int(n))
                 throw std::runtime_error("incomplete decode");
+            compareWorlds(root);
+            if (i == 0) {
+                auto large = root;
+                large.cards.drawPile.clear();
+                compareWorlds(large);
+                for (int j = 0; j < 161; ++j) {
+                    sts::CardInstance card(sts::CardId::STRIKE_RED);
+                    card.uniqueId = j % 39;
+                    card.specialData = j;
+                    large.cards.drawPile.push_back(card);
+                }
+                compareWorlds(large);
+            }
             compareNormal(root);
             for (auto action : sts::search::Action::enumerateCombatActions(root)) {
                 auto reference = root, queued = root;

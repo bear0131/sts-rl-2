@@ -16,6 +16,7 @@ struct Fixture {
     StudentCursor cursor;
     unsigned freeWords[4], unseeded[games], seeded[games * cap];
     int occupants[pageCount];
+    unsigned preparations[games];
     StudentCharges charges[studentAdmissionThreads];
     int admitted;
 };
@@ -48,6 +49,13 @@ __global__ void seed(BattlePages pool, Fixture *f) {
         asm volatile("trap;");
     atomicAdd(f->seeded + task, 1u);
 }
+__global__ void prepare(BattlePages pool, Fixture *f, unsigned a, unsigned b, unsigned c) {
+    const unsigned budgets[] = {a, b, c};
+    if (threadIdx.x == 0 && takePreparation(pool.unseeded + blockIdx.x)) {
+        atomicAdd(f->preparations + blockIdx.x, 1u);
+        publishWorlds(pool, blockIdx.x, budgets[blockIdx.x]);
+    }
+}
 __global__ void recycle(BattlePages pool, Fixture *f) {
     const int page = blockIdx.x * blockDim.x + threadIdx.x;
     if (page < pool.count && f->occupants[page]) {
@@ -60,7 +68,18 @@ void checkWorlds(Fixture &f, cudaStream_t a, cudaStream_t b) {
     std::copy(free, free + 4, f.freeWords);
     BattlePages pool{f.freeWords, f.unseeded, pageCount, games};
     for (const auto &budgets : {std::vector<unsigned>{33, 60, 16}, std::vector<unsigned>{0, 1, 64}}) {
-        std::copy(budgets.begin(), budgets.end(), f.unseeded);
+        std::fill(f.unseeded, f.unseeded + games, prepareWorlds);
+        std::fill(f.preparations, f.preparations + games, 0u);
+        // An independent rule stream may attempt to seed while a table is pending.
+        seed<<<4,32,0,a>>>(pool, &f);
+        check(cudaStreamSynchronize(a));
+        if (!std::equal(free, free + 4, f.freeWords))
+            throw std::runtime_error("unprepared root consumed a mutable page");
+        prepare<<<games,32,0,a>>>(pool, &f, budgets[0], budgets[1], budgets[2]);
+        prepare<<<games,32,0,b>>>(pool, &f, budgets[0], budgets[1], budgets[2]);
+        check(cudaDeviceSynchronize());
+        if (!std::all_of(f.preparations, f.preparations + games, [](unsigned n){return n == 1;}))
+            throw std::runtime_error("world table prepared more than once");
         std::fill(f.seeded, f.seeded + games * cap, 0u);
         for (int turn = 0; turn < games * cap; ++turn) {
             seed<<<4,32,0,a>>>(pool, &f);

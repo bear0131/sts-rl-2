@@ -21,12 +21,22 @@ __device__ inline unsigned takeBits(unsigned *word) {
 __device__ inline void publishWorlds(BattlePages pool, int game, unsigned budget) {
     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(pool.unseeded + game), "r"(budget) : "memory");
 }
+// The owner of this ticket constructs the immutable paired worlds. Other
+// page workers carry on claiming ordinary leaves from other roots.
+__device__ inline bool takePreparation(unsigned *address) {
+    unsigned seen;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(seen) : "l"(address) : "memory");
+    if (seen != prepareWorlds) return false;
+    asm volatile("atom.acq_rel.gpu.global.cas.b32 %0, [%1], %2, 0;"
+                 : "=r"(seen) : "l"(address), "r"(prepareWorlds) : "memory");
+    return seen == prepareWorlds;
+}
 // A root owns the contiguous leaf numbers [0, unseeded). Reserve the high end.
 // A successful claim pins the root until every claimed leaf has returned its score.
 __device__ inline unsigned claimWorlds(unsigned *left, unsigned limit, unsigned &first) {
     unsigned before;
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(before) : "l"(left) : "memory");
-    while (before) {
+    while (before && before != prepareWorlds) {
         const unsigned n = before < limit ? before : limit;
         unsigned seen;
         asm volatile("atom.acq_rel.gpu.global.cas.b32 %0, [%1], %2, %3;"

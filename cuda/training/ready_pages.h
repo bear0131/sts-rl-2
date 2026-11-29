@@ -1,6 +1,9 @@
 #pragma once
 
 namespace sts::train {
+// A pending descriptor table owns no mutable battle pages. Ordinary positive
+// counts are the number of leaf tickets remaining after publication.
+constexpr unsigned prepareWorlds = ~0u;
 struct BattlePages {
     unsigned *freeWords, *unseeded;
     int count, games;

@@ -17,6 +17,16 @@ inline bool hasWords(const unsigned *words, int count) {
         if (readyWord(words + i)) { work = true; break; }
     return __any_sync(~0u, work);
 }
+inline bool seedReady(sts::train::BattlePages pool) {
+    bool tables = false, leaves = false;
+    for (int g = threadIdx.x; g < pool.games; g += 32) {
+        const unsigned tickets = readyWord(pool.unseeded + g);
+        tables |= tickets == sts::train::prepareWorlds;
+        leaves |= tickets != 0 && tickets != sts::train::prepareWorlds;
+    }
+    if (__any_sync(~0u, tables)) return true;
+    return __any_sync(~0u, leaves) && hasWords(pool.freeWords, (pool.count + 31) / 32);
+}
 inline bool openRoot(const unsigned long long *head) {
     unsigned long long value = 0;
     if (!threadIdx.x)
@@ -37,8 +47,7 @@ inline bool rulesReady(const unsigned long long *open, const sts::train::SearchQ
         }
     }
     const bool live = __any_sync(~0u, work);
-    const bool canSeed = hasWords(pool.unseeded, pool.games) && hasWords(pool.freeWords, wordCount);
-    return live || canSeed;
+    return live || seedReady(pool);
 }
 inline void releaseWord(unsigned *address, unsigned value) {
     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(address), "r"(value) : "memory");
@@ -81,7 +90,7 @@ extern "C" __global__ void room_select_rule_stages(unsigned long long roots, uns
         const unsigned long long *open, sts::train::BattlePages pool, sts::train::RuleBatches batches) {
     using namespace rule_conditions;
     const bool root = openRoot(open);
-    const bool canSeed = hasWords(pool.unseeded, pool.games) && hasWords(pool.freeWords, (pool.count + 31) / 32);
+    const bool canSeed = seedReady(pool);
     if (!threadIdx.x) {
         cudaGraphSetConditional(roots, root);
         cudaGraphSetConditional(seeds, canSeed);

@@ -1,5 +1,5 @@
 #pragma once
-#include "training/paired_first.cuh"
+#include "training/paired_battle.h"
 #include "rollout/policy.cuh"
 #include "training/branch_step.cuh"
 #include "training/exit_row.h"
@@ -11,9 +11,10 @@
 namespace successor_branches {
 using namespace sts::rollout;
 struct ActionOrder {
-    int count;
+    int count, budget;
+    training_battle::HiddenWorlds hidden;
     unsigned bits[public_buttons];
-    U64 semantic[public_buttons];
+    U64 *drawKeys;
 };
 __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleContext *states,
                                    const int *prefixes, const int *budgets, ActionOrder *input,
@@ -60,38 +61,43 @@ __device__ __noinline__ void admit(int g, const Decision *cursors, sts::BattleCo
     for (int a = 0; a < n; ++a) {
         publicOrder[g * public_buttons + a] = ids[a];
         root.bits[a] = bits[ids[a]];
-        root.semantic[a] = 0;
     }
-    for (const auto &action : device_state::legal_actions(state)) {
-        for (int a = 0; a < n; ++a)
-            if (root.bits[a] == action.bits)
-                root.semantic[a] =
-                    mirror_semantics::publicActionKey<mirror_semantics::StrongPublicHash>(state, action);
+    // Only draw-pile prompts reference a collection reordered by the deal.
+    // All hand, target, potion, discard, exhaust and prefix handles were
+    // already admitted on this same public root.
+    root.drawKeys = nullptr;
+    if (state.inputState == sts::InputState::CARD_SELECT &&
+        mirror_semantics::cardSelectionCollection(state.cardSelectInfo.cardSelectTask) ==
+            int(mirror_semantics::ActionCardCollection::DRAW)) {
+        const int nCards = int(state.cards.drawPile.size());
+        root.drawKeys = new U64[nCards];
+        device_state::require(root.drawKeys != nullptr);
+        for (int i = 0; i < nCards; ++i) {
+            const sts::search::Action pick(sts::search::ActionType::SINGLE_CARD_SELECT, i);
+            root.drawKeys[i] = mirror_semantics::publicActionKey<mirror_semantics::StrongPublicHash>(state, pick);
+        }
     }
     device_state::require(budgets[g] > 0);
     worldCount[g] = (budgets[g] + n - 1) / n;
 }
 
-__device__ inline U64 worldSeed(Decision cursor, int world) {
-    const auto w = randomBlock(cursor, Draw::PairedWorld, world, 0);
-    return join(w.x, w.y) >> 1;
-}
-
-// Return from world construction before entering a rule handler. These call
-// frames contain unrelated large temporaries and must not nest on the GPU.
+// Construct the mutable page from the immutable root and its paired world.
 __device__ __noinline__ unsigned prepare(sts::BattleContext *dest, const sts::BattleContext &state, int j,
-                                         const ActionOrder &order, Decision cursor, int prefix) {
+                                         const ActionOrder &order, U64 *policy) {
     auto &battle = *new (dest) sts::BattleContext(state);
-    sts::search::noslRedeterminize(battle, worldSeed(cursor, j / order.count));
-    unsigned bits = order.bits[j % order.count];
-    if ((bits >> 29) == 7)
-        device_state::require(prefix == split_target::mode && (bits & 0xffff) < 15);
-    else if ((bits >> 29) >= 5)
-        device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits), battle,
-                                                                     prefix & split_target::hand_mask));
-    else
-        bits = battle_actions::resolve(battle, bits, order.semantic[j % order.count]);
-    return bits;
+    const int world = j / order.count;
+    order.hidden.deal(battle, state, world, policy);
+    const unsigned bits = order.bits[j % order.count];
+    if (!order.drawKeys) {
+        if (state.inputState == sts::InputState::PLAYER_NORMAL && (bits >> 29) < 5 &&
+            state.player.cardsPlayedThisTurn >= device_state::TURN_CARD_LIMIT)
+            device_state::require(sts::search::Action(bits).getActionType() == sts::search::ActionType::END_TURN);
+        return bits;
+    }
+    const sts::search::Action selected(bits);
+    device_state::require(selected.getActionType() == sts::search::ActionType::SINGLE_CARD_SELECT);
+    const int index = order.hidden.drawHandle(world, selected.getSelectIdx(), order.drawKeys);
+    return sts::search::Action(sts::search::ActionType::SINGLE_CARD_SELECT, index).bits;
 }
 } // namespace successor_branches
 
@@ -185,18 +191,32 @@ extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decisio
     const int budget = budgets[g];
     device_state::require(budget > 0 && budget <= cap);
     atomicAdd(remaining, budget);
-    sts::train::publishWorlds(pool, g, budget);
+    order[g].budget = budget;
+    sts::train::publishWorlds(pool, g, sts::train::prepareWorlds);
     atomicSub(remaining, 1);
 }
 
-// Only the first visit to a leaf constructs a battle and redeterminizes its world.
+// One warp can prepare a root independently of free battle pages. Siblings
+// materialize from the read-only table in any order, across both rule streams.
 extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cursors,
-        const sts::BattleContext *states, const int *prefixes, const successor_branches::ActionOrder *order,
+        const sts::BattleContext *states, const int *prefixes, successor_branches::ActionOrder *order,
         int cap, sts::BattleContext *storage, int *ownership, sts::train::SearchLeaf *progress,
         sts::train::SearchQueues queues) {
     using namespace successor_branches;
     const auto pool = queues.pages;
     const int page = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned lane = threadIdx.x & 31;
+    for (int g = page / 32; g < pool.games; g += (gridDim.x * blockDim.x) / 32) {
+        const int claimed = !lane && sts::train::takePreparation(pool.unseeded + g);
+        if (!__shfl_sync(~0u, claimed, 0)) continue;
+        auto &root = order[g];
+        const int count = 1 + (root.budget - 1) / root.count;
+        if (!lane) root.hidden.open(states[g].cards.drawPile, count);
+        __syncwarp();
+        for (int w = lane; w < count; w += 32) root.hidden.generate(cursors[g], w);
+        __syncwarp();
+        if (!lane) sts::train::publishWorlds(pool, g, root.budget);
+    }
     const int task = sts::train::assignWorld(pool, page, cap);
     if (task < 0) return;
     const int g = task / cap, j = task % cap;
@@ -205,10 +225,7 @@ extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cur
     leaf.page = page;
     queues.rules.tasks[page] = task;
     leaf.prefix = prefixes[g];
-    leaf.chosen = prepare(storage + page, states[g], j, order[g], cursors[g], leaf.prefix);
-    U64 world[5];
-    writeWorld(cursors[g], j / order[g].count, world);
-    for (int i = 0; i < 4; ++i) leaf.rng[i] = world[i + 1];
+    leaf.chosen = prepare(storage + page, states[g], j, order[g], leaf.rng);
     sts::train::publishPage(queues.rules, page);
 }
 
@@ -391,7 +408,7 @@ __device__ inline void deliver_exit_value(sts::train::ScoreWork work, const int 
 #include "training/exit_memo.cuh"
 
 extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int cap, const int *budgets,
-                                                const successor_branches::ActionOrder *orders, int *remaining) {
+                                                successor_branches::ActionOrder *orders, int *remaining) {
     using namespace sts::rollout;
     __shared__ int root;
     if (!threadIdx.x) root = successor_branches::popTask(work.rootHead, work.rootNext);
@@ -409,6 +426,9 @@ extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int 
     }
     __syncthreads();
     if (!threadIdx.x) {
+        orders[root].hidden.close();
+        delete[] orders[root].drawKeys;
+        orders[root].drawKeys = nullptr;
         // Keep a device-visible ready flag. Its positive value also records
         // the amount of unfinished packet work (including this reduction).
         const int outstanding = atomicAdd(remaining, 0);
