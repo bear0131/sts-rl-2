@@ -6,6 +6,7 @@ from training_battle import replace_once, write
 from training_rule_program import emit
 from native_captured_effects import emit_closed_effects
 from native_battle_state import emit_battle_state
+from native_card_transitions import emit_card_transitions
 
 
 # These IDs are independent of the order of factory definitions and of the
@@ -141,3 +142,4 @@ def emit_native_rules(game, program):
     write(actions, replace_once(source, point, "\n".join(status_helpers) + "\n" + point + "\n" + "\n".join(cases + object_cases)))
     emit_closed_effects(game, program)
     emit_battle_state(program)
+    emit_card_transitions(game, program)

@@ -50,7 +50,7 @@ endforeach()
     baseline, native = observe("reference"), observe("native")
     if not baseline or native != baseline:
         raise ValueError("rule ordering, RNG or logical state differs")
-    print(f"7 interpreter boundaries and 16 branch drains match ({len(native)} bytes of observations)")
+    print(f"7 interpreter boundaries, 32 card-transfer boundaries and 16 branch drains match ({len(native)} bytes of observations)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

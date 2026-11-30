@@ -144,8 +144,59 @@ void checkDecisionBoundaries() {
     }
 }
 
+// Bulk events must leave every original card instance (including discarded
+// cards and inactive hand slots) identical to individual game callbacks.
+void checkCardTransfers() {
+    for (int mode = 0; mode < 8; ++mode) {
+#ifdef CHECK_RULE_VALUES
+        alignas(BattleBranchData) std::byte data[sizeof(BattleBranchData)];
+        alignas(BattleOrigin) std::byte origin[sizeof(BattleOrigin)];
+        BattleContext b(reinterpret_cast<BattleBranchData *>(data), reinterpret_cast<BattleOrigin *>(origin));
+#else
+        BattleContext b{};
+#endif
+        b.cardRandomRng = Random(1201);
+        b.player.setHasStatus<PS::CORRUPTION>(mode & 1);
+        b.player.setHasStatus<PS::CONFUSED>(mode & 2);
+        const CardId ids[] = {CardId::MIND_BLAST, CardId::DEFEND_RED, CardId::BLOOD_FOR_BLOOD,
+                              CardId::NORMALITY, CardId::PAIN, CardId::STRIKE_RED, CardId::MASTERFUL_STAB};
+        const int hand = mode & 4 ? 8 : 3;
+        for (int i = 0; i < hand + 7; ++i) {
+            CardInstance card(ids[i % 7]);
+            card.uniqueId = i;
+            card.cachedBaseDamage = 101 + i;
+            card.cost = 47;
+            const int turnCosts[] = {0, 42, -1, 3};
+            card.costForTurn = turnCosts[i % 4];
+            if (i < hand) b.cards.moveToHand(card);
+            else b.cards.drawPile.push_back(card);
+        }
+        b.cards.draw(b, 0);
+        b.cards.draw(b, 5);
+        drain(b);
+        std::vector<unsigned long long> words(8192);
+        device_state::Archive<false> out{words.data(), int(words.size())};
+        out.field(b);
+#ifdef CHECK_RULE_VALUES
+        b.cards.skillSlots = b.cards.mindBlastSlots = 0;
+#endif
+        device_state::Archive<true> in{words.data(), out.at};
+        in.field(b);
+        if (!out.portable || in.at != out.at) throw std::runtime_error("hand boundary is not portable");
+        b.onCardDrawOrDiscard();
+        drain(b);
+        b.discardAtEndOfTurnHelper();
+        drain(b);
+        b.cards.strikeCount = 251;
+        b.cards.discardPileBloodCardCount = -1;
+        b.cards.onTookDamage();
+        drain(b);
+    }
+}
+
 int main() {
     checkDecisionBoundaries();
+    checkCardTransfers();
 #ifdef CHECK_RULE_VALUES
     checkAutoplayOperands();
 #endif
