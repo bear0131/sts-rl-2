@@ -155,6 +155,10 @@ if(STS_PYTHON)
     target_link_libraries(sts_obs_pack PRIVATE Python::NumPy)
     pybind11_add_module(slaythespire game/bindings/game.cpp game/bindings/anchor_cache.cpp game/src/sim/search/GameAction.cpp game/src/sim/SimHelpers.cpp)
     target_link_libraries(slaythespire PRIVATE sts_game)
+    find_package(Threads REQUIRED)
+    pybind11_add_module(sts_v2_native src/v2/bindings.cpp game/src/sim/search/GameAction.cpp)
+    target_include_directories(sts_v2_native PRIVATE src)
+    target_link_libraries(sts_v2_native PRIVATE sts_game Threads::Threads)
     add_test(NAME anchor-cache COMMAND "${CMAKE_COMMAND}" -E env
         "PYTHONPATH=$<TARGET_FILE_DIR:slaythespire>:$ENV{PYTHONPATH}" "${Python_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/anchor_cache.py")

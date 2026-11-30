@@ -1,0 +1,989 @@
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+#include "v2/card_stats.h"
+#include "v2/mcts.h"
+#include "v2/obs_v21.h"
+#include "v2/upper_obs_v21.h"
+#include "v2/vec_env.h"
+
+namespace py = pybind11;
+using namespace sts;
+using namespace sts::v2;
+
+namespace {
+
+template <typename T>
+py::array_t<T> makeArr(std::vector<py::ssize_t> shape) {
+    return py::array_t<T>(shape);
+}
+
+py::dict packStaticPrefixBatch(const std::vector<StaticPrefixObs> &items) {
+    const int B = static_cast<int>(items.size());
+    int maxDeck = 1, maxRelics = 1;
+    for (int i = 0; i < B; ++i) {
+        maxDeck = std::max(maxDeck, static_cast<int>(items[i].n_deck));
+        maxRelics = std::max(maxRelics, static_cast<int>(items[i].n_relics));
+    }
+
+    auto run_int = makeArr<std::int32_t>({B, kRunIntDim});
+    auto run_flt = makeArr<float>({B, kRunFltDim});
+    auto n_deck = makeArr<std::int32_t>({B});
+    auto deck_id = makeArr<std::int16_t>({B, maxDeck});
+    auto deck_flt = makeArr<float>({B, maxDeck, kDeckFltDim});
+    auto n_relics = makeArr<std::int32_t>({B});
+    auto relic_id = makeArr<std::int16_t>({B, maxRelics});
+    auto map_room = makeArr<std::int16_t>({B, kMapNodes});
+    auto map_flt = makeArr<float>({B, kMapNodes, kMapFltDim});
+
+    auto *ri = run_int.mutable_data();
+    auto *rf = run_flt.mutable_data();
+    auto *nd = n_deck.mutable_data();
+    auto *did = deck_id.mutable_data();
+    auto *df = deck_flt.mutable_data();
+    auto *nr = n_relics.mutable_data();
+    auto *rid = relic_id.mutable_data();
+    auto *mr = map_room.mutable_data();
+    auto *mf = map_flt.mutable_data();
+
+    std::memset(did, 0, static_cast<std::size_t>(B) * maxDeck * sizeof(std::int16_t));
+    std::memset(df, 0, static_cast<std::size_t>(B) * maxDeck * kDeckFltDim * sizeof(float));
+    std::memset(rid, 0, static_cast<std::size_t>(B) * maxRelics * sizeof(std::int16_t));
+
+    for (int i = 0; i < B; ++i) {
+        const auto &it = items[i];
+        std::memcpy(ri + i * kRunIntDim, it.run_int, kRunIntDim * sizeof(std::int32_t));
+        std::memcpy(rf + i * kRunFltDim, it.run_flt, kRunFltDim * sizeof(float));
+        nd[i] = it.n_deck;
+        if (it.n_deck > 0) {
+            std::memcpy(did + i * maxDeck, it.deck_id, it.n_deck * sizeof(std::int16_t));
+            std::memcpy(df + (i * maxDeck) * kDeckFltDim, it.deck_flt,
+                        it.n_deck * kDeckFltDim * sizeof(float));
+        }
+        nr[i] = it.n_relics;
+        if (it.n_relics > 0) {
+            std::memcpy(rid + i * maxRelics, it.relic_id, it.n_relics * sizeof(std::int16_t));
+        }
+        std::memcpy(mr + i * kMapNodes, it.map_room, kMapNodes * sizeof(std::int16_t));
+        std::memcpy(mf + i * kMapNodes * kMapFltDim, it.map_flt,
+                    kMapNodes * kMapFltDim * sizeof(float));
+    }
+
+    py::dict d;
+    d["run_int"] = run_int;
+    d["run_flt"] = run_flt;
+    d["n_deck"] = n_deck;
+    d["deck_id"] = deck_id;
+    d["deck_flt"] = deck_flt;
+    d["n_relics"] = n_relics;
+    d["relic_id"] = relic_id;
+    d["map_room"] = map_room;
+    d["map_flt"] = map_flt;
+    return d;
+}
+
+template <typename Getter>
+py::dict packResourcesBatch(int B, Getter &&getRes) {
+    int maxRC = 1, maxPot = 1;
+    for (int i = 0; i < B; ++i) {
+        const ResourcesObs &r = getRes(i);
+        maxRC = std::max(maxRC, static_cast<int>(r.n_rcounters));
+        maxPot = std::max(maxPot, static_cast<int>(r.n_potions));
+    }
+
+    auto hp_cur = makeArr<float>({B, 3});
+    auto hp_max = makeArr<float>({B, 3});
+    auto res_flt = makeArr<float>({B, kResFltDim});
+    auto n_rc = makeArr<std::int32_t>({B});
+    auto rc_id = makeArr<std::int16_t>({B, maxRC});
+    auto rc_flt = makeArr<float>({B, maxRC, kRCounterFltDim});
+    auto n_pot = makeArr<std::int32_t>({B});
+    auto pot_id = makeArr<std::int16_t>({B, maxPot});
+
+    auto *hc = hp_cur.mutable_data();
+    auto *hm = hp_max.mutable_data();
+    auto *rf = res_flt.mutable_data();
+    auto *nrc = n_rc.mutable_data();
+    auto *rcid = rc_id.mutable_data();
+    auto *rcf = rc_flt.mutable_data();
+    auto *np = n_pot.mutable_data();
+    auto *pid = pot_id.mutable_data();
+
+    std::memset(rcid, 0, static_cast<std::size_t>(B) * maxRC * sizeof(std::int16_t));
+    std::memset(rcf, 0, static_cast<std::size_t>(B) * maxRC * kRCounterFltDim * sizeof(float));
+    std::memset(pid, 0, static_cast<std::size_t>(B) * maxPot * sizeof(std::int16_t));
+
+    for (int i = 0; i < B; ++i) {
+        const ResourcesObs &r = getRes(i);
+        std::memcpy(hc + i * 3, r.hp_cur_flt, 3 * sizeof(float));
+        std::memcpy(hm + i * 3, r.hp_max_flt, 3 * sizeof(float));
+        std::memcpy(rf + i * kResFltDim, r.res_flt, kResFltDim * sizeof(float));
+        nrc[i] = r.n_rcounters;
+        if (r.n_rcounters > 0) {
+            std::memcpy(rcid + i * maxRC, r.rcounter_id, r.n_rcounters * sizeof(std::int16_t));
+            std::memcpy(rcf + (i * maxRC) * kRCounterFltDim, r.rcounter_flt,
+                        r.n_rcounters * kRCounterFltDim * sizeof(float));
+        }
+        np[i] = r.n_potions;
+        if (r.n_potions > 0) {
+            std::memcpy(pid + i * maxPot, r.potion_set_id, r.n_potions * sizeof(std::int16_t));
+        }
+    }
+
+    py::dict d;
+    d["hp_cur_flt"] = hp_cur;
+    d["hp_max_flt"] = hp_max;
+    d["res_flt"] = res_flt;
+    d["n_rcounters"] = n_rc;
+    d["rcounter_id"] = rc_id;
+    d["rcounter_flt"] = rc_flt;
+    d["n_potions"] = n_pot;
+    d["potion_set_id"] = pot_id;
+    return d;
+}
+
+py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int count) {
+    const int B = count;
+    int maxHand = 1, maxEn = 1, maxTop = 1, maxStasis = 1, maxPile = 1, maxSel = 1, maxLeg = 1;
+    for (int i = 0; i < B; ++i) {
+        const auto &it = items[i];
+        maxHand = std::max(maxHand, static_cast<int>(it.n_hand));
+        maxEn = std::max(maxEn, static_cast<int>(it.n_enemies));
+        maxTop = std::max(maxTop, static_cast<int>(it.n_known_top));
+        maxStasis = std::max(maxStasis, static_cast<int>(it.n_stasis));
+        maxPile = std::max(maxPile, static_cast<int>(it.n_pile_entries));
+        maxSel = std::max(maxSel, static_cast<int>(it.n_select));
+        maxLeg = std::max(maxLeg, static_cast<int>(it.n_legal));
+    }
+
+    py::dict d = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; });
+
+    auto player_flt = makeArr<float>({B, kPlayerFltDim});
+    auto n_hand = makeArr<std::int32_t>({B});
+    auto hand_id = makeArr<std::int16_t>({B, maxHand});
+    auto hand_flt = makeArr<float>({B, maxHand, kHandFltDim});
+    auto n_enemies = makeArr<std::int32_t>({B});
+    auto enemy_int = makeArr<std::int16_t>({B, maxEn, kEnemyIntDim});
+    auto enemy_flt = makeArr<float>({B, maxEn, kEnemyFltDim});
+    auto n_known_top = makeArr<std::int32_t>({B});
+    auto known_top_id = makeArr<std::int16_t>({B, maxTop});
+    auto known_top_flt = makeArr<float>({B, maxTop, kKnownTopFltDim});
+    auto n_stasis = makeArr<std::int32_t>({B});
+    auto stasis_id = makeArr<std::int16_t>({B, maxStasis});
+    auto stasis_flt = makeArr<float>({B, maxStasis, kStasisFltDim});
+    auto n_pile = makeArr<std::int32_t>({B});
+    auto pile_zone = makeArr<std::int8_t>({B, maxPile});
+    auto pile_card_id = makeArr<std::int16_t>({B, maxPile});
+    auto pile_flt = makeArr<float>({B, maxPile, kPileFltDim});
+    auto pile_totals = makeArr<float>({B, 3});
+    auto select_task = makeArr<std::int16_t>({B});
+    auto select_zone = makeArr<std::int16_t>({B});
+    auto n_select = makeArr<std::int32_t>({B});
+    auto select_id = makeArr<std::int16_t>({B, maxSel});
+    auto select_flt = makeArr<float>({B, maxSel, kSelectFltDim});
+    auto pot_phys = makeArr<std::int16_t>({B, kMaxPotions});
+    auto n_legal = makeArr<std::int32_t>({B});
+    auto legal_action_id = makeArr<std::int16_t>({B, maxLeg});
+    auto legal_verb = makeArr<std::int8_t>({B, maxLeg});
+    auto legal_src = makeArr<std::int8_t>({B, maxLeg});
+    auto legal_tgt = makeArr<std::int8_t>({B, maxLeg});
+
+    auto zero = [](auto &arr) {
+        std::memset(arr.mutable_data(), 0, arr.nbytes());
+    };
+    zero(hand_id); zero(hand_flt);
+    zero(enemy_int); zero(enemy_flt);
+    zero(known_top_id); zero(known_top_flt);
+    zero(stasis_id); zero(stasis_flt);
+    zero(pile_zone); zero(pile_card_id); zero(pile_flt);
+    zero(select_id); zero(select_flt);
+    zero(legal_action_id); zero(legal_verb); zero(legal_src); zero(legal_tgt);
+
+    for (int i = 0; i < B; ++i) {
+        const auto &it = items[i];
+        std::memcpy(player_flt.mutable_data() + i * kPlayerFltDim, it.player_flt, kPlayerFltDim * sizeof(float));
+        n_hand.mutable_data()[i] = it.n_hand;
+        if (it.n_hand > 0) {
+            std::memcpy(hand_id.mutable_data() + i * maxHand, it.hand_id, it.n_hand * sizeof(std::int16_t));
+            std::memcpy(hand_flt.mutable_data() + (i * maxHand) * kHandFltDim, it.hand_flt,
+                        it.n_hand * kHandFltDim * sizeof(float));
+        }
+        n_enemies.mutable_data()[i] = it.n_enemies;
+        if (it.n_enemies > 0) {
+            std::memcpy(enemy_int.mutable_data() + (i * maxEn) * kEnemyIntDim, it.enemy_int,
+                        it.n_enemies * kEnemyIntDim * sizeof(std::int16_t));
+            std::memcpy(enemy_flt.mutable_data() + (i * maxEn) * kEnemyFltDim, it.enemy_flt,
+                        it.n_enemies * kEnemyFltDim * sizeof(float));
+        }
+        n_known_top.mutable_data()[i] = it.n_known_top;
+        if (it.n_known_top > 0) {
+            std::memcpy(known_top_id.mutable_data() + i * maxTop, it.known_top_id,
+                        it.n_known_top * sizeof(std::int16_t));
+            std::memcpy(known_top_flt.mutable_data() + (i * maxTop) * kKnownTopFltDim, it.known_top_flt,
+                        it.n_known_top * kKnownTopFltDim * sizeof(float));
+        }
+        n_stasis.mutable_data()[i] = it.n_stasis;
+        if (it.n_stasis > 0) {
+            std::memcpy(stasis_id.mutable_data() + i * maxStasis, it.stasis_id,
+                        it.n_stasis * sizeof(std::int16_t));
+            std::memcpy(stasis_flt.mutable_data() + (i * maxStasis) * kStasisFltDim, it.stasis_flt,
+                        it.n_stasis * kStasisFltDim * sizeof(float));
+        }
+        n_pile.mutable_data()[i] = it.n_pile_entries;
+        if (it.n_pile_entries > 0) {
+            std::memcpy(pile_zone.mutable_data() + i * maxPile, it.pile_zone, it.n_pile_entries);
+            std::memcpy(pile_card_id.mutable_data() + i * maxPile, it.pile_card_id,
+                        it.n_pile_entries * sizeof(std::int16_t));
+            std::memcpy(pile_flt.mutable_data() + (i * maxPile) * kPileFltDim, it.pile_flt,
+                        it.n_pile_entries * kPileFltDim * sizeof(float));
+        }
+        std::memcpy(pile_totals.mutable_data() + i * 3, it.pile_totals, 3 * sizeof(float));
+        select_task.mutable_data()[i] = it.select_task;
+        select_zone.mutable_data()[i] = it.select_zone;
+        n_select.mutable_data()[i] = it.n_select;
+        if (it.n_select > 0) {
+            std::memcpy(select_id.mutable_data() + i * maxSel, it.select_id,
+                        it.n_select * sizeof(std::int16_t));
+            std::memcpy(select_flt.mutable_data() + (i * maxSel) * kSelectFltDim, it.select_flt,
+                        it.n_select * kSelectFltDim * sizeof(float));
+        }
+        std::memcpy(pot_phys.mutable_data() + i * kMaxPotions, it.pot_phys_id,
+                    kMaxPotions * sizeof(std::int16_t));
+        n_legal.mutable_data()[i] = it.n_legal;
+        if (it.n_legal > 0) {
+            std::memcpy(legal_action_id.mutable_data() + i * maxLeg, it.legal_action_id,
+                        it.n_legal * sizeof(std::int16_t));
+            std::memcpy(legal_verb.mutable_data() + i * maxLeg, it.legal_verb, it.n_legal);
+            std::memcpy(legal_src.mutable_data() + i * maxLeg, it.legal_src, it.n_legal);
+            std::memcpy(legal_tgt.mutable_data() + i * maxLeg, it.legal_tgt, it.n_legal);
+        }
+    }
+
+    d["player_flt"] = player_flt;
+    d["n_hand"] = n_hand;
+    d["hand_id"] = hand_id;
+    d["hand_flt"] = hand_flt;
+    d["n_enemies"] = n_enemies;
+    d["enemy_int"] = enemy_int;
+    d["enemy_flt"] = enemy_flt;
+    d["n_known_top"] = n_known_top;
+    d["known_top_id"] = known_top_id;
+    d["known_top_flt"] = known_top_flt;
+    d["n_stasis"] = n_stasis;
+    d["stasis_id"] = stasis_id;
+    d["stasis_flt"] = stasis_flt;
+    d["n_pile_entries"] = n_pile;
+    d["pile_zone"] = pile_zone;
+    d["pile_card_id"] = pile_card_id;
+    d["pile_flt"] = pile_flt;
+    d["pile_totals"] = pile_totals;
+    d["select_task"] = select_task;
+    d["select_zone"] = select_zone;
+    d["n_select"] = n_select;
+    d["select_id"] = select_id;
+    d["select_flt"] = select_flt;
+    d["pot_phys_id"] = pot_phys;
+    d["n_legal"] = n_legal;
+    d["legal_action_id"] = legal_action_id;
+    d["legal_verb"] = legal_verb;
+    d["legal_src"] = legal_src;
+    d["legal_tgt"] = legal_tgt;
+    return d;
+}
+
+py::dict packUpperBatch(const std::vector<UpperObs> &items) {
+    const int B = static_cast<int>(items.size());
+    std::vector<StaticPrefixObs> prefixes(B);
+    int maxObj = 1, maxLeg = 1;
+    for (int i = 0; i < B; ++i) {
+        prefixes[i] = items[i].prefix;
+        maxObj = std::max(maxObj, static_cast<int>(items[i].n_obj));
+        maxLeg = std::max(maxLeg, static_cast<int>(items[i].n_legal));
+    }
+    py::dict d = packStaticPrefixBatch(prefixes);
+    py::dict r = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; });
+    for (auto kv : r) d[kv.first] = kv.second;
+
+    auto n_obj = makeArr<std::int32_t>({B});
+    auto obj_kind = makeArr<std::int16_t>({B, maxObj});
+    auto obj_ent1 = makeArr<std::int16_t>({B, maxObj});
+    auto obj_ent2 = makeArr<std::int16_t>({B, maxObj});
+    auto obj_flt = makeArr<float>({B, maxObj, kUpperObjFltDim});
+    auto obj_aid = makeArr<std::int16_t>({B, maxObj});
+    auto n_legal = makeArr<std::int32_t>({B});
+    auto legal_aid = makeArr<std::int16_t>({B, maxLeg});
+    auto legal_oidx = makeArr<std::int16_t>({B, maxLeg});
+
+    std::memset(obj_kind.mutable_data(), 0, obj_kind.nbytes());
+    std::memset(obj_ent1.mutable_data(), 0, obj_ent1.nbytes());
+    std::memset(obj_ent2.mutable_data(), 0, obj_ent2.nbytes());
+    std::memset(obj_flt.mutable_data(), 0, obj_flt.nbytes());
+    std::memset(obj_aid.mutable_data(), -1, obj_aid.nbytes());
+    std::memset(legal_aid.mutable_data(), 0, legal_aid.nbytes());
+    std::memset(legal_oidx.mutable_data(), 0, legal_oidx.nbytes());
+
+    for (int i = 0; i < B; ++i) {
+        const auto &it = items[i];
+        n_obj.mutable_data()[i] = it.n_obj;
+        if (it.n_obj > 0) {
+            std::memcpy(obj_kind.mutable_data() + i * maxObj, it.obj_kind, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(obj_ent1.mutable_data() + i * maxObj, it.obj_ent1, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(obj_ent2.mutable_data() + i * maxObj, it.obj_ent2, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(obj_flt.mutable_data() + (i * maxObj) * kUpperObjFltDim, it.obj_flt,
+                        it.n_obj * kUpperObjFltDim * sizeof(float));
+            std::memcpy(obj_aid.mutable_data() + i * maxObj, it.obj_action_id, it.n_obj * sizeof(std::int16_t));
+        }
+        n_legal.mutable_data()[i] = it.n_legal;
+        if (it.n_legal > 0) {
+            std::memcpy(legal_aid.mutable_data() + i * maxLeg, it.legal_action_id, it.n_legal * sizeof(std::int16_t));
+            std::memcpy(legal_oidx.mutable_data() + i * maxLeg, it.legal_obj_idx, it.n_legal * sizeof(std::int16_t));
+        }
+    }
+
+    d["n_obj"] = n_obj;
+    d["obj_kind"] = obj_kind;
+    d["obj_ent1"] = obj_ent1;
+    d["obj_ent2"] = obj_ent2;
+    d["obj_flt"] = obj_flt;
+    d["obj_action_id"] = obj_aid;
+    d["n_legal"] = n_legal;
+    d["legal_action_id"] = legal_aid;
+    d["legal_obj_idx"] = legal_oidx;
+    return d;
+}
+
+// Persistent scratch buffers inside PyMctsWrapper to avoid reallocations
+class PyMctsWrapper {
+public:
+    explicit PyMctsWrapper(MctsConfig cfg) : engine_(cfg) {}
+
+    void setConfig(MctsConfig cfg) { engine_.setConfig(cfg); }
+
+    void beginSearch(
+        VecStsEnv &env,
+        py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds,
+        py::array_t<float, py::array::c_style | py::array::forcecast> rootPriors,
+        py::array_t<float, py::array::c_style | py::array::forcecast> rootValues,
+        py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> worldsPerRoot,
+        py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> simsPerWorld,
+        std::uint64_t seedNonce
+    ) {
+        const int nRoots = static_cast<int>(slotIds.size());
+        if (rootPriors.ndim() != 2 || rootPriors.shape(0) != nRoots) {
+            throw std::invalid_argument("rootPriors shape mismatch");
+        }
+        const int priorCols = static_cast<int>(rootPriors.shape(1));
+        rootObs_.resize(nRoots);
+        paddedPriors_.assign(static_cast<std::size_t>(nRoots) * kMaxCombatLegal, 0.0f);
+        const float *pIn = rootPriors.data();
+        const int copyCols = std::min(priorCols, kMaxCombatLegal);
+        for (int r = 0; r < nRoots; ++r) {
+            std::memcpy(paddedPriors_.data() + r * kMaxCombatLegal, pIn + r * priorCols,
+                        copyCols * sizeof(float));
+        }
+
+        const auto *sids = slotIds.data();
+        const auto *rvals = rootValues.data();
+        const auto *wpr = worldsPerRoot.data();
+        const auto *spw = simsPerWorld.data();
+
+        {
+            py::gil_scoped_release rel;
+            env.encodeCombatBatch(sids, nRoots, rootObs_.data());
+            engine_.beginSearch(env, sids, rootObs_.data(), paddedPriors_.data(), rvals,
+                                wpr, spw, nRoots, seedNonce);
+        }
+
+        const int T = engine_.totalTrees();
+        if (static_cast<int>(midObsBuf_.size()) < T) {
+            midObsBuf_.resize(T);
+            midSlotBuf_.resize(T);
+            exitObsBuf_.resize(T);
+            exitSlotBuf_.resize(T);
+        }
+    }
+
+    py::tuple selectLeaves(VecStsEnv &env) {
+        int nMid = 0, nExit = 0;
+        {
+            py::gil_scoped_release rel;
+            engine_.selectLeaves(env, midObsBuf_.data(), midSlotBuf_.data(), nMid,
+                                 exitObsBuf_.data(), exitSlotBuf_.data(), nExit);
+        }
+
+        py::object midDict = py::none();
+        auto midSlots = makeArr<std::int32_t>({nMid});
+        if (nMid > 0) {
+            std::memcpy(midSlots.mutable_data(), midSlotBuf_.data(), nMid * sizeof(std::int32_t));
+            midDict = packCombatBoardBatch(midObsBuf_, nMid);
+        }
+
+        py::object exitDict = py::none();
+        auto exitSlots = makeArr<std::int32_t>({nExit});
+        if (nExit > 0) {
+            std::memcpy(exitSlots.mutable_data(), exitSlotBuf_.data(), nExit * sizeof(std::int32_t));
+            exitDict = packResourcesBatch(nExit, [&](int i) -> const ResourcesObs & { return exitObsBuf_[i]; });
+        }
+        return py::make_tuple(nMid, midSlots, midDict, nExit, exitSlots, exitDict);
+    }
+
+    void backupLeaves(
+        VecStsEnv &env,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midValues,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midPriors,
+        py::array_t<float, py::array::c_style | py::array::forcecast> exitValues
+    ) {
+        const int nMid = static_cast<int>(midValues.size());
+        const int nExit = static_cast<int>(exitValues.size());
+        paddedMidPriors_.assign(static_cast<std::size_t>(nMid) * kMaxCombatLegal, 0.0f);
+        if (nMid > 0 && midPriors.ndim() == 2) {
+            const int cols = static_cast<int>(midPriors.shape(1));
+            const int copyCols = std::min(cols, kMaxCombatLegal);
+            const float *pIn = midPriors.data();
+            for (int i = 0; i < nMid; ++i) {
+                std::memcpy(paddedMidPriors_.data() + i * kMaxCombatLegal, pIn + i * cols,
+                            copyCols * sizeof(float));
+            }
+        }
+        const float *mv = nMid > 0 ? midValues.data() : nullptr;
+        const float *ev = nExit > 0 ? exitValues.data() : nullptr;
+        py::gil_scoped_release rel;
+        engine_.backupLeaves(env, mv, paddedMidPriors_.data(), nMid, ev, nExit);
+    }
+
+    py::tuple extractRootStats(VecStsEnv &env, int maxLegalCols) {
+        const int nRoots = static_cast<int>(rootObs_.size());
+        const int cols = std::clamp(maxLegalCols, 1, kMaxCombatLegal);
+        std::vector<float> fullFeats(static_cast<std::size_t>(nRoots) * kMaxCombatLegal * kSearchFeatDim);
+        std::vector<float> fullQ(static_cast<std::size_t>(nRoots) * kMaxCombatLegal);
+        std::vector<std::int32_t> fullN(static_cast<std::size_t>(nRoots) * kMaxCombatLegal);
+        {
+            py::gil_scoped_release rel;
+            engine_.extractRootStats(env, fullFeats.data(), fullQ.data(), fullN.data());
+        }
+
+        auto feats = makeArr<float>({nRoots, cols, kSearchFeatDim});
+        auto qArr = makeArr<float>({nRoots, cols});
+        auto nArr = makeArr<std::int32_t>({nRoots, cols});
+        for (int r = 0; r < nRoots; ++r) {
+            std::memcpy(feats.mutable_data() + r * cols * kSearchFeatDim,
+                        fullFeats.data() + r * kMaxCombatLegal * kSearchFeatDim,
+                        cols * kSearchFeatDim * sizeof(float));
+            std::memcpy(qArr.mutable_data() + r * cols,
+                        fullQ.data() + r * kMaxCombatLegal,
+                        cols * sizeof(float));
+            std::memcpy(nArr.mutable_data() + r * cols,
+                        fullN.data() + r * kMaxCombatLegal,
+                        cols * sizeof(std::int32_t));
+        }
+        return py::make_tuple(feats, qArr, nArr);
+    }
+
+    int totalTrees() const { return engine_.totalTrees(); }
+
+private:
+    BatchedMctsEngine engine_;
+    std::vector<CombatBoardObs> rootObs_;
+    std::vector<float> paddedPriors_;
+    std::vector<float> paddedMidPriors_;
+    std::vector<CombatBoardObs> midObsBuf_;
+    std::vector<std::int32_t> midSlotBuf_;
+    std::vector<ResourcesObs> exitObsBuf_;
+    std::vector<std::int32_t> exitSlotBuf_;
+};
+
+}  // namespace
+
+PYBIND11_MODULE(sts_v2_native, m) {
+    m.doc() = "Unified C++17 A20+Heart Vectorized Environment, OBS v21 Encoder, and Multi-World Batched MCTS";
+
+    m.attr("OBS_VERSION") = kObsVersion;
+    m.attr("CARD_VOCAB") = kCardVocab;
+    m.attr("RELIC_VOCAB") = kRelicVocab;
+    m.attr("POTION_VOCAB") = kPotionVocab;
+    m.attr("MONSTER_VOCAB") = kMonsterVocab;
+    m.attr("MOVE_VOCAB") = kMoveVocab;
+    m.attr("INTENT_VOCAB") = kIntentVocab;
+    m.attr("ENCOUNTER_VOCAB") = kEncounterVocab;
+    m.attr("EVENT_VOCAB") = kEventVocab;
+    m.attr("ROOM_VOCAB") = kRoomVocab;
+    m.attr("SELECT_TASK_VOCAB") = kSelectTaskVocab;
+    m.attr("NEOW_BONUS_VOCAB") = kNeowBonusVocab;
+    m.attr("NEOW_DRAWBACK_VOCAB") = kNeowDrawbackVocab;
+    m.attr("NUM_COMBAT_ACTIONS") = kNumCombatActions;
+    m.attr("NUM_UPPER_ACTIONS") = kNumUpperActions;
+    m.attr("SEARCH_FEAT_DIM") = kSearchFeatDim;
+    m.attr("PHASE_UPPER") = kPhaseUpper;
+    m.attr("PHASE_COMBAT") = kPhaseCombat;
+    m.attr("PHASE_EXIT_ANCHOR") = kPhaseExitAnchor;
+    m.attr("MAP_FLT_DIM") = kMapFltDim;
+    m.attr("PLAYER_FLT_DIM") = kPlayerFltDim;
+    m.attr("HAND_FLT_DIM") = kHandFltDim;
+    m.attr("ENEMY_FLT_DIM") = kEnemyFltDim;
+    m.attr("RES_FLT_DIM") = kResFltDim;
+    m.attr("RCOUNTER_FLT_DIM") = kRCounterFltDim;
+    m.attr("DECK_FLT_DIM") = kDeckFltDim;
+    m.attr("RUN_INT_DIM") = kRunIntDim;
+    m.attr("RUN_FLT_DIM") = kRunFltDim;
+    m.attr("UPPER_OBJ_FLT_DIM") = kUpperObjFltDim;
+    m.attr("KNOWN_TOP_FLT_DIM") = kKnownTopFltDim;
+    m.attr("STASIS_FLT_DIM") = kStasisFltDim;
+    m.attr("PILE_FLT_DIM") = kPileFltDim;
+    m.attr("SELECT_FLT_DIM") = kSelectFltDim;
+
+    // Action ID constants for tests & diagnostics
+    m.attr("COMBAT_END_TURN") = kCombatEndTurn;
+    m.attr("COMBAT_PLAY_UNTARGETED") = kCombatPlayUntargeted;
+    m.attr("COMBAT_PLAY_TARGETED") = kCombatPlayTargeted;
+    m.attr("COMBAT_POT_UNTARGETED") = kCombatPotUntargeted;
+    m.attr("COMBAT_POT_TARGETED") = kCombatPotTargeted;
+    m.attr("COMBAT_PICK_CARD") = kCombatPickCard;
+    m.attr("COMBAT_CONFIRM_SELECT") = kCombatConfirmSelect;
+    m.attr("UPPER_MAP") = kUpperMap;
+    m.attr("UPPER_REWARD_GOLD") = kUpperRewardGold;
+    m.attr("UPPER_REWARD_RELIC") = kUpperRewardRelic;
+    m.attr("UPPER_REWARD_POTION") = kUpperRewardPotion;
+    m.attr("UPPER_REWARD_CARD") = kUpperRewardCard;
+    m.attr("UPPER_REWARD_SKIP") = kUpperRewardSkip;
+    m.attr("UPPER_REWARD_KEY") = kUpperRewardKey;
+    m.attr("UPPER_CAMPFIRE") = kUpperCampfire;
+    m.attr("UPPER_EVENT") = kUpperEvent;
+    m.attr("UPPER_NEOW") = kUpperNeow;
+    m.attr("UPPER_CHEST") = kUpperChest;
+    m.attr("UPPER_BOSS_RELIC") = kUpperBossRelic;
+    m.attr("UPPER_PROCEED") = kUpperProceed;
+    m.attr("UPPER_POTION") = kUpperPotion;
+    m.attr("UPPER_GRID_PICK") = kUpperGridPick;
+
+    // Useful enum ID lookup helpers for unit tests
+    m.def("card_id_by_name", [](const std::string &name) -> int {
+        for (int i = 0; i < 371; ++i) {
+            if (name == sts::cardEnumStrings[i]) return i;
+        }
+        throw std::invalid_argument("unknown CardId: " + name);
+    });
+    m.def("relic_id_by_name", [](const std::string &name) -> int {
+        for (int i = 0; i < 181; ++i) {
+            if (name == sts::relicEnumNames[i]) return i;
+        }
+        throw std::invalid_argument("unknown RelicId: " + name);
+    });
+    m.def("potion_id_by_name", [](const std::string &name) -> int {
+        for (int i = 0; i < 44; ++i) {
+            if (name == sts::potionNames[i]) return i;
+        }
+        throw std::invalid_argument("unknown Potion: " + name);
+    });
+    m.def("encounter_id_by_name", [](const std::string &name) -> int {
+        for (int i = 0; i < 64; ++i) {
+            if (name == sts::monsterEncounterEnumNames[i]) return i;
+        }
+        throw std::invalid_argument("unknown MonsterEncounter: " + name);
+    });
+
+    py::class_<RewardConfig>(m, "RewardConfig")
+        .def(py::init<>())
+        .def_readwrite("floor_reward", &RewardConfig::floor_reward)
+        .def_readwrite("act1_bonus", &RewardConfig::act1_bonus)
+        .def_readwrite("act2_bonus", &RewardConfig::act2_bonus)
+        .def_readwrite("act3_bonus", &RewardConfig::act3_bonus)
+        .def_readwrite("key_bonus", &RewardConfig::key_bonus)
+        .def_readwrite("heart_bonus", &RewardConfig::heart_bonus)
+        .def_readwrite("enable_act4", &RewardConfig::enable_act4)
+        .def_readwrite("force_last_chance_keys", &RewardConfig::force_last_chance_keys)
+        .def_readwrite("max_episode_steps", &RewardConfig::max_episode_steps);
+
+    py::class_<MctsConfig>(m, "MctsConfig")
+        .def(py::init<>())
+        .def_readwrite("c_puct", &MctsConfig::c_puct)
+        .def_readwrite("fpu_reduction", &MctsConfig::fpu_reduction)
+        .def_readwrite("root_fpu_reduction", &MctsConfig::root_fpu_reduction)
+        .def_readwrite("max_forced_chain", &MctsConfig::max_forced_chain)
+        .def_readwrite("max_tree_depth", &MctsConfig::max_tree_depth);
+
+    py::class_<VecStsEnv>(m, "VecStsEnv")
+        .def(py::init<int, int, std::uint64_t, int, RewardConfig>(),
+             py::arg("num_envs"), py::arg("ascension") = 20, py::arg("base_seed") = 1,
+             py::arg("num_threads") = 8, py::arg("reward_config") = RewardConfig{})
+        .def_property_readonly("num_envs", &VecStsEnv::numEnvs)
+        .def_property_readonly("ascension", &VecStsEnv::ascension)
+        .def("reset_slot", &VecStsEnv::resetSlot, py::arg("idx"), py::arg("seed") = 0)
+        .def("get_phases_and_versions", [](const VecStsEnv &env) {
+            const int N = env.numEnvs();
+            auto phases = makeArr<std::int8_t>({N});
+            auto versions = makeArr<std::uint64_t>({N});
+            auto rooms = makeArr<std::int8_t>({N});
+            auto acts = makeArr<std::int8_t>({N});
+            auto floors = makeArr<std::int16_t>({N});
+            for (int i = 0; i < N; ++i) {
+                const auto &s = env.slot(i);
+                phases.mutable_data()[i] = static_cast<std::int8_t>(s.phase());
+                versions.mutable_data()[i] = s.prefixVersion;
+                rooms.mutable_data()[i] = static_cast<std::int8_t>(s.gc.curRoom);
+                acts.mutable_data()[i] = static_cast<std::int8_t>(s.gc.act);
+                floors.mutable_data()[i] = static_cast<std::int16_t>(s.gc.floorNum);
+            }
+            return py::make_tuple(phases, versions, rooms, acts, floors);
+        })
+        .def("step_all", [](VecStsEnv &env,
+                            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> actions,
+                            bool autoReset) {
+            const int N = env.numEnvs();
+            if (static_cast<int>(actions.size()) != N) {
+                throw std::invalid_argument("actions length must equal num_envs");
+            }
+            auto rewards = makeArr<float>({N});
+            auto dones = makeArr<std::int8_t>({N});
+            auto truncs = makeArr<std::int8_t>({N});
+            auto phases = makeArr<std::int8_t>({N});
+            auto versions = makeArr<std::uint64_t>({N});
+            const auto *aPtr = actions.data();
+            {
+                py::gil_scoped_release rel;
+                env.stepAll(aPtr, rewards.mutable_data(), dones.mutable_data(),
+                            truncs.mutable_data(), phases.mutable_data(),
+                            versions.mutable_data(), autoReset);
+            }
+            return py::make_tuple(rewards, dones, truncs, phases, versions);
+        }, py::arg("actions"), py::arg("auto_reset") = true)
+        .def("encode_static_prefixes", [](VecStsEnv &env,
+                                          py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
+            const int B = static_cast<int>(slotIds.size());
+            std::vector<StaticPrefixObs> buf(B);
+            const auto *sPtr = slotIds.data();
+            {
+                py::gil_scoped_release rel;
+                env.encodeStaticPrefixes(sPtr, B, buf.data());
+            }
+            return packStaticPrefixBatch(buf);
+        })
+        .def("encode_upper_batch", [](VecStsEnv &env,
+                                      py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
+            const int B = static_cast<int>(slotIds.size());
+            std::vector<UpperObs> buf(B);
+            const auto *sPtr = slotIds.data();
+            {
+                py::gil_scoped_release rel;
+                env.encodeUpperBatch(sPtr, B, buf.data());
+            }
+            return packUpperBatch(buf);
+        })
+        .def("encode_combat_batch", [](VecStsEnv &env,
+                                       py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
+            const int B = static_cast<int>(slotIds.size());
+            std::vector<CombatBoardObs> buf(B);
+            const auto *sPtr = slotIds.data();
+            {
+                py::gil_scoped_release rel;
+                env.encodeCombatBatch(sPtr, B, buf.data());
+            }
+            return packCombatBoardBatch(buf, B);
+        })
+        .def("encode_exit_batch", [](VecStsEnv &env,
+                                     py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
+            const int B = static_cast<int>(slotIds.size());
+            std::vector<ResourcesObs> buf(B);
+            const auto *sPtr = slotIds.data();
+            {
+                py::gil_scoped_release rel;
+                env.encodeExitBatch(sPtr, B, buf.data());
+            }
+            return packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return buf[i]; });
+        })
+        .def("drain_completed", [](VecStsEnv &env) {
+            auto recs = env.drainCompleted();
+            py::list out;
+            for (const auto &r : recs) {
+                py::dict d;
+                d["seed"] = r.seed;
+                d["heart_win"] = r.heart_win;
+                d["act3_clear"] = r.act3_clear;
+                d["act4_entry"] = r.act4_entry;
+                d["end_act"] = r.end_act;
+                d["end_floor"] = r.end_floor;
+                d["keys"] = r.keys;
+                d["steps"] = r.steps;
+                d["truncated"] = r.truncated;
+                d["total_reward"] = r.total_reward;
+                out.append(d);
+            }
+            return out;
+        })
+        .def("drain_behavior_counters", [](VecStsEnv &env) {
+            const auto b = env.drainBehaviorCounters();
+            py::dict d;
+            d["camp_both_opp"] = b.camp_both_opp;
+            d["camp_both_smith"] = b.camp_both_smith;
+            d["camp_fullhp_opp"] = b.camp_fullhp_opp;
+            d["camp_fullhp_smith"] = b.camp_fullhp_smith;
+            d["camp_recall_chosen"] = b.camp_recall_chosen;
+            d["gold_opp"] = b.gold_opp;
+            d["gold_taken"] = b.gold_taken;
+            d["relic_opp"] = b.relic_opp;
+            d["relic_taken"] = b.relic_taken;
+            d["potion_opp"] = b.potion_opp;
+            d["potion_taken"] = b.potion_taken;
+            d["card_opp"] = b.card_opp;
+            d["card_skipped"] = b.card_skipped;
+            d["boss_relic_opp"] = b.boss_relic_opp;
+            d["boss_relic_skipped"] = b.boss_relic_skipped;
+            return d;
+        })
+        // ----- Test, Verification & Counterfactual Probe API -----
+        .def("slot_info", [](const VecStsEnv &env, int idx) {
+            const auto &s = env.slot(idx);
+            py::dict d;
+            d["seed"] = s.gc.seed;
+            d["act"] = s.gc.act;
+            d["floor"] = s.gc.floorNum;
+            d["ascension"] = s.gc.ascension;
+            d["hp"] = s.inBattle ? s.bc.player.curHp : s.gc.curHp;
+            d["max_hp"] = s.inBattle ? s.bc.player.maxHp : s.gc.maxHp;
+            d["gold"] = s.inBattle ? static_cast<int>(s.bc.player.gold) : s.gc.gold;
+            d["phase"] = s.phase();
+            d["screen"] = static_cast<int>(s.gc.screenState);
+            d["outcome"] = static_cast<int>(s.gc.outcome);
+            d["in_battle"] = s.inBattle;
+            d["at_exit_anchor"] = s.atExitAnchor;
+            d["red_key"] = s.gc.redKey;
+            d["green_key"] = s.gc.greenKey;
+            d["blue_key"] = s.gc.blueKey;
+            d["map_x"] = s.gc.curMapNodeX;
+            d["map_y"] = s.gc.curMapNodeY;
+            d["burning_x"] = s.gc.map ? s.gc.map->burningEliteX : -1;
+            d["burning_y"] = s.gc.map ? s.gc.map->burningEliteY : -1;
+            d["burning_buff"] = s.gc.map ? s.gc.map->burningEliteBuff : -1;
+            d["known_draw_top"] = s.inBattle ? s.bc.cards.knownDrawTop : 0;
+            d["deck_size"] = s.gc.deck.size();
+            d["prefix_version"] = s.prefixVersion;
+            if (s.inBattle) {
+                d["battle_outcome"] = static_cast<int>(s.bc.outcome);
+                d["energy"] = s.bc.player.energy;
+                d["energy_per_turn"] = static_cast<int>(s.bc.player.energyPerTurn);
+                d["pen_nib_counter"] = static_cast<int>(s.bc.player.penNibCounter);
+                py::list mhp;
+                for (int m = 0; m < s.bc.monsters.monsterCount; ++m) {
+                    mhp.append(s.bc.monsters.arr[m].curHp);
+                }
+                d["monster_hp"] = mhp;
+                py::list handIds;
+                for (int h = 0; h < s.bc.cards.cardsInHand; ++h) {
+                    handIds.append(static_cast<int>(s.bc.cards.hand[h].id));
+                }
+                d["hand_ids"] = handIds;
+                py::list drawIds;
+                for (const auto &c : s.bc.cards.drawPile) {
+                    drawIds.append(static_cast<int>(c.id));
+                }
+                d["draw_ids"] = drawIds;
+            }
+            return d;
+        })
+        .def("clone_slot", [](VecStsEnv &env, int src, int dst) {
+            env.slot(dst) = env.slot(src);
+        })
+        .def("test_set_hp", [](VecStsEnv &env, int idx, int curHp, int maxHp) {
+            auto &s = env.slot(idx);
+            s.gc.curHp = curHp;
+            s.gc.maxHp = maxHp;
+            if (s.inBattle) {
+                s.bc.player.curHp = curHp;
+                s.bc.player.maxHp = maxHp;
+            }
+        })
+        .def("test_set_gold", [](VecStsEnv &env, int idx, int gold) {
+            auto &s = env.slot(idx);
+            s.gc.gold = gold;
+            if (s.inBattle) s.bc.player.gold = static_cast<std::int16_t>(gold);
+        })
+        .def("test_set_potions", [](VecStsEnv &env, int idx, const std::vector<int> &pots, int capacity) {
+            auto &s = env.slot(idx);
+            s.gc.potionCapacity = capacity;
+            s.gc.potionCount = 0;
+            for (int i = 0; i < 5; ++i) {
+                Potion p = (i < static_cast<int>(pots.size()) && pots[i] > 1)
+                    ? static_cast<Potion>(pots[i]) : Potion::EMPTY_POTION_SLOT;
+                s.gc.potions[i] = p;
+                if (i < capacity && isOccupiedPotion(p)) ++s.gc.potionCount;
+            }
+            if (s.inBattle) {
+                s.bc.potionCapacity = capacity;
+                s.bc.potionCount = s.gc.potionCount;
+                s.bc.potions = s.gc.potions;
+            }
+        }, py::arg("idx"), py::arg("potions"), py::arg("capacity") = 2)
+        .def("test_add_relic", [](VecStsEnv &env, int idx, int relicId, int counter) {
+            auto &s = env.slot(idx);
+            const auto rid = static_cast<RelicId>(relicId);
+            if (!s.gc.hasRelic(rid)) {
+                s.gc.relics.add(RelicInstance{rid, counter});
+            } else {
+                s.gc.relics.getRelicValueRef(rid) = counter;
+            }
+            ++s.prefixVersion;
+        }, py::arg("idx"), py::arg("relic_id"), py::arg("counter") = 0)
+        .def("test_set_relic_counter", [](VecStsEnv &env, int idx, int relicId, int counter) {
+            auto &s = env.slot(idx);
+            const auto rid = static_cast<RelicId>(relicId);
+            if (s.gc.hasRelic(rid)) s.gc.relics.getRelicValueRef(rid) = counter;
+            if (s.inBattle) {
+                if (rid == RelicId::PEN_NIB) s.bc.player.penNibCounter = static_cast<std::int8_t>(counter);
+                else if (rid == RelicId::HAPPY_FLOWER) s.bc.player.happyFlowerCounter = static_cast<std::int8_t>(counter);
+                else if (rid == RelicId::INCENSE_BURNER) s.bc.player.incenseBurnerCounter = static_cast<std::int8_t>(counter);
+                else if (rid == RelicId::NUNCHAKU) s.bc.player.nunchakuCounter = static_cast<std::int8_t>(counter);
+                else if (rid == RelicId::SUNDIAL) s.bc.player.sundialCounter = static_cast<std::int8_t>(counter);
+                else if (rid == RelicId::LIZARD_TAIL) {
+                    if (counter == 0) s.bc.player.setHasRelic<RelicId::LIZARD_TAIL>(false);
+                    else s.bc.player.setHasRelic<RelicId::LIZARD_TAIL>(true);
+                }
+            }
+        })
+        .def("test_add_card", [](VecStsEnv &env, int idx, int cardId, int upgraded, int misc) {
+            auto &s = env.slot(idx);
+            Card c(static_cast<CardId>(cardId), upgraded);
+            if (misc != 0) c.misc = static_cast<std::int16_t>(misc);
+            s.gc.deck.obtain(s.gc, c);
+            ++s.prefixVersion;
+            return s.gc.deck.size() - 1;
+        }, py::arg("idx"), py::arg("card_id"), py::arg("upgraded") = 0, py::arg("misc") = 0)
+        .def("test_bottle_card", [](VecStsEnv &env, int idx, int bottleSlot, int deckIdx) {
+            auto &s = env.slot(idx);
+            if (bottleSlot < 0 || bottleSlot >= 3) throw std::invalid_argument("bottle_slot must be 0..2");
+            s.gc.deck.bottleIdxs[bottleSlot] = deckIdx;
+            ++s.prefixVersion;
+        })
+        .def("test_set_keys", [](VecStsEnv &env, int idx, bool red, bool green, bool blue) {
+            auto &s = env.slot(idx);
+            s.gc.redKey = red;
+            s.gc.greenKey = green;
+            s.gc.blueKey = blue;
+        })
+        .def("test_transition_act", [](VecStsEnv &env, int idx, int targetAct) {
+            auto &s = env.slot(idx);
+            s.inBattle = false;
+            s.atExitAnchor = false;
+            s.gc.transitionToAct(targetAct);
+            ++s.prefixVersion;
+        })
+        .def("test_enter_battle", [](VecStsEnv &env, int idx, int encounterId, int roomType) {
+            auto &s = env.slot(idx);
+            s.gc.curRoom = static_cast<Room>(roomType);
+            s.gc.screenState = ScreenState::BATTLE;
+            s.gc.info.encounter = static_cast<MonsterEncounter>(encounterId);
+            s.battleStartAct = s.gc.act;
+            s.battleStartFloor = s.gc.floorNum;
+            s.battleStartRed = s.gc.redKey;
+            s.battleStartGreen = s.gc.greenKey;
+            s.battleStartBlue = s.gc.blueKey;
+            s.bc = BattleContext{};
+            s.bc.init(s.gc);
+            s.inBattle = true;
+            s.atExitAnchor = false;
+            s.pendingMultiMask = 0;
+            ++s.prefixVersion;
+        }, py::arg("idx"), py::arg("encounter_id"), py::arg("room_type") = static_cast<int>(Room::MONSTER))
+        .def("test_set_hand", [](VecStsEnv &env, int idx, const std::vector<std::tuple<int, int, int>> &cards) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle) throw std::logic_error("not in battle");
+            s.bc.cards.cardsInHand = 0;
+            for (const auto &[cid, up, spec] : cards) {
+                if (s.bc.cards.cardsInHand >= 10) break;
+                CardInstance ci(static_cast<CardId>(cid), up > 0);
+                if (static_cast<CardId>(cid) == CardId::SEARING_BLOW) ci.specialData = static_cast<std::int16_t>(up);
+                if (spec != 0) ci.specialData = static_cast<std::int16_t>(spec);
+                ci.uniqueId = static_cast<std::int16_t>(s.bc.cards.nextUniqueCardId++);
+                s.bc.cards.moveToHand(ci);
+            }
+        })
+        .def("test_set_discard", [](VecStsEnv &env, int idx, const std::vector<std::tuple<int, int>> &cards) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle) throw std::logic_error("not in battle");
+            s.bc.cards.discardPile.clear();
+            for (const auto &[cid, up] : cards) {
+                CardInstance ci(static_cast<CardId>(cid), up > 0);
+                ci.uniqueId = static_cast<std::int16_t>(s.bc.cards.nextUniqueCardId++);
+                s.bc.cards.moveToDiscardPile(ci);
+            }
+        })
+        .def("test_set_energy", [](VecStsEnv &env, int idx, int energy) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle) throw std::logic_error("not in battle");
+            s.bc.player.energy = energy;
+        })
+        .def("test_set_monster_hp", [](VecStsEnv &env, int idx, int mIdx, int hp) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle || mIdx < 0 || mIdx >= s.bc.monsters.monsterCount) {
+                throw std::invalid_argument("invalid monster index");
+            }
+            s.bc.monsters.arr[mIdx].curHp = hp;
+        })
+        .def("test_set_map_pos_and_screen", [](VecStsEnv &env, int idx, int x, int y, int screen) {
+            auto &s = env.slot(idx);
+            s.gc.curMapNodeX = x;
+            s.gc.curMapNodeY = y;
+            s.gc.screenState = static_cast<ScreenState>(screen);
+            s.inBattle = false;
+            s.atExitAnchor = false;
+        })
+        .def("test_redeterminize_slot", [](VecStsEnv &env, int idx, std::uint64_t nonce) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle) throw std::logic_error("not in battle");
+            redeterminizePreserveKnown(s.bc, nonce);
+        })
+        .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {
+            auto &s = env.slot(idx);
+            std::vector<std::int32_t> acts(env.numEnvs(), 0);
+            // Step only slot `idx` without disturbing others!
+            // Re-use internal combat/upper step cleanly:
+            if (s.atExitAnchor) {
+                s.bc.exitBattle(s.gc);
+                s.inBattle = false;
+                s.atExitAnchor = false;
+                advanceRewardCursor(s.gc, s.cursor);
+                if (s.gc.outcome == GameOutcome::UNDECIDED && s.gc.screenState == ScreenState::BATTLE) {
+                    s.bc = BattleContext{};
+                    s.bc.init(s.gc);
+                    s.inBattle = true;
+                    ++s.prefixVersion;
+                }
+            } else if (s.inBattle) {
+                executeCombatAction(s.bc, s.pendingMultiMask, actionId);
+                if (s.bc.outcome == Outcome::PLAYER_LOSS) {
+                    s.bc.exitBattle(s.gc);
+                    s.inBattle = false;
+                    if (autoReset) env.resetSlot(idx);
+                } else if (s.bc.outcome == Outcome::PLAYER_VICTORY || s.bc.outcome == Outcome::PLAYER_ESCAPE) {
+                    s.atExitAnchor = true;
+                }
+            } else {
+                applyUpperAction(s.gc, s.cursor, actionId);
+                if (s.gc.outcome == GameOutcome::UNDECIDED && s.gc.screenState == ScreenState::BATTLE) {
+                    s.bc = BattleContext{};
+                    s.bc.init(s.gc);
+                    s.inBattle = true;
+                    ++s.prefixVersion;
+                } else if (s.gc.outcome != GameOutcome::UNDECIDED && autoReset) {
+                    env.resetSlot(idx);
+                }
+            }
+        }, py::arg("idx"), py::arg("action_id"), py::arg("auto_reset") = false);
+
+    py::class_<PyMctsWrapper>(m, "BatchedMctsEngine")
+        .def(py::init<MctsConfig>(), py::arg("config") = MctsConfig{})
+        .def("set_config", &PyMctsWrapper::setConfig)
+        .def("begin_search", &PyMctsWrapper::beginSearch,
+             py::arg("env"), py::arg("slot_ids"), py::arg("root_priors"), py::arg("root_values"),
+             py::arg("worlds_per_root"), py::arg("sims_per_world"), py::arg("seed_nonce"))
+        .def("select_leaves", &PyMctsWrapper::selectLeaves)
+        .def("backup_leaves", &PyMctsWrapper::backupLeaves)
+        .def("extract_root_stats", &PyMctsWrapper::extractRootStats,
+             py::arg("env"), py::arg("max_legal_cols") = kMaxCombatLegal)
+        .def_property_readonly("total_trees", &PyMctsWrapper::totalTrees);
+}

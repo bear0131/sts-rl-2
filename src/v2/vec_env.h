@@ -1,0 +1,635 @@
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#include "combat/BattleContext.h"
+#include "game/GameContext.h"
+#include "sim/search/Action.h"
+#include "sim/search/CombatChoices.h"
+#include "v2/obs_v21.h"
+#include "v2/upper_obs_v21.h"
+
+namespace sts::v2 {
+
+constexpr int kPhaseUpper = 0;
+constexpr int kPhaseCombat = 1;
+constexpr int kPhaseExitAnchor = 2;
+
+struct RewardConfig {
+    float floor_reward = 0.002f;
+    float act1_bonus = 0.10f;
+    float act2_bonus = 0.20f;
+    float act3_bonus = 0.30f;
+    float key_bonus = 0.02f;
+    float heart_bonus = 1.00f;
+    bool enable_act4 = true;
+    bool force_last_chance_keys = true;
+    int max_episode_steps = 4000;
+};
+
+struct EpisodeRecord {
+    std::uint64_t seed = 0;
+    int heart_win = 0;
+    int act3_clear = 0;
+    int act4_entry = 0;
+    int end_act = 1;
+    int end_floor = 0;
+    int keys = 0;
+    int steps = 0;
+    int truncated = 0;
+    float total_reward = 0.0f;
+};
+
+struct BehaviorCounters {
+    std::int64_t camp_both_opp = 0;
+    std::int64_t camp_both_smith = 0;
+    std::int64_t camp_fullhp_opp = 0;
+    std::int64_t camp_fullhp_smith = 0;
+    std::int64_t camp_recall_chosen = 0;
+    std::int64_t gold_opp = 0;
+    std::int64_t gold_taken = 0;
+    std::int64_t relic_opp = 0;
+    std::int64_t relic_taken = 0;
+    std::int64_t potion_opp = 0;
+    std::int64_t potion_taken = 0;
+    std::int64_t card_opp = 0;
+    std::int64_t card_skipped = 0;
+    std::int64_t boss_relic_opp = 0;
+    std::int64_t boss_relic_skipped = 0;
+};
+
+// Lightweight persistent thread pool for parallel env stepping & MCTS expansion
+class ThreadPool {
+public:
+    explicit ThreadPool(int nThreads) : n_(std::max(1, nThreads)) {
+        if (n_ <= 1) return;
+        workers_.reserve(n_ - 1);
+        for (int i = 1; i < n_; ++i) {
+            workers_.emplace_back([this, i]() { workerLoop(i); });
+        }
+    }
+
+    ~ThreadPool() {
+        if (workers_.empty()) return;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+            ++gen_;
+        }
+        cvStart_.notify_all();
+        for (auto &t : workers_) t.join();
+    }
+
+    int numThreads() const { return n_; }
+
+    template <typename Fn>
+    void parallelFor(int count, Fn &&fn) {
+        if (count <= 0) return;
+        if (n_ <= 1 || count <= 1) {
+            for (int i = 0; i < count; ++i) fn(i, 0);
+            return;
+        }
+        const int active = std::min(n_, count);
+        std::function<void(int, int)> task = [&](int tid, int nt) {
+            for (int i = tid; i < count; i += nt) {
+                fn(i, tid);
+            }
+        };
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            fn_ = &task;
+            activeThreads_ = active;
+            doneCount_.store(0, std::memory_order_relaxed);
+            ++gen_;
+        }
+        cvStart_.notify_all();
+        // Main thread executes worker 0
+        task(0, active);
+        if (active > 1) {
+            std::unique_lock<std::mutex> lk(mu_);
+            cvDone_.wait(lk, [&]() { return doneCount_.load(std::memory_order_acquire) >= active - 1; });
+        }
+        fn_ = nullptr;
+    }
+
+private:
+    void workerLoop(int tid) {
+        std::uint64_t localGen = 0;
+        while (true) {
+            std::function<void(int, int)> *task = nullptr;
+            int active = 0;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cvStart_.wait(lk, [&]() { return gen_ != localGen; });
+                if (stop_) return;
+                localGen = gen_;
+                task = fn_;
+                active = activeThreads_;
+            }
+            if (task && tid < active) {
+                (*task)(tid, active);
+                if (doneCount_.fetch_add(1, std::memory_order_acq_rel) + 1 >= active - 1) {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    cvDone_.notify_one();
+                }
+            }
+        }
+    }
+
+    int n_ = 1;
+    std::vector<std::thread> workers_;
+    std::mutex mu_;
+    std::condition_variable cvStart_;
+    std::condition_variable cvDone_;
+    std::uint64_t gen_ = 0;
+    bool stop_ = false;
+    int activeThreads_ = 0;
+    std::atomic<int> doneCount_{0};
+    std::function<void(int, int)> *fn_ = nullptr;
+};
+
+// Execute an atomic v2 combat action on BattleContext + multi-select mask.
+inline void executeCombatAction(BattleContext &bc, std::uint16_t &pendingMultiMask, int actionId) {
+    if (bc.outcome != Outcome::UNDECIDED) {
+        throw std::logic_error("cannot execute combat action on finished battle");
+    }
+    if (actionId == kCombatEndTurn) {
+        sts::search::Action(sts::search::ActionType::END_TURN).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId >= kCombatPlayUntargeted && actionId < kCombatPlayUntargeted + 10) {
+        const int h = actionId - kCombatPlayUntargeted;
+        sts::search::Action(sts::search::ActionType::CARD, h, 0).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId >= kCombatPlayTargeted && actionId < kCombatPlayTargeted + 50) {
+        const int rel = actionId - kCombatPlayTargeted;
+        const int h = rel / 5;
+        const int t = rel % 5;
+        sts::search::Action(sts::search::ActionType::CARD, h, t).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId >= kCombatPotUntargeted && actionId < kCombatPotUntargeted + 5) {
+        const int p = actionId - kCombatPotUntargeted;
+        sts::search::Action(sts::search::ActionType::POTION, p, 0).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId >= kCombatPotTargeted && actionId < kCombatPotTargeted + 25) {
+        const int rel = actionId - kCombatPotTargeted;
+        const int p = rel / 5;
+        const int t = rel % 5;
+        sts::search::Action(sts::search::ActionType::POTION, p, t).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId >= kCombatPickCard && actionId < kCombatPickCard + 96) {
+        const int pickIdx = actionId - kCombatPickCard;
+        if (bc.inputState != InputState::CARD_SELECT) {
+            throw std::invalid_argument("PICK_CARD outside CARD_SELECT");
+        }
+        if (bc.cardSelectInfo.isMultiSelection()) {
+            if (pickIdx < 0 || pickIdx >= bc.cards.cardsInHand) {
+                throw std::invalid_argument("multi-select pick out of range");
+            }
+            pendingMultiMask |= static_cast<std::uint16_t>(1u << pickIdx);
+            const int maxPick = bc.cardSelectInfo.canPickAnyNumber
+                ? bc.cards.cardsInHand
+                : std::min(bc.cards.cardsInHand, bc.cardSelectInfo.pickCount);
+            int cnt = 0;
+            for (int i = 0; i < 10; ++i) if (pendingMultiMask & (1u << i)) ++cnt;
+            if (!bc.cardSelectInfo.canPickAnyNumber && cnt >= maxPick) {
+                sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,
+                                    static_cast<int>(pendingMultiMask)).execute(bc);
+                pendingMultiMask = 0;
+            }
+            return;
+        }
+        const auto choices = sts::search::combatChoices(bc, sts::search::CombatChoiceContract::FixedPolicySlots);
+        if (pickIdx < 0 || pickIdx >= static_cast<int>(choices.cards.size())) {
+            throw std::invalid_argument("single-select pick out of range");
+        }
+        const int nativeIdx = choices.cards[pickIdx].nativeIndex;
+        sts::search::Action(sts::search::ActionType::SINGLE_CARD_SELECT, nativeIdx).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    if (actionId == kCombatConfirmSelect) {
+        if (bc.inputState != InputState::CARD_SELECT || !bc.cardSelectInfo.isMultiSelection()) {
+            throw std::invalid_argument("CONFIRM_SELECT outside multi-select");
+        }
+        sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,
+                            static_cast<int>(pendingMultiMask)).execute(bc);
+        pendingMultiMask = 0;
+        return;
+    }
+    throw std::invalid_argument("unknown combat action id");
+}
+
+struct EnvSlot {
+    GameContext gc;
+    BattleContext bc;
+    RewardCursor cursor{};
+    std::uint16_t pendingMultiMask = 0;
+    bool inBattle = false;
+    bool atExitAnchor = false;
+    std::uint64_t prefixVersion = 1;
+    std::uint64_t nextSeed = 1;
+    int episodeSteps = 0;
+    float episodeReward = 0.0f;
+    int clearedAct3 = 0;
+    int enteredAct4 = 0;
+
+    // Pre-battle tracking so exit anchor reward computes cleanly
+    int battleStartAct = 1;
+    int battleStartFloor = 0;
+    bool battleStartRed = false;
+    bool battleStartGreen = false;
+    bool battleStartBlue = false;
+
+    int phase() const {
+        if (atExitAnchor) return kPhaseExitAnchor;
+        if (inBattle) return kPhaseCombat;
+        return kPhaseUpper;
+    }
+};
+
+class VecStsEnv {
+public:
+    VecStsEnv(int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads, RewardConfig cfg = {})
+        : numEnvs_(numEnvs),
+          ascension_(ascension),
+          cfg_(cfg),
+          pool_(numThreads),
+          slots_(numEnvs) {
+        for (int i = 0; i < numEnvs_; ++i) {
+            slots_[i].nextSeed = baseSeed + static_cast<std::uint64_t>(i) * 1000003ULL + 1ULL;
+            resetSlot(i);
+        }
+    }
+
+    int numEnvs() const { return numEnvs_; }
+    int ascension() const { return ascension_; }
+    const RewardConfig &config() const { return cfg_; }
+    ThreadPool &pool() { return pool_; }
+    EnvSlot &slot(int idx) { return slots_.at(idx); }
+    const EnvSlot &slot(int idx) const { return slots_.at(idx); }
+
+    void resetSlot(int idx, std::uint64_t overrideSeed = 0) {
+        auto &s = slots_[idx];
+        const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
+        s.gc = GameContext(CharacterClass::IRONCLAD, seed, ascension_);
+        s.bc = BattleContext{};
+        s.cursor = {};
+        s.pendingMultiMask = 0;
+        s.inBattle = false;
+        s.atExitAnchor = false;
+        s.episodeSteps = 0;
+        s.episodeReward = 0.0f;
+        s.clearedAct3 = 0;
+        s.enteredAct4 = 0;
+        ++s.prefixVersion;
+        advanceRewardCursor(s.gc, s.cursor);
+        syncBattleEntry(s);
+    }
+
+    // Step all `numEnvs_` slots in parallel.
+    // Outputs: rewards[N], dones[N], truncateds[N], phases[N], prefixVersions[N]
+    void stepAll(
+        const std::int32_t *actions,
+        float *outRewards,
+        std::int8_t *outDones,
+        std::int8_t *outTruncated,
+        std::int8_t *outPhases,
+        std::uint64_t *outPrefixVersions,
+        bool autoReset = true
+    ) {
+        const int nt = pool_.numThreads();
+        std::vector<std::vector<EpisodeRecord>> threadCompleted(nt);
+        std::vector<BehaviorCounters> threadBeh(nt);
+
+        pool_.parallelFor(numEnvs_, [&](int i, int tid) {
+            float rew = 0.0f;
+            bool done = false;
+            bool trunc = false;
+            stepSlotInternal(i, actions[i], autoReset, rew, done, trunc,
+                             threadCompleted[tid], threadBeh[tid]);
+            outRewards[i] = rew;
+            outDones[i] = done ? 1 : 0;
+            outTruncated[i] = trunc ? 1 : 0;
+            outPhases[i] = static_cast<std::int8_t>(slots_[i].phase());
+            outPrefixVersions[i] = slots_[i].prefixVersion;
+        });
+
+        for (int t = 0; t < nt; ++t) {
+            completed_.insert(completed_.end(), threadCompleted[t].begin(), threadCompleted[t].end());
+            beh_.camp_both_opp += threadBeh[t].camp_both_opp;
+            beh_.camp_both_smith += threadBeh[t].camp_both_smith;
+            beh_.camp_fullhp_opp += threadBeh[t].camp_fullhp_opp;
+            beh_.camp_fullhp_smith += threadBeh[t].camp_fullhp_smith;
+            beh_.camp_recall_chosen += threadBeh[t].camp_recall_chosen;
+            beh_.gold_opp += threadBeh[t].gold_opp;
+            beh_.gold_taken += threadBeh[t].gold_taken;
+            beh_.relic_opp += threadBeh[t].relic_opp;
+            beh_.relic_taken += threadBeh[t].relic_taken;
+            beh_.potion_opp += threadBeh[t].potion_opp;
+            beh_.potion_taken += threadBeh[t].potion_taken;
+            beh_.card_opp += threadBeh[t].card_opp;
+            beh_.card_skipped += threadBeh[t].card_skipped;
+            beh_.boss_relic_opp += threadBeh[t].boss_relic_opp;
+            beh_.boss_relic_skipped += threadBeh[t].boss_relic_skipped;
+        }
+    }
+
+    // Parallel observation encoding for a list of slot indices
+    void encodeStaticPrefixes(const std::int32_t *slotIds, int count, StaticPrefixObs *out) {
+        pool_.parallelFor(count, [&](int k, int) {
+            const auto &s = slots_[slotIds[k]];
+            const bool inCombat = s.inBattle || s.atExitAnchor;
+            const bool isBoss = inCombat && (s.gc.curRoom == Room::BOSS);
+            encodeStaticPrefix(s.gc, s.cursor, inCombat, isBoss, out[k]);
+        });
+    }
+
+    void encodeUpperBatch(const std::int32_t *slotIds, int count, UpperObs *out) {
+        pool_.parallelFor(count, [&](int k, int) {
+            const auto &s = slots_[slotIds[k]];
+            encodeUpperObs(s.gc, s.cursor, cfg_.force_last_chance_keys && cfg_.enable_act4, out[k]);
+        });
+    }
+
+    void encodeCombatBatch(const std::int32_t *slotIds, int count, CombatBoardObs *out) {
+        pool_.parallelFor(count, [&](int k, int) {
+            const auto &s = slots_[slotIds[k]];
+            encodeCombatBoard(s.gc, s.bc, s.pendingMultiMask, out[k]);
+        });
+    }
+
+    void encodeExitBatch(const std::int32_t *slotIds, int count, ResourcesObs *out) {
+        pool_.parallelFor(count, [&](int k, int) {
+            const auto &s = slots_[slotIds[k]];
+            encodeCombatResources(s.gc, s.bc, true, out[k]);
+        });
+    }
+
+    std::vector<EpisodeRecord> drainCompleted() {
+        std::vector<EpisodeRecord> res;
+        res.swap(completed_);
+        return res;
+    }
+
+    BehaviorCounters drainBehaviorCounters() {
+        BehaviorCounters res = beh_;
+        beh_ = {};
+        return res;
+    }
+
+private:
+    void syncBattleEntry(EnvSlot &s) {
+        if (s.gc.outcome == GameOutcome::UNDECIDED && s.gc.screenState == ScreenState::BATTLE && !s.inBattle) {
+            s.battleStartAct = s.gc.act;
+            s.battleStartFloor = s.gc.floorNum;
+            s.battleStartRed = s.gc.redKey;
+            s.battleStartGreen = s.gc.greenKey;
+            s.battleStartBlue = s.gc.blueKey;
+            s.bc = BattleContext{};
+            s.bc.init(s.gc);
+            s.inBattle = true;
+            s.atExitAnchor = false;
+            s.pendingMultiMask = 0;
+            ++s.prefixVersion;
+        }
+    }
+
+    float computeTransitionReward(
+        int beforeAct,
+        int beforeFloor,
+        bool beforeRed,
+        bool beforeGreen,
+        bool beforeBlue,
+        const GameContext &gc,
+        bool ended,
+        int &clearedAct3,
+        int &enteredAct4
+    ) const {
+        float r = cfg_.floor_reward * static_cast<float>(std::max(0, gc.floorNum - beforeFloor));
+        if (beforeAct <= 1 && gc.act > 1) r += cfg_.act1_bonus;
+        if (beforeAct <= 2 && gc.act > 2) r += cfg_.act2_bonus;
+        if (cfg_.enable_act4) {
+            if (!clearedAct3 && ((beforeAct <= 3 && gc.act > 3) ||
+                (ended && gc.act == 3 && gc.outcome == GameOutcome::PLAYER_VICTORY))) {
+                r += cfg_.act3_bonus;
+                clearedAct3 = 1;
+            }
+            if (gc.act >= 4) enteredAct4 = 1;
+            if (!beforeRed && gc.redKey) r += cfg_.key_bonus;
+            if (!beforeGreen && gc.greenKey) r += cfg_.key_bonus;
+            if (!beforeBlue && gc.blueKey) r += cfg_.key_bonus;
+            if (ended && gc.act == 4 && gc.outcome == GameOutcome::PLAYER_VICTORY) {
+                r += cfg_.heart_bonus;
+            }
+        } else {
+            if (ended && (gc.act > 3 || gc.outcome == GameOutcome::PLAYER_VICTORY)) {
+                r += cfg_.heart_bonus;
+                clearedAct3 = 1;
+            }
+        }
+        return r;
+    }
+
+    void recordUpperBehavior(const EnvSlot &s, int actionId, BehaviorCounters &beh) const {
+        const auto &gc = s.gc;
+        if (gc.screenState == ScreenState::REST_ROOM) {
+            const bool forcedRecall = cfg_.force_last_chance_keys && cfg_.enable_act4 &&
+                gc.act == 3 && !gc.redKey && gc.curMapNodeY == 14;
+            bool canRest = false, canSmith = false;
+            for (const auto &a : RoomAction::getAllActionsInState(gc)) {
+                if (a.getIdx1() == 0) canRest = true;
+                if (a.getIdx1() == 1) canSmith = true;
+            }
+            if (!forcedRecall && canRest && canSmith) {
+                ++beh.camp_both_opp;
+                if (actionId == kUpperCampfire + 1) ++beh.camp_both_smith;
+                if (gc.curHp >= gc.maxHp) {
+                    ++beh.camp_fullhp_opp;
+                    if (actionId == kUpperCampfire + 1) ++beh.camp_fullhp_smith;
+                }
+            }
+            if (actionId == kUpperCampfire + 2) ++beh.camp_recall_chosen;
+        } else if (gc.screenState == ScreenState::REWARDS) {
+            const auto &r = gc.info.rewardsContainer;
+            if (s.cursor.stage == kStageGold && s.cursor.gold < r.goldRewardCount) {
+                ++beh.gold_opp;
+                if (actionId != kUpperProceed) ++beh.gold_taken;
+            } else if (s.cursor.stage == kStageRelic && s.cursor.relic < r.relicCount) {
+                const bool linked = r.sapphireKey && (s.cursor.relic + 1 == r.relicCount);
+                if (!linked) {
+                    ++beh.relic_opp;
+                    if (actionId != kUpperProceed) ++beh.relic_taken;
+                }
+            } else if (s.cursor.stage == kStagePotion && s.cursor.potion < r.potionCount &&
+                       !gc.hasRelic(RelicId::SOZU) && gc.potionCount < gc.potionCapacity) {
+                ++beh.potion_opp;
+                if (actionId == kUpperRewardPotion + s.cursor.potion) ++beh.potion_taken;
+            } else if (s.cursor.stage == kStageCard && r.cardRewardCount > 0) {
+                ++beh.card_opp;
+                if (actionId == kUpperRewardSkip) ++beh.card_skipped;
+            }
+        } else if (gc.screenState == ScreenState::BOSS_RELIC_REWARDS) {
+            ++beh.boss_relic_opp;
+            if (actionId == kUpperProceed) ++beh.boss_relic_skipped;
+        }
+    }
+
+    void stepSlotInternal(
+        int idx,
+        int actionId,
+        bool autoReset,
+        float &outRew,
+        bool &outDone,
+        bool &outTrunc,
+        std::vector<EpisodeRecord> &compOut,
+        BehaviorCounters &behOut
+    ) {
+        auto &s = slots_[idx];
+        outRew = 0.0f;
+        outDone = false;
+        outTrunc = false;
+
+        if (s.atExitAnchor) {
+            // Settle completed combat into GameContext
+            const int beforeAct = s.battleStartAct;
+            const int beforeFloor = s.battleStartFloor;
+            const bool beforeRed = s.battleStartRed;
+            const bool beforeGreen = s.battleStartGreen;
+            const bool beforeBlue = s.battleStartBlue;
+
+            s.bc.exitBattle(s.gc);
+            s.inBattle = false;
+            s.atExitAnchor = false;
+            s.pendingMultiMask = 0;
+            advanceRewardCursor(s.gc, s.cursor);
+
+            const bool naturalEnd = (s.gc.outcome != GameOutcome::UNDECIDED) ||
+                                    (!cfg_.enable_act4 && s.gc.act > 3);
+            outRew = computeTransitionReward(beforeAct, beforeFloor, beforeRed, beforeGreen,
+                                             beforeBlue, s.gc, naturalEnd, s.clearedAct3, s.enteredAct4);
+            s.episodeReward += outRew;
+            ++s.episodeSteps;
+
+            if (naturalEnd) {
+                outDone = true;
+                compOut.push_back(makeEpisodeRecord(s, false));
+                if (autoReset) resetSlot(idx);
+                return;
+            }
+            if (s.episodeSteps >= cfg_.max_episode_steps) {
+                outTrunc = true;
+                compOut.push_back(makeEpisodeRecord(s, true));
+                if (autoReset) resetSlot(idx);
+                return;
+            }
+            // Note: on A20 Act 3 Boss 1 -> Boss 2, screenState is immediately BATTLE!
+            syncBattleEntry(s);
+            return;
+        }
+
+        if (s.inBattle) {
+            executeCombatAction(s.bc, s.pendingMultiMask, actionId);
+            ++s.episodeSteps;
+
+            if (s.bc.outcome == Outcome::PLAYER_LOSS) {
+                s.bc.exitBattle(s.gc);
+                s.inBattle = false;
+                s.atExitAnchor = false;
+                outRew = 0.0f;
+                outDone = true;
+                compOut.push_back(makeEpisodeRecord(s, false));
+                if (autoReset) resetSlot(idx);
+                return;
+            }
+            if (s.bc.outcome == Outcome::PLAYER_VICTORY || s.bc.outcome == Outcome::PLAYER_ESCAPE) {
+                // Pause at pre-reward combat exit anchor!
+                s.atExitAnchor = true;
+                return;
+            }
+            if (s.episodeSteps >= cfg_.max_episode_steps) {
+                outTrunc = true;
+                compOut.push_back(makeEpisodeRecord(s, true));
+                if (autoReset) resetSlot(idx);
+                return;
+            }
+            // Check if permanent deck misc changed mid-combat (Ritual Dagger)
+            return;
+        }
+
+        // Upper (overworld) step
+        const int beforeAct = s.gc.act;
+        const int beforeFloor = s.gc.floorNum;
+        const bool beforeRed = s.gc.redKey;
+        const bool beforeGreen = s.gc.greenKey;
+        const bool beforeBlue = s.gc.blueKey;
+
+        recordUpperBehavior(s, actionId, behOut);
+        applyUpperAction(s.gc, s.cursor, actionId);
+        ++s.episodeSteps;
+
+        const bool naturalEnd = (s.gc.outcome != GameOutcome::UNDECIDED) ||
+                                (!cfg_.enable_act4 && s.gc.act > 3);
+        outRew = computeTransitionReward(beforeAct, beforeFloor, beforeRed, beforeGreen,
+                                         beforeBlue, s.gc, naturalEnd, s.clearedAct3, s.enteredAct4);
+        s.episodeReward += outRew;
+
+        if (naturalEnd) {
+            outDone = true;
+            compOut.push_back(makeEpisodeRecord(s, false));
+            if (autoReset) resetSlot(idx);
+            return;
+        }
+        if (s.episodeSteps >= cfg_.max_episode_steps) {
+            outTrunc = true;
+            compOut.push_back(makeEpisodeRecord(s, true));
+            if (autoReset) resetSlot(idx);
+            return;
+        }
+        syncBattleEntry(s);
+    }
+
+    EpisodeRecord makeEpisodeRecord(const EnvSlot &s, bool truncated) const {
+        EpisodeRecord r;
+        r.seed = s.gc.seed;
+        r.heart_win = (!truncated && cfg_.enable_act4 && s.gc.act == 4 &&
+                       s.gc.outcome == GameOutcome::PLAYER_VICTORY) ? 1 : 0;
+        r.act3_clear = s.clearedAct3;
+        r.act4_entry = s.enteredAct4;
+        r.end_act = s.gc.act;
+        r.end_floor = s.gc.floorNum;
+        r.keys = (s.gc.redKey ? 1 : 0) + (s.gc.greenKey ? 1 : 0) + (s.gc.blueKey ? 1 : 0);
+        r.steps = s.episodeSteps;
+        r.truncated = truncated ? 1 : 0;
+        r.total_reward = s.episodeReward;
+        return r;
+    }
+
+    int numEnvs_;
+    int ascension_;
+    RewardConfig cfg_;
+    ThreadPool pool_;
+    std::vector<EnvSlot> slots_;
+    std::vector<EpisodeRecord> completed_;
+    BehaviorCounters beh_{};
+};
+
+}  // namespace sts::v2
