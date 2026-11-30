@@ -145,11 +145,13 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
         reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4,
         student_muon_lr=None, student_muon_from_round=1, student_batch=None, student_epochs=1,
-        student_update_from_round=1):
+        student_update_from_round=1, trace_full_hp_smith=False):
     from .session import Session
     from .search.run_device import optimizer_stack
 
     rank, world = (exchange.rank, exchange.world_size) if exchange else (0, 1)
+    if trace_full_hp_smith and not cfg.upper_smooth_hot:
+        raise ValueError("full-HP smith tracing requires upper smooth hot exploration")
     if student_batch is None:
         if student_epochs != 1 or student_update_from_round != 1:
             raise ValueError("independent student updates require --student-batch")
@@ -329,10 +331,12 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         train_start = time.monotonic()
         agent.train()
         loss_gradients = {} if n == observe_loss_round else None
+        campfire_trace = {} if trace_full_hp_smith else None
         with optimizer_stack(device) as released_stack_bytes:
             schedule = signature.get("student_update") if n >= student_update_from_round else None
             losses, steps, sync = update_tokens(agent, adam, buf, cfg, exchange, update_rng,
-                                                loss_gradients=loss_gradients, muon=muon, student_update=schedule)
+                                                loss_gradients=loss_gradients, muon=muon, student_update=schedule,
+                                                campfire_trace=campfire_trace)
         if torch.device(device).type == "cuda":
             update_peak = torch.cuda.max_memory_allocated(device)
         del buf, search
@@ -431,6 +435,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             report.update(student_muon_learning_rate=group["lr"], student_muon_matrices=len(group["params"]))
         if loss_gradients:
             report["loss_gradients"] = loss_gradients
+        if campfire_trace is not None:
+            report["full_hp_smith_trace"] = campfire_trace
         write_json(out / f"round-{n}.json", report)
         if gather(exchange, n) != [n] * world:
             raise RuntimeError("ranks committed different rounds")
@@ -491,6 +497,8 @@ if __name__ == "__main__":
     cli.add_argument("--outer-lambda", type=float, help="upper clock lambda for dual GAE (defaults to --room-lambda)")
     cli.add_argument("--upper-smooth-hot", action="store_true",
                      help="sample at T=30 on up to 5%% of upper choices as T=1 confidence rises from 99%% to 100%%")
+    cli.add_argument("--trace-full-hp-smith", action="store_true",
+                     help="measure full-HP smith advantages and one-step actor contribution on optimizer replicas")
     cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
     cli.add_argument("--initial-lr", type=float,
                      help="early learning rate, held for half the taper period then reduced linearly")
@@ -541,7 +549,8 @@ if __name__ == "__main__":
             value_token=args.value_token, muon_lr=args.muon_lr, reuse_target_observation=args.reuse_target_observation,
             student_muon_lr=args.student_muon_lr, student_muon_from_round=args.student_muon_from_round,
             student_batch=args.student_batch, student_epochs=args.student_epochs, student_update_from_round=args.student_update_from_round,
-            batch_completed_roots=args.batch_completed_roots, search_step_batch=args.search_step_batch)
+            batch_completed_roots=args.batch_completed_roots, search_step_batch=args.search_step_batch,
+            trace_full_hp_smith=args.trace_full_hp_smith)
     finally:
         if cluster:
             cluster.close()

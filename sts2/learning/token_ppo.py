@@ -244,9 +244,10 @@ def switch_student_matrices(adam, muon, matrices, lr, *, inherit_moments=True):
             muon.state[p]["momentum_buffer"] = old["exp_avg"].detach().clone()
 
 
-def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None, student_update=None):
+def update_tokens(agent, adam, buf, cfg, exchange, rng, *, loss_gradients=None, muon=None, student_update=None,
+                  campfire_trace=None):
     with full_precision(next(agent.parameters()).device):
-        return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update)
+        return _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update, campfire_trace)
 
 
 def _backward_with_retry(agent, accumulate, group, microbatch, observe):
@@ -350,7 +351,7 @@ def _student_passes(agent, adam, muon, obs, labels, eligible, cfg, exchange, rng
     return metrics, sync
 
 
-def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update):
+def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, student_update, campfire_trace=None):
     if not getattr(buf, "on_policy", True):
         raise ValueError("fixed-action replay cannot be used for a PPO update")
     device = next(agent.parameters()).device
@@ -373,6 +374,10 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                   if cfg.value_clip is not None else None)
     hot = (torch.as_tensor(buf.upper_hot.reshape(rows), device=device)
            if cfg.upper_smooth_hot else None)
+    trace = None
+    if campfire_trace is not None:
+        from .campfire_trace import FullHpSmithTrace, REST_SCREEN
+        trace = FullHpSmithTrace(agent.teacher, obs, buf, phase, advantages, campfire_trace)
     count = Counter()
     steps = 0
     sync_seconds = 0.0
@@ -384,6 +389,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
 
     def accumulate(group, microbatch, audit):
         totals = count.copy()
+        if trace is not None:
+            trace.pending.clear()  # OOM retries replay this entire optimizer group.
         for screen in np.unique(phase[group]):
             selected = group[phase[group] == screen]
             for start in range(0, len(selected), microbatch):
@@ -408,9 +415,13 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                 delta = taken_lp - old_lp[ids]
                 ratio = delta.exp()
                 a = advantages[ids]
-                policy = -torch.minimum(
+                surrogate = torch.minimum(
                     a * ratio, a * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
-                ).sum()
+                )
+                policy = -surrogate.sum()
+                if trace is not None and trace.events and screen == REST_SCREEN:
+                    trace.observe(agent.teacher, selected[start:start+microbatch], -surrogate, ratio, a,
+                                  lp, cfg.batch, cfg.clip)
                 mse_rows, value_rows, value_clip_active, value_clip_outside = value_errors(
                     value.reshape(-1).float(), returns[ids],
                     old_values[ids] if old_values is not None else None, cfg.value_clip)
@@ -480,6 +491,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                 exchange.gradients(agent.teacher if student_update else agent)
                 sync_seconds += time.monotonic() - before
             # Student gradients cannot alter the PPO gradient scale through joint clipping.
+            if trace is not None:
+                trace.before_step(agent.teacher, adam, muon, cfg.max_grad_norm, steps+1)
             for net in (agent.teacher, agent.student):
                 norm = nn.utils.clip_grad_norm_(
                     net.parameters(), cfg.max_grad_norm, error_if_nonfinite=True
@@ -489,6 +502,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
             adam.step()
             if muon is not None:
                 muon.step()
+            if trace is not None:
+                trace.after_step(agent.teacher)
             if audit is not None:
                 clip_factor = min(1.0, cfg.max_grad_norm / (teacher_norm + 1e-6))
                 loss_gradients.update(batch=cfg.batch, optimizer_step_in_round=steps + 1,
@@ -499,4 +514,6 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                     loss_gradients["attribution_scope"] = "Adam-managed teacher parameters"
             steps += 1
     count["optimizer_microbatch_min"] = microbatch
+    if trace is not None:
+        trace.finish(agent.teacher)
     return count, steps, sync_seconds

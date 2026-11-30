@@ -198,6 +198,8 @@ function datasets(runs=displayRuns()){""")
     specs.append(["满血营火敲牌概率", ["upper/full_hp_smith_base_probability", "upper/full_hp_smith_behavior_probability",
                                   "upper/full_hp_smith_choice_rate"],
                   ["模型常温概率", "本次采样温度下的概率", "实际敲牌比例 · 休息和敲牌都可选"], True])
+    specs.append(["同一批满血营火的常温敲牌概率", ["upper/full_hp_smith_paired_before", "upper/full_hp_smith_paired_after"],
+                  ["本轮更新前", "本轮更新后"], True])
     if "function campfirePercent(" not in html and "function plot(i,sets," in html:
         html = html.replace("function plot(i,sets,", """function campfirePercent(p) {
  const v = p * 100;
@@ -249,6 +251,35 @@ function campfireCounts(""")
  if (key.startsWith('upper/full_hp_smith_')) {
    return '实际敲牌 ' + row['upper/full_hp_smith_chosen'] + ' / ' + row['upper/full_hp_both_decisions'] + ' 次满血营火';
  }""")
+    html = html.replace("keys[0]==='upper/full_hp_smith_base_probability' || keys[0].startsWith",
+                        "keys[0].startsWith('upper/full_hp_smith_') || keys[0].startsWith")
+    if 'id="smith-events"' not in html and '<section id="charts">' in html and 'function render(){if(!state)return;' in html:
+        html = html.replace('<section id="charts">', """<details id="smith-events" hidden>
+<summary>当前训练最近的满血高温敲牌</summary>
+<div style="overflow-x:auto"><table style="width:100%;text-align:left;font-variant-numeric:tabular-nums">
+<thead><tr><th>轮次</th><th>机器 / 槽</th><th>楼层</th><th>原始优势</th><th>PPO 优势</th>
+<th>单步中该样本使常温概率改变</th><th>整轮更新后常温概率改变</th></tr></thead>
+<tbody id="smith-events-body"></tbody></table></div></details><section id="charts">""")
+        html = html.replace('function render(){if(!state)return;', """function renderSmithEvents(){
+ const body=$('smith-events-body'), items=[];
+ for(let i=state.rows.length-1;i>=0 && items.length<12;i--){
+  const row=state.rows[i];
+  for(const e of row['upper/full_hp_smith_samples']||[])if(e.hot)items.push([row.rollout_round,e]);
+ }
+ $('smith-events').hidden=!items.length;body.replaceChildren();
+ const change=d=>(d>0?'+':'')+(100*Math.expm1(d)).toFixed(3)+'%';
+ for(const [n,e] of items.slice(0,12)){
+  const tr=document.createElement('tr');
+  const effects=e.updates.map(u=>Number.isFinite(u.without_sample_policy) && Math.abs(u.control-u.cold_after)<0.00002
+    ? change(u.cold_after-u.without_sample_policy) : '未复核');
+  for(const v of [n,(e.rank+1)+' / '+e.slot,e.floor,e.raw_advantage.toFixed(3),e.advantage.toFixed(3),
+                  effects.join('、'),change(e.cold_logp_after-e.cold_logp_before)]){
+   const td=document.createElement('td');td.textContent=String(v);tr.append(td);
+  }
+  body.append(tr);
+ }
+}
+function render(){if(!state)return;renderSmithEvents();""")
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
@@ -679,6 +710,19 @@ def combine(reports, loss_weights=None):
             "upper/full_hp_smith_base_probability": ratio(stats["camp_full_smith_base"], stats["camp_full_both"]),
             "upper/full_hp_smith_behavior_probability": ratio(stats["camp_full_smith_behavior"], stats["camp_full_both"]),
             "upper/full_hp_smith_choice_rate": ratio(stats["camp_full_smith_chosen"], stats["camp_full_both"]),
+        })
+    if all("full_hp_smith_trace" in report for report in reports):
+        traces = [report["full_hp_smith_trace"] for report in reports]
+        n = sum(t["rows"] for t in traces)
+        samples = [dict(e, rank=r["rank"]) for r,t in zip(reports, traces) for e in t["events"]]
+        if n != stats["camp_full_both"] or len(samples) != stats["camp_full_smith_chosen"]:
+            raise ValueError("full-HP smith trace differs from the collected decisions")
+        row.update({
+            "upper/full_hp_smith_paired_before": ratio(sum(t["before_sum"] for t in traces), n),
+            "upper/full_hp_smith_paired_after": ratio(sum(t["after_sum"] for t in traces), n),
+            "upper/full_hp_smith_mean_log_change": ratio(sum(t["log_change_sum"] for t in traces), n),
+            "upper/full_hp_smith_increased_fraction": ratio(sum(t["increased"] for t in traces), n),
+            "upper/full_hp_smith_samples": samples,
         })
     return row
 

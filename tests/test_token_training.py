@@ -1289,6 +1289,17 @@ function plot(i,sets,spec=specs[i]){
         self.assertAlmostEqual(explored['upper/full_hp_smith_choice_rate'], 1/3)
         self.assertAlmostEqual(explored['upper/full_hp_smith_base_probability'], .001)
         self.assertAlmostEqual(explored['upper/full_hp_smith_behavior_probability'], .02)
+        for i, report in enumerate(exploration, 1):
+            report['full_hp_smith_trace'] = dict(rows=i, before_sum=.01*i, after_sum=.02*i, log_change_sum=1.5*i,
+                                                 increased=i, events=[dict(slot=7, hot=True)] if i==2 else [])
+        traced = combine(exploration)
+        self.assertAlmostEqual(traced["upper/full_hp_smith_paired_before"], .01)
+        self.assertAlmostEqual(traced["upper/full_hp_smith_paired_after"], .02)
+        self.assertEqual(traced["upper/full_hp_smith_samples"], [dict(rank=1, slot=7, hot=True)])
+        self.assertNotIn("upper/full_hp_smith_samples", explored)
+        exploration[0]['full_hp_smith_trace']['rows'] += 1
+        with self.assertRaisesRegex(ValueError, "trace differs"):
+            combine(exploration)
         self.assertNotIn("search_allocation_by_rank", row)
         mixed = [rank(1), rank(0)]
         mixed[1]["stats"]["search_allocation"] = "paired-precision-v1"
