@@ -392,6 +392,33 @@ class CpuRacePolicy:
         )
 
 
+class PairedPrecisionPolicy:
+    """Stop after a common pilot only when all estimated action contrasts are precise."""
+
+    name = "paired-precision"
+    pilot_worlds = 18
+    max_contrast_se = 0.005
+
+    def run(self, session: RootQuerySession) -> AllocationResult:
+        n = session.n_actions
+        budget = min(session.budget, n * session.w_search)
+        pilot = min(budget, n * self.pilot_worlds)
+        observed = np.array([session.query(j % n, j // n) for j in range(pilot)], dtype=np.float32)
+        sums = np.bincount(np.arange(pilot) % n, weights=observed, minlength=n)
+        used = pilot
+        if pilot < budget:
+            matrix = observed.reshape(self.pilot_worlds, n)
+            contrasts = matrix - matrix.mean(axis=1, keepdims=True)
+            se = contrasts.std(axis=0, ddof=1) / np.sqrt(self.pilot_worlds)
+            if not np.any(np.abs(matrix) > 1e-4) or np.any(se > self.max_contrast_se):
+                for j in range(pilot, budget):
+                    sums[j % n] += session.query(j % n, j // n)
+                used = budget
+        visits = ((used + n - 1 - np.arange(n)) // n).astype(np.int32)
+        means = (sums / np.maximum(visits, 1)).astype(np.float32)
+        return AllocationResult(means, visits, session.leaves_used, session.transitions_used, session.draws_used)
+
+
 class UniformBudgetPolicy:
     """Exact uniform round-robin policy (matches GPU Normal when budget=None)."""
 
