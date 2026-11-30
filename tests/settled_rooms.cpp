@@ -57,6 +57,69 @@ void checkStudentTiles(Arena &mem, const Module &module) {
     require(result[0].task == order[256] && std::all_of(result.begin() + 1, result.end(),
             [](const auto &r){ return r.task == -1; }), "padding acquired a student decision");
 }
+void checkRuleLease(Arena &mem, const Module &module) {
+    using namespace sts::train;
+    constexpr int n = 8195;
+    std::vector<int> ids(n);
+    std::iota(ids.begin(), ids.end(), 100);
+    const auto words = mem.allocate(((n + 31) / 32) * sizeof(unsigned));
+    const auto owner = mem.allocate(sizeof(RuleStageLease)), count = mem.allocate(sizeof(unsigned));
+    const auto tasks = mem.allocate((n + 1) * sizeof(int)), mark = mem.allocate(sizeof(unsigned));
+    ReadyPages pages{reinterpret_cast<unsigned *>(words), reinterpret_cast<int *>(mem.upload(ids)), n};
+    RuleBatch batch{reinterpret_cast<unsigned *>(count), reinterpret_cast<int *>(tasks)};
+    CUcontext ctx;
+    CUstream stream;
+    check(cuCtxGetCurrent(&ctx), "get rule lease test context");
+    check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create rule lease test stream");
+    GraphOwner graph;
+    GraphBody body{graph.graph, ctx, stream};
+    const auto flag = body.condition();
+    body.kernels([&](CUstream s) { module.runOn(s, "room_claim_rule_stage", 1, 256, flag, pages, batch, owner, 1u); });
+    auto claimed = body.branch(flag, CU_GRAPH_COND_TYPE_IF);
+    claimed.kernels([&](CUstream s) { check(cuMemsetD32Async(mark, 1, 1, s), "mark successful rule claim"); });
+    CUgraphExec exec;
+    check(cuGraphInstantiateWithFlags(&exec, graph.graph, 0), "instantiate rule lease test");
+    auto publish = [&](const std::vector<int> &indices) {
+        std::vector<unsigned> bits((n + 31) / 32);
+        for (int page : indices) bits.at(page / 32) |= 1u << (page % 32);
+        check(cuMemcpyHtoD(words, bits.data(), bits.size() * sizeof(unsigned)), "publish test rule pages");
+    };
+    auto run = [&](const std::vector<int> &indices, unsigned expectedOwner) {
+        check(cuMemsetD32Async(mark, 0, 1, nullptr), "clear rule claim mark");
+        check(cuGraphLaunch(exec, nullptr), "execute rule claim");
+        const auto length = readback<unsigned>(count, 1).front();
+        require(length == indices.size() && readback<unsigned>(mark, 1).front() == unsigned(length != 0),
+                "wrong rule batch size or conditional");
+        if (length) {
+            auto rows = readback<int>(tasks, length);
+            std::sort(rows.begin(), rows.end());
+            for (unsigned i = 0; i < length; ++i) require(rows[i] == ids.at(indices[i]), "rule task lost or duplicated");
+        }
+        auto state = readback<RuleStageLease>(owner, 1).front();
+        require(state.owner == expectedOwner, "rule lease ownership changed incorrectly");
+        return state;
+    };
+    const std::vector<int> sparse{2, 31, 32, 8193, 8194};
+    const RuleStageLease occupied{2};
+    check(cuMemcpyHtoD(owner, &occupied, sizeof(occupied)), "reserve competing lease");
+    publish(sparse);
+    run({}, 2);
+    check(cuMemsetD32Async(owner, 0, 1, nullptr), "release competing lease");
+    run(sparse, 1);
+    std::vector<int> all(n);
+    std::iota(all.begin(), all.end(), 0);
+    publish(all);
+    auto state = run(all, 1);
+    require(state.continued == 1 && state.rows == n + sparse.size(), "incorrect rule continuation totals");
+    publish(sparse);
+    run({}, 0);  // Yield after a pool of work without removing any pending bits.
+    run(sparse, 1);
+    state = run({}, 0);
+    require(state.served == 0 && state.batches == 3 && state.continued == 1, "lease failed to drain");
+    require(readback<int>(tasks + n * sizeof(int), 1).front() == 0, "rule batch overflow");
+    check(cuGraphExecDestroy(exec), "destroy rule lease test");
+    check(cuStreamDestroy(stream), "destroy rule lease stream");
+}
 // Run a single scheduler decision without relying on simultaneous stream execution.
 void checkSearchService(Arena &mem, const Module &module) {
     using namespace sts::train;
@@ -210,6 +273,7 @@ int main(int argc, char **argv) {
         {
             Arena mem;
             Module module(argv[1]);
+            checkRuleLease(mem, module);
             checkSearchService(mem, module);
             checkStudentTiles(mem, module);
             if (argc == 3) {

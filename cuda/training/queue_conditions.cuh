@@ -76,10 +76,9 @@ extern "C" __global__ void room_continue_search_service(unsigned long long flag,
     if (!threadIdx.x) cudaGraphSetConditional(flag, ready);
 }
 
-extern "C" __global__ void room_select_rule_stages(unsigned long long roots, unsigned long long seeds,
-        unsigned long long actions, unsigned long long effects, unsigned long long normal, unsigned long long decisions,
+extern "C" __global__ void room_select_rule_sources(unsigned long long roots, unsigned long long seeds,
         unsigned long long real, const unsigned long long *committed, const unsigned long long *open,
-        sts::train::BattlePages pool, sts::train::RuleBatches batches) {
+        sts::train::BattlePages pool) {
     using namespace rule_conditions;
     const bool root = openRoot(open);
     const bool apply = openRoot(committed);
@@ -88,10 +87,51 @@ extern "C" __global__ void room_select_rule_stages(unsigned long long roots, uns
         cudaGraphSetConditional(roots, root);
         cudaGraphSetConditional(real, apply);
         cudaGraphSetConditional(seeds, canSeed);
-        cudaGraphSetConditional(actions, *batches.actions.count != 0);
-        cudaGraphSetConditional(effects, *batches.effects.count != 0);
-        cudaGraphSetConditional(normal, *batches.normal.count != 0);
-        cudaGraphSetConditional(decisions, *batches.decisions.count != 0);
+    }
+}
+
+// One CTA takes ready bits for this stage only. Work published after an
+// exchange stays visible to the next claim, even during a consumer kernel.
+extern "C" __global__ void room_claim_rule_stage(unsigned long long flag, sts::train::ReadyPages pages,
+        sts::train::RuleBatch batch, sts::train::RuleStageLease *lease, unsigned requester) {
+    __shared__ unsigned granted, scan, total;
+    if (!threadIdx.x) {
+        unsigned previous;
+        asm volatile("atom.acq_rel.gpu.global.cas.b32 %0, [%1], %2, %3;"
+                     : "=r"(previous) : "l"(&lease->owner), "r"(0u), "r"(requester) : "memory");
+        granted = previous == 0 || previous == requester;
+        scan = granted && lease->served < unsigned(pages.count);
+        total = 0;
+    }
+    __syncthreads();
+    if (scan) {
+        for (unsigned w = threadIdx.x; w < (unsigned(pages.count) + 31) / 32; w += blockDim.x) {
+            unsigned bits;
+            asm volatile("atom.acq_rel.gpu.global.exch.b32 %0, [%1], %2;"
+                         : "=r"(bits) : "l"(pages.words + w), "r"(0u) : "memory");
+            if (!bits) continue;
+            unsigned dst = atomicAdd(&total, unsigned(__popc(bits)));
+            while (bits) {
+                const unsigned page = w * 32 + (__ffs(bits) - 1);
+                if (page >= unsigned(pages.count)) asm volatile("trap;");
+                batch.tasks[dst++] = pages.tasks[page];
+                bits &= bits - 1;
+            }
+        }
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        *batch.count = total;
+        if (total) {
+            ++lease->batches;
+            lease->continued += lease->served != 0;
+            lease->rows += total;
+            lease->served += total;
+        } else if (granted) {
+            lease->served = 0;
+            rule_conditions::releaseWord(&lease->owner, 0);
+        }
+        cudaGraphSetConditional(flag, total != 0);
     }
 }
 

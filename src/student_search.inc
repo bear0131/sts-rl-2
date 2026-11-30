@@ -224,22 +224,16 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const int pageBlocks = (physicalPages + 127) / 128;
     const int normalBlocks = std::min((physicalPages + 3) / 4, live.residentBlocks("rollout_normal_search_decisions", 128));
     const int inputBlocks = std::min(batch, live.residentBlocks("rollout_student_inputs", 128));
-    auto runRules = [&](GraphBody &body, RuleBatches batches) {
-        const auto committed = body.condition();
+    const auto stageLeases = mem.allocate(4 * sizeof(RuleStageLease));
+    auto runRules = [&](GraphBody &body, RuleBatches batches, unsigned requester) {
+        const auto committed = body.condition(), roots = body.condition(), seeds = body.condition();
         const auto successors = mem.allocate(count * sizeof(int), false);
-        const auto roots = body.condition(), seeds = body.condition(), actions = body.condition();
-        const auto effects = body.condition(), normal = body.condition(), decisions = body.condition();
-        body.kernels([&](CUstream s) {
-            check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(batches.actions.count), 0, 4, s),
-                  "clear rule batches");
-            live.runOn(s, "rollout_collect_rule_stages", pageBlocks, 128, queues.rules, queues.effects,
-                       queues.normal, queues.decisions, batches);
-            rooms.runOn(s, "room_select_rule_stages", 1, 32, roots, seeds, actions, effects, normal, decisions,
-                        committed, real.head, real.window.open, pool, batches);
+        auto sources = body;
+        sources.kernels([&](CUstream s) {
+            rooms.runOn(s, "room_select_rule_sources", 1, 32, roots, seeds, committed, real.head, real.window.open, pool);
         });
-        // The service phases own disjoint work. Fork each from the same snapshot.
         auto job = [&](CUgraphConditionalHandle flag, auto launch) {
-            auto parent = body;
+            auto parent = sources;
             auto child = parent.branch(flag, CU_GRAPH_COND_TYPE_IF);
             child.kernels(launch);
             return parent.last;
@@ -256,20 +250,34 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
                        order, cap, storage, leases, progress, queues);
         });
-        const auto started = job(actions, [&](CUstream s) {
+        // Each worker can consume publications from any sibling before that sibling
+        // or another stage finishes. The other service can never split this stage's batch.
+        auto worker = [&](int index, ReadyPages pages, RuleBatch batch, auto launch) {
+            auto parent = body;
+            const auto flag = parent.condition();
+            auto claim = [&](CUstream s) {
+                rooms.runOn(s, "room_claim_rule_stage", 1, 256, flag, pages, batch,
+                            stageLeases + index * sizeof(RuleStageLease), requester);
+            };
+            parent.kernels(claim);
+            auto loop = parent.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
+            loop.kernels([&](CUstream s) { launch(s); claim(s); });
+            return parent.last;
+        };
+        const auto started = worker(0, queues.rules, batches.actions, [&](CUstream s) {
             live.runOn(s, "rollout_start_search_actions", pageBlocks, 128, batches.actions, storage, progress,
                        played, queues);
         });
-        const auto settled = job(effects, [&](CUstream s) {
+        const auto settled = worker(1, queues.effects, batches.effects, [&](CUstream s) {
             live.runOn(s, "rollout_continue_effects", (physicalPages + 31) / 32, 32, batches.effects,
                        storage, progress, queues);
         });
-        const auto observed = job(decisions, [&](CUstream s) {
+        const auto observed = worker(3, queues.decisions, batches.decisions, [&](CUstream s) {
             live.runOn(s, "rollout_search_decisions", (physicalPages + 31) / 32, 32, batches.decisions, storage,
                        progress, leases, pageButtons, inventory, exits, exitCount, real.window.anchorCount, cap,
                        budgets, remaining, queues, scores);
         });
-        const auto hands = job(normal, [&](CUstream s) {
+        const auto hands = worker(2, queues.normal, batches.normal, [&](CUstream s) {
             live.runOn(s, "rollout_normal_search_decisions", normalBlocks, 128, batches.normal, storage,
                        progress, pageButtons, queues);
         });
@@ -282,7 +290,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         };
         root.kernels(condition);
         auto sweep = root.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
-        runRules(sweep, independentRules);
+        runRules(sweep, independentRules, 1);
         sweep.kernels(condition);
     });
     StudentDeviceGraph packetGraph([&](GraphBody &root, StudentDeviceGraph &engine) {
@@ -292,7 +300,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         });
         auto epoch = root.branch(outer, CU_GRAPH_COND_TYPE_WHILE);
         auto ruleSweep = epoch;
-        runRules(ruleSweep, packetRules);
+        runRules(ruleSweep, packetRules, 2);
         // Drain model packets while the sibling rule sweep can still be running.
         const auto drain = epoch.condition();
         epoch.kernels([&](CUstream s) { rooms.runOn(s, "room_begin_student_drain", 1, 1, drain); });
@@ -517,6 +525,13 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         result.transitions += step.moves;
         result.losses += step.losses;
         result.cutoffs += step.cuts;
+    }
+    const auto workers = readback<RuleStageLease>(stageLeases, 4);
+    for (int i = 0; i < 4; ++i) {
+        const auto &stage = workers[i];
+        require(!stage.owner && !stage.served, "rule stage retained a lease at completion");
+        std::cout << "rule_stage=" << i << " batches=" << stage.batches << " continued=" << stage.continued
+                  << " rows=" << stage.rows << std::endl;
     }
     std::cout << "real_successors_before_teacher=" << advancedBeforeValue << std::endl;
     require(studentDecisions == static_cast<Word>(result.draws), "device student draw count differs from search leaves");

@@ -19,6 +19,13 @@ struct RuleBatches {
     RuleBatch actions, effects, normal, decisions;
 };
 
+// A single consumer drains one dense rule stage. The lease ends on an empty
+// sweep or after processing one page pool, allowing another service to run.
+struct RuleStageLease {
+    unsigned owner, served;
+    unsigned long long batches, continued, rows;
+};
+
 struct StudentCursor {
     unsigned long long head, tail;
 };
