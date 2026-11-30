@@ -69,6 +69,7 @@ class RewardSettings:
     act2_bonus: float = 0.20
     act3_bonus: float = 0.30
     key_bonus: float = 0.02
+    act4_entry_bonus: float = 0.0
     heart_bonus: float = 1.00
     enable_act4: bool = True
     force_last_chance_keys: bool = True

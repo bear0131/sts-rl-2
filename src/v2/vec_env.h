@@ -30,6 +30,7 @@ struct RewardConfig {
     float act2_bonus = 0.20f;
     float act3_bonus = 0.30f;
     float key_bonus = 0.02f;
+    float act4_entry_bonus = 0.0f;
     float heart_bonus = 1.00f;
     bool enable_act4 = true;
     bool force_last_chance_keys = true;
@@ -457,7 +458,10 @@ private:
                 r += cfg_.act3_bonus;
                 clearedAct3 = 1;
             }
-            if (gc.act >= 4) enteredAct4 = 1;
+            if (!enteredAct4 && gc.act >= 4) {
+                r += cfg_.act4_entry_bonus;
+                enteredAct4 = 1;
+            }
             if (!beforeRed && gc.redKey) r += cfg_.key_bonus;
             if (!beforeGreen && gc.greenKey) r += cfg_.key_bonus;
             if (!beforeBlue && gc.blueKey) r += cfg_.key_bonus;

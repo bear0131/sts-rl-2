@@ -26,6 +26,7 @@ def _make_reward_cfg(r: RewardSettings) -> C.RewardConfig:
     rc.act2_bonus = r.act2_bonus
     rc.act3_bonus = r.act3_bonus
     rc.key_bonus = r.key_bonus
+    rc.act4_entry_bonus = r.act4_entry_bonus
     rc.heart_bonus = r.heart_bonus
     rc.enable_act4 = r.enable_act4
     rc.force_last_chance_keys = r.force_last_chance_keys
@@ -178,6 +179,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=20261201)
     p.add_argument("--no-act4", action="store_true", help="Disable Act 4 (Act 3 win only)")
     p.add_argument("--no-force-keys", action="store_true", help="Disable Act 3 last-chance key forcing")
+    p.add_argument("--key-bonus", type=float, default=0.02)
+    p.add_argument("--act4-entry-bonus", type=float, default=0.0)
 
     # Model sizing
     p.add_argument("--d-model", type=int, default=384)
@@ -186,6 +189,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--ffn-dim", type=int, default=1024)
     p.add_argument("--student-d", type=int, default=128)
     p.add_argument("--student-layers", type=int, default=2)
+    p.add_argument("--student-heads", type=int, default=4)
+    p.add_argument("--student-ffn", type=int, default=256)
     p.add_argument("--no-map-dag", action="store_true")
 
     # Search
@@ -273,6 +278,8 @@ def main() -> None:
             use_map_dag=not args.no_map_dag,
             student_d=args.student_d,
             student_layers=args.student_layers,
+            student_heads=args.student_heads,
+            student_ffn=args.student_ffn,
         ),
         search=SearchConfig(
             search_start_round=args.search_start_round,
@@ -290,6 +297,8 @@ def main() -> None:
             adaptive_compute_cost=args.adaptive_compute_cost,
         ),
         reward=RewardSettings(
+            key_bonus=args.key_bonus,
+            act4_entry_bonus=args.act4_entry_bonus,
             enable_act4=not args.no_act4,
             force_last_chance_keys=not args.no_force_keys,
         ),

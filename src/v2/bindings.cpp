@@ -596,6 +596,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_readwrite("act2_bonus", &RewardConfig::act2_bonus)
         .def_readwrite("act3_bonus", &RewardConfig::act3_bonus)
         .def_readwrite("key_bonus", &RewardConfig::key_bonus)
+        .def_readwrite("act4_entry_bonus", &RewardConfig::act4_entry_bonus)
         .def_readwrite("heart_bonus", &RewardConfig::heart_bonus)
         .def_readwrite("enable_act4", &RewardConfig::enable_act4)
         .def_readwrite("force_last_chance_keys", &RewardConfig::force_last_chance_keys)

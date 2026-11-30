@@ -112,6 +112,8 @@ struct MctsTree {
     int targetSims = 0;
     int doneSims = 0;
     int inflightSims = 0;
+    float minQ = 0.0f;
+    float maxQ = 0.0f;
     std::vector<MctsNode> nodes;
     std::vector<MctsEdge> edges;
     std::vector<PendingTreeEval> pendingMid;
@@ -172,6 +174,8 @@ public:
                 tr.targetSims = simsPerWorld[r];
                 tr.doneSims = 0;
                 tr.inflightSims = 0;
+                tr.minQ = rootValues[r];
+                tr.maxQ = rootValues[r];
                 tr.pendingMid.clear();
                 tr.pendingExit.clear();
             }
@@ -276,14 +280,18 @@ public:
                         break;
                     }
 
-                    // PUCT edge selection with virtual loss for in-flight diversity
+                    // MuZero per-tree Min-Max Q-normalization so PUCT balances Q vs U
+                    // identically across Act 1 (V~0.04) through Act 4 Heart (V~1.70)!
                     const int effParentN = node.visits + node.virtualLoss;
+                    const float qSpan = std::max(0.002f, tr.maxQ - tr.minQ);
+                    const float invSpan = 1.0f / qSpan;
                     const float parentV = (node.visits > 0)
                         ? (node.valueSum / static_cast<float>(node.visits))
                         : node.valueEst;
+                    const float parentVNorm = std::clamp((parentV - tr.minQ) * invSpan, 0.0f, 1.0f);
                     const float fpuRed = (nodeIdx == 0) ? cfg_.root_fpu_reduction : cfg_.fpu_reduction;
-                    const float fpu = std::max(0.0f, parentV - fpuRed);
-                    const float vlVal = std::max(0.0f, parentV - cfg_.vl_penalty);
+                    const float fpuNorm = std::max(0.0f, parentVNorm - fpuRed);
+                    const float vlRaw = parentV - cfg_.vl_penalty * qSpan;
                     const float sqrtN = std::sqrt(static_cast<float>(std::max(1, effParentN)));
 
                     int bestLocal = 0;
@@ -291,11 +299,16 @@ public:
                     for (int k = 0; k < node.nEdges; ++k) {
                         const auto &e = tr.edges[node.edgeOffset + k];
                         const int effN = e.visits + e.virtualLoss;
-                        const float q = (effN > 0)
-                            ? ((e.valueSum + static_cast<float>(e.virtualLoss) * vlVal) / static_cast<float>(effN))
-                            : fpu;
+                        float qNorm;
+                        if (effN > 0) {
+                            const float qRaw = (e.valueSum + static_cast<float>(e.virtualLoss) * vlRaw)
+                                / static_cast<float>(effN);
+                            qNorm = (qRaw - tr.minQ) * invSpan;
+                        } else {
+                            qNorm = fpuNorm;
+                        }
                         const float u = cfg_.c_puct * e.prior * sqrtN / (1.0f + static_cast<float>(effN));
-                        const float sc = q + u;
+                        const float sc = qNorm + u;
                         if (sc > bestScore) {
                             bestScore = sc;
                             bestLocal = k;
@@ -534,12 +547,14 @@ public:
             }
 
             float bestQ = -1e30f;
+            float worstQ = 1e30f;
             bool anySeen = false;
             std::array<float, kMaxCombatLegal> qMean{};
             for (int k = 0; k < K; ++k) {
                 if (totVisits[k] > 0) {
                     qMean[k] = totVal[k] / static_cast<float>(totVisits[k]);
                     if (qMean[k] > bestQ) bestQ = qMean[k];
+                    if (qMean[k] < worstQ) worstQ = qMean[k];
                     anySeen = true;
                 }
             }
@@ -547,6 +562,7 @@ public:
 
             const float invGrand = 1.0f / static_cast<float>(std::max(1, grandVisits));
             const float vRoot = rootValues_[r];
+            const float rootSpan = std::max(0.005f, bestQ - worstQ);
 
             for (int k = 0; k < K; ++k) {
                 const int nv = totVisits[k];
@@ -559,13 +575,13 @@ public:
                         const float wc = static_cast<float>(worldCnt[k]);
                         const float meanC = cSum[k] / wc;
                         const float varC = std::max(0.0f, (cSqSum[k] - wc * meanC * meanC) / (wc - 1.0f));
-                        se = std::min(1.0f, std::sqrt(varC / wc));
+                        se = std::min(2.0f, std::sqrt(varC / wc) / rootSpan);
                     } else {
-                        se = 0.25f;  // single-world uncertainty prior
+                        se = 0.5f;  // single-world relative uncertainty prior
                     }
                     f[0] = qMean[k];
-                    f[1] = qMean[k] - bestQ;
-                    f[2] = qMean[k] - vRoot;
+                    f[1] = (qMean[k] - bestQ) / rootSpan;                        // [-1, 0] scale-invariant!
+                    f[2] = std::clamp((qMean[k] - vRoot) / rootSpan, -2.0f, 2.0f);
                     f[3] = std::log1p(static_cast<float>(nv)) / 5.0f;
                     f[4] = static_cast<float>(nv) * invGrand;
                     f[5] = se;
@@ -590,6 +606,8 @@ private:
     }
 
     static void backupPath(MctsTree &tr, int leafNodeIdx, float value, float survived) {
+        if (value < tr.minQ) tr.minQ = value;
+        if (value > tr.maxQ) tr.maxQ = value;
         int cur = leafNodeIdx;
         while (cur >= 0) {
             auto &node = tr.nodes[cur];
@@ -600,6 +618,9 @@ private:
                 ++pe.visits;
                 pe.valueSum += value;
                 pe.surviveSum += survived;
+                const float qEdge = pe.valueSum / static_cast<float>(pe.visits);
+                if (qEdge < tr.minQ) tr.minQ = qEdge;
+                if (qEdge > tr.maxQ) tr.maxQ = qEdge;
             }
             cur = node.parentNode;
         }

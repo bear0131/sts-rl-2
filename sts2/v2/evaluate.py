@@ -185,9 +185,21 @@ def evaluate_checkpoint(
     probes = run_resource_value_probes(agent, device, use_bf16=use_bf16, n_seeds=32)
 
     completed = completed[:games]
+    n_g = max(1, len(completed))
     hw = sum(e["heart_win"] for e in completed)
     a3 = sum(e["act3_clear"] for e in completed)
     a4 = sum(e["act4_entry"] for e in completed)
+    a1 = sum(1 for e in completed if e["end_act"] >= 2)
+    a2 = sum(1 for e in completed if e["end_act"] >= 3)
+    floors = np.array([e["end_floor"] for e in completed], dtype=np.float32) if completed else np.zeros(1, dtype=np.float32)
+    beh_rates = {
+        "camp_smith_rate": beh["camp_both_smith"] / max(1, beh["camp_both_opp"]),
+        "camp_fullhp_smith_rate": beh["camp_fullhp_smith"] / max(1, beh["camp_fullhp_opp"]),
+        "gold_rate": beh["gold_taken"] / max(1, beh["gold_opp"]),
+        "relic_rate": beh["relic_taken"] / max(1, beh["relic_opp"]),
+        "potion_rate": beh["potion_taken"] / max(1, beh["potion_opp"]),
+        "card_skip_rate": beh["card_skipped"] / max(1, beh["card_opp"]),
+    }
     return {
         "checkpoint": str(ckpt_path),
         "round": int(ckpt["round"]),
@@ -197,17 +209,26 @@ def evaluate_checkpoint(
         "seed_start": seed,
         "elapsed_sec": elapsed,
         "heart_wins": hw,
-        "heart_win_rate": hw / max(1, len(completed)),
-        "act3_clears": a3,
-        "act3_clear_rate": a3 / max(1, len(completed)),
+        "heart_win_rate": hw / n_g,
         "act4_entries": a4,
-        "avg_floor": sum(e["end_floor"] for e in completed) / max(1, len(completed)),
-        "avg_keys": sum(e["keys"] for e in completed) / max(1, len(completed)),
-        "avg_reward": sum(e["total_reward"] for e in completed) / max(1, len(completed)),
+        "act4_entry_rate": a4 / n_g,
+        "act3_clears": a3,
+        "act3_clear_rate": a3 / n_g,
+        "act2_clears": a2,
+        "act2_clear_rate": a2 / n_g,
+        "act1_clears": a1,
+        "act1_clear_rate": a1 / n_g,
+        "avg_floor": float(floors.mean()),
+        "floor_p50": float(np.percentile(floors, 50)),
+        "floor_p90": float(np.percentile(floors, 90)),
+        "floor_max": int(floors.max()),
+        "avg_keys": sum(e["keys"] for e in completed) / n_g,
+        "avg_reward": sum(e["total_reward"] for e in completed) / n_g,
         "total_actions": tot_actions,
         "combat_roots": tot_combat_roots,
         "avg_evals_per_root": (tot_mid_evals + tot_exit_evals) / max(1, tot_combat_roots),
         "budget_tier_counts": tier_counts,
+        "behavior_rates": beh_rates,
         "behavior": beh,
         "probes": probes,
     }
@@ -220,7 +241,7 @@ def main() -> None:
     p.add_argument("--slots", type=int, default=64)
     p.add_argument("--ascension", type=int, default=20)
     p.add_argument("--seed", type=int, default=20271201)
-    p.add_argument("--mode", choices=["no-search", "fixed-mcts", "adaptive"], default="fixed-mcts")
+    p.add_argument("--mode", choices=["no-search", "fixed-mcts", "adaptive", "all"], default="fixed-mcts")
     p.add_argument("--normal-worlds", type=int, default=4)
     p.add_argument("--normal-sims", type=int, default=16)
     p.add_argument("--boss-worlds", type=int, default=8)
@@ -231,22 +252,27 @@ def main() -> None:
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
 
-    res = evaluate_checkpoint(
-        args.checkpoint,
-        games=args.games,
-        slots=args.slots,
-        ascension=args.ascension,
-        seed=args.seed,
-        mode=args.mode,
-        normal_worlds=args.normal_worlds,
-        normal_sims=args.normal_sims,
-        boss_worlds=args.boss_worlds,
-        boss_sims=args.boss_sims,
-        temperature=args.temperature,
-        use_teacher_exit=args.use_teacher_exit,
-        num_threads=args.num_threads,
-    )
-    txt = json.dumps(res, indent=2)
+    modes = ["no-search", "fixed-mcts", "adaptive"] if args.mode == "all" else [args.mode]
+    results = []
+    for m in modes:
+        res = evaluate_checkpoint(
+            args.checkpoint,
+            games=args.games,
+            slots=args.slots,
+            ascension=args.ascension,
+            seed=args.seed,
+            mode=m,
+            normal_worlds=args.normal_worlds,
+            normal_sims=args.normal_sims,
+            boss_worlds=args.boss_worlds,
+            boss_sims=args.boss_sims,
+            temperature=args.temperature,
+            use_teacher_exit=args.use_teacher_exit,
+            num_threads=args.num_threads,
+        )
+        results.append(res)
+    payload = results[0] if len(results) == 1 else {"checkpoint": str(args.checkpoint), "modes": {r["mode"]: r for r in results}}
+    txt = json.dumps(payload, indent=2)
     print(txt, flush=True)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
