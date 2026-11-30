@@ -35,6 +35,7 @@ class TokenConfig:
     initial_lr: float | None = None
     initial_lr_end_round: int = 64
     combat_return: str = "anchor"
+    value_clip: float | None = None
 
     def __post_init__(self):
         if self.microbatch < 1:
@@ -53,6 +54,10 @@ class TokenConfig:
             raise ValueError("initial_lr_end_round must be positive")
         if self.combat_return not in ("anchor", "room-gae", "dual-gae"):
             raise ValueError("combat_return must be anchor, room-gae or dual-gae")
+        if not np.isfinite(self.entropy) or self.entropy < 0:
+            raise ValueError("entropy must be finite and nonnegative")
+        if self.value_clip is not None and (not np.isfinite(self.value_clip) or self.value_clip <= 0):
+            raise ValueError("value_clip must be finite and positive")
         if not 1 <= self.normal_budget <= self.boss_budget <= 100_000:
             raise ValueError("search budgets require 1 <= normal_budget <= boss_budget <= 100000")
 
@@ -111,6 +116,18 @@ def screens(obs):
 
 def device_obs(obs, device):
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
+
+
+def value_errors(prediction, target, old_value, clip):
+    squared = (prediction - target).square()
+    if clip is None:
+        zero = squared.new_zeros(())
+        return squared, squared, zero, zero
+    delta = prediction - old_value
+    outside = delta.abs() > clip
+    limited = torch.where(outside, old_value + delta.clamp(-clip, clip), prediction)
+    limited_error = (limited - target).square()
+    return squared, torch.maximum(squared, limited_error), (limited_error > squared).sum(), outside.sum()
 
 
 def normalize_advantages(values, phase, *, separate=False, exchange=None):
@@ -347,6 +364,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
     )
     advantages = torch.as_tensor(normalize_advantages(buf.advantages, phase,
                                  separate=cfg.combat_return == "dual-gae", exchange=exchange), device=device)
+    old_values = (torch.as_tensor(buf.values.reshape(rows), device=device).float()
+                  if cfg.value_clip is not None else None)
     count = Counter()
     steps = 0
     sync_seconds = 0.0
@@ -384,16 +403,19 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                 policy = -torch.minimum(
                     a * ratio, a * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
                 ).sum()
-                mse = (value.reshape(-1).float() - returns[ids]).square().sum()
+                mse_rows, value_rows, value_clip_active, value_clip_outside = value_errors(
+                    value.reshape(-1).float(), returns[ids],
+                    old_values[ids] if old_values is not None else None, cfg.value_clip)
+                value_loss = value_rows.sum()
                 entropy = -(lp.exp() * lp.masked_fill(~legal, 0.0)).sum()
                 loss = (
                     policy
-                    + cfg.value_weight * mse
+                    + cfg.value_weight * value_loss
                     - cfg.entropy * entropy
                     + distill
                 ) / local_group
                 if audit is not None:
-                    audit.accumulate(policy / local_group, cfg.value_weight * mse / local_group)
+                    audit.accumulate(policy / local_group, cfg.value_weight * value_loss / local_group)
                 loss.backward()
                 scope = (
                     "lower"
@@ -404,7 +426,10 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                 values = torch.stack(
                     (
                         policy.detach(),
-                        mse.detach(),
+                        mse_rows.detach().sum(),
+                        value_loss.detach(),
+                        value_clip_active,
+                        value_clip_outside,
                         entropy.detach(),
                         ((ratio - 1) - delta).detach().sum(),
                         ((ratio - 1).abs() > cfg.clip).sum(),
@@ -417,6 +442,9 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                     (
                         "policy_sum",
                         "mse_sum",
+                        "value_loss_sum",
+                        "value_clip_active",
+                        "value_clip_outside",
                         "entropy_" + scope,
                         "kl_sum",
                         "clip_sum",

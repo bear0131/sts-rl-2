@@ -1,0 +1,162 @@
+{
+  "run_id": "token4x128-885-ent0-vclip005-20261130",
+  "parent": {
+    "run_id": "token4x256-dualgae-b32768-2x256-20261128",
+    "round": 885,
+    "weight_sha256": "36bd39b43991e0b2e38a1c179d8b221c925052b464732c802f38b11dbce484da",
+    "train_value_rmse": 0.07085433052877994,
+    "checkpoint_sha256": [
+      "162a833080d9a7c52ad49fa52f8548697bbaf3a594d2bad8ccae59b9974d9e76",
+      "26a1645fcb7ad496f2d776a51cb74dde144a8a177872bb297f4f7c3a98301564"
+    ],
+    "topology": [
+      {
+        "rank": 0,
+        "source_rank": 0,
+        "source_slot_start": 0,
+        "rank_rng_jump": 0,
+        "slots": 128,
+        "sha256": "39eaf7b420174e5a24990f29223d59c790b7e2b1711c760fcb0daeb1cbb111d5"
+      },
+      {
+        "rank": 1,
+        "source_rank": 0,
+        "source_slot_start": 128,
+        "rank_rng_jump": 1,
+        "slots": 128,
+        "sha256": "f06510f2e3d605427fac18299fce9702e946fecf65c22f6e4bc00313c82ad5ac"
+      },
+      {
+        "rank": 2,
+        "source_rank": 1,
+        "source_slot_start": 0,
+        "rank_rng_jump": 0,
+        "slots": 128,
+        "sha256": "387eaa03dfc2da57766c31f76ba7b2360501b07f56803409b9f336e3450c9d8f"
+      },
+      {
+        "rank": 3,
+        "source_rank": 1,
+        "source_slot_start": 128,
+        "rank_rng_jump": 1,
+        "slots": 128,
+        "sha256": "569cb3f08ab0ef7d72f4bdb2ae0dcc6f761599e0c080b53857119a4c0d1d2ee7"
+      }
+    ]
+  },
+  "stopped": {
+    "run_id": "token4x256-dualgae-b32768-4x128-20261130",
+    "round": 1155,
+    "weight_sha256": "dccaefaf0b6733c6efcca2f9c4388b4776f62107bf6d92e42ef45dcbbfdc7e81",
+    "checkpoint_sha256": [
+      "04eb8e1765fdf940c6d6f8fd238134684b1dadf46306547bea4c6b9c174bcbcc",
+      "a8fc39efbab7a33f715a76c179a231fcfb290945dbfd6256404ea9af5faf11f7",
+      "cba6454349d5aefe38cb68f8a483cf26aea141062a41a9a11200a81cdc2af9bb",
+      "424c087ff003ad416c02ae53df8e84685971ad6d29c44ef0b5dce2291777d27f"
+    ]
+  },
+  "rollout": {
+    "ranks": 4,
+    "slots_per_rank": 128,
+    "horizon": 768,
+    "combat_lambda": 0.95,
+    "upper_lambda": 0.95,
+    "global_batch": 32768,
+    "epochs": 1,
+    "entropy_coefficient": 0,
+    "value_loss_coefficient": 0.5,
+    "value_clip": 0.05
+  },
+  "release_sources": {
+    "sts2/learning/token_ppo.py": "1304597d8e18e1f57d131bb4627d97fb010ffbd30ebeea1a9e81e2d221207057",
+    "sts2/token_train.py": "827ba126fcd44b3bd7f3a9c12720d51750334397acf22c70944828976dc0fa3a",
+    "sts2/learning/returns.py": "e47938abf118e9c2b653f9c3813bbe3bdf37669ba94fadc00160fb98bf1bab5d",
+    "sts2/learning/token_rollout.py": "6f1b24bb24a7ac6de33112d3fc0da132c9c075f35326f3810b570f4946dbd5e5"
+  },
+  "rounds": [
+    {
+      "round": 886,
+      "weight_sha256": "e7ac83e8a1d8f0b7065f08568b622fe630bc914547c594edd7a40b2ee713f15e",
+      "game_actions": 393216,
+      "real_transitions": 286583,
+      "search_leaves": 96653312,
+      "search_transitions": 1895365720,
+      "optimizer_steps": 12,
+      "optimizer_rows": 393216,
+      "value_clip_active": 1068,
+      "value_clip_outside": 1963,
+      "value_clip_active_fraction": 0.002716064453125,
+      "value_clip_outside_fraction": 0.004992167154947917,
+      "unclipped_value_mse": 0.005575947794208484,
+      "value_loss": 0.005597583874475731,
+      "rank_counts": [
+        {
+          "rank": 0,
+          "optimizer_rows": 98304,
+          "value_clip_active": 354,
+          "value_clip_outside": 653
+        },
+        {
+          "rank": 1,
+          "optimizer_rows": 98304,
+          "value_clip_active": 186,
+          "value_clip_outside": 359
+        },
+        {
+          "rank": 2,
+          "optimizer_rows": 98304,
+          "value_clip_active": 288,
+          "value_clip_outside": 507
+        },
+        {
+          "rank": 3,
+          "optimizer_rows": 98304,
+          "value_clip_active": 240,
+          "value_clip_outside": 444
+        }
+      ]
+    },
+    {
+      "round": 887,
+      "weight_sha256": "c0729a6ebfd7112313047cc6ba6cb4fe8e8df1b1bb6b759ddc555740d98c8dc4",
+      "game_actions": 393216,
+      "real_transitions": 287143,
+      "search_leaves": 97477632,
+      "search_transitions": 1936377322,
+      "optimizer_steps": 12,
+      "optimizer_rows": 393216,
+      "value_clip_active": 1568,
+      "value_clip_outside": 3456,
+      "value_clip_active_fraction": 0.003987630208333333,
+      "value_clip_outside_fraction": 0.0087890625,
+      "unclipped_value_mse": 0.005363663490432676,
+      "value_loss": 0.0053950231161934425,
+      "rank_counts": [
+        {
+          "rank": 0,
+          "optimizer_rows": 98304,
+          "value_clip_active": 371,
+          "value_clip_outside": 805
+        },
+        {
+          "rank": 1,
+          "optimizer_rows": 98304,
+          "value_clip_active": 388,
+          "value_clip_outside": 917
+        },
+        {
+          "rank": 2,
+          "optimizer_rows": 98304,
+          "value_clip_active": 400,
+          "value_clip_outside": 808
+        },
+        {
+          "rank": 3,
+          "optimizer_rows": 98304,
+          "value_clip_active": 409,
+          "value_clip_outside": 926
+        }
+      ]
+    }
+  ]
+}

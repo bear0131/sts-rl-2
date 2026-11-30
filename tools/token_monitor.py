@@ -169,6 +169,8 @@ def dashboard_html(html):
          "upper/campfire_smith_when_both_policy_probability"],
         ["能休息的全部营火", "休息和敲牌都可选"], True,
     ])
+    specs.insert(1, ["价值裁剪比例", ["token/value_clip_active_fraction", "token/value_clip_outside_fraction"],
+                     ["实际触发价值裁剪", "估值变化超过阈值"], True])
     if "function campfirePercent(" not in html and "function plot(i,sets," in html:
         html = html.replace("function plot(i,sets,", """function campfirePercent(p) {
  const v = p * 100;
@@ -196,6 +198,19 @@ function plot(i,sets,""")
         html = html.replace("},fmt(v,pct))", "},showValue(v,pct))")
         html = html.replace("${fmt(row?.[k],pct)}${rewardDetail(k,row)}",
                             "${showValue(row?.[k],pct)}${campfire&&finite(row?.[k])?' · '+campfireCounts(k,row):''}${rewardDetail(k,row)}")
+    if "function valueClipCounts(" not in html and "function campfireCounts(" in html:
+        html = html.replace("function campfireCounts(", """function valueClipCounts(key,row) {
+ const count = key.replace(/_fraction$/, '_count');
+ return row[count].toLocaleString('zh-CN') + ' / ' + row['token/value_clip_rows'].toLocaleString('zh-CN') + ' 次价值更新样本';
+}
+function campfireCounts(""")
+        html = html.replace(" const showValue=(v,pct)=>campfire?", " const valueClip=keys[0].startsWith('token/value_clip_');\n const showValue=(v,pct)=>(campfire||valueClip)?")
+        html = html.replace("(campfire?run.rows.filter", "((campfire||valueClip)?run.rows.filter")
+        html = html.replace("&&(campfire||keys[0].endsWith", "&&(campfire||valueClip||keys[0].endsWith")
+        html = html.replace("if(campfire){\n const row=measured", "if(campfire||valueClip){\n const row=measured")
+        html = html.replace("+campfireCounts(key,row);", "+(valueClip?valueClipCounts(key,row):campfireCounts(key,row));")
+        html = html.replace("campfire&&finite(row?.[k])?' · '+campfireCounts(k,row)",
+                            "(campfire||valueClip)&&finite(row?.[k])?' · '+(valueClip?valueClipCounts(k,row):campfireCounts(k,row))")
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
@@ -337,7 +352,7 @@ def ppo_losses(sums, weights, joint):
     if not rows:
         return {}
     entropy = sum(sums.get("entropy_" + scope, 0.0) for scope in ("lower", "upper", "anchor"))
-    objective = sums["policy_sum"] + weights["value"] * sums["mse_sum"] - weights["entropy"] * entropy
+    objective = sums["policy_sum"] + weights["value"] * sums.get("value_loss_sum", sums["mse_sum"]) - weights["entropy"] * entropy
     values = {"pure_rl/total_loss": objective / rows}
     if joint:
         values["token/joint_total_loss"] = (objective + sums["distill_sum"]) / rows
@@ -400,7 +415,7 @@ def combine(reports, loss_weights=None):
             "pure_rl/epochs": trained / rows,
             "pure_rl/learning_rate": first.get("learning_rate", 2.5e-5),
             "pure_rl/policy_loss": ratio(losses["policy_sum"], trained),
-            "pure_rl/value_loss": ratio(losses["mse_sum"], trained),
+            "pure_rl/value_loss": ratio(losses.get("value_loss_sum", losses["mse_sum"]), trained),
             "pure_rl/approx_kl": ratio(losses["kl_sum"], trained),
             "pure_rl/clip_fraction": ratio(losses["clip_sum"], trained),
             "ppo/update_cosine/all": first["cosine"],
@@ -420,6 +435,20 @@ def combine(reports, loss_weights=None):
             ),
         }
     )
+    radius = first.get("value_clip")
+    if any(r.get("value_clip") != radius for r in reports):
+        raise ValueError("inconsistent value clip thresholds")
+    if radius is not None:
+        if not all({"value_clip_active", "value_clip_outside", "value_loss_sum"} <= r["train"].keys() for r in reports):
+            raise ValueError("incomplete value clip counts")
+        active, outside = losses["value_clip_active"], losses["value_clip_outside"]
+        if not 0 <= active <= outside <= trained:
+            raise ValueError("invalid value clip counts")
+        row.update({"token/value_clip_threshold": radius, "token/value_clip_rows": int(trained),
+                    "token/value_clip_active_count": int(active), "token/value_clip_outside_count": int(outside),
+                    "token/value_clip_active_fraction": ratio(active, trained),
+                    "token/value_clip_outside_fraction": ratio(outside, trained),
+                    "token/value_unclipped_mse": ratio(losses["mse_sum"], trained)})
     schedule = first.get("student_update")
     if any(r.get("student_update") != schedule for r in reports):
         raise ValueError("inconsistent student schedule")

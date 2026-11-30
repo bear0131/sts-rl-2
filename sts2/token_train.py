@@ -32,7 +32,7 @@ def weight_vector(net):
 def checkpoint_signature(signature):
     # Original schema 1 checkpoints used constant LR and fixed lambda and epsilon.
     config = {"room_lambda": 1.0, "adam_eps": 1e-5, "initial_lr": None,
-              "combat_return": "anchor", **signature["config"]}
+              "combat_return": "anchor", "value_clip": None, **signature["config"]}
     # The first early-LR launch finished its taper immediately before its original switch.
     config.setdefault("initial_lr_end_round", max(1, config["anchor_round"] - 1)
                       if config["initial_lr"] is not None else 64)
@@ -41,6 +41,7 @@ def checkpoint_signature(signature):
 
 def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
     saved = checkpoint_signature(saved)
+    requested = checkpoint_signature(requested)
     student_muon = requested.get("student_muon")
     if student_muon and "student_muon" not in saved and student_muon["from_round"] == saved_round + 1:
         saved["student_muon"] = student_muon
@@ -56,7 +57,7 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["shared_hand_slot"] = True
     parent = requested.get("fork_from")
     if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
-        for field in ("combat_return", "normal_budget", "boss_budget", "batch"):
+        for field in ("combat_return", "normal_budget", "boss_budget", "batch", "entropy", "value_clip"):
             saved["config"][field] = requested["config"][field]
         return dict(saved, run_id=requested["run_id"], fork_from=parent) == requested
     previous = saved["config"]["anchor_round"]
@@ -381,6 +382,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             search_runtime=search_runtime,
             learning_rate=learning_rate,
             ppo_loss_weights={"value": cfg.value_weight, "entropy": cfg.entropy},
+            value_clip=cfg.value_clip,
             muon_learning_rate=muon.param_groups[0]["lr"] if muon is not None else None,
             normal_budget=cfg.normal_budget,
             boss_budget=cfg.boss_budget,
@@ -468,6 +470,8 @@ if __name__ == "__main__":
     cli.add_argument("--reuse-target-observation", action="store_true",
                      help="reuse unchanged combat inputs between choosing a source and choosing its target")
     cli.add_argument("--lr", type=float, default=TokenConfig.lr, help="base Adam learning rate")
+    cli.add_argument("--entropy", type=float, default=TokenConfig.entropy, help="PPO entropy bonus coefficient")
+    cli.add_argument("--value-clip", type=float, help="PPO value change radius around the rollout prediction, in return units")
     cli.add_argument("--resume-from-lr", type=float, help="allow a checkpoint with this base LR to continue at --lr")
     cli.add_argument("--anchor-round", type=int, default=65)
     cli.add_argument("--normal-budget", type=int, default=TokenConfig.normal_budget,
@@ -507,6 +511,8 @@ if __name__ == "__main__":
         microbatch=args.microbatch,
         epochs=args.epochs,
         lr=args.lr,
+        entropy=args.entropy,
+        value_clip=args.value_clip,
         anchor_round=args.anchor_round,
         normal_budget=args.normal_budget,
         boss_budget=args.boss_budget,

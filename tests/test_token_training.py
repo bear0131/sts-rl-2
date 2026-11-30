@@ -431,6 +431,25 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_value_clip_uses_rollout_value_and_only_limits_improving_predictions(self):
+        from sts2.learning.token_ppo import TokenConfig, value_errors
+
+        prediction = torch.tensor([.02, .10, -.10, -.10], requires_grad=True)
+        target = torch.tensor([1., 1., 1., -1.])
+        old = torch.zeros_like(target)
+        raw, objective, active, outside = value_errors(prediction, target, old, .05)
+        torch.testing.assert_close(raw, (prediction-target).square())
+        torch.testing.assert_close(objective, torch.tensor([.98**2, .95**2, 1.1**2, .95**2]))
+        self.assertEqual((active.item(), outside.item()), (2, 3))
+        objective.sum().backward()
+        torch.testing.assert_close(prediction.grad, torch.tensor([-1.96, 0., -2.20, 0.]))
+        _, ordinary, active, outside = value_errors(prediction, target, None, None)
+        torch.testing.assert_close(ordinary, raw)
+        self.assertEqual((active.item(), outside.item()), (0, 0))
+        for bad in (0, -1, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                TokenConfig(value_clip=bad)
+
     def test_oom_replays_only_the_unsynchronized_group(self):
         from sts2.learning.token_ppo import _backward_with_retry
 
@@ -515,6 +534,13 @@ class RoundRecovery(unittest.TestCase):
         del parent["config"]["combat_return"]  # Historical production checkpoint.
         fork = dict(parent, run_id="new", config=asdict(whole), fork_from=fork_source("baseline:127"))
         self.assertTrue(can_resume(parent, fork, 127))
+        old_config = dict(parent['config'])
+        old_config.pop('value_clip')
+        old = dict(parent, config=old_config)
+        clipped = dict(fork, config=asdict(replace(whole, entropy=0., value_clip=.05)))
+        self.assertTrue(can_resume(old, clipped, 127))
+        self.assertFalse(can_resume(old, dict(old, config=clipped['config']), 127))
+        self.assertFalse(can_resume(clipped, fork, 128))
         self.assertFalse(can_resume(parent, fork, 128))
         self.assertFalse(can_resume(dict(parent, run_id="other"), fork, 127))
         self.assertFalse(can_resume(parent, dict(fork, config=asdict(replace(whole, epochs=3))), 127))
@@ -999,6 +1025,8 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertIn("specs.splice(2,0,", result)
             self.assertIn("清零首个非零跨战斗遗物计数", result)
             self.assertEqual(result.count('"能休息时的敲牌概率"'), 1)
+            self.assertEqual(result.count('"价值裁剪比例"'), 1)
+            self.assertIn('["实际触发价值裁剪", "估值变化超过阈值"]', result)
             self.assertEqual(result.count('"PPO 总 loss"'), 1)
             self.assertIn('["pure_rl/total_loss", "token/joint_total_loss"]', result)
             self.assertIn("keys[0].startsWith('anchor/')", result)
@@ -1044,6 +1072,9 @@ function plot(i,sets,spec=specs[i]){
 """
         updated = dashboard_html(page)
         self.assertIn('campfireCounts(key,row)', updated)
+        self.assertIn('valueClipCounts(key,row)', updated)
+        self.assertIn("row['token/value_clip_rows']", updated)
+        self.assertIn('valueClip?valueClipCounts(k,row):campfireCounts(k,row)', updated)
         self.assertIn('row.rollout_round+\' 轮 \'+campfirePercent(row[key])', updated)
         self.assertIn('v.toExponential(2)', updated)
         self.assertIn("if (!finite(p)) return '—'", updated)
@@ -1143,6 +1174,17 @@ function plot(i,sets,spec=specs[i]){
         expected = (-3 + .25*30 - .12*15) / 400
         self.assertAlmostEqual(totals["pure_rl/total_loss"], expected)
         self.assertAlmostEqual(totals["token/joint_total_loss"], expected + 12/400)
+        clipped = [dict(r, value_clip=.05, ppo_loss_weights={"value": .25, "entropy": 0.},
+                        train=dict(r['train'], value_loss_sum=20*i, value_clip_active=i, value_clip_outside=3*i))
+                   for i,r in enumerate(reports,1)]
+        measured = combine(clipped)
+        self.assertEqual(measured['token/value_clip_active_fraction'], 3/400)
+        self.assertEqual(measured['token/value_clip_outside_fraction'], 9/400)
+        self.assertEqual(measured['token/value_clip_rows'], 400)
+        self.assertEqual(measured['token/value_clip_threshold'], .05)
+        self.assertAlmostEqual(measured['pure_rl/total_loss'], (-3+.25*60)/400)
+        self.assertAlmostEqual(measured['token/value_unclipped_mse'], 30/400)
+        self.assertNotIn('token/value_clip_active_fraction', totals)
         with self.assertRaisesRegex(ValueError, "inconsistent PPO loss weights"):
             combine([reports[0], dict(reports[1], ppo_loss_weights={"value": .5, "entropy": .12})])
         incomplete = dict(reports[0]["train"])
