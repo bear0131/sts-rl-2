@@ -178,10 +178,11 @@ extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decisio
     const int budget = budgets[g];
     const int n = order[g].count;
     device_state::require(budget > 0 && budget <= cap && n >= 2);
-    if (!race.enabled) {
-        if (scores.waveEnd) scores.waveEnd[g] = budget;
-        atomicAdd(remaining, budget);
-        sts::train::publishWorlds(pool, g, budget);
+    if (!race.enabled || race.enabled == sts::train::SearchRaceConfig::pairedPrecision) {
+        const int leaves = race.enabled ? min(budget, n * sts::train::SearchRaceConfig::pilotWorlds) : budget;
+        if (scores.waveEnd) scores.waveEnd[g] = leaves;
+        atomicAdd(remaining, leaves);
+        sts::train::publishWorlds(pool, g, leaves);
         atomicSub(remaining, 1);
         return;
     }
@@ -449,6 +450,28 @@ __device__ inline void deliver_exit_value(sts::train::ScoreWork work, const int 
 }
 #include "training/exit_memo.cuh"
 
+__device__ inline void publishUniformMeans(sts::train::ScoreWork work, int root, int cap,
+                                            int n, int budget, int *remaining) {
+    using namespace sts::rollout;
+    for (int i = threadIdx.x / 32; i < min(n, budget); i += blockDim.x / 32) {
+        const int visits = 1 + (budget - 1 - i) / n;
+        const float mean = meanWorlds(work.values + root * cap + i, n, visits);
+        if (!(threadIdx.x & 31)) {
+            const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
+            work.visits[dst] = visits;
+            work.means[dst] = mean;
+        }
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        const int outstanding = atomicAdd(remaining, 0);
+        device_state::require(successor_branches::changeOwner(work.published + root, 0, outstanding));
+        successor_branches::pushRange(work.policyHead, work.policyNext, root, root);
+    }
+}
+
+#include "training/paired_precision.cuh"
+
 extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int cap, const int *budgets,
                                                 const successor_branches::ActionOrder *orders, int *remaining,
                                                 const int *boss, sts::train::BattlePages pool,
@@ -460,21 +483,7 @@ extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int 
     if (root < 0) return;
     const int n = orders[root].count, budget = budgets[root];
     if (!race.enabled) {
-        for (int i = threadIdx.x / 32; i < min(n, budget); i += blockDim.x / 32) {
-            const int visits = 1 + (budget - 1 - i) / n;
-            const float mean = meanWorlds(work.values + root * cap + i, n, visits);
-            if (!(threadIdx.x & 31)) {
-                const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
-                work.visits[dst] = visits;
-                work.means[dst] = mean;
-            }
-        }
-        __syncthreads();
-        if (!threadIdx.x) {
-            const int outstanding = atomicAdd(remaining, 0);
-            device_state::require(successor_branches::changeOwner(work.published + root, 0, outstanding));
-            successor_branches::pushRange(work.policyHead, work.policyNext, root, root);
-        }
+        publishUniformMeans(work, root, cap, n, budget, remaining);
         return;
     }
 

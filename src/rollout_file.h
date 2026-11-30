@@ -117,7 +117,8 @@ class RolloutFile {
     }
     void finish(const std::vector<unsigned char> &tailStarts, double seconds, long long actions,
                 long long moves, int roots, long long leaves, long long branchActions, long long branchMoves,
-                int pages, long long studentDecisions, long long cutoffs, long long searchExits) {
+                int pages, long long studentDecisions, long long cutoffs, long long searchExits,
+                const char *allocation = nullptr) {
         if (!observationsReceived)
             throw std::runtime_error("missing native observation");
         if (std::find(targetsWritten.begin(), targetsWritten.end(), 0) != targetsWritten.end())
@@ -141,7 +142,9 @@ class RolloutFile {
               << ",\"search_leaves\":" << leaves << ",\"search_game_actions\":" << branchActions
               << ",\"search_decisions\":" << studentDecisions << ",\"search_cutoff\":" << cutoffs
               << ",\"search_exit\":" << searchExits << ",\"search_transitions\":" << branchMoves << ",\"battle_pages\":" << pages
-              << ",\"optimizer_updates\":0}";
+              << ",\"optimizer_updates\":0";
+        if (allocation) stats << ",\"search_allocation\":\"" << allocation << '"';
+        stats << '}';
         stats.close();
         std::filesystem::rename(staging, target);
     }

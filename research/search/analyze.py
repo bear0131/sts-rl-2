@@ -499,8 +499,25 @@ def main() -> None:
     cf.add_argument("--bank", type=Path)
     cf.add_argument("--out", type=Path)
 
+    games = sub.add_parser("games", help="Play every game in a fixed seed cohort to its first ending")
+    games.add_argument("checkpoint", type=Path)
+    games.add_argument("template", type=Path)
+    games.add_argument("modules", type=Path)
+    games.add_argument("out", type=Path)
+    games.add_argument("--binary", default="sts-search-audit")
+    games.add_argument("--sampler", default="sts-branch-packet")
+    games.add_argument("--preset", required=True)
+    games.add_argument("--seed", type=int, required=True)
+    games.add_argument("--first", type=int, default=0)
+    games.add_argument("--count", type=int, default=128)
+    games.add_argument("--chunk", type=int, default=384)
+    games.add_argument("--limit", type=int, default=6000)
+
     args = p.parse_args()
-    if args.cmd == "pack":
+    if args.cmd == "games":
+        from .cohort import run_games
+        run_games(args)
+    elif args.cmd == "pack":
         bank = RootLeafBank.from_raw_dumps(args.dump_dirs, args.collect_meta)
         bank.save(args.out_dir)
         print(json.dumps({"packed_roots": len(bank), "out": str(args.out_dir)}))

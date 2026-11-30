@@ -21,6 +21,52 @@ struct RolloutTune {
     int liveBatch = 64;
     int waveLimit = 1;
     sts::train::SearchRaceConfig race{};
+
+    void applyRacePreset(const std::string &name) {
+        if (name == "off") {
+            race.enabled = 0;
+        } else if (name == "paired-precision") {
+            race.enabled = sts::train::SearchRaceConfig::pairedPrecision;
+        } else if (name == "hq") {
+            race.enabled = 1;
+            race.w0Normal = 6;
+            race.w0Boss = 10;
+            race.stepNormal = 256;
+            race.stepBoss = 1024;
+            race.maxWorldsNormal = 48;
+            race.maxWorldsBoss = 160;
+            race.maxSurvivorsWave1 = 0;
+            race.zElim = 2.0f;
+            race.elimMargin = 0.005f;
+            race.tieMargin = 0.005f;
+        } else if (name == "balanced") {
+            race.enabled = 1;
+            race.w0Normal = 4;
+            race.w0Boss = 6;
+            race.stepNormal = 256;
+            race.stepBoss = 1024;
+            race.maxWorldsNormal = 32;
+            race.maxWorldsBoss = 96;
+            race.maxSurvivorsWave1 = 0;
+            race.zElim = 1.65f;
+            race.elimMargin = 0.008f;
+            race.tieMargin = 0.008f;
+        } else if (name == "fast") {
+            race.enabled = 1;
+            race.w0Normal = 3;
+            race.w0Boss = 5;
+            race.stepNormal = 256;
+            race.stepBoss = 1024;
+            race.maxWorldsNormal = 24;
+            race.maxWorldsBoss = 80;
+            race.maxSurvivorsWave1 = 0;
+            race.zElim = 1.60f;
+            race.elimMargin = 0.008f;
+            race.tieMargin = 0.01f;
+        } else {
+            throw std::runtime_error("unknown race preset: " + name);
+        }
+    }
 };
 SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::CombatTeacher &model,
                               const Roots &packet, int count, int cap, int shards, CUdeviceptr lanes,
@@ -207,8 +253,12 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         live.runOn(s, "rollout_finish_decision", successors ? count : std::min(count, 32), 128, real, scores,
                    states, leases, progress, played, worlds, budgets, cap, remaining, inventory, exits, upper, successors);
     };
+    const bool precision = tune.race.enabled == sts::train::SearchRaceConfig::pairedPrecision;
+    const char *reduceKernel = precision ? "rollout_reduce_paired_precision" : "rollout_reduce_ready";
+    if (precision)
+        require(live.functions.count(reduceKernel), "paired-precision needs a matching live.cubin");
     auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag, CUgraphConditionalHandle drain) {
-        live.runOn(stream, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining,
+        live.runOn(stream, reduceKernel, std::min(count, 32), 128, scores, cap, budgets, order, remaining,
                    boss, pool, tune.race);
         check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), stream), "clear packet counts");
         live.runOn(stream, "rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
@@ -295,7 +345,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             finishGames(s, successors);
         });
         const auto reduced = job(reduce, [&](CUstream s) {
-            live.runOn(s, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining,
+            live.runOn(s, reduceKernel, std::min(count, 32), 128, scores, cap, budgets, order, remaining,
                        boss, pool, tune.race);
         });
         const auto opened = job(roots, [&](CUstream s) {
@@ -304,7 +354,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         });
         const auto seeded = job(seeds, [&](CUstream s) {
             live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
-                       order, cap, storage, leases, progress, queues, branchData, scores.slotSpec, tune.race.enabled);
+                       order, cap, storage, leases, progress, queues, branchData, scores.slotSpec, int(tune.race.enabled && !precision));
         });
         const auto started = job(actions, [&](CUstream s) {
             live.runOn(s, "rollout_start_search_actions", actionBlocks, actionThreads, batches.actions, storage, progress,

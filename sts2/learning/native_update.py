@@ -259,6 +259,8 @@ def update(directory, checkpoint, output, exchange=None, iteration_start_ns=None
         recent=list(recent),
         recent_slots=latest,
     )
+    if "search_allocation" in collection:
+        saved["native_search_allocation"] = collection["search_allocation"]
     if muon is not None:
         saved["muon"] = muon.state_dict()
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", delete=False) as tmp:

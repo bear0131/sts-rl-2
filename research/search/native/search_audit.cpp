@@ -62,51 +62,6 @@ using Roots = sts::train::CombatSnapshot;
 #include "resident_rooms.inc"
 #include "student_search.inc"
 
-sts::train::SearchRaceConfig makeRacePreset(const std::string &name) {
-    sts::train::SearchRaceConfig race{};
-    if (name == "off") {
-        race.enabled = 0;
-    } else if (name == "hq") {
-        race.enabled = 1;
-        race.w0Normal = 6;
-        race.w0Boss = 10;
-        race.stepNormal = 256;
-        race.stepBoss = 1024;
-        race.maxWorldsNormal = 48;
-        race.maxWorldsBoss = 160;
-        race.maxSurvivorsWave1 = 0;
-        race.zElim = 2.0f;
-        race.elimMargin = 0.005f;
-        race.tieMargin = 0.005f;
-    } else if (name == "balanced") {
-        race.enabled = 1;
-        race.w0Normal = 4;
-        race.w0Boss = 6;
-        race.stepNormal = 256;
-        race.stepBoss = 1024;
-        race.maxWorldsNormal = 32;
-        race.maxWorldsBoss = 96;
-        race.maxSurvivorsWave1 = 0;
-        race.zElim = 1.65f;
-        race.elimMargin = 0.008f;
-        race.tieMargin = 0.008f;
-    } else if (name == "fast") {
-        race.enabled = 1;
-        race.w0Normal = 3;
-        race.w0Boss = 5;
-        race.stepNormal = 256;
-        race.stepBoss = 1024;
-        race.maxWorldsNormal = 24;
-        race.maxWorldsBoss = 80;
-        race.maxSurvivorsWave1 = 0;
-        race.zElim = 1.60f;
-        race.elimMargin = 0.008f;
-        race.tieMargin = 0.01f;
-    } else {
-        throw std::runtime_error("unknown race preset: " + name);
-    }
-    return race;
-}
 
 std::uint64_t mix64(std::uint64_t v) {
     v += 0x9e3779b97f4a7c15ULL;
@@ -681,7 +636,7 @@ int cmdCollect(int argc, char **argv) {
     Module live(livePath.c_str()), rooms(roomPath.c_str());
 
     RolloutTune tune{};
-    tune.race = makeRacePreset(preset);
+    tune.applyRacePreset(preset);
 
     // Track per-original-slot episode & fight boundaries so game_id / fight_id
     // are exact and consecutive roots of the same fight stay grouped together.
@@ -845,12 +800,14 @@ int cmdDumpBank(int argc, char **argv) {
     int maxRoots = -1;
     int evalWorlds = 128;
     int batchSize = 32;
+    std::string candidate;
     for (int i = 6; i + 1 < argc; i += 2) {
         std::string f = argv[i];
         if (f == "--start-root") startRoot = std::stoi(argv[i + 1]);
         else if (f == "--max-roots") maxRoots = std::stoi(argv[i + 1]);
         else if (f == "--eval-worlds") evalWorlds = std::stoi(argv[i + 1]);
         else if (f == "--batch") batchSize = std::stoi(argv[i + 1]);
+        else if (f == "--candidate") candidate = argv[i + 1];
         else throw std::runtime_error("unknown dump-bank option: " + f);
     }
     require(evalWorlds > 0 && evalWorlds % 32 == 0, "eval-worlds must be a positive multiple of 32");
@@ -884,6 +841,8 @@ int cmdDumpBank(int argc, char **argv) {
 
     std::vector<int32_t> normVisitsAll, normChosenIdx;
     std::vector<float> normMeansAll, normLogpAll, normValueAll;
+    std::vector<int32_t> candidateVisits;
+    std::vector<float> candidateMeans, candidateLogp;
 
     std::vector<float> noSearchLogpAll, noSearchValueAll, refHighLogpAll, refHighValueAll;
     std::vector<json> metaOut;
@@ -906,13 +865,19 @@ int cmdDumpBank(int argc, char **argv) {
 
         // Pass A: Exact GPU Fast
         RolloutTune tuneFast{};
-        tuneFast.race = makeRacePreset("fast");
+        tuneFast.applyRacePreset("fast");
         auto fastOut = runPacketWindow(cp, batch, live, rooms, 1, tuneFast, false, true);
 
         // Pass B: Exact GPU Normal
         RolloutTune tuneNorm{};
-        tuneNorm.race = makeRacePreset("off");
+        tuneNorm.applyRacePreset("off");
         auto normOut = runPacketWindow(cp, batch, live, rooms, 1, tuneNorm, false, true);
+        SingleStepOut candidateOut;
+        if (!candidate.empty()) {
+            RolloutTune tune{};
+            tune.applyRacePreset(candidate);
+            candidateOut = runPacketWindow(cp, batch, live, rooms, 1, tune, false, true);
+        }
 
         // Determine per-root legal count n and canonical publicOrder from Pass A
         std::vector<int> ns(B), ws(B);
@@ -1078,6 +1043,12 @@ int cmdDumpBank(int argc, char **argv) {
                 if (btn == fastOut.steps[g].action.button) fChosen = a;
 
                 normVisitsAll.push_back(normOut.visits[g * 198 + btn]);
+                if (!candidate.empty()) {
+                    require(candidateOut.publicOrder[g * 198 + a] == btn, "candidate action order changed");
+                    candidateVisits.push_back(candidateOut.visits[g * 198 + btn]);
+                    candidateMeans.push_back(candidateOut.means[g * 198 + btn]);
+                    candidateLogp.push_back(candidateOut.behavior[g * 198 + btn]);
+                }
                 normMeansAll.push_back(normOut.means[g * 198 + btn]);
                 normLogpAll.push_back(normOut.behavior[g * 198 + btn]);
                 if (btn == normOut.steps[g].action.button) nChosen = a;
@@ -1143,6 +1114,11 @@ int cmdDumpBank(int argc, char **argv) {
     writeBin(outDir / "gpu_normal_logp.f32", normLogpAll);
     writeBin(outDir / "gpu_normal_value.f32", normValueAll);
     writeBin(outDir / "gpu_normal_chosen_idx.i32", normChosenIdx);
+    if (!candidate.empty()) {
+        writeBin(outDir / "candidate_visits.i32", candidateVisits);
+        writeBin(outDir / "candidate_means.f32", candidateMeans);
+        writeBin(outDir / "candidate_logp.f32", candidateLogp);
+    }
 
     writeBin(outDir / "no_search_logp.f32", noSearchLogpAll);
     writeBin(outDir / "no_search_value.f32", noSearchValueAll);
@@ -1162,6 +1138,7 @@ int cmdDumpBank(int argc, char **argv) {
         {"eval_worlds", evalWorlds},
         {"max_value_isolation_drift", maxValueDrift},
     };
+    if (!candidate.empty()) idx["candidate"] = candidate;
     {
         std::ofstream out(outDir / "bank_index.json");
         out << idx.dump(2) << '\n';
@@ -1296,7 +1273,7 @@ int cmdReplayCf(int argc, char **argv) {
     }
     Module live(livePath.c_str()), rooms(roomPath.c_str());
     RolloutTune tune{};
-    tune.race = makeRacePreset(contPreset);
+    tune.applyRacePreset(contPreset);
 
     struct JobMeta {
         int caseIdx;
@@ -1560,12 +1537,68 @@ int cmdReplayCf(int argc, char **argv) {
     return 0;
 }
 
+// Start whole games at Neow with the character, ascension, reward rules and
+// time limit of the training run. Independently keyed lanes pair all three RNG
+// streams across policies, even if an earlier game takes a different path.
+int seedGames(int argc, char **argv) {
+    require(argc >= 6 && argc <= 8, "usage: seed-games TEMPLATE_STSBAT OUT_STSBAT SEED FIRST COUNT [RANK [ROUND]]");
+    std::ifstream in(argv[1], std::ios::binary);
+    const auto source = Roots::read(in);
+    const auto &example = source.rooms.begin()->second;
+    const auto seed = std::stoull(argv[3]);
+    const int first = std::stoi(argv[4]), count = std::stoi(argv[5]);
+    require(first >= 0 && count > 0 && count <= 4096, "invalid cohort range");
+    Roots cohort;
+    cohort.rank = argc >= 7 ? std::stoi(argv[6]) : source.rank;
+    cohort.round = argc == 8 ? std::stoi(argv[7]) : source.round;
+    cohort.slots = count;
+    for (int slot = 0; slot < count; ++slot) {
+        const sts::rollout::Decision lane{sts::rollout::newLaneKey(seed, std::uint64_t(first) + slot), 0};
+        const auto gameSeed = sts::rollout::ticket(lane, sts::rollout::Draw::RootNonce) >> 1;
+        sts::GameContext game(example.room.cc, gameSeed, example.room.ascension);
+        game.fixedRewardWorldline = example.room.fixedRewardWorldline;
+        cohort.captureRoom(slot, game, lane);
+        auto &saved = cohort.rooms.at(slot);
+        saved.episodeStart = 1;
+        saved.elapsed = 0;
+        saved.episodeLimit = example.episodeLimit;
+    }
+    writeAdvanced(cohort, argv[2]);
+    return 0;
+}
+
+int selectGames(int argc, char **argv) {
+    require(argc == 4, "usage: select-games BOUNDARY SLOT_IDS_JSON OUT_STSBAT");
+    std::ifstream in(argv[1], std::ios::binary), ids(argv[2]);
+    const auto source = Roots::read(in);
+    const auto slots = json::parse(ids).get<std::vector<int>>();
+    Roots subset;
+    subset.rank = source.rank;
+    subset.round = source.round;
+    subset.slots = source.slots;
+    for (int slot : slots) {
+        const auto &s = source.rooms.at(slot);
+        if (s.battleWords.empty())
+            subset.captureRoom(slot, s.room, s.lane, s.cursor);
+        else
+            subset.captureDevice(slot, s.room, s.prefix, s.budget, s.lane, s.cursor, s.battleWords);
+        auto &saved = subset.rooms.at(slot);
+        saved.elapsed = s.elapsed;
+        saved.episodeLimit = s.episodeLimit;
+        saved.episodeStart = s.episodeStart;
+    }
+    writeAdvanced(subset, argv[3]);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     try {
-        require(argc >= 2, "usage: sts-search-audit <collect|dump-bank|score-teacher|replay-cf> ...");
+        require(argc >= 2, "usage: sts-search-audit <collect|dump-bank|score-teacher|replay-cf|seed-games|select-games> ...");
         const std::string cmd = argv[1];
+        if (cmd == "seed-games") return seedGames(argc - 1, argv + 1);
+        if (cmd == "select-games") return selectGames(argc - 1, argv + 1);
         check(cuInit(0), "CUDA init");
         CUdevice device;
         CUcontext context;

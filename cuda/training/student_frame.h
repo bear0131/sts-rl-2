@@ -45,6 +45,9 @@ struct RealWork {
     RoomFlow rooms;
 };
 struct SearchRaceConfig {
+    static constexpr int pairedPrecision = 2;
+    static constexpr int pilotWorlds = 18;
+    static constexpr float maxContrastSE = 0.005f;
     int enabled = 0;
     int w0Normal = 4;
     int w0Boss = 6;

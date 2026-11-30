@@ -122,7 +122,14 @@ void restoreExits(Arena &mem, const Module &module, const Roots &packet, CUdevic
 }
 void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live,
              const Module &roomModule, const char *handoffFile, const char *advancedFile,
-             const char *trajectoryFile, int horizon, const RolloutTune &tune) {
+             const char *trajectoryFile, int horizon, const RolloutTune &tune,
+             const char *episodeFile) {
+    std::ofstream episodeLog;
+    if (episodeFile) {
+        episodeLog.open(episodeFile);
+        require(bool(episodeLog), "cannot open episode log");
+        episodeLog << "slot,ordinal,win,truncated,floor\n";
+    }
     Arena mem;
     c10::InferenceMode inference;
     auto contexts = packet.contexts;
@@ -412,6 +419,12 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 epActSum += curAct[g];
             }
             if (end) {
+                if (episodeFile) {
+                    const bool won = room.phase && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) ||
+                                                    room.newAct > 3);
+                    episodeLog << rooms.slots[g] << ',' << allLanes[g].ordinal + step + 1 << ',' << won
+                               << ',' << (!endedNaturally && limit.truncated) << ',' << curFloor[g] << '\n';
+                }
                 curFloor[g] = 0;
                 curAct[g] = 1;
             }
@@ -531,6 +544,10 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
 #endif
     live.run("rollout_destroy_battles", (count + 7) / 8, 8, states, made, count);
     rooms.release();
+    if (episodeFile) {
+        episodeLog.close();
+        require(bool(episodeLog), "incomplete episode log");
+    }
     check(cuCtxSynchronize(), "retire battle packet");
     const double totalSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const int epTotal = epWins + epLosses + epTruncs;
@@ -542,10 +559,14 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
               << " episodes=" << epTotal << " wins=" << epWins << " losses=" << epLosses
               << " truncations=" << epTruncs << " win_rate=" << winRate
               << " avg_end_floor=" << avgFloor << " total_env_reward=" << totalEnvReward << '\n';
-    if (archive)
+    if (archive) {
+        const char *allocation = tune.race.enabled == sts::train::SearchRaceConfig::pairedPrecision
+                                     ? "paired-precision-v1"
+                                     : (tune.race.enabled ? "paired-racing" : "uniform");
         archive->finish(starts, totalSec,
                         samples, moves + upperMoves, searched, allocations, search.buttons, search.transitions,
-                        physicalPages, search.draws, search.cutoffs, resolved - anchors);
+                        physicalPages, search.draws, search.cutoffs, resolved - anchors, allocation);
+    }
     std::cout << "rank=" << cp.rank << " round=" << cp.round << " owners=" << count << " battles=" << initial
               << " search_pages=" << physicalPages << " search_roots=" << searched
               << " upper=" << packet.upper() << " exits=" << packet.anchors.size()
@@ -562,54 +583,12 @@ int main(int argc, char **argv) {
         const char *handoffFile = nullptr;
         const char *advancedFile = nullptr;
         const char *trajectoryFile = nullptr;
+        const char *episodeFile = nullptr;
         require(argc >= 5 && (argc - 5) % 2 == 0,
                 "expected model.pt current-state.stsbat live.cubin room.cubin [--steps N] [--save-advanced "
-                "FILE] [--trajectory DIR] [--race-preset off|hq|balanced|fast]");
+                "FILE] [--trajectory DIR] [--race-preset off|hq|balanced|fast|paired-precision]");
         int horizon = 768;
         RolloutTune tune{};
-        auto applyRacePreset = [&](const std::string &name) {
-            if (name == "off") {
-                tune.race.enabled = 0;
-            } else if (name == "hq") {
-                tune.race.enabled = 1;
-                tune.race.w0Normal = 6;
-                tune.race.w0Boss = 10;
-                tune.race.stepNormal = 256;
-                tune.race.stepBoss = 1024;
-                tune.race.maxWorldsNormal = 48;
-                tune.race.maxWorldsBoss = 160;
-                tune.race.maxSurvivorsWave1 = 0;
-                tune.race.zElim = 2.0f;
-                tune.race.elimMargin = 0.005f;
-                tune.race.tieMargin = 0.005f;
-            } else if (name == "balanced") {
-                tune.race.enabled = 1;
-                tune.race.w0Normal = 4;
-                tune.race.w0Boss = 6;
-                tune.race.stepNormal = 256;
-                tune.race.stepBoss = 1024;
-                tune.race.maxWorldsNormal = 32;
-                tune.race.maxWorldsBoss = 96;
-                tune.race.maxSurvivorsWave1 = 0;
-                tune.race.zElim = 1.65f;
-                tune.race.elimMargin = 0.008f;
-                tune.race.tieMargin = 0.008f;
-            } else if (name == "fast") {
-                tune.race.enabled = 1;
-                tune.race.w0Normal = 3;
-                tune.race.w0Boss = 5;
-                tune.race.stepNormal = 256;
-                tune.race.stepBoss = 1024;
-                tune.race.maxWorldsNormal = 24;
-                tune.race.maxWorldsBoss = 80;
-                tune.race.maxSurvivorsWave1 = 0;
-                tune.race.zElim = 1.60f;
-                tune.race.elimMargin = 0.008f;
-                tune.race.tieMargin = 0.01f;
-            } else {
-                throw std::runtime_error("unknown race preset: " + name);
-            }
-        };
         auto parseInt = [](const char *s, int minVal, const char *err) {
             std::size_t end;
             int v = std::stoi(s, &end);
@@ -629,6 +608,8 @@ int main(int argc, char **argv) {
                 advancedFile = val;
             else if (flag == "--trajectory")
                 trajectoryFile = val;
+            else if (flag == "--episode-log")
+                episodeFile = val;
             else if (flag == "--steps" || flag == "--combat-steps")
                 horizon = parseInt(val, 1, "invalid combat step limit");
             else if (flag == "--effect-block-dim")
@@ -655,9 +636,9 @@ int main(int argc, char **argv) {
             else if (flag == "--wave-limit")
                 tune.waveLimit = parseInt(val, 1, "invalid wave limit");
             else if (flag == "--race-preset")
-                applyRacePreset(val);
+                tune.applyRacePreset(val);
             else if (flag == "--race")
-                tune.race.enabled = parseInt(val, 0, "invalid race flag");
+                tune.race.enabled = int(parseInt(val, 0, "invalid race flag") != 0);
             else if (flag == "--race-w0")
                 tune.race.w0Normal = parseInt(val, 1, "invalid race w0");
             else if (flag == "--race-boss-w0")
@@ -721,7 +702,8 @@ int main(int argc, char **argv) {
         check(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 512ull << 20), "device heap");
         {
             Module live(argv[3]), rooms(argv[4]);
-            execute(checkpoint, packet, live, rooms, handoffFile, advancedFile, trajectoryFile, horizon, tune);
+            execute(checkpoint, packet, live, rooms, handoffFile, advancedFile, trajectoryFile, horizon, tune,
+                    episodeFile);
         }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &error) {
