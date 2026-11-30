@@ -1,4 +1,4 @@
-"""Build a standalone four-step experiment from a configured native sampler build.
+"""Build a standalone fixed-action experiment from a configured native sampler build.
 
 The normal CMake target, its cubins and its source tree are never modified.
 On Linux: python build_fixed_student_benchmark.py SOURCE BUILD NEW_DIRECTORY
@@ -22,7 +22,7 @@ def build(source, configured, out):
     search = (production / "student_search.inc").read_text()
     setup = r"""
     static_assert(offsetof(SearchLeaf, rng) == 0 && studentButtons < 255);
-    require(real.window.limit == 4, "fixed-action experiment is limited to four steps");
+    require(real.window.limit > 0 && real.window.limit <= 96, "fixed-action experiment supports up to 96 steps");
     auto setting = [](const char *name) -> std::string {
         auto p = std::getenv(name);
         require(p && *p, name);
