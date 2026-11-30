@@ -1,0 +1,282 @@
+{
+  "run_id": "token4x128-885-ent0-vclip005-20261130",
+  "rounds": [
+    {
+      "round": 932,
+      "weight_sha256": "751706c244771ae3897a57b73c1ba41f546ee2d20a0dcc77ffb8836ab5e22b88",
+      "ranks": [
+        {
+          "rank": 0,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-932.pt": {
+              "bytes": 41233114,
+              "sha256": "f1a78ba424ad0bbf5b7cb0beff822fdbd4cfc9c1ac98ddbfe3ab38f7f6ffd42a"
+            },
+            "round-932.json": {
+              "bytes": 15198,
+              "sha256": "ab49a12bb49593717485f1d111026edacc7ba2175ed504435d91d762d6a73888"
+            }
+          }
+        },
+        {
+          "rank": 1,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-932.pt": {
+              "bytes": 40944986,
+              "sha256": "8777bd7559c8c64e52382748c400ec64a8b1db3213dc53a9277b55db7284e69e"
+            },
+            "round-932.json": {
+              "bytes": 15174,
+              "sha256": "474f47ca0abafb68c4c2bea4c7d28c98f9f264d3ce21bbd59dbd6aeaf9bf40e2"
+            }
+          }
+        },
+        {
+          "rank": 2,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-932.pt": {
+              "bytes": 41130458,
+              "sha256": "debee833087b2022d36d73a3d9247a5e9a2458f35d09ce6cba1ee0168265ac16"
+            },
+            "round-932.json": {
+              "bytes": 15159,
+              "sha256": "9e057069cb87172feab61dd70ba44429c59ddccb406a4696232f4cffcc46107c"
+            }
+          }
+        },
+        {
+          "rank": 3,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-932.pt": {
+              "bytes": 40986906,
+              "sha256": "9e5973cafa84a172efc06ebd8674ee1106bbbaa2d7193ae153311958d2e8d910"
+            },
+            "round-932.json": {
+              "bytes": 15152,
+              "sha256": "34d1e7f577b4c8da70fe43da2f7acf4ea9cf77f04e450044629bd5cee8effab8"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "round": 933,
+      "weight_sha256": "c944170508bf441fb876c5f8c52ad07abda686574699a84cc30a9f70ffed5092",
+      "ranks": [
+        {
+          "rank": 0,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-933.pt": {
+              "bytes": 40924122,
+              "sha256": "d447232edf4965658648bf2d219bfc65e3501762ffa88c0b6642e47c82317ed1"
+            },
+            "round-933.json": {
+              "bytes": 15187,
+              "sha256": "da5ec1074da97b1a93cd1773b1dbde51ace247e89f6eff45fb33bccb23212c69"
+            }
+          }
+        },
+        {
+          "rank": 1,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-933.pt": {
+              "bytes": 41028826,
+              "sha256": "415294b7c99ce892914ceb1f38f10802095c42c711bfadda6b89d50522a9bd8e"
+            },
+            "round-933.json": {
+              "bytes": 15173,
+              "sha256": "f1c5f4ed96f7504f3bc6539feea799597a389a5ee8a63b33b63878bb8593adfa"
+            }
+          }
+        },
+        {
+          "rank": 2,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-933.pt": {
+              "bytes": 40797530,
+              "sha256": "e131117f1643d24622c4daa647f04a266d810e808b08ea8b57561d56b6a24c84"
+            },
+            "round-933.json": {
+              "bytes": 15182,
+              "sha256": "01d0bb1cd473b1e98c7a22100e794ef209f3399acb9e4c3ca4e141dfb14e3968"
+            }
+          }
+        },
+        {
+          "rank": 3,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-933.pt": {
+              "bytes": 40908954,
+              "sha256": "734959a8f527e16970de4d16e419ed78fefffbd60b39795e6075647f76876f80"
+            },
+            "round-933.json": {
+              "bytes": 15118,
+              "sha256": "c0098e8a991c79bb3996e2949b7cd8bc1173eede7718631b4528221daf447280"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "round": 934,
+      "weight_sha256": "0f7d68ffd726e28f9a5798284e3f45483e63a0d41e095d5b40b36a00f5189f12",
+      "ranks": [
+        {
+          "rank": 0,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-934.pt": {
+              "bytes": 40721690,
+              "sha256": "3d3099f17c55a523b3f68ebbdfed4139d8237a199f2c2da09c73ba94c246e4bb"
+            },
+            "round-934.json": {
+              "bytes": 15167,
+              "sha256": "b623de9980aba95e5e2c2dcaadb167b80dfa51c1e81c12bd7801950dbcfa712e"
+            }
+          }
+        },
+        {
+          "rank": 1,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-934.pt": {
+              "bytes": 41109466,
+              "sha256": "a4380c402cb26221b1bb352cf90103a6b71f4f04c6ec98e4fc4b055d37956731"
+            },
+            "round-934.json": {
+              "bytes": 15156,
+              "sha256": "aaa3c3f856be13f258246ef4cc33c675f69b5910311eba7184aad2f1b15cf1d1"
+            }
+          }
+        },
+        {
+          "rank": 2,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-934.pt": {
+              "bytes": 41047130,
+              "sha256": "a45ab78b6128216da3a0062e7f6a3fd5112b0b0b00a523532c5f35b773f8349b"
+            },
+            "round-934.json": {
+              "bytes": 15207,
+              "sha256": "d0637abd87ed4edb6dcf2203f81271cd8b1228e53dbc074694670b8ce456204f"
+            }
+          }
+        },
+        {
+          "rank": 3,
+          "slots": 128,
+          "rng_streams": 130,
+          "adam_state_entries": 213,
+          "muon_state_entries": 24,
+          "files": {
+            "checkpoint-934.pt": {
+              "bytes": 40894490,
+              "sha256": "f409aa2f5437a79de8a6b376dce47089655675df7a8da69ea6379f6d20e98bb1"
+            },
+            "round-934.json": {
+              "bytes": 15170,
+              "sha256": "aefdc32d62a391b101e620623595cdb8817330a0485b3718afaf7a39b016ffec"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "fixed_at": {
+    "932_and_933": "2026-11-30T13:10:12+08:00",
+    "934": "2026-11-30T13:13:30+08:00"
+  },
+  "bytes_in_checkpoints_and_reports": 491909715,
+  "same_round_win_windows": [
+    {
+      "first": 898,
+      "last": 909,
+      "original": {
+        "recent_400_wins_sum": 3085,
+        "recent_400_rounds": 12,
+        "natural_wins": 3331,
+        "natural_games": 5169
+      },
+      "current": {
+        "recent_400_wins_sum": 3238,
+        "recent_400_rounds": 12,
+        "natural_wins": 3518,
+        "natural_games": 5189
+      }
+    },
+    {
+      "first": 910,
+      "last": 921,
+      "original": {
+        "recent_400_wins_sum": 3192,
+        "recent_400_rounds": 12,
+        "natural_wins": 3375,
+        "natural_games": 5078
+      },
+      "current": {
+        "recent_400_wins_sum": 3311,
+        "recent_400_rounds": 12,
+        "natural_wins": 3536,
+        "natural_games": 5134
+      }
+    },
+    {
+      "first": 922,
+      "last": 933,
+      "original": {
+        "recent_400_wins_sum": 3233,
+        "recent_400_rounds": 12,
+        "natural_wins": 3513,
+        "natural_games": 5215
+      },
+      "current": {
+        "recent_400_wins_sum": 3284,
+        "recent_400_rounds": 12,
+        "natural_wins": 3517,
+        "natural_games": 5147
+      }
+    }
+  ]
+}
