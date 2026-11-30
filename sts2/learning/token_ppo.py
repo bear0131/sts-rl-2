@@ -10,6 +10,7 @@ from torch import nn
 from sts2.decision.token_distillation import EntityPlayoutStudent, TokenPlayoutStudent, WholeGameTokenPolicy
 from sts2.decision.upper_tokens import EXIT
 from sts2.search.precision import full_precision
+from .upper_exploration import conditional_logp
 
 POOLED_PILE_LAYOUT = "weighted-card-mean-per-zone-v1"
 
@@ -36,6 +37,8 @@ class TokenConfig:
     initial_lr_end_round: int = 64
     combat_return: str = "anchor"
     value_clip: float | None = None
+    outer_lambda: float | None = None
+    upper_smooth_hot: bool = False
 
     def __post_init__(self):
         if self.microbatch < 1:
@@ -46,6 +49,8 @@ class TokenConfig:
             raise ValueError("lr must be finite and positive")
         if not 0 <= self.room_lambda <= 1:
             raise ValueError("room_lambda must be between zero and one")
+        if self.outer_lambda is not None and (self.combat_return != "dual-gae" or not 0 <= self.outer_lambda <= 1):
+            raise ValueError("outer_lambda requires dual-gae and a value between zero and one")
         if not np.isfinite(self.adam_eps) or self.adam_eps <= 0:
             raise ValueError("adam_eps must be finite and positive")
         if self.initial_lr is not None and (not np.isfinite(self.initial_lr) or self.initial_lr <= 0):
@@ -366,6 +371,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                                  separate=cfg.combat_return == "dual-gae", exchange=exchange), device=device)
     old_values = (torch.as_tensor(buf.values.reshape(rows), device=device).float()
                   if cfg.value_clip is not None else None)
+    hot = (torch.as_tensor(buf.upper_hot.reshape(rows), device=device)
+           if cfg.upper_smooth_hot else None)
     count = Counter()
     steps = 0
     sync_seconds = 0.0
@@ -395,7 +402,8 @@ def _update_tokens(agent, adam, buf, cfg, exchange, rng, loss_gradients, muon, s
                     )
                     distill = kl_rows.sum()
                 legal = part["combat_legal"].bool()
-                lp = logits.float().log_softmax(1)
+                lp = (conditional_logp(logits, hot[ids]) if hot is not None and screen not in (EXIT, -1)
+                      else logits.float().log_softmax(1))
                 taken_lp = lp.gather(1, actions[ids, None]).flatten()
                 delta = taken_lp - old_lp[ids]
                 ratio = delta.exp()

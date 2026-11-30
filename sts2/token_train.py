@@ -32,7 +32,8 @@ def weight_vector(net):
 def checkpoint_signature(signature):
     # Original schema 1 checkpoints used constant LR and fixed lambda and epsilon.
     config = {"room_lambda": 1.0, "adam_eps": 1e-5, "initial_lr": None,
-              "combat_return": "anchor", "value_clip": None, **signature["config"]}
+              "combat_return": "anchor", "value_clip": None, "outer_lambda": None, "upper_smooth_hot": False,
+              **signature["config"]}
     # The first early-LR launch finished its taper immediately before its original switch.
     config.setdefault("initial_lr_end_round", max(1, config["anchor_round"] - 1)
                       if config["initial_lr"] is not None else 64)
@@ -57,7 +58,8 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["shared_hand_slot"] = True
     parent = requested.get("fork_from")
     if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
-        for field in ("combat_return", "normal_budget", "boss_budget", "batch", "entropy", "value_clip"):
+        for field in ("combat_return", "normal_budget", "boss_budget", "batch", "entropy", "value_clip",
+                      "outer_lambda", "upper_smooth_hot"):
             saved["config"][field] = requested["config"][field]
         return dict(saved, run_id=requested["run_id"], fork_from=parent) == requested
     previous = saved["config"]["anchor_round"]
@@ -383,6 +385,9 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             learning_rate=learning_rate,
             ppo_loss_weights={"value": cfg.value_weight, "entropy": cfg.entropy},
             value_clip=cfg.value_clip,
+            combat_lambda=cfg.room_lambda,
+            outer_lambda=cfg.outer_lambda if cfg.outer_lambda is not None else cfg.room_lambda,
+            upper_smooth_hot=cfg.upper_smooth_hot,
             muon_learning_rate=muon.param_groups[0]["lr"] if muon is not None else None,
             normal_budget=cfg.normal_budget,
             boss_budget=cfg.boss_budget,
@@ -483,6 +488,9 @@ if __name__ == "__main__":
     cli.add_argument("--fork-from", type=fork_source, metavar="RUN:ROUND",
                      help="restore the named parent's complete checkpoint when starting this run")
     cli.add_argument("--room-lambda", type=float, default=TokenConfig.room_lambda)
+    cli.add_argument("--outer-lambda", type=float, help="upper clock lambda for dual GAE (defaults to --room-lambda)")
+    cli.add_argument("--upper-smooth-hot", action="store_true",
+                     help="sample at T=30 on up to 5%% of upper choices as T=1 confidence rises from 99%% to 100%%")
     cli.add_argument("--adam-eps", type=float, default=TokenConfig.adam_eps)
     cli.add_argument("--initial-lr", type=float,
                      help="early learning rate, held for half the taper period then reduced linearly")
@@ -518,6 +526,8 @@ if __name__ == "__main__":
         boss_budget=args.boss_budget,
         combat_return=args.combat_return,
         room_lambda=args.room_lambda,
+        outer_lambda=args.outer_lambda,
+        upper_smooth_hot=args.upper_smooth_hot,
         adam_eps=args.adam_eps,
         initial_lr=args.initial_lr,
         initial_lr_end_round=args.initial_lr_end_round,

@@ -193,6 +193,11 @@ function datasets(runs=displayRuns()){""")
     ])
     specs.insert(1, ["价值裁剪比例", ["token/value_clip_active_fraction", "token/value_clip_outside_fraction"],
                      ["实际触发价值裁剪", "估值变化超过阈值"], True])
+    specs.append(["上层高温探索触发率", ["upper/hot_trigger_rate", "upper/hot_expected_rate"],
+                  ["实际用高温的比例 · 全部上层多选", "按触发函数计算的期望比例 · 同一分母"], True])
+    specs.append(["满血营火敲牌概率", ["upper/full_hp_smith_base_probability", "upper/full_hp_smith_behavior_probability",
+                                  "upper/full_hp_smith_choice_rate"],
+                  ["模型常温概率", "本次采样温度下的概率", "实际敲牌比例 · 休息和敲牌都可选"], True])
     if "function campfirePercent(" not in html and "function plot(i,sets," in html:
         html = html.replace("function plot(i,sets,", """function campfirePercent(p) {
  const v = p * 100;
@@ -233,6 +238,17 @@ function campfireCounts(""")
         html = html.replace("+campfireCounts(key,row);", "+(valueClip?valueClipCounts(key,row):campfireCounts(key,row));")
         html = html.replace("campfire&&finite(row?.[k])?' · '+campfireCounts(k,row)",
                             "(campfire||valueClip)&&finite(row?.[k])?' · '+(valueClip?valueClipCounts(k,row):campfireCounts(k,row))")
+    if "row['upper/multi_decisions']" not in html and "function campfireCounts(key,row) {" in html:
+        html = html.replace("const campfire=keys[0].startsWith", "const campfire=keys[0]==='upper/hot_trigger_rate' || "
+                            "keys[0]==='upper/full_hp_smith_base_probability' || keys[0].startsWith")
+        html = html.replace("function campfireCounts(key,row) {", """function campfireCounts(key,row) {
+ if (key.startsWith('upper/hot_')) {
+   const count = key==='upper/hot_expected_rate' ? row['upper/hot_expected'].toFixed(1) : row['upper/hot_count'];
+   return '高温 ' + count + ' / ' + row['upper/multi_decisions'].toLocaleString('zh-CN') + ' 次上层多选';
+ }
+ if (key.startsWith('upper/full_hp_smith_')) {
+   return '实际敲牌 ' + row['upper/full_hp_smith_chosen'] + ' / ' + row['upper/full_hp_both_decisions'] + ' 次满血营火';
+ }""")
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
@@ -649,6 +665,21 @@ def combine(reports, loss_weights=None):
             row[prefix + "chosen"] = stats["camp_rest_smith_chosen"]
             row[prefix + "choice_rate"] = ratio(stats["camp_rest_smith_chosen"], decisions)
             row[prefix + "policy_probability"] = ratio(stats["camp_rest_smith_sum"], decisions)
+    if all(report.get("upper_smooth_hot") for report in reports):
+        row.update({
+            "upper/multi_decisions": stats["upper_multi"],
+            "upper/hot_possible": stats["upper_hot_possible"],
+            "upper/hot_expected": stats["upper_hot_expected"],
+            "upper/hot_count": stats["upper_hot"],
+            "upper/hot_other_count": stats["upper_hot_other"],
+            "upper/hot_trigger_rate": ratio(stats["upper_hot"], stats["upper_multi"]),
+            "upper/hot_expected_rate": ratio(stats["upper_hot_expected"], stats["upper_multi"]),
+            "upper/full_hp_both_decisions": stats["camp_full_both"],
+            "upper/full_hp_smith_chosen": stats["camp_full_smith_chosen"],
+            "upper/full_hp_smith_base_probability": ratio(stats["camp_full_smith_base"], stats["camp_full_both"]),
+            "upper/full_hp_smith_behavior_probability": ratio(stats["camp_full_smith_behavior"], stats["camp_full_both"]),
+            "upper/full_hp_smith_choice_rate": ratio(stats["camp_full_smith_chosen"], stats["camp_full_both"]),
+        })
     return row
 
 

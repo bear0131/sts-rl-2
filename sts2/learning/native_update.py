@@ -69,6 +69,8 @@ def records(directory, schema, key, shape, columns):
 
 
 def training_batch(path, schema, agent, cfg, device, *, outer_lam=1.0):
+    if getattr(cfg, "upper_smooth_hot", False):
+        raise ValueError("native rollout records do not contain the selected upper temperature")
     horizon, slots = cfg.horizon, cfg.slots
     space = observation_space()
     columns = {k: (v.dtype, v.shape) for k, v in space.spaces.items()}
@@ -201,7 +203,8 @@ def update(directory, checkpoint, output, exchange=None, iteration_start_ns=None
         if len(muon.param_groups) == 2:
             muon.param_groups[1]["lr"] = student["lr"] * lr / cfg.lr
     agent.eval()
-    buf, done = training_batch(directory, schema, agent, cfg, device)
+    buf, done = training_batch(directory, schema, agent, cfg, device,
+                               outer_lam=cfg.outer_lambda if cfg.outer_lambda is not None else 1.0)
     collection = json.loads((directory / "collection.json").read_bytes())
     if collection["real_actions"] != cfg.horizon * cfg.slots or collection["optimizer_updates"]:
         raise ValueError("native collection receipt differs from the rank window")

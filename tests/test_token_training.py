@@ -15,6 +15,84 @@ from sts2.token_train import recovery_round
 
 
 class TokenPoolInputs(unittest.TestCase):
+    def test_smooth_hot_gate_conditional_sampling_and_ppo_ratio(self):
+        from sts2.learning.token_rollout import sample_buttons
+        from sts2.learning.upper_exploration import conditional_logp, select_upper_temperature, trigger_probability
+
+        np.testing.assert_allclose(trigger_probability(np.array([.8, .99, .9925, .995, .999, 1.])),
+                                   [0., 0., .0078125, .025, .0486, .05], atol=1e-14)
+        logits = torch.tensor([[0., -24., -torch.inf]]).repeat(20000, 1)
+        base = logits.log_softmax(1).numpy()
+        draws = (np.arange(len(base)) + .5) / len(base)
+        eligible = np.ones(len(base), bool)
+        behavior, local, hot, trigger = select_upper_temperature(base, draws, eligible)
+        actions, _ = sample_buttons(behavior, local)
+        self.assertEqual(hot.sum(), 1000)
+        self.assertEqual(actions.max(), 1)
+        self.assertAlmostEqual((actions[hot] == 1).mean(), 1 / (1 + np.exp(.8)), delta=.001)
+        self.assertFalse(actions[~hot].any())
+        torch.testing.assert_close(conditional_logp(logits, torch.as_tensor(hot)).gather(1,torch.as_tensor(actions[:,None])),
+                                   torch.from_numpy(behavior[np.arange(len(base)), actions])[:,None])
+        cols = [777, 1001, 3, 830]
+        sub = select_upper_temperature(base[cols], draws[cols], eligible[cols])
+        for actual, whole in zip(sub, (behavior, local, hot, trigger)):
+            np.testing.assert_array_equal(actual, whole[cols])
+        cold = select_upper_temperature(base, draws, ~eligible)
+        self.assertIs(cold[0], base)
+        self.assertIs(cold[1], draws)
+        self.assertFalse(cold[2].any() or cold[3].any())
+        scores = torch.tensor([[0., -3.], [0., -3.]], requires_grad=True)
+        conditional_logp(scores, torch.tensor([True, False]))[:, 1].sum().backward()
+        np.testing.assert_allclose(scores.grad[:, 1].numpy(), [torch.sigmoid(torch.tensor(.1)).item()/30,
+                                                               torch.sigmoid(torch.tensor(3.)).item()], rtol=1e-6)
+
+    def test_collection_uses_temperature_only_for_upper_choices(self):
+        from collections import deque
+        from types import SimpleNamespace
+        from sts2.game import action_space as A, game_actions as ga, vocab
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.learning.token_rollout import collect_tokens
+
+        rest, smith = (A._CAMP + ga.CAMPFIRE_OPTIONS[k] for k in ("rest", "smith"))
+
+        class Teacher(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                bias = torch.zeros(A.N_ACTIONS)
+                bias[smith] = -30.
+                self.bias = torch.nn.Parameter(bias)
+
+            def value(self, obs):
+                return torch.zeros(len(obs["phase"]), 1)
+
+            def forward(self, obs):
+                return self.bias.expand(len(obs["phase"]), -1).masked_fill(~obs["combat_legal"], -torch.inf), self.value(obs)
+
+        model = torch.nn.Module()
+        model.teacher = Teacher()
+        observations, games = [], []
+        for screen, forced, anchor in (("rest", False, False), ("rest", False, False), ("map", False, False),
+                                       ("rest", True, False), ("combat", False, False), ("combat", True, True)):
+            legal = np.zeros(A.N_ACTIONS, bool)
+            legal[rest], legal[smith] = True, not forced
+            obs = dict(phase=np.array([vocab.PHASE_VOCAB_INDEX[screen]]), combat_legal=legal,
+                       combat_exit_anchor=np.array([anchor]), run_hp=np.ones(3))
+            observations.append(obs)
+            games.append(SimpleNamespace(step=lambda _, before=obs: (before, 0., False, False, {})))
+        cfg = TokenConfig(horizon=1, slots=len(games), combat_return="dual-gae", room_lambda=.95,
+                          outer_lambda=1., upper_smooth_hot=True)
+        rng = [SimpleNamespace(random=lambda u=u: u) for u in (.049, .9, .049, .049, .049, .049)]
+        with patch("sts2.learning.token_rollout.anchor_sensitivity", return_value={}):
+            buf, stats, _ = collect_tokens(model, games, observations, np.zeros(cfg.slots, bool),
+                                           np.zeros(cfg.slots), deque(), cfg, 1, rng, lambda _: None)
+        np.testing.assert_array_equal(buf.upper_hot[0], [True, False, True, False, False, False])
+        np.testing.assert_array_equal(buf.actions[0], [smith, rest, smith, rest, rest, rest])
+        np.testing.assert_array_equal(buf.logp[0], buf.behavior[0, np.arange(cfg.slots), buf.actions[0]])
+        self.assertEqual((stats["upper_multi"], stats["upper_hot"], stats["upper_hot_other"]), (3, 2, 2))
+        self.assertEqual((stats["camp_full_both"], stats["camp_full_smith_chosen"]), (2, 1))
+        self.assertLess(stats["camp_full_smith_base"], 1.e-11)
+        self.assertAlmostEqual(stats["camp_full_smith_behavior"], 1/(1+np.e), places=6)
+
     def test_campfire_policy_uses_mask_and_keeps_tiny_probabilities(self):
         from collections import Counter
         from sts2.game import action_space as A, game_actions as ga
@@ -538,6 +616,12 @@ class RoundRecovery(unittest.TestCase):
         old_config.pop('value_clip')
         old = dict(parent, config=old_config)
         clipped = dict(fork, config=asdict(replace(whole, entropy=0., value_clip=.05)))
+        for k in ("outer_lambda", "upper_smooth_hot"):
+            old_config.pop(k)
+        hot = dict(fork, config=asdict(replace(whole, combat_return="dual-gae", outer_lambda=1., upper_smooth_hot=True)))
+        self.assertTrue(can_resume(dict(parent, config=old_config), hot, 127))
+        self.assertTrue(can_resume(hot, hot, 128))
+        self.assertFalse(can_resume(hot, fork, 128))
         self.assertTrue(can_resume(old, clipped, 127))
         self.assertFalse(can_resume(old, dict(old, config=clipped['config']), 127))
         self.assertFalse(can_resume(clipped, fork, 128))
@@ -1121,6 +1205,8 @@ function plot(i,sets,spec=specs[i]){
         self.assertIn('campfireCounts(key,row)', updated)
         self.assertIn('valueClipCounts(key,row)', updated)
         self.assertIn("row['token/value_clip_rows']", updated)
+        self.assertIn("row['upper/multi_decisions']", updated)
+        self.assertIn("row['upper/full_hp_smith_chosen']", updated)
         self.assertIn('valueClip?valueClipCounts(k,row):campfireCounts(k,row)', updated)
         self.assertIn('row.rollout_round+\' 轮 \'+campfirePercent(row[key])', updated)
         self.assertIn('v.toExponential(2)', updated)
@@ -1191,6 +1277,18 @@ function plot(i,sets,spec=specs[i]){
             )
 
         row = combine([rank(0), rank(1)])
+        self.assertNotIn("upper/hot_trigger_rate", row)
+        exploration = [dict(rank(i), upper_smooth_hot=True) for i in range(2)]
+        for i, report in enumerate(exploration, 1):
+            report['stats'].update(upper_multi=10*i, upper_hot_possible=8*i, upper_hot_expected=.3*i, upper_hot=i-1,
+                                   upper_hot_other=0, camp_full_both=i, camp_full_smith_base=.001*i,
+                                   camp_full_smith_behavior=.02*i, camp_full_smith_chosen=i-1)
+        explored = combine(exploration)
+        self.assertAlmostEqual(explored['upper/hot_trigger_rate'], 1/30)
+        self.assertAlmostEqual(explored['upper/hot_expected_rate'], .03)
+        self.assertAlmostEqual(explored['upper/full_hp_smith_choice_rate'], 1/3)
+        self.assertAlmostEqual(explored['upper/full_hp_smith_base_probability'], .001)
+        self.assertAlmostEqual(explored['upper/full_hp_smith_behavior_probability'], .02)
         self.assertNotIn("search_allocation_by_rank", row)
         mixed = [rank(1), rank(0)]
         mixed[1]["stats"]["search_allocation"] = "paired-precision-v1"

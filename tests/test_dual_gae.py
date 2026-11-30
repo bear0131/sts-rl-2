@@ -38,6 +38,26 @@ class DualGAE(unittest.TestCase):
                               starts=[True, False, True], tail=400, done=True)
         np.testing.assert_allclose(target, [4, 3, 40])
 
+    def test_rollout_applies_outer_lambda_one_only_to_outer_clock(self):
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.learning.token_rollout import TokenRollout
+
+        pick, route = (vocab.PHASE_VOCAB_INDEX[k] for k in ("combat_reward", "map"))
+        sample = dict(phase=np.array([pick]), combat_exit_anchor=np.array([False]), combat_legal=np.ones(2, bool))
+        cfg = TokenConfig(slots=1, horizon=7, combat_return="dual-gae", room_lambda=.5, outer_lambda=1.)
+        buf = TokenRollout(sample, cfg)
+        buf.obs["phase"][:, 0, 0] = [pick, EXIT, EXIT, EXIT, pick, route, EXIT]
+        buf.obs["combat_exit_anchor"][:] = False
+        buf.obs["combat_exit_anchor"][3, 0, 0] = True
+        buf.starts[:] = False
+        buf.starts[0] = True
+        buf.rewards[:, 0] = [0, 0, 2, .25, 4, 1, 8]
+        buf.values[:, 0] = [1, 2, 3, 91, 4, 10, .7]
+        tail = {k: v[None, :] for k, v in sample.items()}
+        buf.finish(tail, np.ones(1, bool), np.zeros(1), False, room_lambda=cfg.room_lambda,
+                   outer_lambda=cfg.outer_lambda, separate_advantages=True)
+        np.testing.assert_allclose(buf.returns[:, 0], [15.25, 7.125, 11.25, 13.25, 13, 9, 8])
+
     def test_distributed_standardization_weights_observations_and_excludes_anchors(self):
         class Exchange:
             def scalars(self, local):

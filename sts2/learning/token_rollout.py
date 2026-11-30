@@ -10,6 +10,7 @@ from sts2.decision.upper_tokens import EXIT
 from sts2.game import action_space as A, encode, game_actions as ga
 from .returns import room_gae, combat_anchor_returns, dual_gae
 from .token_ppo import device_obs
+from .upper_exploration import select_upper_temperature
 
 
 try:
@@ -88,10 +89,12 @@ class TokenRollout:
         self.values = np.empty(size, np.float32)
         self.actions = np.empty(size, np.int64)
         self.logp = np.empty(size, np.float32)
+        if getattr(cfg, "upper_smooth_hot", False):
+            self.upper_hot = np.empty(size, bool)
         self.rewards = np.empty(size, np.float32)
         self.starts = np.empty(size, bool)
 
-    def finish(self, last, starts, last_values, anchored, *, room_lambda=1.0, separate_advantages=False):
+    def finish(self, last, starts, last_values, anchored, *, room_lambda=1.0, outer_lambda=None, separate_advantages=False):
         def units(obs, key, factor):
             return np.rint(obs[key][..., 0] * factor).astype(int)
 
@@ -100,7 +103,7 @@ class TokenRollout:
                 self.rewards, self.values, self.starts, self.obs["phase"][..., 0],
                 self.obs["combat_exit_anchor"].any(-1), last_values=last_values, last_dones=starts,
                 last_phases=last["phase"][:, 0], last_anchors=last["combat_exit_anchor"].any(-1),
-                lam=room_lambda)
+                lam=room_lambda, outer_lam=outer_lambda)
             self.advantages, self.returns = adv.astype(np.float32), ret.astype(np.float32)
             return
         adv, ret, _ = room_gae(
@@ -204,6 +207,9 @@ def collect_tokens(
     input_buffers = None
     # Explicit zeros distinguish a measured round without joint offers from an old report.
     stats = Counter(camp_rest_smith_n=0, camp_rest_smith_sum=0., camp_rest_smith_chosen=0)
+    if cfg.upper_smooth_hot:
+        stats.update(upper_multi=0, upper_hot_possible=0, upper_hot_expected=0., upper_hot=0, upper_hot_other=0,
+                     camp_full_both=0, camp_full_smith_base=0., camp_full_smith_behavior=0., camp_full_smith_chosen=0)
     endings, exit_probes = [], []
     last_report = time.monotonic()
     from sts2.game.vocab import PHASE_VOCAB_INDEX
@@ -227,6 +233,9 @@ def collect_tokens(
         # Pack directly into rollout storage. Search and teacher inference read
         # the same snapshot that PPO will later consume.
         batch = pack_step(observations, buf.obs, t, stats)
+        if cfg.upper_smooth_hot:
+            upper_multi = ((batch["phase"][:, 0] != EXIT) & ~batch["combat_exit_anchor"].any(1)
+                           & (batch["combat_legal"].sum(1) > 1))
         if getattr(teacher, "split_targets", False):
             targets = (batch["pending_card_slot"] > 0) | (batch["pending_potion_slot"] > 0)
             target_legal = batch["combat_legal"][targets[:, 0]]
@@ -286,7 +295,10 @@ def collect_tokens(
                     stats["overlapped_forced_steps"] += len(advanced)
                     if upper_slots is not None:
                         early_ready.synchronize()
-                        choices, _ = sample_buttons(early_host[:len(upper_slots)].numpy(), draws[upper_slots])
+                        early_lp, early_draws = early_host[:len(upper_slots)].numpy(), draws[upper_slots]
+                        if cfg.upper_smooth_hot:
+                            early_lp, early_draws, _, _ = select_upper_temperature(early_lp, early_draws, upper_multi[upper_slots])
+                        choices, _ = sample_buttons(early_lp, early_draws)
                         for slot, button in zip(upper_slots, choices, strict=True):
                             if slot not in advanced:
                                 early_actions[slot] = button
@@ -352,7 +364,17 @@ def collect_tokens(
             raise RuntimeError("an early combat policy distribution differs from the recorded one")
         if draws is None:
             draws = np.fromiter((r.random() for r in rng), np.float64)
+        base_logp = host
+        if cfg.upper_smooth_hot:
+            host, draws, hot, trigger = select_upper_temperature(base_logp, draws, upper_multi)
+            buf.upper_hot[t] = hot
+            stats["upper_multi"] += int(upper_multi.sum())
+            stats["upper_hot_possible"] += int(np.count_nonzero(trigger))
+            stats["upper_hot_expected"] += float(trigger.sum())
+            stats["upper_hot"] += int(hot.sum())
         actions, probs = sample_buttons(host, draws)
+        if cfg.upper_smooth_hot and hot.any():
+            stats["upper_hot_other"] += int(np.count_nonzero(base_logp[hot].argmax(1) != actions[hot]))
         if any(actions[slot] != button for slot, button in early_actions.items()):
             raise RuntimeError("early upper decision differs from the recorded behavior distribution")
         if replay_actions is not None:
@@ -372,6 +394,13 @@ def collect_tokens(
                 exit_probes.append(before)
             if before["phase"][0] == PHASE_VOCAB_INDEX["rest"]:
                 record_campfire(stats, before["combat_legal"], probs[i], action)
+                if (cfg.upper_smooth_hot and before["combat_legal"][_REST] and before["combat_legal"][_SMITH]
+                        and before["run_hp"][2] == 1.0):
+                    base = np.exp(base_logp[i].astype(np.float64))
+                    stats["camp_full_both"] += 1
+                    stats["camp_full_smith_base"] += base[_SMITH] / base.sum()
+                    stats["camp_full_smith_behavior"] += probs[i, _SMITH] / probs[i].sum()
+                    stats["camp_full_smith_chosen"] += int(action == _SMITH)
             if reuse_target_observation:
                 if i in advanced:
                     obs, reward, term, trunc, info = advanced[i]
@@ -443,5 +472,5 @@ def collect_tokens(
             stats.update(anchor_sensitivity(teacher, stacked(exit_probes), device))
             stats["anchor_probes_at_search_precision"] = len(exit_probes)
     buf.finish(last, starts, tail, cfg.uses_exit_return(number), room_lambda=cfg.room_lambda,
-               separate_advantages=cfg.combat_return == "dual-gae")
+               outer_lambda=cfg.outer_lambda, separate_advantages=cfg.combat_return == "dual-gae")
     return buf, stats, endings

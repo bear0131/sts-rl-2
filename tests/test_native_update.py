@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from sts2.learning.native_update import episode_results, observation_space, training_batch
@@ -71,3 +72,6 @@ def test_native_target_clocks_and_end_of_window(tmp_path):
     balances, endings = episode_results(buf, done, [0.0, 0.0])
     assert endings == [(1, 51, 0.1 + 0.2, 4, 1)]
     assert balances.tolist() == [0.1 + 0.2 + 0.3, 0.0]
+    cfg.upper_smooth_hot = True
+    with pytest.raises(ValueError, match="selected upper temperature"):
+        training_batch(tmp_path, schema, agent, cfg, "cpu")
