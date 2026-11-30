@@ -65,8 +65,16 @@ def local_credentials():
     return tuple(path.read_text().strip() for path in (KEY, KEY.parent / "同学邀请码.txt") if path.is_file())
 
 
+# Prompts sometimes paste an SSH login followed by an unlabelled password.
+LOGIN_DETAILS = re.compile(
+    r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|(?:^|\s)-[pi]\s)|"
+    r"(?:密码|口令|邀请码|令牌|password|passphrase|token|secret)\s*(?:是|为|[:=：])\s*\S+"
+)
+PEER_PREFIX = "来自报告页同学的留言：\n"
+
+
 def public_text(body, limit):
-    if SENSITIVE.search(body) or any(secret and secret in body for secret in local_credentials()):
+    if SENSITIVE.search(body) or LOGIN_DETAILS.search(body) or any(secret and secret in body for secret in local_credentials()):
         return "此条报告含有疑似凭据信息，已隐藏。"
     body = body.replace(str(Path.home()) + "/", "~/").strip()
     return body if len(body) <= limit else body[:limit] + "\n…（节选）"
@@ -104,6 +112,44 @@ def load_json(path):
         return json.loads(path.read_bytes())
     except (FileNotFoundError, ValueError):
         return {}
+
+
+def human_messages(base, sid):
+    messages = []
+    path = base / "logs/transcript.jsonl"
+    try:
+        with path.open("rb") as transcript:
+            for line in transcript:
+                if b'"USER_INPUT"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if (event.get("source"), event.get("type"), event.get("status")) != (
+                    "USER_EXPLICIT", "USER_INPUT", "DONE"
+                ) or event.get("hideFromUser"):
+                    continue
+                body = event.get("content")
+                if not isinstance(body, str) or not body.startswith("<USER_REQUEST>"):
+                    continue
+                request, end, _ = body[len("<USER_REQUEST>"):].partition("</USER_REQUEST>")
+                if end and request.strip() and event.get("created_at"):
+                    messages.append({"time": event["created_at"], "source": "local",
+                                     "text": public_text(request, 120000)})
+    except FileNotFoundError:
+        pass
+    for path in (base / "messages").glob("*.json"):
+        msg = load_json(path)
+        body = msg.get("content")
+        if (msg.get("sender") == sid == msg.get("recipient") and not msg.get("hideFromUser")
+                and msg.get("renderDetails", {}).get("messageTitle") == "同学留言"
+                and msg.get("sourceMetadata", {}).get("conversationId") == sid
+                and msg.get("sourceMetadata", {}).get("contentKind") == "CONTENT_KIND_CONVERSATION"
+                and isinstance(body, str) and body.startswith(PEER_PREFIX) and msg.get("timestamp")):
+            messages.append({"time": msg["timestamp"], "source": "classmate",
+                             "text": public_text(body[len(PEER_PREFIX):], 120000)})
+    return messages
 
 
 def workspace_matches(uris):
@@ -175,8 +221,11 @@ def session_data(sid, states, seen):
 def snapshot():
     live = active_locks()
     states = child_states() if live else {}
-    sessions = [session_data(sid, states, {sid}) for sid in live]
-    for session in sessions:
+    sessions = []
+    for sid in live:
+        session = session_data(sid, states, {sid})
+        session["messages"] = human_messages(AGY / "brain" / sid / ".system_generated", sid)
+        sessions.append(session)
         marker = KEY.parent / "inbox" / session["id"] / "connected"
         try:
             session["canMessage"] = time.time() - marker.stat().st_mtime < 40
@@ -247,7 +296,7 @@ def receive(sid, lock_fd):
                     # Claim first. An ambiguous response cannot cause a second delivery.
                     try:
                         result = subprocess.run([str(agentapi), "send-message", "--title=同学留言", sid,
-                                                 "来自报告页同学的留言：\n" + item["text"]],
+                                                 PEER_PREFIX + item["text"]],
                                                 capture_output=True, timeout=12)
                         change["state"] = "sent" if result.returncode == 0 else "failed"
                     except (OSError, subprocess.TimeoutExpired):

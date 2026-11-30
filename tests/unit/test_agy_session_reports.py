@@ -74,3 +74,28 @@ class AgySessionReportsTest(unittest.TestCase):
                           ANTIGRAVITY_CSRF_TOKEN="fixture")
             with patch.dict(reports.os.environ, native), patch.object(reports, "active_locks", return_value=[]):
                 self.assertFalse(reports.attach_receiver(sid))
+
+    def test_public_human_messages_exclude_wrappers_secrets_and_unrelated_mail(self):
+        sid = "root"
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / "logs").mkdir()
+            (base / "messages").mkdir()
+            event = dict(type="USER_INPUT", source="USER_EXPLICIT", status="DONE", created_at="2026-12-01T01:00:00Z")
+            bodies = ["<USER_REQUEST>owner text</USER_REQUEST><ADDITIONAL_METADATA>private context</ADDITIONAL_METADATA>",
+                      "<USER_REQUEST>ssh -p 22 me@example.org fixture-password</USER_REQUEST>",
+                      "<USER_REQUEST>incomplete", "system text"]
+            rows = [dict(event, content=b) for b in bodies]
+            rows.append(dict(rows[0], hideFromUser=True))
+            rows.append(dict(rows[0], type="SYSTEM_MESSAGE"))
+            (base / "logs/transcript.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+            peer = dict(sender=sid, recipient=sid, timestamp="2026-12-01T01:02:03.456Z",
+                        content=reports.PEER_PREFIX + "classmate text", renderDetails={"messageTitle": "同学留言"},
+                        sourceMetadata={"conversationId": sid, "contentKind": "CONTENT_KIND_CONVERSATION"})
+            for i, overrides in enumerate([{}, {"sender": "other"}, {"hideFromUser": True}, {"content": "system text"},
+                                           {"recipient": "other"}, {"renderDetails": {"messageTitle": "任务"}}]):
+                (base / "messages" / f"{i}.json").write_text(json.dumps(dict(peer, **overrides)))
+            messages = reports.human_messages(base, sid)
+        self.assertEqual([(m["source"], m["text"]) for m in messages], [
+            ("local", "owner text"), ("local", "此条报告含有疑似凭据信息，已隐藏。"), ("classmate", "classmate text")
+        ])
