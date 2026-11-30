@@ -514,8 +514,12 @@ def collect_rollout(
                 if len(active_search_idx) > 0:
                     tot_searched_roots += len(active_search_idx)
                     t0 = time.perf_counter()
-                    # Snapshot around quick_sims per world for VoI comparison if any probes present
-                    snap_sims = scfg.quick_sims if is_probe.any() else None
+                    # Snapshot near Tier-1 total sim budget (~32 sims) for accurate VoI comparison!
+                    if is_probe.any():
+                        max_pw = max(1, int(worlds[is_probe].max()))
+                        snap_sims = max(1, (scfg.quick_worlds * scfg.quick_sims + max_pw - 1) // max_pw)
+                    else:
+                        snap_sims = None
                     feats_np, q_np, n_np, snap_feats_np, snap_n_np, m_counts = run_batched_mcts(
                         env, mcts, agent, prefix_bank,
                         combat_ids, prior_out, worlds, sims,

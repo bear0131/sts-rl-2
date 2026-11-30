@@ -59,7 +59,7 @@ class SearchConfig:
     # Adaptive search budget controller (Wish 1)
     adaptive_start_round: int = 80
     adaptive_probe_prob: float = 0.15
-    adaptive_compute_cost: float = 0.00015  # utility cost per simulation
+    adaptive_compute_cost: float = 8e-6     # calibrated on R75 empirical VoI (~50% T0, 29% T1, 21% T2)
 
 
 @dataclass

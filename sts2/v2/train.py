@@ -206,7 +206,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--no-search-prob", type=float, default=0.20)
     p.add_argument("--quick-search-prob", type=float, default=0.20)
-    p.add_argument("--adaptive-compute-cost", type=float, default=0.00015)
+    p.add_argument("--adaptive-compute-cost", type=float, default=8e-6)
 
     # PPO & optimization
     p.add_argument("--global-batch", type=int, default=32768)

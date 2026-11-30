@@ -30,6 +30,8 @@ def evaluate_checkpoint(
     normal_sims: int = 16,
     boss_worlds: int = 8,
     boss_sims: int = 20,
+    adaptive_t1: float = 0.35,  # P(search) threshold for Tier 1 (quick)
+    adaptive_t2: float = 0.43,  # P(search) threshold for Tier 2 (deep)
     temperature: float = 0.0,   # 0.0 = argmax greedy
     use_teacher_exit: bool = False,
     num_threads: int = 16,
@@ -126,11 +128,17 @@ def evaluate_checkpoint(
                         prior_out["value"], prior_out["value_std"],
                         torch.from_numpy(is_boss).to(device), torch.from_numpy(is_elite).to(device),
                     )
-                    b_sel = b_logits.argmax(dim=-1).cpu().numpy()
+                    b_probs = F.softmax(b_logits.float(), dim=-1).cpu().numpy()
+                    p_search = 1.0 - b_probs[:, 0]
                     for k in range(B_c):
                         if not multi[k]:
                             continue
-                        ti = int(b_sel[k])
+                        if p_search[k] >= adaptive_t2:
+                            ti = 2
+                        elif p_search[k] >= adaptive_t1:
+                            ti = 1
+                        else:
+                            ti = 0
                         tier_counts[ti] += 1
                         worlds[k], sims[k] = mcfg.budget_tiers[ti]
                 else:
@@ -246,6 +254,8 @@ def main() -> None:
     p.add_argument("--normal-sims", type=int, default=16)
     p.add_argument("--boss-worlds", type=int, default=8)
     p.add_argument("--boss-sims", type=int, default=20)
+    p.add_argument("--adaptive-t1", type=float, default=0.35)
+    p.add_argument("--adaptive-t2", type=float, default=0.43)
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--num-threads", type=int, default=16)
@@ -266,6 +276,8 @@ def main() -> None:
             normal_sims=args.normal_sims,
             boss_worlds=args.boss_worlds,
             boss_sims=args.boss_sims,
+            adaptive_t1=args.adaptive_t1,
+            adaptive_t2=args.adaptive_t2,
             temperature=args.temperature,
             use_teacher_exit=args.use_teacher_exit,
             num_threads=args.num_threads,
