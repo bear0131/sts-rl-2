@@ -143,7 +143,7 @@ python3 -m tools.run_cluster /root/autodl-tmp/sts-rl-2/round501 my-run \
 
 诊断 MPS 校准覆盖率时，可在每台设置 `STS2_PROFILE_LINEAR_MISSES=1`。训练输出中的 `linear-misses-<pid>.json` 按搜索工作进程、激活函数和矩阵形状记录回落到原生线性算子的次数。`graph_capture` 区分捕获 CUDA Graph 时的调用与普通调用。`listed` 表示该形状已列在校准表中但缺少可用计划。这里记录执行到 Python 封装的调用次数，CUDA Graph 重放次数由图执行器记录。
 
-普通推送会在 Linux 空检出中编译 C++ 游戏并运行战斗回放。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
+战斗回放按上文步骤在本地运行。具备 Python 原生模块的机器用下面的命令检查全部本地契约。
 
 ```sh
 ctest --test-dir build --output-on-failure --no-tests=error
