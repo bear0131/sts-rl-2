@@ -31,6 +31,7 @@ def evaluate_checkpoint(
     boss_worlds: int = 8,
     boss_sims: int = 20,
     temperature: float = 0.0,   # 0.0 = argmax greedy
+    use_teacher_exit: bool = False,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict:
@@ -41,7 +42,8 @@ def evaluate_checkpoint(
     if "budget_tiers" in m_raw:
         m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
     mcfg = ModelConfig(**m_raw)
-    cfg = TrainConfig(model=mcfg, use_bf16=(device.type == "cuda"))
+    scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit)
+    cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=(device.type == "cuda"))
 
     agent = AgentV2(mcfg).to(device)
     agent.load_state_dict(ckpt["agent"])
@@ -57,7 +59,10 @@ def evaluate_checkpoint(
         env.reset_slot(i, seed + i)
     next_game_seed = seed + B
 
-    mcts = C.BatchedMctsEngine(C.MctsConfig())
+    mc = C.MctsConfig()
+    mc.vl_batch = scfg.vl_batch
+    mc.vl_penalty = scfg.vl_penalty
+    mcts = C.BatchedMctsEngine(mc)
     prefix_bank = RoomPrefixBank(B, device)
     rng = np.random.default_rng(seed + 99991)
     use_bf16 = device.type == "cuda"
@@ -139,12 +144,12 @@ def evaluate_checkpoint(
                             worlds[k], sims[k] = normal_worlds, normal_sims
                             tier_counts[1] += 1
                 if ((worlds > 0) & (sims > 0)).any():
-                    sf_np, _, _, _, cnts = run_batched_mcts(
+                    sf_np, _, _, _, _, cnts = run_batched_mcts(
                         env, mcts, agent, prefix_bank, c_ids, prior_out,
                         worlds, sims, int(rng.integers(1, 2**62)), cfg, device,
                     )
-                    tot_mid_evals += cnts["mcts_mid_evals"]
-                    tot_exit_evals += cnts["mcts_exit_evals"]
+                    tot_mid_evals += int(cnts["mcts_mid_evals"])
+                    tot_exit_evals += int(cnts["mcts_exit_evals"])
 
             sf_t = torch.from_numpy(sf_np).to(device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -221,6 +226,7 @@ def main() -> None:
     p.add_argument("--boss-worlds", type=int, default=8)
     p.add_argument("--boss-sims", type=int, default=20)
     p.add_argument("--temperature", type=float, default=0.0)
+    p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
@@ -237,6 +243,7 @@ def main() -> None:
         boss_worlds=args.boss_worlds,
         boss_sims=args.boss_sims,
         temperature=args.temperature,
+        use_teacher_exit=args.use_teacher_exit,
         num_threads=args.num_threads,
     )
     txt = json.dumps(res, indent=2)

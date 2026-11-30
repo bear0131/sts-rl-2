@@ -53,7 +53,9 @@ class SearchConfig:
     root_fpu_reduction: float = 0.01
     max_forced_chain: int = 8
     max_tree_depth: int = 32
-    use_teacher_exit_value: bool = True
+    vl_batch: int = 4
+    vl_penalty: float = 0.15
+    use_teacher_exit_value: bool = False
     # Adaptive search budget controller (Wish 1)
     adaptive_start_round: int = 80
     adaptive_probe_prob: float = 0.15
@@ -88,7 +90,7 @@ class TrainConfig:
     ppo_epochs: int = 1
     global_batch_size: int = 32768
     microbatch_size: int = 512
-    value_weight: float = 0.5
+    value_weight: float = 1.0
     value_clip: float | None = None
     upper_policy_weight: float = 1.5   # compensate ~4:1 combat:upper row ratio (location-agnostic)
 
@@ -109,8 +111,9 @@ class TrainConfig:
     # Optimizer (AdamW + Float32Muon)
     lr: float = 2.5e-4
     muon_lr: float = 1.0e-3
+    student_lr_mult: float = 2.5
     min_lr_ratio: float = 0.15
-    warmup_rounds: int = 10
+    warmup_rounds: int = 4
     decay_rounds: int = 400
     weight_decay: float = 1e-4
     adam_eps: float = 1e-5
@@ -119,6 +122,7 @@ class TrainConfig:
 
     # Checkpointing & probes
     keep_last: int = 4
+    milestone_every: int = 50
     probe_every_rounds: int = 5
 
     model: ModelConfig = field(default_factory=ModelConfig)

@@ -40,6 +40,8 @@ def _make_mcts_cfg(s: SearchConfig) -> C.MctsConfig:
     mc.root_fpu_reduction = s.root_fpu_reduction
     mc.max_forced_chain = s.max_forced_chain
     mc.max_tree_depth = s.max_tree_depth
+    mc.vl_batch = s.vl_batch
+    mc.vl_penalty = s.vl_penalty
     return mc
 
 
@@ -195,6 +197,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--elite-sims", type=int, default=24)
     p.add_argument("--boss-worlds", type=int, default=8)
     p.add_argument("--boss-sims", type=int, default=20)
+    p.add_argument("--vl-batch", type=int, default=4)
+    p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--no-search-prob", type=float, default=0.20)
     p.add_argument("--quick-search-prob", type=float, default=0.20)
     p.add_argument("--adaptive-compute-cost", type=float, default=0.00015)
@@ -205,18 +209,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--ppo-epochs", type=int, default=1)
     p.add_argument("--lr", type=float, default=2.5e-4)
     p.add_argument("--muon-lr", type=float, default=1.0e-3)
-    p.add_argument("--warmup-rounds", type=int, default=10)
+    p.add_argument("--warmup-rounds", type=int, default=4)
     p.add_argument("--decay-rounds", type=int, default=400)
     p.add_argument("--entropy-start", type=float, default=0.012)
     p.add_argument("--entropy-end", type=float, default=0.002)
     p.add_argument("--log-floor-eps", type=float, default=0.02)
     p.add_argument("--log-floor-weight", type=float, default=0.002)
-    p.add_argument("--value-weight", type=float, default=0.5)
+    p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--upper-policy-weight", type=float, default=1.5)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
     p.add_argument("--no-bf16", action="store_true")
     p.add_argument("--keep-last", type=int, default=4)
+    p.add_argument("--milestone-every", type=int, default=50)
     p.add_argument("--probe-every", type=int, default=5)
     return p.parse_args()
 
@@ -258,6 +263,7 @@ def main() -> None:
         decay_rounds=args.decay_rounds,
         use_bf16=not args.no_bf16,
         keep_last=args.keep_last,
+        milestone_every=args.milestone_every,
         probe_every_rounds=args.probe_every,
         model=ModelConfig(
             d_model=args.d_model,
@@ -277,6 +283,8 @@ def main() -> None:
             elite_sims=args.elite_sims,
             boss_worlds=args.boss_worlds,
             boss_sims=args.boss_sims,
+            vl_batch=args.vl_batch,
+            use_teacher_exit_value=args.use_teacher_exit,
             no_search_prob=args.no_search_prob,
             quick_search_prob=args.quick_search_prob,
             adaptive_compute_cost=args.adaptive_compute_cost,
@@ -352,6 +360,22 @@ def main() -> None:
                 probes = run_resource_value_probes(agent, device, use_bf16=cfg.use_bf16, n_seeds=32)
 
             _save_checkpoint(run_dir, rank, round_idx, agent, adam, muon, cfg, rng_rollout, rng_update, cfg.keep_last)
+            if rank == 0 and cfg.milestone_every > 0 and (round_idx % cfg.milestone_every == 0):
+                mpath = rdir / f"milestone-{round_idx}.pt"
+                mtmp = rdir / f"milestone-{round_idx}.pt.tmp"
+                torch.save(
+                    {
+                        "format": "sts2-v2-checkpoint-v1",
+                        "obs_version": C.OBS_VERSION,
+                        "round": round_idx,
+                        "rank": rank,
+                        "config": asdict(cfg),
+                        "weight_sha256": wsha,
+                        "agent": agent.state_dict(),
+                    },
+                    mtmp,
+                )
+                mtmp.replace(mpath)
 
             ep_sum = _summarize_episodes(batch.completed_episodes)
             wall_sec = time.perf_counter() - t_wall0
@@ -434,8 +458,8 @@ def main() -> None:
                     f"sps={global_steps_per_sec:.0f} | "
                     f"ep={int(round(agg['ep_count']*world))} heart={int(round(g_hw))} ({g_hw/tot_ep*100:.2f}%) "
                     f"act3={int(round(g_a3))} ({g_a3/tot_ep*100:.2f}%) fl={g_fl:.1f} ky={g_ky:.2f} rew={g_rw:.3f} | "
-                    f"ev={upd['ev_all']:.3f}/{upd['ev_exit']:.3f} stu_kl={upd['student_policy_kl']:.3f} "
-                    f"stu_vmae={upd['student_value_mae_vs_teacher']:.4f} | "
+                    f"ev={upd['ev_all']:.3f}/{upd['ev_exit']:.3f} vb={upd['val_bias']:+.3f} "
+                    f"stu_v={upd['student_value_mae_vs_teacher']:.4f}/{upd['student_exit_vmae_vs_teacher']:.4f} | "
                     f"smith={br['camp_smith_rate']*100:.1f}% fullhp_smith={br['camp_fullhp_smith_rate']*100:.1f}% "
                     f"gold={br['gold_rate']*100:.1f}% pot={br['potion_rate']*100:.1f}% | sha={wsha[:8]}",
                     flush=True,

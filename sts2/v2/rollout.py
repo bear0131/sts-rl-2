@@ -29,6 +29,7 @@ class RoomPrefixBank:
         self.device = device
         self.versions = np.zeros(num_envs, dtype=np.uint64)
         self.prefix_ref = np.full(num_envs, -1, dtype=np.int32)
+        self.slot_s_len = np.ones(num_envs, dtype=np.int32)
 
         # Dynamically sized GPU caches (allocated on first encode_prefix)
         self.s_cap = 0
@@ -143,6 +144,7 @@ class RoomPrefixBank:
             self.s_valid[idx_t] = False
             self.s_valid[idx_t, :S] = t_cache.s_valid
             self.versions[stale_slots] = cur_versions[stale_slots]
+            self.slot_s_len[stale_slots] = int(S)
 
         return self.prefix_ref[slot_ids].copy()
 
@@ -150,26 +152,22 @@ class RoomPrefixBank:
         idx_t = torch.from_numpy(slot_ids).to(device=self.device, dtype=torch.long)
         assert self.s_valid is not None and self.t_hidden is not None
         assert self.t_k is not None and self.t_v is not None
-        sv = self.s_valid.index_select(0, idx_t)
-        active_cols = sv.any(dim=0)
-        s_len = max(1, int(torch.nonzero(active_cols, as_tuple=False)[-1].item()) + 1) if active_cols.any() else 1
+        s_len = max(1, int(self.slot_s_len[slot_ids].max()))
         return PrefixCache(
             s_hidden=self.t_hidden.index_select(0, idx_t)[:, :s_len],
             k_layers=[k.index_select(0, idx_t)[:, :, :s_len] for k in self.t_k],
             v_layers=[v.index_select(0, idx_t)[:, :, :s_len] for v in self.t_v],
-            s_valid=sv[:, :s_len],
+            s_valid=self.s_valid.index_select(0, idx_t)[:, :s_len],
         )
 
     def gather_student(self, slot_ids: np.ndarray) -> StudentPrefixCache:
         idx_t = torch.from_numpy(slot_ids).to(device=self.device, dtype=torch.long)
         assert self.s_valid is not None and self.s_k is not None and self.s_v is not None
-        sv = self.s_valid.index_select(0, idx_t)
-        active_cols = sv.any(dim=0)
-        s_len = max(1, int(torch.nonzero(active_cols, as_tuple=False)[-1].item()) + 1) if active_cols.any() else 1
+        s_len = max(1, int(self.slot_s_len[slot_ids].max()))
         return StudentPrefixCache(
             k_layers=[k.index_select(0, idx_t)[:, :, :s_len] for k in self.s_k],
             v_layers=[v.index_select(0, idx_t)[:, :, :s_len] for v in self.s_v],
-            s_valid=sv[:, :s_len],
+            s_valid=self.s_valid.index_select(0, idx_t)[:, :s_len],
         )
 
 
@@ -213,39 +211,54 @@ def run_batched_mcts(
     seed_nonce: int,
     cfg: TrainConfig,
     device: torch.device,
-    snapshot_iter: int | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict[str, int]]:
-    """Run multi-world intermediate-state PUCT MCTS using Static-KV SearchNetV2 (+ Teacher exits)."""
+    snapshot_sims: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, dict[str, float | int]]:
+    """Run multi-world virtual-loss wave PUCT MCTS using Static-KV SearchNetV2."""
     B_c = len(combat_ids)
     max_leg = prior_out["prior_logits"].shape[1]
     use_bf16 = cfg.use_bf16 and device.type == "cuda"
+    use_teacher_exit = cfg.search.use_teacher_exit_value
+    vl_batch = max(1, int(cfg.search.vl_batch))
 
     prior_probs = F.softmax(prior_out["prior_logits"], dim=-1) * prior_out["legal_mask"].float()
     prior_np = prior_probs.cpu().numpy().astype(np.float32, copy=False)
     rvals_np = prior_out["value"].cpu().numpy().astype(np.float32, copy=False)
 
+    t_cpp = 0.0
+    t_gpu = 0.0
+
+    t0 = time.perf_counter()
     mcts.begin_search(
         env, combat_ids, prior_np, rvals_np,
         worlds_per_root.astype(np.int32), sims_per_world.astype(np.int32), int(seed_nonce),
     )
+    t_cpp += time.perf_counter() - t0
 
     max_iters = int(sims_per_world.max()) if B_c > 0 else 0
+    snap_wave = max(1, (snapshot_sims + vl_batch - 1) // vl_batch) if snapshot_sims is not None else None
     total_mid = 0
     total_exit = 0
+    total_waves = 0
     snap_feats: np.ndarray | None = None
+    snap_n: np.ndarray | None = None
 
-    for it in range(max_iters):
+    for wave in range(max_iters):
+        t0 = time.perf_counter()
         n_mid, mid_slots, mid_obs, n_ex, ex_slots, ex_obs = mcts.select_leaves(env)
+        t_cpp += time.perf_counter() - t0
         if n_mid == 0 and n_ex == 0:
             break
+        total_waves += 1
         total_mid += n_mid
         total_exit += n_ex
 
+        t0 = time.perf_counter()
         if n_mid > 0:
             s_pref = prefix_bank.gather_student(mid_slots)
+            has_sel = bool(mid_obs["n_select"].any())
             m_t = _to_device_dict(mid_obs, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                s_out = agent.student(s_pref, m_t)
+                s_out = agent.student(s_pref, m_t, has_sel=has_sel)
             mid_vals = s_out["value"].cpu().numpy().astype(np.float32, copy=False)
             mid_probs = (F.softmax(s_out["logits"], dim=-1) * s_out["legal_mask"].float()).cpu().numpy().astype(np.float32, copy=False)
         else:
@@ -253,26 +266,38 @@ def run_batched_mcts(
             mid_probs = np.empty((0, 1), dtype=np.float32)
 
         if n_ex > 0:
-            t_pref = prefix_bank.gather_teacher(ex_slots)
             e_t = _to_device_dict(ex_obs, device)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                _, ex_vals_t, _ = agent.teacher.forward_exit(t_pref, e_t)
+            if use_teacher_exit:
+                t_pref = prefix_bank.gather_teacher(ex_slots)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, ex_vals_t, _ = agent.teacher.forward_exit(t_pref, e_t)
+            else:
+                s_ex_pref = prefix_bank.gather_student(ex_slots)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, ex_vals_t = agent.student.forward_exit(s_ex_pref, e_t)
             ex_vals = ex_vals_t.cpu().numpy().astype(np.float32, copy=False)
         else:
             ex_vals = np.empty(0, dtype=np.float32)
+        t_gpu += time.perf_counter() - t0
 
+        t0 = time.perf_counter()
         mcts.backup_leaves(env, mid_vals, mid_probs, ex_vals)
+        if snap_wave is not None and (wave + 1) == snap_wave:
+            snap_feats, _, snap_n = mcts.extract_root_stats(env, max_leg)
+        t_cpp += time.perf_counter() - t0
 
-        if snapshot_iter is not None and (it + 1) == snapshot_iter:
-            snap_feats, _, _ = mcts.extract_root_stats(env, max_leg)
-
+    t0 = time.perf_counter()
     feats, q_arr, n_arr = mcts.extract_root_stats(env, max_leg)
-    counts = {
+    t_cpp += time.perf_counter() - t0
+    counts: dict[str, float | int] = {
         "mcts_trees": int(mcts.total_trees),
+        "mcts_waves": total_waves,
         "mcts_mid_evals": total_mid,
         "mcts_exit_evals": total_exit,
+        "mcts_cpp_sec": t_cpp,
+        "mcts_gpu_sec": t_gpu,
     }
-    return feats, q_arr, n_arr, snap_feats, counts
+    return feats, q_arr, n_arr, snap_feats, snap_n, counts
 
 
 @torch.no_grad()
@@ -313,10 +338,13 @@ def collect_rollout(
 
     t_start = time.perf_counter()
     t_mcts = 0.0
+    t_mcts_cpp = 0.0
+    t_mcts_gpu = 0.0
     t_env = 0.0
     t_nn = 0.0
     tot_roots = 0
     tot_searched_roots = 0
+    tot_mcts_waves = 0
     tot_mid_evals = 0
     tot_exit_evals = 0
     tier_counts = [0, 0, 0]
@@ -486,21 +514,24 @@ def collect_rollout(
                 if len(active_search_idx) > 0:
                     tot_searched_roots += len(active_search_idx)
                     t0 = time.perf_counter()
-                    # Snapshot at iter 4 for quick-tier VoI comparison if any probes present
-                    snap_it = 4 if is_probe.any() else None
-                    feats_np, q_np, n_np, snap_feats_np, m_counts = run_batched_mcts(
+                    # Snapshot around quick_sims per world for VoI comparison if any probes present
+                    snap_sims = scfg.quick_sims if is_probe.any() else None
+                    feats_np, q_np, n_np, snap_feats_np, snap_n_np, m_counts = run_batched_mcts(
                         env, mcts, agent, prefix_bank,
                         combat_ids, prior_out, worlds, sims,
                         seed_nonce=int(rng.integers(1, 2**62)),
-                        cfg=cfg, device=device, snapshot_iter=snap_it,
+                        cfg=cfg, device=device, snapshot_sims=snap_sims,
                     )
                     t_mcts += time.perf_counter() - t0
                     search_feats_np = feats_np
-                    tot_mid_evals += m_counts["mcts_mid_evals"]
-                    tot_exit_evals += m_counts["mcts_exit_evals"]
+                    tot_mcts_waves += int(m_counts["mcts_waves"])
+                    tot_mid_evals += int(m_counts["mcts_mid_evals"])
+                    tot_exit_evals += int(m_counts["mcts_exit_evals"])
+                    t_mcts_cpp += float(m_counts["mcts_cpp_sec"])
+                    t_mcts_gpu += float(m_counts["mcts_gpu_sec"])
 
                     # Compute free VoI optimal budget labels on probed deep roots!
-                    if snap_feats_np is not None and is_probe.any():
+                    if snap_feats_np is not None and snap_n_np is not None and is_probe.any():
                         probe_idx = np.where(is_probe)[0]
                         sf_quick = torch.from_numpy(snap_feats_np[probe_idx]).to(device)
                         sf_deep = torch.from_numpy(feats_np[probe_idx]).to(device)
@@ -523,8 +554,8 @@ def collect_rollout(
                         e1 = (p1 * q_ref).sum(axis=-1)
                         e2 = (p2 * q_ref).sum(axis=-1)
                         lam_c = scfg.adaptive_compute_cost
-                        c1 = (worlds[probe_idx] * 4).astype(np.float32)
-                        c2 = (worlds[probe_idx] * sims[probe_idx]).astype(np.float32)
+                        c1 = snap_n_np[probe_idx].sum(axis=-1).astype(np.float32)
+                        c2 = n_p.sum(axis=-1).astype(np.float32)
                         u_mat = np.stack([
                             np.zeros_like(e0),
                             (e1 - e0) - lam_c * c1,
@@ -616,6 +647,9 @@ def collect_rollout(
         "env_sec": t_env,
         "nn_sec": t_nn,
         "mcts_sec": t_mcts,
+        "mcts_cpp_sec": t_mcts_cpp,
+        "mcts_gpu_sec": t_mcts_gpu,
+        "mcts_waves": tot_mcts_waves,
         "steps_per_sec": float(N * H) / max(1e-6, rollout_sec),
         "combat_multi_roots": tot_roots,
         "searched_roots": tot_searched_roots,

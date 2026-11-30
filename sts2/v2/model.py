@@ -45,6 +45,21 @@ class StudentPrefixCache:
         )
 
 
+class FastRMSNorm(nn.Module):
+    """BF16-autocast-friendly RMSNorm that matches weight dtype to input so PyTorch
+    always dispatches to the fused CUDA RMSNorm kernel without fallback warnings.
+    """
+
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.normalized_shape = (int(dim),)
+        self.eps = float(eps)
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.rms_norm(x, self.normalized_shape, self.weight.to(dtype=x.dtype), self.eps)
+
+
 class ModernBlock(nn.Module):
     """Pre-RMSNorm Transformer block with QK-Norm, SwiGLU FFN, and Prefix KV caching."""
 
@@ -55,13 +70,13 @@ class ModernBlock(nn.Module):
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
 
-        self.norm1 = nn.RMSNorm(d_model)
+        self.norm1 = FastRMSNorm(d_model)
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
-        self.q_norm = nn.RMSNorm(self.head_dim)
-        self.k_norm = nn.RMSNorm(self.head_dim)
+        self.q_norm = FastRMSNorm(self.head_dim)
+        self.k_norm = FastRMSNorm(self.head_dim)
         self.proj = nn.Linear(d_model, d_model, bias=False)
 
-        self.norm2 = nn.RMSNorm(d_model)
+        self.norm2 = FastRMSNorm(d_model)
         self.w13 = nn.Linear(d_model, 2 * ffn_dim, bias=False)
         self.w2 = nn.Linear(ffn_dim, d_model, bias=False)
 
@@ -109,21 +124,21 @@ class MapDAGEncoderV2(nn.Module):
         # Non-edge features: x,y,cur,choice,reach (5) + burning, 4 buffs (5) = 10
         self.node_in = nn.Sequential(
             nn.Linear(room_emb.embedding_dim + 10, dh),
-            nn.RMSNorm(dh),
+            FastRMSNorm(dh),
             nn.SiLU(),
             nn.Linear(dh, dh),
         )
         self.up_msg = nn.Linear(dh, dh, bias=False)
         self.up_upd = nn.Linear(dh * 2, dh)
-        self.up_norm = nn.RMSNorm(dh)
+        self.up_norm = FastRMSNorm(dh)
 
         self.dn_msg = nn.Linear(dh, dh, bias=False)
         self.dn_upd = nn.Linear(dh * 2, dh)
-        self.dn_norm = nn.RMSNorm(dh)
+        self.dn_norm = FastRMSNorm(dh)
 
         self.out_proj = nn.Sequential(
             nn.Linear(dh * 3, d_model),
-            nn.RMSNorm(d_model),
+            FastRMSNorm(d_model),
             nn.SiLU(),
             nn.Linear(d_model, d_model),
         )
@@ -297,17 +312,17 @@ class TeacherV2(nn.Module):
         self.blocks = nn.ModuleList([
             ModernBlock(d, cfg.n_heads, cfg.ffn_dim) for _ in range(cfg.n_layers)
         ])
-        self.final_norm = nn.RMSNorm(d)
+        self.final_norm = FastRMSNorm(d)
 
         # Decoupled Policy Heads (prevents Combat <-> Upper head collision!)
         self.upper_policy_head = nn.Sequential(
-            nn.RMSNorm(d),
+            FastRMSNorm(d),
             nn.Linear(d, d),
             nn.SiLU(),
             nn.Linear(d, 1),
         )
         self.combat_prior_head = nn.Sequential(
-            nn.RMSNorm(d),
+            FastRMSNorm(d),
             nn.Linear(d, d),
             nn.SiLU(),
             nn.Linear(d, 1),
@@ -323,7 +338,7 @@ class TeacherV2(nn.Module):
             ModernBlock(d, cfg.n_heads, d * 2) for _ in range(cfg.fusion_layers)
         ])
         self.fusion_head = nn.Sequential(
-            nn.RMSNorm(d),
+            FastRMSNorm(d),
             nn.Linear(d, d // 2),
             nn.SiLU(),
             nn.Linear(d // 2, 1),
@@ -344,7 +359,7 @@ class TeacherV2(nn.Module):
         # Learned Adaptive Search-Budget Controller (Wish 1, detached from game backbone!)
         self.num_budget_tiers = len(cfg.budget_tiers)
         self.budget_head = nn.Sequential(
-            nn.RMSNorm(d + 8),
+            FastRMSNorm(d + 8),
             nn.Linear(d + 8, d // 2),
             nn.SiLU(),
             nn.Linear(d // 2, self.num_budget_tiers),
@@ -794,7 +809,7 @@ class SearchNetV2(nn.Module):
             nn.Linear(cfg.d_model, 2 * ds, bias=False) for _ in range(self.n_layers)
         ])
         self.prefix_k_norms = nn.ModuleList([
-            nn.RMSNorm(self.head_dim) for _ in range(self.n_layers)
+            FastRMSNorm(self.head_dim) for _ in range(self.n_layers)
         ])
 
         # Own lightweight entity embeddings
@@ -826,10 +841,19 @@ class SearchNetV2(nn.Module):
         self.blocks = nn.ModuleList([
             ModernBlock(ds, cfg.student_heads, cfg.student_ffn) for _ in range(self.n_layers)
         ])
-        self.final_norm = nn.RMSNorm(ds)
+        self.final_norm = FastRMSNorm(ds)
 
         # Live-Combat HL-Gauss Value Head (same scale [v_min, v_max] as Teacher!)
         self.value_head = HLGaussHead(
+            d_in=ds * 2,
+            d_hidden=ds,
+            n_bins=cfg.value_bins,
+            v_min=cfg.value_min,
+            v_max=cfg.value_max,
+            sigma_ratio=cfg.hl_gauss_sigma_ratio,
+        )
+        # Fast Post-Combat Exit HL-Gauss Value Head (distilled from Teacher.forward_exit!)
+        self.exit_value_head = HLGaussHead(
             d_in=ds * 2,
             d_hidden=ds,
             n_bins=cfg.value_bins,
@@ -872,10 +896,49 @@ class SearchNetV2(nn.Module):
             v_layers.append(v)
         return StudentPrefixCache(k_layers=k_layers, v_layers=v_layers, s_valid=prefix.s_valid)
 
+    def forward_exit(
+        self,
+        student_prefix: StudentPrefixCache,
+        obs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fast 2-layer Static-KV post-combat exit value (distilled from Teacher.forward_exit)."""
+        B = obs["hp_cur_flt"].shape[0]
+        dev = obs["hp_cur_flt"].device
+
+        hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
+        hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
+        res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
+
+        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+        rc_e = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), obs["rcounter_flt"].float()], dim=-1))
+        rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
+
+        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+        pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
+        pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
+
+        x = torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1)  # [B, 5, ds]
+        Q = 5
+        S = student_prefix.s_valid.shape[1]
+        dyn_valid = torch.ones((B, Q), dtype=torch.bool, device=dev)
+        key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
+        allow = _make_safe_mask(key_valid[:, None, None, :].expand(B, 1, Q, S + Q))
+
+        for i, blk in enumerate(self.blocks):
+            x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+        x = self.final_norm(x)
+
+        v_logits = self.exit_value_head.forward_logits(torch.cat([x[:, 0], x[:, 2]], dim=-1))
+        v_mean, _ = self.exit_value_head.expectation_and_std(v_logits)
+        return v_logits, v_mean
+
     def forward(
         self,
         student_prefix: StudentPrefixCache,
         obs: dict[str, torch.Tensor],
+        has_sel: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         B = obs["player_flt"].shape[0]
         dev = obs["player_flt"].device
@@ -947,7 +1010,8 @@ class SearchNetV2(nn.Module):
         st_valid = _idx_valid(obs["n_stasis"].long(), ST)
 
         # Only append select tokens if any row in the batch is in CARD_SELECT!
-        has_sel = bool((obs["n_select"] > 0).any().item())
+        if has_sel is None:
+            has_sel = bool((obs["n_select"] > 0).any().item())
         if has_sel:
             sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
             SL = sel_id.shape[1]
@@ -1046,14 +1110,27 @@ class AgentV2(nn.Module):
         self.teacher = TeacherV2(cfg)
         self.student = SearchNetV2(cfg)
 
-    def muon_and_adam_params(self) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
-        """Split 2D Transformer block matrices for Float32Muon vs remaining params for AdamW."""
+    def split_param_groups(
+        self,
+    ) -> tuple[list[nn.Parameter], list[nn.Parameter], list[nn.Parameter], list[nn.Parameter]]:
+        """Split params into (teacher_muon, student_muon, teacher_adam, student_adam)."""
+        t_muon: list[nn.Parameter] = []
+        s_muon: list[nn.Parameter] = []
         muon_ids: set[int] = set()
-        muon_params: list[nn.Parameter] = []
-        for blocks in (self.teacher.blocks, self.teacher.fusion_blocks, self.student.blocks):
+        for blocks in (self.teacher.blocks, self.teacher.fusion_blocks):
             for blk in blocks:
                 for p in (blk.qkv.weight, blk.proj.weight, blk.w13.weight, blk.w2.weight):
                     muon_ids.add(id(p))
-                    muon_params.append(p)
-        adam_params = [p for p in self.parameters() if p.requires_grad and id(p) not in muon_ids]
-        return muon_params, adam_params
+                    t_muon.append(p)
+        for blk in self.student.blocks:
+            for p in (blk.qkv.weight, blk.proj.weight, blk.w13.weight, blk.w2.weight):
+                muon_ids.add(id(p))
+                s_muon.append(p)
+        t_adam = [p for p in self.teacher.parameters() if p.requires_grad and id(p) not in muon_ids]
+        s_adam = [p for p in self.student.parameters() if p.requires_grad and id(p) not in muon_ids]
+        return t_muon, s_muon, t_adam, s_adam
+
+    def muon_and_adam_params(self) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
+        """Split 2D Transformer block matrices for Float32Muon vs remaining params for AdamW."""
+        t_muon, s_muon, t_adam, s_adam = self.split_param_groups()
+        return t_muon + s_muon, t_adam + s_adam

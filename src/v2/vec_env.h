@@ -205,12 +205,10 @@ inline void executeCombatAction(BattleContext &bc, std::uint16_t &pendingMultiMa
                 throw std::invalid_argument("multi-select pick out of range");
             }
             pendingMultiMask |= static_cast<std::uint16_t>(1u << pickIdx);
-            const int maxPick = bc.cardSelectInfo.canPickAnyNumber
-                ? bc.cards.cardsInHand
-                : std::min(bc.cards.cardsInHand, bc.cardSelectInfo.pickCount);
+            const int maxPick = std::max(0, std::min(bc.cards.cardsInHand, bc.cardSelectInfo.pickCount));
             int cnt = 0;
             for (int i = 0; i < 10; ++i) if (pendingMultiMask & (1u << i)) ++cnt;
-            if (!bc.cardSelectInfo.canPickAnyNumber && cnt >= maxPick) {
+            if (cnt >= maxPick) {
                 sts::search::Action(sts::search::ActionType::MULTI_CARD_SELECT,
                                     static_cast<int>(pendingMultiMask)).execute(bc);
                 pendingMultiMask = 0;

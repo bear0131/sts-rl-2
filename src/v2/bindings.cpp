@@ -402,11 +402,12 @@ public:
         }
 
         const int T = engine_.totalTrees();
-        if (static_cast<int>(midObsBuf_.size()) < T) {
-            midObsBuf_.resize(T);
-            midSlotBuf_.resize(T);
-            exitObsBuf_.resize(T);
-            exitSlotBuf_.resize(T);
+        const int maxLeaves = T * std::max(1, engine_.config().vl_batch);
+        if (static_cast<int>(midObsBuf_.size()) < maxLeaves) {
+            midObsBuf_.resize(maxLeaves);
+            midSlotBuf_.resize(maxLeaves);
+            exitObsBuf_.resize(maxLeaves);
+            exitSlotBuf_.resize(maxLeaves);
         }
     }
 
@@ -606,7 +607,9 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_readwrite("fpu_reduction", &MctsConfig::fpu_reduction)
         .def_readwrite("root_fpu_reduction", &MctsConfig::root_fpu_reduction)
         .def_readwrite("max_forced_chain", &MctsConfig::max_forced_chain)
-        .def_readwrite("max_tree_depth", &MctsConfig::max_tree_depth);
+        .def_readwrite("max_tree_depth", &MctsConfig::max_tree_depth)
+        .def_readwrite("vl_batch", &MctsConfig::vl_batch)
+        .def_readwrite("vl_penalty", &MctsConfig::vl_penalty);
 
     py::class_<VecStsEnv>(m, "VecStsEnv")
         .def(py::init<int, int, std::uint64_t, int, RewardConfig>(),

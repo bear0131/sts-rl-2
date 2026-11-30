@@ -178,17 +178,21 @@ def _collate_prefixes(
 
 
 def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, Float32Muon]:
-    muon_params, adam_params = agent.muon_and_adam_params()
+    t_muon, s_muon, t_adam, s_adam = agent.split_param_groups()
     adam = torch.optim.AdamW(
-        adam_params,
-        lr=cfg.lr,
+        [
+            {"params": t_adam, "lr": cfg.lr, "lr_mult": 1.0},
+            {"params": s_adam, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult},
+        ],
         betas=(0.9, 0.95),
         eps=cfg.adam_eps,
         weight_decay=cfg.weight_decay,
     )
     muon = Float32Muon(
-        muon_params,
-        lr=cfg.muon_lr,
+        [
+            {"params": t_muon, "lr": cfg.muon_lr, "lr_mult": 1.0},
+            {"params": s_muon, "lr": cfg.muon_lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult},
+        ],
         momentum=0.95,
         nesterov=True,
         weight_decay=0.0,
@@ -273,12 +277,12 @@ def update_agent(
     agent.train()
     use_bf16 = cfg.use_bf16 and device.type == "cuda"
 
-    # Update scheduled LRs & entropy
+    # Update scheduled LRs & entropy (preserving per-group lr_mult for fast Student tracking!)
     lr_scale = scheduled_lr_scale(round_idx, cfg)
     for pg in adam.param_groups:
-        pg["lr"] = cfg.lr * lr_scale
+        pg["lr"] = cfg.lr * lr_scale * float(pg.get("lr_mult", 1.0))
     for pg in muon.param_groups:
-        pg["lr"] = cfg.muon_lr * lr_scale
+        pg["lr"] = cfg.muon_lr * lr_scale * float(pg.get("lr_mult", 1.0))
     ent_coef = scheduled_entropy(round_idx, cfg)
 
     targets, raw_adv = compute_dual_gae(batch, cfg.combat_lambda, cfg.outer_lambda)
@@ -336,6 +340,7 @@ def update_agent(
         "student_policy_loss": 0.0,
         "student_value_loss": 0.0,
         "student_value_mae": 0.0,
+        "student_exit_vmae": 0.0,
         "budget_loss": 0.0,
         "approx_kl": 0.0,
         "clip_frac": 0.0,
@@ -344,6 +349,7 @@ def update_agent(
         "n_combat_multi": 0.0,
         "n_searched": 0.0,
         "n_student_val": 0.0,
+        "n_student_exit": 0.0,
         "n_budget": 0.0,
         "n_total": 0.0,
         "updates": 0,
@@ -548,13 +554,22 @@ def update_agent(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     uniq_pref = agent.teacher.encode_prefix(pref_t)
                     row_pref = uniq_pref.gather(inv_t)
-                    ex_v_logits, _, _ = agent.teacher.forward_exit(row_pref, obs_t)
+                    ex_v_logits, ex_v_mean, _ = agent.teacher.forward_exit(row_pref, obs_t)
+                    # Distill fast Static-KV SearchNet exit value head (detached from Teacher!)
+                    s_uniq_pref = agent.student.project_static_kv(uniq_pref)
+                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t), obs_t)
 
                 v_loss = agent.teacher.value_head.loss(ex_v_logits, tgt_v) * cfg.value_weight
-                (v_loss.sum() / denom).backward()
+                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits)
+                s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v)
+                mix = cfg.student_value_teacher_mix
+                s_ex_loss = cfg.student_value_weight * (mix * s_ex_kl + (1.0 - mix) * s_ex_ce)
+                ((v_loss + s_ex_loss).sum() / denom).backward()
 
                 with torch.no_grad():
                     m["value_loss"] += float(v_loss.sum().item())
+                    m["student_exit_vmae"] += float((s_ex_mean - ex_v_mean.detach()).abs().sum().item())
+                    m["n_student_exit"] += float(B)
                     m["n_total"] += float(B)
 
             # Synchronize gradients across cluster ranks
@@ -592,6 +607,7 @@ def update_agent(
         "student_policy_kl": m["student_policy_loss"] / max(1.0, m["n_combat_multi"]),
         "student_value_loss": m["student_value_loss"] / max(1.0, m["n_student_val"]),
         "student_value_mae_vs_teacher": m["student_value_mae"] / max(1.0, m["n_student_val"]),
+        "student_exit_vmae_vs_teacher": m["student_exit_vmae"] / max(1.0, m["n_student_exit"]),
         "budget_loss": m["budget_loss"] / max(1.0, m["n_budget"]),
         "approx_kl": m["approx_kl"] / n_pol,
         "clip_frac": m["clip_frac"] / n_pol,

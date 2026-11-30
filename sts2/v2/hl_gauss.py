@@ -8,8 +8,22 @@ from torch import nn
 import torch.nn.functional as F
 
 
+def _symlog(y: torch.Tensor, scale: float) -> torch.Tensor:
+    if scale <= 0.0:
+        return y
+    return torch.sign(y) * torch.log1p(y.abs() / scale)
+
+
+def _symexp(g: torch.Tensor, scale: float) -> torch.Tensor:
+    if scale <= 0.0:
+        return g
+    return torch.sign(g) * scale * torch.expm1(g.abs())
+
+
 class HLGaussHead(nn.Module):
-    """Categorical value distribution with Gaussian histogram smoothing.
+    """Categorical value distribution with Gaussian histogram smoothing on a
+    symlog-warped support (high resolution in Act 1 early returns AND full coverage
+    through Act 4 Heart wins).
 
     Always computes expectations, variances, and cross-entropy losses in FP32
     for numerical stability under BF16 autocast.
@@ -23,24 +37,37 @@ class HLGaussHead(nn.Module):
         v_min: float = -0.05,
         v_max: float = 2.05,
         sigma_ratio: float = 0.75,
+        symlog_scale: float = 0.20,
+        init_value: float = 0.015,
     ):
         super().__init__()
         self.n_bins = int(n_bins)
         self.v_min = float(v_min)
         self.v_max = float(v_max)
-        bin_width = (self.v_max - self.v_min) / self.n_bins
+        self.symlog_scale = float(symlog_scale)
+
+        g_min = float(_symlog(torch.tensor(self.v_min, dtype=torch.float32), self.symlog_scale))
+        g_max = float(_symlog(torch.tensor(self.v_max, dtype=torch.float32), self.symlog_scale))
+        self.g_min = g_min
+        self.g_max = g_max
+        bin_width = (g_max - g_min) / self.n_bins
         self.sigma = float(sigma_ratio) * bin_width
 
-        edges = torch.linspace(self.v_min, self.v_max, self.n_bins + 1, dtype=torch.float32)
-        centers = 0.5 * (edges[:-1] + edges[1:])
-        self.register_buffer("edges", edges, persistent=False)
-        self.register_buffer("centers", centers, persistent=False)
+        g_edges = torch.linspace(g_min, g_max, self.n_bins + 1, dtype=torch.float32)
+        g_centers = 0.5 * (g_edges[:-1] + g_edges[1:])
+        raw_centers = _symexp(g_centers, self.symlog_scale)
+        self.register_buffer("g_edges", g_edges, persistent=False)
+        self.register_buffer("centers", raw_centers, persistent=False)
 
         self.norm = nn.RMSNorm(d_in)
         self.fc1 = nn.Linear(d_in, d_hidden)
         self.fc2 = nn.Linear(d_hidden, self.n_bins)
-        nn.init.zeros_(self.fc2.weight)
-        nn.init.zeros_(self.fc2.bias)
+        # Small non-zero weight init so critic gradients flow into the trunk from step 1!
+        nn.init.normal_(self.fc2.weight, std=0.02)
+        with torch.no_grad():
+            p0 = self.target_probs(torch.tensor([float(init_value)], dtype=torch.float32))[0]
+            init_p = 0.98 * p0 + 0.02 / self.n_bins
+            self.fc2.bias.copy_(init_p.clamp_min(1e-4).log())
 
     def forward_logits(self, x: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(device_type=x.device.type, enabled=False):
@@ -59,10 +86,11 @@ class HLGaussHead(nn.Module):
 
     def target_probs(self, targets: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(device_type=targets.device.type, enabled=False):
-            y = targets.float().clamp(self.v_min, self.v_max).unsqueeze(-1)
-            edges = self.edges.to(device=targets.device, dtype=torch.float32)
+            y = targets.float().clamp(self.v_min, self.v_max)
+            g = _symlog(y, self.symlog_scale).clamp(self.g_min, self.g_max).unsqueeze(-1)
+            edges = self.g_edges.to(device=targets.device, dtype=torch.float32)
             inv_denom = 1.0 / (math.sqrt(2.0) * self.sigma)
-            cdf = 0.5 * (1.0 + torch.erf((edges - y) * inv_denom))
+            cdf = 0.5 * (1.0 + torch.erf((edges - g) * inv_denom))
             probs = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0.0)
             z = probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
             return probs / z

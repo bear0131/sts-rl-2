@@ -833,10 +833,10 @@ inline void encodeCombatBoard(
             out.n_select = nch;
 
             if (isMulti) {
-                const int maxPick = bc.cardSelectInfo.canPickAnyNumber
-                    ? nch : std::min(nch, bc.cardSelectInfo.pickCount);
-                // All multi-selection tasks (EXHAUST_MANY, GAMBLE, FORETHOUGHT) allow confirming 0..maxPick.
-                const bool canConfirm = true;
+                const int maxPick = std::max(0, std::min(nch, bc.cardSelectInfo.pickCount));
+                const bool canConfirm = bc.cardSelectInfo.canPickZero
+                    || bc.cardSelectInfo.canPickAnyNumber
+                    || selectedCount >= maxPick;
                 for (int i = 0; i < nch; ++i) {
                     const auto &ch = choices.cards[i];
                     const bool picked = (pendingMultiMask & (1u << i)) != 0;

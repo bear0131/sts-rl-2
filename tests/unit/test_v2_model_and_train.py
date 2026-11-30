@@ -40,15 +40,19 @@ def _tiny_model_cfg() -> ModelConfig:
 
 class TestV2ModelAndTrain(unittest.TestCase):
     def test_hl_gauss_expectation_and_gradients(self):
-        head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=2.05)
-        targets = torch.tensor([0.0, 0.25, 0.72, 1.40, 1.86], dtype=torch.float32)
+        head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=2.05, init_value=0.015)
+        # Zero-bias init must start near init_value (~0.025), NOT uniform midpoint (~1.00)!
+        init_logits = head.forward_logits(torch.zeros(2, 32))
+        init_mean, _ = head.expectation_and_std(init_logits)
+        self.assertLess(abs(float(init_mean[0].detach()) - 0.025), 0.03)
+
+        targets = torch.tensor([0.0, 0.01, 0.25, 0.72, 1.40, 1.86], dtype=torch.float32)
         p = head.target_probs(targets)
         rec = (p * head.centers).sum(dim=-1)
-        # HL-Gauss smoothed expectation matches targets cleanly across interior of [0, 1.9]
-        torch.testing.assert_close(rec[1:], targets[1:], atol=1e-3, rtol=0.0)
-        self.assertLess(abs(float(rec[0]) - 0.0), 0.02)
+        # Symlog HL-Gauss smoothed expectation matches targets cleanly from 0.01 through Heart win!
+        torch.testing.assert_close(rec, targets, atol=3e-3, rtol=0.0)
 
-        logits = torch.randn(5, 64, requires_grad=True)
+        logits = torch.randn(6, 64, requires_grad=True)
         loss = head.loss(logits, targets).mean()
         loss.backward()
         self.assertTrue(torch.isfinite(logits.grad).all())
@@ -91,10 +95,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
         pref_t = _to_device_dict(env.encode_static_prefixes(slots), torch.device("cpu"))
         pref = agent.teacher.encode_prefix(pref_t)
 
-        # OBS-1015.6: neural exit value MUST be strictly identical across potion slot swap!
+        # OBS-1015.6: neural exit value (both Teacher & Student!) MUST be invariant across potion slot swap!
         ex_t = _to_device_dict(env.encode_exit_batch(slots), torch.device("cpu"))
         _, v_exit, _ = agent.teacher.forward_exit(pref, ex_t)
-        self.assertLess(abs(float(v_exit[0] - v_exit[1])), 1e-6)
+        self.assertLess(abs(float((v_exit[0] - v_exit[1]).detach())), 1e-6)
+        s_pref = agent.student.project_static_kv(pref)
+        _, v_stu_exit = agent.student.forward_exit(s_pref, ex_t)
+        self.assertLess(abs(float((v_stu_exit[0] - v_stu_exit[1]).detach())), 1e-6)
 
         # Zero-search identity: seen==0 -> post_logits == prior_logits identically!
         cb_t = _to_device_dict(env.encode_combat_batch(slots), torch.device("cpu"))
@@ -115,7 +122,7 @@ class TestV2ModelAndTrain(unittest.TestCase):
             prior_out["action_hidden"], prior_out["prior_logits"],
             prior_out["root_summary"], sf_seen, prior_out["legal_mask"],
         )
-        self.assertGreater(float((post_seen - prior_out["prior_logits"]).abs().max()), 1e-4)
+        self.assertGreater(float((post_seen - prior_out["prior_logits"]).detach().abs().max()), 1e-4)
 
         # Probes run cleanly and report ~0 potion slot error!
         probes = run_resource_value_probes(agent, torch.device("cpu"), use_bf16=False, n_seeds=4)

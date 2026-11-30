@@ -67,12 +67,15 @@ struct MctsConfig {
     float root_fpu_reduction = 0.01f;
     int max_forced_chain = 8;
     int max_tree_depth = 32;
+    int vl_batch = 4;          // leaves expanded per tree per wave (1 = pure sequential)
+    float vl_penalty = 0.15f;  // virtual loss Q offset for in-flight branch diversity
 };
 
 struct MctsEdge {
     std::int16_t actionId = 0;
     float prior = 0.0f;
     int visits = 0;
+    int virtualLoss = 0;
     float valueSum = 0.0f;
     float surviveSum = 0.0f;
     int childNode = -1;
@@ -87,12 +90,19 @@ struct MctsNode {
     int edgeOffset = 0;
     int nEdges = 0;
     int visits = 0;
+    int virtualLoss = 0;
     float valueSum = 0.0f;
     float valueEst = 0.0f;
     float terminalValue = 0.0f;
     bool expanded = false;
     bool terminal = false;
     bool terminalSurvived = false;
+    bool pendingEval = false;
+};
+
+struct PendingTreeEval {
+    int nodeIdx = 0;
+    int batchIdx = 0;
 };
 
 struct MctsTree {
@@ -101,21 +111,11 @@ struct MctsTree {
     int worldIdx = 0;
     int targetSims = 0;
     int doneSims = 0;
+    int inflightSims = 0;
     std::vector<MctsNode> nodes;
     std::vector<MctsEdge> edges;
-    int pendingLeafNode = -1;
-};
-
-struct PendingMidEval {
-    int treeIdx = 0;
-    int nodeIdx = 0;
-    int slotId = 0;
-};
-
-struct PendingExitEval {
-    int treeIdx = 0;
-    int nodeIdx = 0;
-    int slotId = 0;
+    std::vector<PendingTreeEval> pendingMid;
+    std::vector<PendingTreeEval> pendingExit;
 };
 
 // Multi-threaded Batched Determinized PUCT / MCTS Engine
@@ -171,7 +171,9 @@ public:
                 tr.worldIdx = t - start;
                 tr.targetSims = simsPerWorld[r];
                 tr.doneSims = 0;
-                tr.pendingLeafNode = -1;
+                tr.inflightSims = 0;
+                tr.pendingMid.clear();
+                tr.pendingExit.clear();
             }
         }
 
@@ -215,14 +217,12 @@ public:
                 tr.edges.push_back(e);
             }
         });
-
-        pendingMid_.clear();
-        pendingExit_.clear();
     }
 
     int totalTrees() const { return static_cast<int>(trees_.size()); }
 
-    // Advance every unfinished tree by 1 PUCT simulation in parallel!
+    // Advance every unfinished tree by up to `cfg_.vl_batch` PUCT simulations in parallel
+    // using AlphaZero virtual loss to diversify branches within a wave!
     // Writes mid-combat leaves into `midObsOut` (returns count in `nMidOut`)
     // and terminal victory/escape leaves into `exitObsOut` (returns count in `nExitOut`).
     // Terminal loss leaves & re-visited solved terminal nodes are backed up immediately!
@@ -237,6 +237,7 @@ public:
     ) {
         const int T = static_cast<int>(trees_.size());
         const int nt = env.pool().numThreads();
+        const int maxPerTree = std::max(1, cfg_.vl_batch);
 
         // Thread-local staging lists to avoid mutex contention
         struct MidItem { int treeIdx; int nodeIdx; int slotId; CombatBoardObs obs; };
@@ -246,148 +247,169 @@ public:
 
         env.pool().parallelFor(T, [&](int t, int tid) {
             auto &tr = trees_[t];
-            if (tr.doneSims >= tr.targetSims) return;
+            tr.pendingMid.clear();
+            tr.pendingExit.clear();
             const auto &gc = env.slot(tr.slotId).gc;
 
-            int nodeIdx = 0;
-            while (true) {
-                auto &node = tr.nodes[nodeIdx];
-                if (node.terminal) {
-                    backupPath(tr, nodeIdx, node.terminalValue, node.terminalSurvived ? 1.0f : 0.0f);
-                    ++tr.doneSims;
-                    return;
-                }
-                if (!node.expanded || node.nEdges <= 0) {
-                    backupPath(tr, nodeIdx, node.valueEst, 1.0f);
-                    ++tr.doneSims;
-                    return;
-                }
-
-                // PUCT edge selection
-                const float parentV = (node.visits > 0) ? (node.valueSum / static_cast<float>(node.visits)) : node.valueEst;
-                const float fpuRed = (nodeIdx == 0) ? cfg_.root_fpu_reduction : cfg_.fpu_reduction;
-                const float fpu = std::max(0.0f, parentV - fpuRed);
-                const float sqrtN = std::sqrt(static_cast<float>(std::max(1, node.visits)));
-
-                int bestLocal = 0;
-                float bestScore = -1e30f;
-                for (int k = 0; k < node.nEdges; ++k) {
-                    const auto &e = tr.edges[node.edgeOffset + k];
-                    const float q = (e.visits > 0) ? (e.valueSum / static_cast<float>(e.visits)) : fpu;
-                    const float u = cfg_.c_puct * e.prior * sqrtN / (1.0f + static_cast<float>(e.visits));
-                    const float sc = q + u;
-                    if (sc > bestScore) {
-                        bestScore = sc;
-                        bestLocal = k;
+            int safetySteps = 0;
+            const int maxSafety = tr.targetSims + 4;
+            while (tr.doneSims + tr.inflightSims < tr.targetSims
+                   && tr.inflightSims < maxPerTree
+                   && safetySteps < maxSafety) {
+                ++safetySteps;
+                int nodeIdx = 0;
+                bool collided = false;
+                while (true) {
+                    auto &node = tr.nodes[nodeIdx];
+                    if (node.pendingEval) {
+                        collided = true;
+                        break;
                     }
-                }
+                    if (node.terminal) {
+                        backupPath(tr, nodeIdx, node.terminalValue, node.terminalSurvived ? 1.0f : 0.0f);
+                        ++tr.doneSims;
+                        break;
+                    }
+                    if (!node.expanded || node.nEdges <= 0) {
+                        backupPath(tr, nodeIdx, node.valueEst, 1.0f);
+                        ++tr.doneSims;
+                        break;
+                    }
 
-                const int globalEdgeIdx = node.edgeOffset + bestLocal;
-                auto &edge = tr.edges[globalEdgeIdx];
-                if (edge.childNode >= 0) {
-                    nodeIdx = edge.childNode;
-                    continue;
-                }
+                    // PUCT edge selection with virtual loss for in-flight diversity
+                    const int effParentN = node.visits + node.virtualLoss;
+                    const float parentV = (node.visits > 0)
+                        ? (node.valueSum / static_cast<float>(node.visits))
+                        : node.valueEst;
+                    const float fpuRed = (nodeIdx == 0) ? cfg_.root_fpu_reduction : cfg_.fpu_reduction;
+                    const float fpu = std::max(0.0f, parentV - fpuRed);
+                    const float vlVal = std::max(0.0f, parentV - cfg_.vl_penalty);
+                    const float sqrtN = std::sqrt(static_cast<float>(std::max(1, effParentN)));
 
-                // Expand new child node!
-                const int childIdx = static_cast<int>(tr.nodes.size());
-                edge.childNode = childIdx;
+                    int bestLocal = 0;
+                    float bestScore = -1e30f;
+                    for (int k = 0; k < node.nEdges; ++k) {
+                        const auto &e = tr.edges[node.edgeOffset + k];
+                        const int effN = e.visits + e.virtualLoss;
+                        const float q = (effN > 0)
+                            ? ((e.valueSum + static_cast<float>(e.virtualLoss) * vlVal) / static_cast<float>(effN))
+                            : fpu;
+                        const float u = cfg_.c_puct * e.prior * sqrtN / (1.0f + static_cast<float>(effN));
+                        const float sc = q + u;
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestLocal = k;
+                        }
+                    }
 
-                MctsNode child;
-                child.bc = node.bc;
-                child.pendingMultiMask = node.pendingMultiMask;
-                child.parentNode = nodeIdx;
-                child.parentEdge = globalEdgeIdx;
-                child.depth = node.depth + 1;
+                    const int globalEdgeIdx = node.edgeOffset + bestLocal;
+                    auto &edge = tr.edges[globalEdgeIdx];
+                    if (edge.childNode >= 0) {
+                        nodeIdx = edge.childNode;
+                        continue;
+                    }
 
-                executeCombatAction(child.bc, child.pendingMultiMask, edge.actionId);
+                    // Expand new child node!
+                    const int childIdx = static_cast<int>(tr.nodes.size());
+                    edge.childNode = childIdx;
 
-                // Fast-forward forced 1-action states (up to max_forced_chain) so we
-                // never waste MCTS simulations on forced single-action steps.
-                CombatBoardObs obs{};
-                bool obsEncoded = false;
-                for (int chain = 0; chain < cfg_.max_forced_chain && child.bc.outcome == Outcome::UNDECIDED; ++chain) {
-                    encodeCombatBoard(gc, child.bc, child.pendingMultiMask, obs);
-                    obsEncoded = true;
-                    if (obs.n_legal != 1) break;
-                    executeCombatAction(child.bc, child.pendingMultiMask, obs.legal_action_id[0]);
-                    obsEncoded = false;
-                }
+                    MctsNode child;
+                    child.bc = node.bc;
+                    child.pendingMultiMask = node.pendingMultiMask;
+                    child.parentNode = nodeIdx;
+                    child.parentEdge = globalEdgeIdx;
+                    child.depth = node.depth + 1;
 
-                if (child.bc.outcome == Outcome::PLAYER_LOSS) {
-                    child.terminal = true;
-                    child.terminalSurvived = false;
-                    child.terminalValue = 0.0f;
-                    child.expanded = true;
+                    executeCombatAction(child.bc, child.pendingMultiMask, edge.actionId);
+
+                    // Fast-forward forced 1-action states (up to max_forced_chain)
+                    CombatBoardObs obs{};
+                    bool obsEncoded = false;
+                    for (int chain = 0; chain < cfg_.max_forced_chain && child.bc.outcome == Outcome::UNDECIDED; ++chain) {
+                        encodeCombatBoard(gc, child.bc, child.pendingMultiMask, obs);
+                        obsEncoded = true;
+                        if (obs.n_legal != 1) break;
+                        executeCombatAction(child.bc, child.pendingMultiMask, obs.legal_action_id[0]);
+                        obsEncoded = false;
+                    }
+
+                    if (child.bc.outcome == Outcome::PLAYER_LOSS) {
+                        child.terminal = true;
+                        child.terminalSurvived = false;
+                        child.terminalValue = 0.0f;
+                        child.expanded = true;
+                        tr.nodes.push_back(std::move(child));
+                        backupPath(tr, childIdx, 0.0f, 0.0f);
+                        ++tr.doneSims;
+                        break;
+                    }
+
+                    if (child.bc.outcome == Outcome::PLAYER_VICTORY || child.bc.outcome == Outcome::PLAYER_ESCAPE) {
+                        child.terminal = true;
+                        child.terminalSurvived = true;
+                        child.expanded = true;
+                        child.pendingEval = true;
+                        tr.nodes.push_back(std::move(child));
+                        applyVirtualLoss(tr, childIdx, +1);
+                        ++tr.inflightSims;
+
+                        ExitItem item;
+                        item.treeIdx = t;
+                        item.nodeIdx = childIdx;
+                        item.slotId = tr.slotId;
+                        encodeCombatResources(gc, tr.nodes[childIdx].bc, true, item.obs);
+                        tExit[tid].push_back(std::move(item));
+                        break;
+                    }
+
+                    // Intermediate combat state (UNDECIDED): encode & queue for SearchNet!
+                    if (!obsEncoded) {
+                        encodeCombatBoard(gc, child.bc, child.pendingMultiMask, obs);
+                    }
+                    if (child.depth >= cfg_.max_tree_depth || obs.n_legal <= 0) {
+                        child.edgeOffset = static_cast<int>(tr.edges.size());
+                        child.nEdges = 0;
+                        child.expanded = true;
+                    } else {
+                        child.edgeOffset = static_cast<int>(tr.edges.size());
+                        child.nEdges = obs.n_legal;
+                        for (int k = 0; k < obs.n_legal; ++k) {
+                            MctsEdge ce;
+                            ce.actionId = obs.legal_action_id[k];
+                            tr.edges.push_back(ce);
+                        }
+                        child.expanded = false;
+                    }
+                    child.pendingEval = true;
                     tr.nodes.push_back(std::move(child));
-                    backupPath(tr, childIdx, 0.0f, 0.0f);
-                    ++tr.doneSims;
-                    return;
-                }
+                    applyVirtualLoss(tr, childIdx, +1);
+                    ++tr.inflightSims;
 
-                if (child.bc.outcome == Outcome::PLAYER_VICTORY || child.bc.outcome == Outcome::PLAYER_ESCAPE) {
-                    child.terminal = true;
-                    child.terminalSurvived = true;
-                    child.expanded = true;
-                    tr.nodes.push_back(std::move(child));
-                    tr.pendingLeafNode = childIdx;
-
-                    ExitItem item;
+                    MidItem item;
                     item.treeIdx = t;
                     item.nodeIdx = childIdx;
                     item.slotId = tr.slotId;
-                    encodeCombatResources(gc, tr.nodes[childIdx].bc, true, item.obs);
-                    tExit[tid].push_back(std::move(item));
-                    return;
+                    item.obs = obs;
+                    tMid[tid].push_back(std::move(item));
+                    break;
                 }
-
-                // Intermediate combat state (UNDECIDED): encode (if not already) & queue for SearchNet!
-                if (!obsEncoded) {
-                    encodeCombatBoard(gc, child.bc, child.pendingMultiMask, obs);
-                }
-                if (child.depth >= cfg_.max_tree_depth || obs.n_legal <= 0) {
-                    // Depth cap: evaluate value via SearchNet, leave unexpanded (no children)
-                    child.edgeOffset = static_cast<int>(tr.edges.size());
-                    child.nEdges = 0;
-                    child.expanded = true;
-                } else {
-                    child.edgeOffset = static_cast<int>(tr.edges.size());
-                    child.nEdges = obs.n_legal;
-                    for (int k = 0; k < obs.n_legal; ++k) {
-                        MctsEdge ce;
-                        ce.actionId = obs.legal_action_id[k];
-                        tr.edges.push_back(ce);
-                    }
-                    child.expanded = false;
-                }
-                tr.nodes.push_back(std::move(child));
-                tr.pendingLeafNode = childIdx;
-
-                MidItem item;
-                item.treeIdx = t;
-                item.nodeIdx = childIdx;
-                item.slotId = tr.slotId;
-                item.obs = obs;
-                tMid[tid].push_back(std::move(item));
-                return;
+                if (collided) break;
             }
         });
 
-        pendingMid_.clear();
-        pendingExit_.clear();
         int mIdx = 0;
         int eIdx = 0;
         for (int tid = 0; tid < nt; ++tid) {
             for (auto &it : tMid[tid]) {
                 midObsOut[mIdx] = it.obs;
                 midSlotsOut[mIdx] = it.slotId;
-                pendingMid_.push_back({it.treeIdx, it.nodeIdx, it.slotId});
+                trees_[it.treeIdx].pendingMid.push_back({it.nodeIdx, mIdx});
                 ++mIdx;
             }
             for (auto &it : tExit[tid]) {
                 exitObsOut[eIdx] = it.obs;
                 exitSlotsOut[eIdx] = it.slotId;
-                pendingExit_.push_back({it.treeIdx, it.nodeIdx, it.slotId});
+                trees_[it.treeIdx].pendingExit.push_back({it.nodeIdx, eIdx});
                 ++eIdx;
             }
         }
@@ -397,6 +419,7 @@ public:
 
     // Back up GPU-evaluated intermediate leaves (`midValues[nMid]`, `midPriors[nMid, kMaxCombatLegal]`)
     // and terminal victory/escape exits (`exitValues[nExit]`).
+    // Parallelized per-tree so multiple leaves from the same tree never race!
     void backupLeaves(
         VecStsEnv &env,
         const float *midValues,
@@ -405,42 +428,51 @@ public:
         const float *exitValues,
         int nExit
     ) {
-        env.pool().parallelFor(nMid, [&](int i, int) {
-            const auto &p = pendingMid_[i];
-            auto &tr = trees_[p.treeIdx];
-            auto &node = tr.nodes[p.nodeIdx];
-            const float val = midValues[i];
-            node.valueEst = val;
-            if (node.nEdges > 0) {
-                const float *pr = midPriors + i * kMaxCombatLegal;
-                float psum = 0.0f;
-                for (int k = 0; k < node.nEdges; ++k) psum += std::max(0.0f, pr[k]);
-                const float inv = (psum > 1e-8f) ? (1.0f / psum) : (1.0f / static_cast<float>(node.nEdges));
-                for (int k = 0; k < node.nEdges; ++k) {
-                    tr.edges[node.edgeOffset + k].prior = (psum > 1e-8f)
-                        ? (std::max(0.0f, pr[k]) * inv) : inv;
+        (void)nMid;
+        (void)nExit;
+        const int T = static_cast<int>(trees_.size());
+        env.pool().parallelFor(T, [&](int t, int) {
+            auto &tr = trees_[t];
+            if (tr.pendingMid.empty() && tr.pendingExit.empty()) return;
+
+            for (const auto &p : tr.pendingMid) {
+                auto &node = tr.nodes[p.nodeIdx];
+                const int i = p.batchIdx;
+                const float val = midValues[i];
+                node.valueEst = val;
+                if (node.nEdges > 0) {
+                    const float *pr = midPriors + i * kMaxCombatLegal;
+                    float psum = 0.0f;
+                    for (int k = 0; k < node.nEdges; ++k) psum += std::max(0.0f, pr[k]);
+                    const float inv = (psum > 1e-8f) ? (1.0f / psum) : (1.0f / static_cast<float>(node.nEdges));
+                    for (int k = 0; k < node.nEdges; ++k) {
+                        tr.edges[node.edgeOffset + k].prior = (psum > 1e-8f)
+                            ? (std::max(0.0f, pr[k]) * inv) : inv;
+                    }
                 }
+                node.expanded = true;
+                node.pendingEval = false;
+                applyVirtualLoss(tr, p.nodeIdx, -1);
+                backupPath(tr, p.nodeIdx, val, 1.0f);
+                ++tr.doneSims;
+                --tr.inflightSims;
             }
-            node.expanded = true;
-            backupPath(tr, p.nodeIdx, val, 1.0f);
-            tr.pendingLeafNode = -1;
-            ++tr.doneSims;
-        });
 
-        env.pool().parallelFor(nExit, [&](int i, int) {
-            const auto &p = pendingExit_[i];
-            auto &tr = trees_[p.treeIdx];
-            auto &node = tr.nodes[p.nodeIdx];
-            const float val = exitValues[i];
-            node.terminalValue = val;
-            node.valueEst = val;
-            backupPath(tr, p.nodeIdx, val, 1.0f);
-            tr.pendingLeafNode = -1;
-            ++tr.doneSims;
-        });
+            for (const auto &p : tr.pendingExit) {
+                auto &node = tr.nodes[p.nodeIdx];
+                const float val = exitValues[p.batchIdx];
+                node.terminalValue = val;
+                node.valueEst = val;
+                node.pendingEval = false;
+                applyVirtualLoss(tr, p.nodeIdx, -1);
+                backupPath(tr, p.nodeIdx, val, 1.0f);
+                ++tr.doneSims;
+                --tr.inflightSims;
+            }
 
-        pendingMid_.clear();
-        pendingExit_.clear();
+            tr.pendingMid.clear();
+            tr.pendingExit.clear();
+        });
     }
 
     // Extract calibrated 8-dim search features + raw Q/visits per root & legal action.
@@ -545,6 +577,18 @@ public:
     }
 
 private:
+    static void applyVirtualLoss(MctsTree &tr, int leafNodeIdx, int delta) {
+        int cur = leafNodeIdx;
+        while (cur >= 0) {
+            auto &node = tr.nodes[cur];
+            node.virtualLoss += delta;
+            if (node.parentEdge >= 0) {
+                tr.edges[node.parentEdge].virtualLoss += delta;
+            }
+            cur = node.parentNode;
+        }
+    }
+
     static void backupPath(MctsTree &tr, int leafNodeIdx, float value, float survived) {
         int cur = leafNodeIdx;
         while (cur >= 0) {
@@ -568,8 +612,6 @@ private:
     std::vector<int> rootNLegal_;
     std::vector<int> rootTreeStart_;
     std::vector<MctsTree> trees_;
-    std::vector<PendingMidEval> pendingMid_;
-    std::vector<PendingExitEval> pendingExit_;
 };
 
 }  // namespace sts::v2

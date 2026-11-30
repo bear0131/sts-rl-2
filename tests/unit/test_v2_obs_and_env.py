@@ -347,12 +347,18 @@ class TestV2ObsAndEnv(unittest.TestCase):
         priors = np.full((1, nl), 1.0 / nl, dtype=np.float32)
         rvals = np.array([0.20], dtype=np.float32)
 
-        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        mc = C.MctsConfig()
+        mc.vl_batch = 4
+        mcts = C.BatchedMctsEngine(mc)
         mcts.begin_search(env, _slot_arr(0), priors, rvals,
                           np.array([2], dtype=np.int32), np.array([16], dtype=np.int32), 42)
         found_exit = 0
+        waves = 0
         for _ in range(16):
             n_mid, _, m_obs, n_ex, _, _ = mcts.select_leaves(env)
+            if n_mid == 0 and n_ex == 0:
+                break
+            waves += 1
             found_exit += n_ex
             mv = np.full(n_mid, 0.20, dtype=np.float32)  # mid-combat value = 0.20
             if n_mid > 0:
@@ -364,13 +370,48 @@ class TestV2ObsAndEnv(unittest.TestCase):
             mcts.backup_leaves(env, mv, mp, ev)
 
         self.assertGreater(found_exit, 0)
+        self.assertLessEqual(waves, 10)  # vl_batch=4 collapses 16 sequential iters into <=10 waves!
         feats, q, n = mcts.extract_root_stats(env, nl)
+        self.assertEqual(int(n[0].sum()), 32)
         idx_bash = acts.index(C.COMBAT_PLAY_TARGETED + 0 * 5 + 0)
         idx_defend = acts.index(C.COMBAT_PLAY_UNTARGETED + 2)
         idx_end = acts.index(C.COMBAT_END_TURN)
         # MCTS MUST back up higher Q to Bash than to Defend or End Turn!
         self.assertGreater(float(q[0, idx_bash]), float(q[0, idx_defend]) + 0.1)
         self.assertGreater(float(q[0, idx_bash]), float(q[0, idx_end]) + 0.1)
+
+    def test_exhaust_many_purity_respects_limit(self):
+        env = C.VecStsEnv(2, ascension=20, base_seed=1212, num_threads=1)
+        jw = C.encounter_id_by_name("JAW_WORM")
+        purity = C.card_id_by_name("PURITY")
+        strike = C.card_id_by_name("STRIKE_RED")
+        defend = C.card_id_by_name("DEFEND_RED")
+
+        # Purity (unupgraded) has limit=3 AND canPickAnyNumber=True; hand has 5 remaining cards.
+        for s in (0, 1):
+            env.test_enter_battle(s, jw)
+            env.test_set_energy(s, 3)
+            env.test_set_hand(s, [(purity, 0, 0), (strike, 0, 0), (strike, 0, 0), (defend, 0, 0), (defend, 0, 0), (defend, 0, 0)])
+
+        # Play Purity on both slots (untargeted hand idx 0)
+        play_purity = C.COMBAT_PLAY_UNTARGETED + 0
+        env.step_all(np.array([play_purity, play_purity], dtype=np.int32), True)
+
+        # Slot 0: pick 3 cards -> auto-executes at maxPick=3 (never allows 4th pick > limit=3!)
+        # Slot 1: pick 1 card then CONFIRM_SELECT -> exhausts 1 card cleanly!
+        env.step_all(np.array([C.COMBAT_PICK_CARD + 0, C.COMBAT_PICK_CARD + 0], dtype=np.int32), True)
+        env.step_all(np.array([C.COMBAT_PICK_CARD + 1, C.COMBAT_CONFIRM_SELECT], dtype=np.int32), True)
+        cb_mid = env.encode_combat_batch(_slot_arr(0))
+        self.assertEqual(int(cb_mid["n_select"][0]), 5)
+        # Slot 0 picks 3rd card -> auto-confirms, leaves CARD_SELECT with 2 cards left in hand!
+        cb1 = env.encode_combat_batch(_slot_arr(1))
+        self.assertEqual(int(cb1["n_select"][0]), 0)
+        self.assertEqual(int(cb1["n_hand"][0]), 4)
+
+        env.step_all(np.array([C.COMBAT_PICK_CARD + 2, C.COMBAT_END_TURN], dtype=np.int32), True)
+        cb0 = env.encode_combat_batch(_slot_arr(0))
+        self.assertEqual(int(cb0["n_select"][0]), 0)
+        self.assertEqual(int(cb0["n_hand"][0]), 2)
 
 
 if __name__ == "__main__":
