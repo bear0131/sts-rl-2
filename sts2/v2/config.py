@@ -1,0 +1,126 @@
+"""Pure-data configuration dataclasses for sts2.v2 (A20+Heart)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ModelConfig:
+    # Upgraded Whole-Game Teacher (default: 6L x 384, ~14M params)
+    d_model: int = 384
+    n_layers: int = 6
+    n_heads: int = 6
+    ffn_dim: int = 1024
+    fusion_layers: int = 2
+    use_map_dag: bool = True
+
+    # HL-Gauss Distributional Critic
+    value_bins: int = 64
+    value_min: float = -0.05
+    value_max: float = 2.05
+    hl_gauss_sigma_ratio: float = 0.75
+
+    # Fast Static-KV Dual-Head SearchNet
+    student_d: int = 128
+    student_layers: int = 2
+    student_heads: int = 4
+    student_ffn: int = 256
+
+    # Learned Adaptive Search-Budget Controller tiers (total sims = worlds * sims_per_world)
+    budget_tiers: tuple[tuple[int, int], ...] = ((0, 0), (4, 8), (8, 16))
+
+
+@dataclass
+class SearchConfig:
+    # Search schedule: warmup without search, then intermediate-state MCTS
+    search_start_round: int = 15
+    # Normal / Elite / Boss default (worlds, sims_per_world)
+    normal_worlds: int = 4
+    normal_sims: int = 16     # 64 total sims
+    elite_worlds: int = 4
+    elite_sims: int = 24      # 96 total sims
+    boss_worlds: int = 8
+    boss_sims: int = 20       # 160 total sims
+    # Training search-dropout / budget-variation so Teacher stays strong at b=0 and low budgets!
+    no_search_prob: float = 0.20
+    quick_search_prob: float = 0.20
+    quick_worlds: int = 4
+    quick_sims: int = 8       # 32 total sims
+    # PUCT parameters
+    c_puct: float = 1.25
+    fpu_reduction: float = 0.03
+    root_fpu_reduction: float = 0.01
+    max_forced_chain: int = 8
+    max_tree_depth: int = 32
+    use_teacher_exit_value: bool = True
+    # Adaptive search budget controller (Wish 1)
+    adaptive_start_round: int = 80
+    adaptive_probe_prob: float = 0.15
+    adaptive_compute_cost: float = 0.00015  # utility cost per simulation
+
+
+@dataclass
+class RewardSettings:
+    floor_reward: float = 0.002
+    act1_bonus: float = 0.10
+    act2_bonus: float = 0.20
+    act3_bonus: float = 0.30
+    key_bonus: float = 0.02
+    heart_bonus: float = 1.00
+    enable_act4: bool = True
+    force_last_chance_keys: bool = True
+    max_episode_steps: int = 4000
+
+
+@dataclass
+class TrainConfig:
+    ascension: int = 20
+    num_envs: int = 128
+    horizon: int = 512            # 65,536 steps/rank -> 262,144 global steps/round on 4 ranks
+    num_threads: int = 16
+    base_seed: int = 20261201
+
+    # PPO & GAE
+    combat_lambda: float = 0.95
+    outer_lambda: float = 0.95
+    clip_eps: float = 0.2
+    ppo_epochs: int = 1
+    global_batch_size: int = 32768
+    microbatch_size: int = 512
+    value_weight: float = 0.5
+    value_clip: float | None = None
+    upper_policy_weight: float = 1.5   # compensate ~4:1 combat:upper row ratio (location-agnostic)
+
+    # Universal location-agnostic exploration (Constraint 3)
+    entropy_start: float = 0.012
+    entropy_end: float = 0.002
+    entropy_decay_rounds: int = 200
+    log_floor_eps: float = 0.02        # floor at eps/K for every K>=2 legal choice
+    log_floor_weight: float = 0.002
+
+    # Self-distillation (keeps Teacher prior strong without search!) + SearchNet training
+    prior_distill_weight: float = 0.25
+    student_policy_weight: float = 1.0
+    student_value_weight: float = 1.0
+    student_value_teacher_mix: float = 0.5  # 0.5 Teacher dist KL + 0.5 GAE return CE
+    budget_head_weight: float = 0.25
+
+    # Optimizer (AdamW + Float32Muon)
+    lr: float = 2.5e-4
+    muon_lr: float = 1.0e-3
+    min_lr_ratio: float = 0.15
+    warmup_rounds: int = 10
+    decay_rounds: int = 400
+    weight_decay: float = 1e-4
+    adam_eps: float = 1e-5
+    max_grad_norm: float = 1.0
+    use_bf16: bool = True
+
+    # Checkpointing & probes
+    keep_last: int = 4
+    probe_every_rounds: int = 5
+
+    model: ModelConfig = field(default_factory=ModelConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
+    reward: RewardSettings = field(default_factory=RewardSettings)

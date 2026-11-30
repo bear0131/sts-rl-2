@@ -1,0 +1,250 @@
+"""Frozen whole-game evaluation for sts2.v2 (no-search, fixed-MCTS, or learned adaptive)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import time
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+import sts_v2_native as C
+from .config import ModelConfig, RewardSettings, SearchConfig, TrainConfig
+from .model import AgentV2
+from .probes import run_resource_value_probes
+from .rollout import RoomPrefixBank, _to_device_dict, run_batched_mcts
+
+
+@torch.no_grad()
+def evaluate_checkpoint(
+    ckpt_path: Path,
+    *,
+    games: int = 128,
+    slots: int = 64,
+    ascension: int = 20,
+    seed: int = 20271201,
+    mode: str = "fixed-mcts",   # "no-search" | "fixed-mcts" | "adaptive"
+    normal_worlds: int = 4,
+    normal_sims: int = 16,
+    boss_worlds: int = 8,
+    boss_sims: int = 20,
+    temperature: float = 0.0,   # 0.0 = argmax greedy
+    num_threads: int = 16,
+    device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
+) -> dict:
+    device = torch.device(device_str)
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    m_raw = ckpt["config"]["model"]
+    m_raw = dict(m_raw)
+    if "budget_tiers" in m_raw:
+        m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
+    mcfg = ModelConfig(**m_raw)
+    cfg = TrainConfig(model=mcfg, use_bf16=(device.type == "cuda"))
+
+    agent = AgentV2(mcfg).to(device)
+    agent.load_state_dict(ckpt["agent"])
+    agent.eval()
+
+    rc = C.RewardConfig()
+    rc.enable_act4 = True
+    rc.force_last_chance_keys = True
+
+    B = min(slots, games)
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
+    for i in range(B):
+        env.reset_slot(i, seed + i)
+    next_game_seed = seed + B
+
+    mcts = C.BatchedMctsEngine(C.MctsConfig())
+    prefix_bank = RoomPrefixBank(B, device)
+    rng = np.random.default_rng(seed + 99991)
+    use_bf16 = device.type == "cuda"
+
+    finished_slots = np.zeros(B, dtype=bool)
+    completed: list[dict] = []
+    tot_actions = 0
+    tot_combat_roots = 0
+    tot_mid_evals = 0
+    tot_exit_evals = 0
+    tier_counts = [0, 0, 0]
+    t0 = time.perf_counter()
+
+    while len(completed) < games:
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        actions = np.full(B, -1, dtype=np.int32)
+        active = ~finished_slots
+        # Active exit anchor slots take dummy action 0
+        actions[active & (phases == C.PHASE_EXIT_ANCHOR)] = 0
+
+        # Upper
+        u_ids = np.where(active & (phases == C.PHASE_UPPER))[0].astype(np.int32)
+        if len(u_ids) > 0:
+            u_obs = env.encode_upper_batch(u_ids)
+            u_t = _to_device_dict(u_obs, device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                u_out = agent.teacher.forward_upper(u_t)
+            logits = u_out["logits"]
+            if temperature <= 1e-6:
+                choice = logits.argmax(dim=-1).cpu().numpy()
+            else:
+                probs = F.softmax(logits / temperature, dim=-1) * u_out["legal_mask"].float()
+                choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1).cpu().numpy()
+            for k, sid in enumerate(u_ids):
+                actions[sid] = int(u_obs["legal_action_id"][k, int(choice[k])])
+
+        # Combat
+        c_ids = np.where(active & (phases == C.PHASE_COMBAT))[0].astype(np.int32)
+        if len(c_ids) > 0:
+            prefix_bank.sync_slots(env, agent, c_ids, versions, use_bf16)
+            cb_obs = env.encode_combat_batch(c_ids)
+            cb_t = _to_device_dict(cb_obs, device)
+            t_pref = prefix_bank.gather_teacher(c_ids)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                prior_out = agent.teacher.forward_combat_prior(t_pref, cb_t)
+
+            B_c = len(c_ids)
+            max_leg = cb_obs["legal_action_id"].shape[1]
+            multi = cb_obs["n_legal"] >= 2
+            tot_combat_roots += int(multi.sum())
+            sf_np = np.zeros((B_c, max_leg, C.SEARCH_FEAT_DIM), dtype=np.float32)
+
+            if mode != "no-search" and multi.any():
+                worlds = np.zeros(B_c, dtype=np.int32)
+                sims = np.zeros(B_c, dtype=np.int32)
+                is_boss = cb_obs["player_flt"][:, 18] > 0.5
+                is_elite = cb_obs["player_flt"][:, 19] > 0.5
+                if mode == "adaptive":
+                    b_logits = agent.teacher.forward_budget(
+                        prior_out["root_summary"], prior_out["prior_logits"], prior_out["legal_mask"],
+                        prior_out["value"], prior_out["value_std"],
+                        torch.from_numpy(is_boss).to(device), torch.from_numpy(is_elite).to(device),
+                    )
+                    b_sel = b_logits.argmax(dim=-1).cpu().numpy()
+                    for k in range(B_c):
+                        if not multi[k]:
+                            continue
+                        ti = int(b_sel[k])
+                        tier_counts[ti] += 1
+                        worlds[k], sims[k] = mcfg.budget_tiers[ti]
+                else:
+                    for k in range(B_c):
+                        if not multi[k]:
+                            continue
+                        if is_boss[k]:
+                            worlds[k], sims[k] = boss_worlds, boss_sims
+                            tier_counts[2] += 1
+                        else:
+                            worlds[k], sims[k] = normal_worlds, normal_sims
+                            tier_counts[1] += 1
+                if ((worlds > 0) & (sims > 0)).any():
+                    sf_np, _, _, _, cnts = run_batched_mcts(
+                        env, mcts, agent, prefix_bank, c_ids, prior_out,
+                        worlds, sims, int(rng.integers(1, 2**62)), cfg, device,
+                    )
+                    tot_mid_evals += cnts["mcts_mid_evals"]
+                    tot_exit_evals += cnts["mcts_exit_evals"]
+
+            sf_t = torch.from_numpy(sf_np).to(device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                post_logits = agent.teacher.forward_combat_fusion(
+                    prior_out["action_hidden"], prior_out["prior_logits"],
+                    prior_out["root_summary"], sf_t, prior_out["legal_mask"],
+                )
+            if temperature <= 1e-6:
+                choice = post_logits.argmax(dim=-1).cpu().numpy()
+            else:
+                probs = F.softmax(post_logits / temperature, dim=-1) * prior_out["legal_mask"].float()
+                choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1).cpu().numpy()
+            for k, sid in enumerate(c_ids):
+                actions[sid] = int(cb_obs["legal_action_id"][k, int(choice[k])])
+
+        # Step all slots without auto-reset so finished slots stop cleanly
+        _, dones, truncs, _, _ = env.step_all(actions, False)
+        tot_actions += int(active.sum())
+
+        ended = np.where(active & ((dones != 0) | (truncs != 0)))[0]
+        if len(ended) > 0:
+            recs = env.drain_completed()
+            completed.extend(recs)
+            for sid in ended:
+                if next_game_seed < seed + games:
+                    env.reset_slot(int(sid), next_game_seed)
+                    next_game_seed += 1
+                else:
+                    finished_slots[sid] = True
+
+    elapsed = time.perf_counter() - t0
+    beh = env.drain_behavior_counters()
+    probes = run_resource_value_probes(agent, device, use_bf16=use_bf16, n_seeds=32)
+
+    completed = completed[:games]
+    hw = sum(e["heart_win"] for e in completed)
+    a3 = sum(e["act3_clear"] for e in completed)
+    a4 = sum(e["act4_entry"] for e in completed)
+    return {
+        "checkpoint": str(ckpt_path),
+        "round": int(ckpt["round"]),
+        "ascension": ascension,
+        "mode": mode,
+        "games": len(completed),
+        "seed_start": seed,
+        "elapsed_sec": elapsed,
+        "heart_wins": hw,
+        "heart_win_rate": hw / max(1, len(completed)),
+        "act3_clears": a3,
+        "act3_clear_rate": a3 / max(1, len(completed)),
+        "act4_entries": a4,
+        "avg_floor": sum(e["end_floor"] for e in completed) / max(1, len(completed)),
+        "avg_keys": sum(e["keys"] for e in completed) / max(1, len(completed)),
+        "avg_reward": sum(e["total_reward"] for e in completed) / max(1, len(completed)),
+        "total_actions": tot_actions,
+        "combat_roots": tot_combat_roots,
+        "avg_evals_per_root": (tot_mid_evals + tot_exit_evals) / max(1, tot_combat_roots),
+        "budget_tier_counts": tier_counts,
+        "behavior": beh,
+        "probes": probes,
+    }
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Frozen whole-game A20+Heart evaluation (sts2.v2)")
+    p.add_argument("checkpoint", type=Path)
+    p.add_argument("--games", type=int, default=128)
+    p.add_argument("--slots", type=int, default=64)
+    p.add_argument("--ascension", type=int, default=20)
+    p.add_argument("--seed", type=int, default=20271201)
+    p.add_argument("--mode", choices=["no-search", "fixed-mcts", "adaptive"], default="fixed-mcts")
+    p.add_argument("--normal-worlds", type=int, default=4)
+    p.add_argument("--normal-sims", type=int, default=16)
+    p.add_argument("--boss-worlds", type=int, default=8)
+    p.add_argument("--boss-sims", type=int, default=20)
+    p.add_argument("--temperature", type=float, default=0.0)
+    p.add_argument("--num-threads", type=int, default=16)
+    p.add_argument("--output", type=Path, default=None)
+    args = p.parse_args()
+
+    res = evaluate_checkpoint(
+        args.checkpoint,
+        games=args.games,
+        slots=args.slots,
+        ascension=args.ascension,
+        seed=args.seed,
+        mode=args.mode,
+        normal_worlds=args.normal_worlds,
+        normal_sims=args.normal_sims,
+        boss_worlds=args.boss_worlds,
+        boss_sims=args.boss_sims,
+        temperature=args.temperature,
+        num_threads=args.num_threads,
+    )
+    txt = json.dumps(res, indent=2)
+    print(txt, flush=True)
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(txt)
+
+
+if __name__ == "__main__":
+    main()

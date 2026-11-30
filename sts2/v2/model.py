@@ -1,0 +1,1059 @@
+"""Upgraded Whole-Game TeacherV2 + Fast Static-KV Dual-Head SearchNetV2."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+import sts_v2_native as C
+from .config import ModelConfig
+from .hl_gauss import HLGaussHead
+
+
+@dataclass
+class PrefixCache:
+    """Cached per-layer Static Prefix (S) K/V + final hidden states + validity mask."""
+    s_hidden: torch.Tensor              # [B, S, d_model]
+    k_layers: list[torch.Tensor]        # list of [B, H, S, hd]
+    v_layers: list[torch.Tensor]        # list of [B, H, S, hd]
+    s_valid: torch.Tensor               # [B, S] bool
+
+    def gather(self, indices: torch.Tensor) -> "PrefixCache":
+        return PrefixCache(
+            s_hidden=self.s_hidden.index_select(0, indices),
+            k_layers=[k.index_select(0, indices) for k in self.k_layers],
+            v_layers=[v.index_select(0, indices) for v in self.v_layers],
+            s_valid=self.s_valid.index_select(0, indices),
+        )
+
+
+@dataclass
+class StudentPrefixCache:
+    """Cached per-layer projected Static Prefix K/V for fast SearchNetV2."""
+    k_layers: list[torch.Tensor]        # list of [B, Hs, S, hds]
+    v_layers: list[torch.Tensor]        # list of [B, Hs, S, hds]
+    s_valid: torch.Tensor               # [B, S] bool
+
+    def gather(self, indices: torch.Tensor) -> "StudentPrefixCache":
+        return StudentPrefixCache(
+            k_layers=[k.index_select(0, indices) for k in self.k_layers],
+            v_layers=[v.index_select(0, indices) for v in self.v_layers],
+            s_valid=self.s_valid.index_select(0, indices),
+        )
+
+
+class ModernBlock(nn.Module):
+    """Pre-RMSNorm Transformer block with QK-Norm, SwiGLU FFN, and Prefix KV caching."""
+
+    def __init__(self, d_model: int, n_heads: int, ffn_dim: int):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+
+        self.norm1 = nn.RMSNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.q_norm = nn.RMSNorm(self.head_dim)
+        self.k_norm = nn.RMSNorm(self.head_dim)
+        self.proj = nn.Linear(d_model, d_model, bias=False)
+
+        self.norm2 = nn.RMSNorm(d_model)
+        self.w13 = nn.Linear(d_model, 2 * ffn_dim, bias=False)
+        self.w2 = nn.Linear(ffn_dim, d_model, bias=False)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        prefix_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        return_kv: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        B, T, D = x.shape
+        q, k, v = self.qkv(self.norm1(x)).chunk(3, dim=-1)
+        q = self.q_norm(q.view(B, T, self.n_heads, self.head_dim)).transpose(1, 2)
+        k = self.k_norm(k.view(B, T, self.n_heads, self.head_dim)).transpose(1, 2)
+        v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+
+        k_out, v_out = k, v
+        if prefix_kv is not None:
+            pk, pv = prefix_kv
+            k = torch.cat([pk.to(dtype=k.dtype), k], dim=2)
+            v = torch.cat([pv.to(dtype=v.dtype), v], dim=2)
+
+        y = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        x = x + self.proj(y.transpose(1, 2).contiguous().view(B, T, D))
+
+        u, g = self.w13(self.norm2(x)).chunk(2, dim=-1)
+        x = x + self.w2(F.silu(u) * g)
+        if return_kv:
+            return x, k_out, v_out
+        return x
+
+
+class MapDAGEncoderV2(nn.Module):
+    """Fast BF16-friendly bidirectional DAG encoder over the 15x7 Slay the Spire map.
+
+    Propagates downstream room/burning-elite summaries upward (row 14 -> 0) and
+    upstream path context downward (row 0 -> 14) along actual map edges.
+    """
+
+    def __init__(self, room_emb: nn.Embedding, d_model: int, d_hidden: int | None = None):
+        super().__init__()
+        self.room_emb = room_emb
+        dh = d_hidden or max(64, d_model // 2)
+        self.dh = dh
+        # Non-edge features: x,y,cur,choice,reach (5) + burning, 4 buffs (5) = 10
+        self.node_in = nn.Sequential(
+            nn.Linear(room_emb.embedding_dim + 10, dh),
+            nn.RMSNorm(dh),
+            nn.SiLU(),
+            nn.Linear(dh, dh),
+        )
+        self.up_msg = nn.Linear(dh, dh, bias=False)
+        self.up_upd = nn.Linear(dh * 2, dh)
+        self.up_norm = nn.RMSNorm(dh)
+
+        self.dn_msg = nn.Linear(dh, dh, bias=False)
+        self.dn_upd = nn.Linear(dh * 2, dh)
+        self.dn_norm = nn.RMSNorm(dh)
+
+        self.out_proj = nn.Sequential(
+            nn.Linear(dh * 3, d_model),
+            nn.RMSNorm(d_model),
+            nn.SiLU(),
+            nn.Linear(d_model, d_model),
+        )
+
+    def forward(self, map_room: torch.Tensor, map_flt: torch.Tensor) -> torch.Tensor:
+        # map_room: [B, 105], map_flt: [B, 105, 17]
+        B = map_room.shape[0]
+        r_emb = self.room_emb(map_room.long().clamp(0, C.ROOM_VOCAB - 1))
+        node_scalars = torch.cat([map_flt[..., :5], map_flt[..., 12:17]], dim=-1)
+        active = (map_room > 0).to(map_flt.dtype).unsqueeze(-1)  # [B, 105, 1]
+        base = (self.node_in(torch.cat([r_emb, node_scalars], dim=-1)) * active).view(B, 15, 7, self.dh)
+        edges = map_flt[..., 5:12].view(B, 15, 7, 7).to(base.dtype)
+        active_grid = active.view(B, 15, 7, 1).to(base.dtype)
+
+        # Reverse topological pass: row 14 -> 0
+        fut_rows: list[torch.Tensor] = [base[:, 14]]
+        for row in range(13, -1, -1):
+            deg = edges[:, row].sum(dim=-1, keepdim=True).clamp_min(1.0)
+            child = torch.bmm(edges[:, row], fut_rows[-1]) / deg
+            h = self.up_norm(F.silu(self.up_upd(torch.cat([base[:, row], self.up_msg(child)], dim=-1))))
+            fut_rows.append((base[:, row] + h) * active_grid[:, row])
+        fut_rows.reverse()
+        future = torch.stack(fut_rows, dim=1)
+
+        # Forward reachability pass: row 0 -> 14
+        dn_rows: list[torch.Tensor] = [base[:, 0]]
+        for row in range(14):
+            e_t = edges[:, row].transpose(1, 2)
+            deg_in = e_t.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            parent = torch.bmm(e_t, dn_rows[-1]) / deg_in
+            h = self.dn_norm(F.silu(self.dn_upd(torch.cat([base[:, row + 1], self.dn_msg(parent)], dim=-1))))
+            dn_rows.append((base[:, row + 1] + h) * active_grid[:, row + 1])
+        down = torch.stack(dn_rows, dim=1)
+
+        merged = torch.cat([base, future, down], dim=-1).view(B, 105, self.dh * 3)
+        return self.out_proj(merged) * active.to(merged.dtype)
+
+
+def _pack_active_tokens(
+    tokens: torch.Tensor,
+    valid: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pack valid tokens to the front of each batch row up to max valid count in batch."""
+    B, T, D = tokens.shape
+    counts = valid.sum(dim=1)
+    max_len = max(1, int(counts.max().item()))
+    if max_len >= T:
+        return tokens, valid
+    # Stable sort puts True before False while preserving original order
+    order = torch.argsort(valid.to(torch.int8), dim=1, descending=True, stable=True)[:, :max_len]
+    packed = tokens.gather(1, order.unsqueeze(-1).expand(B, max_len, D))
+    packed_valid = valid.gather(1, order)
+    return packed, packed_valid
+
+
+def _idx_valid(counts: torch.Tensor, max_len: int) -> torch.Tensor:
+    ar = torch.arange(max_len, device=counts.device).unsqueeze(0)
+    return ar < counts.unsqueeze(1)
+
+
+def _make_safe_mask(allow: torch.Tensor) -> torch.Tensor:
+    """Guarantee every query row attends to at least key 0 (prevents all-False NaN in SDPA)."""
+    # allow: [B, 1, Q, K] bool
+    allow = allow.clone()
+    allow[:, :, :, 0] = True
+    return allow
+
+
+class TeacherV2(nn.Module):
+    """Unified Whole-Game Ironclad A20+Heart Teacher with Static Prefix KV caching,
+    HL-Gauss distributional value, decoupled Combat/Upper heads, Dual-Path Prior +
+    Search-Fusion combat policy, and Adaptive Search-Budget Controller.
+    """
+
+    # Role token indices
+    ROLE_RUN = 0
+    ROLE_DECK = 1
+    ROLE_RELIC = 2
+    ROLE_MAP = 3
+    ROLE_HP_CUR = 4
+    ROLE_HP_MAX = 5
+    ROLE_RES = 6
+    ROLE_RCOUNTER = 7
+    ROLE_POTION = 8
+    ROLE_PLAYER = 9
+    ROLE_HAND = 10
+    ROLE_ENEMY = 11
+    ROLE_KNOWN_TOP = 12
+    ROLE_STASIS = 13
+    ROLE_PILE = 14
+    ROLE_SELECT = 15
+    ROLE_UPPER_OBJ = 16
+    ROLE_ACTION = 17
+    NUM_ROLES = 18
+
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.d_model
+
+        # Shared semantic entity embeddings
+        self.card_emb = nn.Embedding(C.CARD_VOCAB, 128)
+        self.relic_emb = nn.Embedding(C.RELIC_VOCAB, 64)
+        self.potion_emb = nn.Embedding(C.POTION_VOCAB, 64)
+        self.monster_emb = nn.Embedding(C.MONSTER_VOCAB, 64)
+        self.move_emb = nn.Embedding(C.MOVE_VOCAB, 48)
+        self.intent_emb = nn.Embedding(C.INTENT_VOCAB, 16)
+        self.encounter_emb = nn.Embedding(C.ENCOUNTER_VOCAB, 48)
+        self.event_emb = nn.Embedding(C.EVENT_VOCAB, 48)
+        self.room_emb = nn.Embedding(C.ROOM_VOCAB, 32)
+        self.select_task_emb = nn.Embedding(C.SELECT_TASK_VOCAB, 32)
+        self.neow_bonus_emb = nn.Embedding(C.NEOW_BONUS_VOCAB, 32)
+        self.neow_drawback_emb = nn.Embedding(C.NEOW_DRAWBACK_VOCAB, 16)
+        self.role_emb = nn.Embedding(self.NUM_ROLES, d)
+
+        # Static S encoders
+        self.phase_emb = nn.Embedding(4, 16)
+        self.char_emb = nn.Embedding(6, 16)
+        self.screen_emb = nn.Embedding(12, 24)
+        self.rstage_emb = nn.Embedding(8, 16)
+        self.seltype_emb = nn.Embedding(12, 16)
+        run_in = 16 + 16 + 48 + 24 + 48 + 16 + 16 + C.RUN_FLT_DIM
+        self.run_proj = nn.Linear(run_in, d)
+        self.deck_proj = nn.Linear(128 + C.DECK_FLT_DIM, d)
+        self.relic_proj = nn.Linear(64, d)
+
+        self.use_map_dag = cfg.use_map_dag
+        if self.use_map_dag:
+            self.map_dag = MapDAGEncoderV2(self.room_emb, d)
+        else:
+            self.map_flat = nn.Linear(32 + C.MAP_FLT_DIM, d)
+
+        # Dynamic Resource R encoders (shared identically across Upper, Combat, Exit!)
+        self.hp_cur_proj = nn.Linear(3, d)
+        self.hp_max_proj = nn.Linear(3, d)
+        self.res_proj = nn.Linear(C.RES_FLT_DIM, d)
+        self.rcounter_proj = nn.Linear(64 + C.RCOUNTER_FLT_DIM, d)
+        self.potion_res_proj = nn.Linear(64, d)  # NO slot position -> OBS-1015.6 invariant!
+
+        # Combat Board B encoders
+        self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 32 + 3, d)  # +select_task_emb + pile_totals
+        self.hand_proj = nn.Linear(128 + C.HAND_FLT_DIM, d)
+        self.enemy_slot_emb = nn.Embedding(5, d)
+        self.enemy_proj = nn.Linear(64 + 48 * 3 + 16 + C.ENEMY_FLT_DIM, d)
+        self.known_top_pos_emb = nn.Embedding(8, d)  # Exact order of known draw pile top!
+        self.known_top_proj = nn.Linear(128 + C.KNOWN_TOP_FLT_DIM, d)
+        self.stasis_proj = nn.Linear(128 + C.STASIS_FLT_DIM, d)
+        self.pile_zone_emb = nn.Embedding(3, 16)
+        self.pile_proj = nn.Linear(128 + 16 + C.PILE_FLT_DIM, d)
+        self.select_proj = nn.Linear(128 + C.SELECT_FLT_DIM, d)
+
+        # Combat Action A_raw encoders
+        self.combat_verb_emb = nn.Embedding(8, d)
+        self.pot_act_proj = nn.Linear(64, d)
+        self.pot_slot_act_emb = nn.Embedding(5, d)
+
+        # Upper Screen Objects & Actions encoders
+        self.upper_kind_emb = nn.Embedding(24, 32)
+        self.upper_obj_ent1_card = nn.Linear(128, d, bias=False)
+        self.upper_obj_ent1_relic = nn.Linear(64, d, bias=False)
+        self.upper_obj_ent1_pot = nn.Linear(64, d, bias=False)
+        self.upper_obj_ent1_misc = nn.Embedding(64, d)
+        self.upper_obj_ent2_misc = nn.Embedding(64, 32)
+        self.upper_obj_base = nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
+        self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
+
+        # Learned value readout token (isolated from action block A!)
+        self.value_token = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+
+        # Main Transformer backbone
+        self.blocks = nn.ModuleList([
+            ModernBlock(d, cfg.n_heads, cfg.ffn_dim) for _ in range(cfg.n_layers)
+        ])
+        self.final_norm = nn.RMSNorm(d)
+
+        # Decoupled Policy Heads (prevents Combat <-> Upper head collision!)
+        self.upper_policy_head = nn.Sequential(
+            nn.RMSNorm(d),
+            nn.Linear(d, d),
+            nn.SiLU(),
+            nn.Linear(d, 1),
+        )
+        self.combat_prior_head = nn.Sequential(
+            nn.RMSNorm(d),
+            nn.Linear(d, d),
+            nn.SiLU(),
+            nn.Linear(d, 1),
+        )
+        nn.init.normal_(self.upper_policy_head[-1].weight, std=0.01)
+        nn.init.zeros_(self.upper_policy_head[-1].bias)
+        nn.init.normal_(self.combat_prior_head[-1].weight, std=0.01)
+        nn.init.zeros_(self.combat_prior_head[-1].bias)
+
+        # Calibrated Cross-Action Search-Fusion Head (residual gated on seen!)
+        self.search_feat_proj = nn.Linear(C.SEARCH_FEAT_DIM, d, bias=False)
+        self.fusion_blocks = nn.ModuleList([
+            ModernBlock(d, cfg.n_heads, d * 2) for _ in range(cfg.fusion_layers)
+        ])
+        self.fusion_head = nn.Sequential(
+            nn.RMSNorm(d),
+            nn.Linear(d, d // 2),
+            nn.SiLU(),
+            nn.Linear(d // 2, 1),
+        )
+        nn.init.zeros_(self.fusion_head[-1].weight)
+        nn.init.zeros_(self.fusion_head[-1].bias)
+
+        # HL-Gauss Distributional Value Head
+        self.value_head = HLGaussHead(
+            d_in=d,
+            d_hidden=d,
+            n_bins=cfg.value_bins,
+            v_min=cfg.value_min,
+            v_max=cfg.value_max,
+            sigma_ratio=cfg.hl_gauss_sigma_ratio,
+        )
+
+        # Learned Adaptive Search-Budget Controller (Wish 1, detached from game backbone!)
+        self.num_budget_tiers = len(cfg.budget_tiers)
+        self.budget_head = nn.Sequential(
+            nn.RMSNorm(d + 8),
+            nn.Linear(d + 8, d // 2),
+            nn.SiLU(),
+            nn.Linear(d // 2, self.num_budget_tiers),
+        )
+        nn.init.zeros_(self.budget_head[-1].weight)
+        nn.init.zeros_(self.budget_head[-1].bias)
+
+    def _role(self, idx: int, device: torch.device) -> torch.Tensor:
+        return self.role_emb.weight[idx].to(device=device)
+
+    def _build_static_tokens(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        ri = obs["run_int"].long()
+        rf = obs["run_flt"].float()
+        B = ri.shape[0]
+        dev = ri.device
+
+        run_vec = torch.cat([
+            self.phase_emb(ri[:, 0].clamp(0, 3)),
+            self.char_emb(ri[:, 1].clamp(0, 5)),
+            self.encounter_emb(ri[:, 2].clamp(0, C.ENCOUNTER_VOCAB - 1)),
+            self.screen_emb(ri[:, 3].clamp(0, 11)),
+            self.event_emb(ri[:, 4].clamp(0, C.EVENT_VOCAB - 1)),
+            self.rstage_emb(ri[:, 5].clamp(0, 7)),
+            self.seltype_emb(ri[:, 6].clamp(0, 11)),
+            rf,
+        ], dim=-1)
+        run_tok = (self.run_proj(run_vec) + self._role(self.ROLE_RUN, dev)).unsqueeze(1)
+        run_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        deck_id = obs["deck_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        deck_flt = obs["deck_flt"].float()
+        deck_tok = self.deck_proj(torch.cat([self.card_emb(deck_id), deck_flt], dim=-1)) + self._role(self.ROLE_DECK, dev)
+        deck_valid = _idx_valid(obs["n_deck"].long(), deck_id.shape[1])
+
+        relic_id = obs["relic_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+        relic_tok = self.relic_proj(self.relic_emb(relic_id)) + self._role(self.ROLE_RELIC, dev)
+        relic_valid = _idx_valid(obs["n_relics"].long(), relic_id.shape[1])
+
+        map_room = obs["map_room"].long().clamp(0, C.ROOM_VOCAB - 1)
+        map_flt = obs["map_flt"].float()
+        if self.use_map_dag:
+            map_tok_full = self.map_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
+        else:
+            map_tok_full = self.map_flat(torch.cat([self.room_emb(map_room), map_flt], dim=-1)) + self._role(self.ROLE_MAP, dev)
+        map_valid_full = map_room > 0
+        map_tok, map_valid = _pack_active_tokens(map_tok_full, map_valid_full)
+
+        s_tok = torch.cat([run_tok, deck_tok, relic_tok, map_tok], dim=1)
+        s_valid = torch.cat([run_valid, deck_valid, relic_valid, map_valid], dim=1)
+        return s_tok, s_valid
+
+    def _build_resource_tokens(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        B = obs["hp_cur_flt"].shape[0]
+        dev = obs["hp_cur_flt"].device
+
+        # OBS-1015.1: independent cur_hp and max_hp tokens!
+        hp_cur = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self._role(self.ROLE_HP_CUR, dev)).unsqueeze(1)
+        hp_max = (self.hp_max_proj(obs["hp_max_flt"].float()) + self._role(self.ROLE_HP_MAX, dev)).unsqueeze(1)
+        res_base = (self.res_proj(obs["res_flt"].float()) + self._role(self.ROLE_RES, dev)).unsqueeze(1)
+        base_valid = torch.ones((B, 3), dtype=torch.bool, device=dev)
+
+        # OBS-1015.2: persistent relic counters (including 0-stack tokens!)
+        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+        rc_flt = obs["rcounter_flt"].float()
+        rc_tok = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
+        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1])
+
+        # OBS-1015.6: slot-invariant sorted potion set!
+        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+        pot_tok = self.potion_res_proj(self.potion_emb(pot_id)) + self._role(self.ROLE_POTION, dev)
+        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1])
+
+        r_tok = torch.cat([hp_cur, hp_max, res_base, rc_tok, pot_tok], dim=1)
+        r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
+        return r_tok, r_valid
+
+    def encode_prefix(self, prefix_obs: dict[str, torch.Tensor]) -> PrefixCache:
+        """Encode Static Prefix S once per combat room and cache K/V across all layers."""
+        x, s_valid = self._build_static_tokens(prefix_obs)
+        B, S, _ = x.shape
+        # Bidirectional attention within S, masked by s_valid
+        allow = s_valid[:, None, None, :].expand(B, 1, S, S)
+        allow = _make_safe_mask(allow)
+
+        k_layers: list[torch.Tensor] = []
+        v_layers: list[torch.Tensor] = []
+        for blk in self.blocks:
+            x, k, v = blk(x, attn_mask=allow, return_kv=True)
+            k_layers.append(k)
+            v_layers.append(v)
+        return PrefixCache(s_hidden=x, k_layers=k_layers, v_layers=v_layers, s_valid=s_valid)
+
+    def forward_exit(
+        self,
+        prefix: PrefixCache,
+        res_obs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Evaluate post-combat exit anchor value reusing cached Static S KV."""
+        r_tok, r_valid = self._build_resource_tokens(res_obs)
+        B, R, D = r_tok.shape
+        dev = r_tok.device
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        x = torch.cat([r_tok, v_tok], dim=1)  # [B, R+1, D]
+        Q = R + 1
+        S = prefix.s_valid.shape[1]
+
+        # Keys are [S, R, V]; R attends to [S, R], V attends to [S, R, V]
+        key_valid = torch.cat([prefix.s_valid, r_valid, v_valid], dim=1)  # [B, S+R+1]
+        allow = key_valid[:, None, None, :].expand(B, 1, Q, S + Q).clone()
+        allow[:, :, :R, S + R] = False  # R does not attend to value_token
+        allow = _make_safe_mask(allow)
+
+        for i, blk in enumerate(self.blocks):
+            x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+        h_val = self.final_norm(x[:, -1])
+        v_logits = self.value_head.forward_logits(h_val)
+        v_mean, v_std = self.value_head.expectation_and_std(v_logits)
+        return v_logits, v_mean, v_std
+
+    def _build_upper_objects(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        kind = obs["obj_kind"].long().clamp(0, 23)
+        ent1 = obs["obj_ent1"].long()
+        ent2 = obs["obj_ent2"].long()
+        flt = obs["obj_flt"].float()
+        dev = kind.device
+
+        # Route ent1 through matching semantic embedding by object kind
+        is_card = (kind == 5) | (kind == 12) | (kind == 16)
+        is_relic = (kind == 3) | (kind == 11) | (kind == 13)
+        is_pot = (kind == 4) | (kind == 14) | (kind == 17)
+        is_misc = ~(is_card | is_relic | is_pot)
+
+        e1_card = self.upper_obj_ent1_card(self.card_emb(ent1.clamp(0, C.CARD_VOCAB - 1)))
+        e1_relic = self.upper_obj_ent1_relic(self.relic_emb(ent1.clamp(0, C.RELIC_VOCAB - 1)))
+        e1_pot = self.upper_obj_ent1_pot(self.potion_emb(ent1.clamp(0, C.POTION_VOCAB - 1)))
+        e1_misc = self.upper_obj_ent1_misc(ent1.clamp(0, 63))
+
+        e1 = (
+            e1_card * is_card.unsqueeze(-1)
+            + e1_relic * is_relic.unsqueeze(-1)
+            + e1_pot * is_pot.unsqueeze(-1)
+            + e1_misc * is_misc.unsqueeze(-1)
+        )
+        base = self.upper_obj_base(torch.cat([
+            self.upper_kind_emb(kind),
+            self.upper_obj_ent2_misc(ent2.clamp(0, 63)),
+            flt,
+        ], dim=-1))
+        obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
+        obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
+        return obj_tok, obj_valid
+
+    def forward_upper(
+        self,
+        upper_obs: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        """Full forward for upper (overworld) screens."""
+        s_tok, s_valid = self._build_static_tokens(upper_obs)
+        r_tok, r_valid = self._build_resource_tokens(upper_obs)
+        o_tok, o_valid = self._build_upper_objects(upper_obs)
+
+        B, S, D = s_tok.shape
+        R = r_tok.shape[1]
+        O = o_tok.shape[1]
+        dev = s_tok.device
+
+        # Legal actions gather their corresponding screen object token + action id embedding
+        legal_aid = upper_obs["legal_action_id"].long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+        legal_oidx = upper_obs["legal_obj_idx"].long().clamp(0, max(0, O - 1))
+        K = legal_aid.shape[1]
+        a_valid = _idx_valid(upper_obs["n_legal"].long(), K)
+        gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
+        a_tok = gathered_obj + self.upper_act_id_emb(legal_aid) + self._role(self.ROLE_ACTION, dev)
+
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        x = torch.cat([s_tok, r_tok, o_tok, a_tok, v_tok], dim=1)
+        all_valid = torch.cat([s_valid, r_valid, o_valid, a_valid, v_valid], dim=1)
+        T = S + R + O + K + 1
+
+        # Block-causal mask with strict critic isolation (V never attends to A!)
+        q_pos = torch.arange(T, device=dev)
+        # Assign block ids: S=0, R=1, O=2, A=3, V=4
+        blk_id = torch.empty(T, dtype=torch.long, device=dev)
+        blk_id[:S] = 0
+        blk_id[S : S + R] = 1
+        blk_id[S + R : S + R + O] = 2
+        blk_id[S + R + O : S + R + O + K] = 3
+        blk_id[S + R + O + K :] = 4
+
+        causal = blk_id.unsqueeze(1) >= blk_id.unsqueeze(0)  # [T, T]
+        # Value token (block 4) MUST NOT attend to Action tokens (block 3)!
+        causal[S + R + O + K :, S + R + O : S + R + O + K] = False
+
+        allow = causal[None, None, :, :] & all_valid[:, None, None, :]
+        allow = _make_safe_mask(allow)
+
+        for blk in self.blocks:
+            x = blk(x, attn_mask=allow)
+        x = self.final_norm(x)
+
+        h_act = x[:, S + R + O : S + R + O + K]
+        h_val = x[:, -1]
+
+        logits = self.upper_policy_head(h_act).squeeze(-1).float()
+        logits = logits.masked_fill(~a_valid, -1e9)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_mean, v_std = self.value_head.expectation_and_std(v_logits)
+        return {
+            "logits": logits,
+            "legal_mask": a_valid,
+            "value_logits": v_logits,
+            "value": v_mean,
+            "value_std": v_std,
+        }
+
+    def _build_combat_board_tokens(
+        self,
+        obs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        B = obs["player_flt"].shape[0]
+        dev = obs["player_flt"].device
+
+        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
+        p_vec = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
+        p_tok = (self.player_proj(p_vec) + self._role(self.ROLE_PLAYER, dev)).unsqueeze(1)
+        p_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        hand_tok = self.hand_proj(torch.cat([self.card_emb(hand_id), obs["hand_flt"].float()], dim=-1)) + self._role(self.ROLE_HAND, dev)
+        hand_valid = _idx_valid(obs["n_hand"].long(), hand_id.shape[1])
+
+        en_int = obs["enemy_int"].long()
+        E = en_int.shape[1]
+        en_vec = torch.cat([
+            self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1)),
+            self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
+            self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
+            self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
+            self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1)),
+            obs["enemy_flt"].float(),
+        ], dim=-1)
+        en_slots = torch.arange(E, device=dev).clamp(0, 4)
+        enemy_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self._role(self.ROLE_ENEMY, dev)
+        enemy_valid = _idx_valid(obs["n_enemies"].long(), E)
+
+        top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        KT = top_id.shape[1]
+        top_pos = torch.arange(KT, device=dev).clamp(0, 7)
+        top_tok = (
+            self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
+            + self.known_top_pos_emb(top_pos).unsqueeze(0)
+            + self._role(self.ROLE_KNOWN_TOP, dev)
+        )
+        top_valid = _idx_valid(obs["n_known_top"].long(), KT)
+
+        st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self._role(self.ROLE_STASIS, dev)
+        st_valid = _idx_valid(obs["n_stasis"].long(), st_id.shape[1])
+
+        pile_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        pile_z = self.pile_zone_emb(obs["pile_zone"].long().clamp(0, 2))
+        pile_tok = self.pile_proj(torch.cat([self.card_emb(pile_id), pile_z, obs["pile_flt"].float()], dim=-1)) + self._role(self.ROLE_PILE, dev)
+        pile_valid = _idx_valid(obs["n_pile_entries"].long(), pile_id.shape[1])
+
+        sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self._role(self.ROLE_SELECT, dev)
+        sel_valid = _idx_valid(obs["n_select"].long(), sel_id.shape[1])
+
+        b_tok = torch.cat([p_tok, hand_tok, enemy_tok, top_tok, st_tok, pile_tok, sel_tok], dim=1)
+        b_valid = torch.cat([p_valid, hand_valid, enemy_valid, top_valid, st_valid, pile_valid, sel_valid], dim=1)
+        return b_tok, b_valid, hand_tok, enemy_tok, sel_tok
+
+    def forward_combat_prior(
+        self,
+        prefix: PrefixCache,
+        combat_obs: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        """Combat forward WITHOUT search features -> produces strong prior_logits + V + action_hidden."""
+        b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(combat_obs)
+        r_tok, r_valid = self._build_resource_tokens(combat_obs)
+
+        B, NB, D = b_tok.shape
+        NR = r_tok.shape[1]
+        S = prefix.s_valid.shape[1]
+        dev = b_tok.device
+
+        # Build atomic combat action tokens A_raw (no search features!)
+        verb = combat_obs["legal_verb"].long().clamp(0, 7)
+        src = combat_obs["legal_src"].long()
+        tgt = combat_obs["legal_tgt"].long()
+        K = verb.shape[1]
+        a_valid = _idx_valid(combat_obs["n_legal"].long(), K)
+
+        a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
+
+        is_play = (verb == 1) | (verb == 2)
+        is_pot = (verb == 3) | (verb == 4)
+        is_pick = (verb == 5)
+        has_tgt = (verb == 2) | (verb == 4)
+
+        h_idx = src.clamp(0, max(0, hand_tok.shape[1] - 1))
+        h_g = hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D))
+        a_tok = a_tok + h_g * is_play.unsqueeze(-1)
+
+        p_slot = src.clamp(0, 4)
+        p_id = combat_obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+        p_g = self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)
+        a_tok = a_tok + p_g * is_pot.unsqueeze(-1)
+
+        s_idx = src.clamp(0, max(0, sel_tok.shape[1] - 1))
+        s_g = sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D))
+        a_tok = a_tok + s_g * is_pick.unsqueeze(-1)
+
+        e_idx = tgt.clamp(0, max(0, enemy_tok.shape[1] - 1))
+        e_g = enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D))
+        a_tok = a_tok + e_g * has_tgt.unsqueeze(-1)
+
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        x = torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1)
+        Q = NB + NR + K + 1
+        key_valid = torch.cat([prefix.s_valid, b_valid, r_valid, a_valid, v_valid], dim=1)
+
+        # Block mask over queries [B, R, A, V] attending to keys [S, B, R, A, V]
+        # [B, R] -> attend to [S, B, R]
+        # [A]    -> attend to [S, B, R, A]
+        # [V]    -> attend to [S, B, R, V] (NEVER A!)
+        q_blk = torch.empty(Q, dtype=torch.long, device=dev)
+        q_blk[: NB + NR] = 1
+        q_blk[NB + NR : NB + NR + K] = 2
+        q_blk[NB + NR + K :] = 3
+
+        k_blk = torch.empty(S + Q, dtype=torch.long, device=dev)
+        k_blk[:S] = 0
+        k_blk[S : S + NB + NR] = 1
+        k_blk[S + NB + NR : S + NB + NR + K] = 2
+        k_blk[S + NB + NR + K :] = 3
+
+        causal = q_blk.unsqueeze(1) >= k_blk.unsqueeze(0)
+        causal[NB + NR + K :, S + NB + NR : S + NB + NR + K] = False  # V never sees A!
+        allow = causal[None, None, :, :] & key_valid[:, None, None, :]
+        allow = _make_safe_mask(allow)
+
+        for i, blk in enumerate(self.blocks):
+            x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+        x = self.final_norm(x)
+
+        root_summary = x[:, 0]  # player token
+        action_hidden = x[:, NB + NR : NB + NR + K]
+        h_val = x[:, -1]
+
+        prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
+        prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_mean, v_std = self.value_head.expectation_and_std(v_logits)
+        return {
+            "prior_logits": prior_logits,
+            "action_hidden": action_hidden,
+            "root_summary": root_summary,
+            "legal_mask": a_valid,
+            "value_logits": v_logits,
+            "value": v_mean,
+            "value_std": v_std,
+        }
+
+    def forward_combat_fusion(
+        self,
+        action_hidden: torch.Tensor,
+        prior_logits: torch.Tensor,
+        root_summary: torch.Tensor,
+        search_feats: torch.Tensor,
+        legal_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Fuse calibrated 8-dim MCTS stats with prior_logits via residual gated attention.
+
+        Strictly reduces to prior_logits when no search stats are present (seen == 0).
+        """
+        B, K, D = action_hidden.shape
+        dev = action_hidden.device
+        any_seen = (search_feats[..., 7].amax(dim=-1, keepdim=True) > 0.5).float()  # [B, 1]
+
+        s_emb = self.search_feat_proj(search_feats.to(dtype=action_hidden.dtype))
+        seq = torch.cat([root_summary.unsqueeze(1), action_hidden + s_emb], dim=1)  # [B, 1+K, D]
+        valid = torch.cat([torch.ones((B, 1), dtype=torch.bool, device=dev), legal_mask], dim=1)
+        allow = valid[:, None, None, :].expand(B, 1, 1 + K, 1 + K)
+        allow = _make_safe_mask(allow)
+
+        for blk in self.fusion_blocks:
+            seq = blk(seq, attn_mask=allow)
+        delta = self.fusion_head(seq[:, 1:]).squeeze(-1).float()
+        post_logits = prior_logits + any_seen * delta
+        return post_logits.masked_fill(~legal_mask, -1e9)
+
+    def forward_budget(
+        self,
+        root_summary: torch.Tensor,
+        prior_logits: torch.Tensor,
+        legal_mask: torch.Tensor,
+        value: torch.Tensor,
+        value_std: torch.Tensor,
+        is_boss: torch.Tensor,
+        is_elite: torch.Tensor,
+    ) -> torch.Tensor:
+        """Predict adaptive search-budget tier logits (detached from game backbone)."""
+        with torch.amp.autocast(device_type=root_summary.device.type, enabled=False):
+            lp = F.log_softmax(prior_logits.detach().float(), dim=-1)
+            probs = lp.exp() * legal_mask.float()
+            ent = -(probs * lp.clamp_min(-50.0)).sum(dim=-1)
+            top2_vals, _ = torch.topk(probs, k=min(2, probs.shape[1]), dim=-1)
+            top1 = top2_vals[:, 0]
+            margin = top1 - (top2_vals[:, 1] if top2_vals.shape[1] >= 2 else torch.zeros_like(top1))
+            n_leg = legal_mask.sum(dim=-1).float().clamp_min(1.0)
+            feats = torch.stack([
+                ent,
+                top1,
+                margin,
+                torch.log1p(n_leg) / 4.0,
+                value.detach().float(),
+                value_std.detach().float(),
+                is_boss.float(),
+                is_elite.float(),
+            ], dim=-1)
+            inp = torch.cat([root_summary.detach().float(), feats], dim=-1)
+            return self.budget_head(inp)
+
+
+class SearchNetV2(nn.Module):
+    """Fast Static-KV Dual-Head Combat Network (Policy + Live-Combat HL-Gauss Value)
+    for intermediate-state MCTS evaluation.
+    """
+
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.cfg = cfg
+        ds = cfg.student_d
+        self.n_layers = cfg.student_layers
+        self.n_heads = cfg.student_heads
+        self.head_dim = ds // cfg.student_heads
+
+        # Project Teacher's cached Static S hidden states -> per-layer Student KV once per room!
+        self.prefix_kv_projs = nn.ModuleList([
+            nn.Linear(cfg.d_model, 2 * ds, bias=False) for _ in range(self.n_layers)
+        ])
+        self.prefix_k_norms = nn.ModuleList([
+            nn.RMSNorm(self.head_dim) for _ in range(self.n_layers)
+        ])
+
+        # Own lightweight entity embeddings
+        self.card_emb = nn.Embedding(C.CARD_VOCAB, 64)
+        self.relic_emb = nn.Embedding(C.RELIC_VOCAB, 32)
+        self.potion_emb = nn.Embedding(C.POTION_VOCAB, 32)
+        self.monster_emb = nn.Embedding(C.MONSTER_VOCAB, 32)
+        self.move_emb = nn.Embedding(C.MOVE_VOCAB, 24)
+        self.intent_emb = nn.Embedding(C.INTENT_VOCAB, 8)
+        self.select_task_emb = nn.Embedding(C.SELECT_TASK_VOCAB, 16)
+        self.role_emb = nn.Embedding(14, ds)
+
+        # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
+        self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 16 + 3, ds)
+        self.hp_cur_proj = nn.Linear(3, ds)
+        self.hp_max_proj = nn.Linear(3, ds)
+        self.res_proj = nn.Linear(C.RES_FLT_DIM, ds)
+        self.rcounter_proj = nn.Linear(32 + C.RCOUNTER_FLT_DIM, ds)
+        self.potion_sum_proj = nn.Linear(32, ds)
+        self.pile_entry_proj = nn.Linear(64 + C.PILE_FLT_DIM, ds)
+        self.hand_proj = nn.Linear(64 + C.HAND_FLT_DIM, ds)
+        self.enemy_slot_emb = nn.Embedding(5, ds)
+        self.enemy_proj = nn.Linear(32 + 24 * 3 + 8 + C.ENEMY_FLT_DIM, ds)
+        self.known_top_pos_emb = nn.Embedding(8, ds)
+        self.known_top_proj = nn.Linear(64 + C.KNOWN_TOP_FLT_DIM, ds)
+        self.stasis_proj = nn.Linear(64 + C.STASIS_FLT_DIM, ds)
+        self.select_proj = nn.Linear(64 + C.SELECT_FLT_DIM, ds)
+
+        self.blocks = nn.ModuleList([
+            ModernBlock(ds, cfg.student_heads, cfg.student_ffn) for _ in range(self.n_layers)
+        ])
+        self.final_norm = nn.RMSNorm(ds)
+
+        # Live-Combat HL-Gauss Value Head (same scale [v_min, v_max] as Teacher!)
+        self.value_head = HLGaussHead(
+            d_in=ds * 2,
+            d_hidden=ds,
+            n_bins=cfg.value_bins,
+            v_min=cfg.value_min,
+            v_max=cfg.value_max,
+            sigma_ratio=cfg.hl_gauss_sigma_ratio,
+        )
+
+        # Factorized Atomic Action Policy Head (scores ALL atomic (h,t)/(p,t) in 1 pass!)
+        self.end_head = nn.Linear(ds, 1)
+        self.confirm_head = nn.Linear(ds, 1)
+        self.play_untargeted_head = nn.Linear(ds, 1)
+        self.play_src_head = nn.Linear(ds, 1)
+        self.play_tgt_head = nn.Linear(ds, 1)
+        self.play_q = nn.Linear(ds, ds, bias=False)
+        self.play_k = nn.Linear(ds, ds, bias=False)
+
+        self.pot_act_enc = nn.Linear(32 + ds, ds)
+        self.pot_untargeted_head = nn.Linear(ds, 1)
+        self.pot_src_head = nn.Linear(ds, 1)
+        self.pot_tgt_head = nn.Linear(ds, 1)
+        self.pot_q = nn.Linear(ds, ds, bias=False)
+        self.pot_k = nn.Linear(ds, ds, bias=False)
+
+        self.select_head = nn.Linear(ds, 1)
+        self.inv_sqrt_d = 1.0 / math.sqrt(ds)
+
+    def project_static_kv(self, prefix: PrefixCache) -> StudentPrefixCache:
+        """Project Teacher's detached Static S hidden states once per combat room."""
+        s_h = prefix.s_hidden.detach()
+        B, S, _ = s_h.shape
+        k_layers: list[torch.Tensor] = []
+        v_layers: list[torch.Tensor] = []
+        for i in range(self.n_layers):
+            kv = self.prefix_kv_projs[i](s_h.to(dtype=self.prefix_kv_projs[i].weight.dtype))
+            k, v = kv.chunk(2, dim=-1)
+            k = self.prefix_k_norms[i](k.view(B, S, self.n_heads, self.head_dim)).transpose(1, 2)
+            v = v.view(B, S, self.n_heads, self.head_dim).transpose(1, 2)
+            k_layers.append(k)
+            v_layers.append(v)
+        return StudentPrefixCache(k_layers=k_layers, v_layers=v_layers, s_valid=prefix.s_valid)
+
+    def forward(
+        self,
+        student_prefix: StudentPrefixCache,
+        obs: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        B = obs["player_flt"].shape[0]
+        dev = obs["player_flt"].device
+        ds = self.cfg.student_d
+
+        # Fixed 9 summary/global tokens: player, hp_cur, hp_max, res, rc_sum, pot_sum, 3 pile_sums
+        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
+        p_tok = (self.player_proj(torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)) + self.role_emb.weight[0]).unsqueeze(1)
+        hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
+        hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
+        res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
+
+        # Additive summary over relic counters (permutation-invariant, includes 0-stack!)
+        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+        rc_e = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), obs["rcounter_flt"].float()], dim=-1))
+        rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
+
+        # Additive summary over sorted held potions (OBS-1015.6 invariant!)
+        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+        pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
+        pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
+
+        # Additive 3-zone pile summaries (hidden draw, discard, exhaust)
+        pe_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        pe_z = obs["pile_zone"].long().clamp(0, 2)
+        pe_valid = _idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
+        pe_emb = self.pile_entry_proj(torch.cat([self.card_emb(pe_id), obs["pile_flt"].float()], dim=-1))
+        pile_sums = []
+        for z in range(3):
+            z_mask = (pe_valid & (pe_z == z)).unsqueeze(-1)
+            pile_sums.append(((pe_emb * z_mask).sum(dim=1) + self.role_emb.weight[6 + z]).unsqueeze(1))
+
+        fixed_tok = torch.cat([p_tok, hc_tok, hm_tok, res_tok, rc_sum, pot_sum] + pile_sums, dim=1)  # [B, 9, ds]
+        fixed_valid = torch.ones((B, 9), dtype=torch.bool, device=dev)
+
+        # Dynamic entity tokens: hand, enemies, known_top, stasis, select
+        hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        H = hand_id.shape[1]
+        hand_tok = self.hand_proj(torch.cat([self.card_emb(hand_id), obs["hand_flt"].float()], dim=-1)) + self.role_emb.weight[9]
+        hand_valid = _idx_valid(obs["n_hand"].long(), H)
+
+        en_int = obs["enemy_int"].long()
+        E = en_int.shape[1]
+        en_vec = torch.cat([
+            self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1)),
+            self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
+            self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
+            self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
+            self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1)),
+            obs["enemy_flt"].float(),
+        ], dim=-1)
+        en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(torch.arange(E, device=dev).clamp(0, 4)).unsqueeze(0) + self.role_emb.weight[10]
+        en_valid = _idx_valid(obs["n_enemies"].long(), E)
+
+        top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        KT = top_id.shape[1]
+        top_tok = (
+            self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
+            + self.known_top_pos_emb(torch.arange(KT, device=dev).clamp(0, 7)).unsqueeze(0)
+            + self.role_emb.weight[11]
+        )
+        top_valid = _idx_valid(obs["n_known_top"].long(), KT)
+
+        st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        ST = st_id.shape[1]
+        st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self.role_emb.weight[12]
+        st_valid = _idx_valid(obs["n_stasis"].long(), ST)
+
+        # Only append select tokens if any row in the batch is in CARD_SELECT!
+        has_sel = bool((obs["n_select"] > 0).any().item())
+        if has_sel:
+            sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
+            SL = sel_id.shape[1]
+            sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self.role_emb.weight[13]
+            sel_valid = _idx_valid(obs["n_select"].long(), SL)
+            x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok, sel_tok], dim=1)
+            dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid, sel_valid], dim=1)
+        else:
+            SL = 0
+            x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1)
+            dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid], dim=1)
+
+        Q = x.shape[1]
+        S = student_prefix.s_valid.shape[1]
+        key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
+        allow = key_valid[:, None, None, :].expand(B, 1, Q, S + Q)
+        allow = _make_safe_mask(allow)
+
+        for i, blk in enumerate(self.blocks):
+            x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+        x = self.final_norm(x)
+
+        p_out = x[:, 0]
+        res_out = x[:, 3]
+        h_out = x[:, 9 : 9 + H]
+        e_out = x[:, 9 + H : 9 + H + E]
+        sel_out = x[:, 9 + H + E + KT + ST :] if has_sel else None
+
+        # Value head (FP32 HL-Gauss)
+        v_logits = self.value_head.forward_logits(torch.cat([p_out, res_out], dim=-1))
+        v_mean, _ = self.value_head.expectation_and_std(v_logits)
+
+        # Factorized atomic action policy head
+        verb = obs["legal_verb"].long().clamp(0, 7)
+        src = obs["legal_src"].long()
+        tgt = obs["legal_tgt"].long()
+        K = verb.shape[1]
+        a_valid = _idx_valid(obs["n_legal"].long(), K)
+
+        end_sc = self.end_head(p_out).float()          # [B, 1]
+        conf_sc = self.confirm_head(p_out).float()     # [B, 1]
+
+        h_idx = src.clamp(0, max(0, H - 1))
+        h_g = h_out.gather(1, h_idx.unsqueeze(-1).expand(B, K, ds))
+        e_idx = tgt.clamp(0, max(0, E - 1))
+        e_g = e_out.gather(1, e_idx.unsqueeze(-1).expand(B, K, ds))
+
+        play_u = self.play_untargeted_head(h_g).squeeze(-1).float()
+        play_t = (
+            self.play_src_head(h_g).squeeze(-1).float()
+            + self.play_tgt_head(e_g).squeeze(-1).float()
+            + (self.play_q(h_g).float() * self.play_k(e_g).float()).sum(dim=-1) * self.inv_sqrt_d
+        )
+
+        p_slot = src.clamp(0, 4)
+        p_id = obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+        p_feat = self.pot_act_enc(torch.cat([self.potion_emb(p_id), p_out.unsqueeze(1).expand(B, K, ds)], dim=-1))
+        pot_u = self.pot_untargeted_head(p_feat).squeeze(-1).float()
+        pot_t = (
+            self.pot_src_head(p_feat).squeeze(-1).float()
+            + self.pot_tgt_head(e_g).squeeze(-1).float()
+            + (self.pot_q(p_feat).float() * self.pot_k(e_g).float()).sum(dim=-1) * self.inv_sqrt_d
+        )
+
+        if has_sel and sel_out is not None and SL > 0:
+            s_idx = src.clamp(0, SL - 1)
+            s_g = sel_out.gather(1, s_idx.unsqueeze(-1).expand(B, K, ds))
+            sel_sc = self.select_head(s_g).squeeze(-1).float()
+        else:
+            sel_sc = torch.zeros((B, K), dtype=torch.float32, device=dev)
+
+        logits = torch.zeros((B, K), dtype=torch.float32, device=dev)
+        logits = torch.where(verb == 0, end_sc.expand(B, K), logits)
+        logits = torch.where(verb == 1, play_u, logits)
+        logits = torch.where(verb == 2, play_t, logits)
+        logits = torch.where(verb == 3, pot_u, logits)
+        logits = torch.where(verb == 4, pot_t, logits)
+        logits = torch.where(verb == 5, sel_sc, logits)
+        logits = torch.where(verb == 6, conf_sc.expand(B, K), logits)
+        logits = logits.masked_fill(~a_valid, -1e9)
+
+        return {
+            "logits": logits,
+            "legal_mask": a_valid,
+            "value_logits": v_logits,
+            "value": v_mean,
+        }
+
+
+class AgentV2(nn.Module):
+    """Combined Whole-Game TeacherV2 + Static-KV SearchNetV2."""
+
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.teacher = TeacherV2(cfg)
+        self.student = SearchNetV2(cfg)
+
+    def muon_and_adam_params(self) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
+        """Split 2D Transformer block matrices for Float32Muon vs remaining params for AdamW."""
+        muon_ids: set[int] = set()
+        muon_params: list[nn.Parameter] = []
+        for blocks in (self.teacher.blocks, self.teacher.fusion_blocks, self.student.blocks):
+            for blk in blocks:
+                for p in (blk.qkv.weight, blk.proj.weight, blk.w13.weight, blk.w2.weight):
+                    muon_ids.add(id(p))
+                    muon_params.append(p)
+        adam_params = [p for p in self.parameters() if p.requires_grad and id(p) not in muon_ids]
+        return muon_params, adam_params

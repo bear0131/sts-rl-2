@@ -324,8 +324,10 @@ public:
             float rew = 0.0f;
             bool done = false;
             bool trunc = false;
-            stepSlotInternal(i, actions[i], autoReset, rew, done, trunc,
-                             threadCompleted[tid], threadBeh[tid]);
+            if (actions[i] >= 0) {
+                stepSlotInternal(i, actions[i], autoReset, rew, done, trunc,
+                                 threadCompleted[tid], threadBeh[tid]);
+            }
             outRewards[i] = rew;
             outDones[i] = done ? 1 : 0;
             outTruncated[i] = trunc ? 1 : 0;

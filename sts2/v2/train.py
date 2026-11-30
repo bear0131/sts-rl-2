@@ -1,0 +1,448 @@
+"""CLI training entry for sts2.v2 (Ironclad A20+Heart, single-GPU or 4-node SSH ring)."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+import time
+import numpy as np
+import torch
+
+import sts_v2_native as C
+from sts2.learning.cluster import Cluster
+from .config import ModelConfig, RewardSettings, SearchConfig, TrainConfig
+from .model import AgentV2
+from .ppo import LocalExchange, build_optimizers, update_agent, weights_sha256
+from .probes import run_resource_value_probes
+from .rollout import RoomPrefixBank, collect_rollout
+
+
+def _make_reward_cfg(r: RewardSettings) -> C.RewardConfig:
+    rc = C.RewardConfig()
+    rc.floor_reward = r.floor_reward
+    rc.act1_bonus = r.act1_bonus
+    rc.act2_bonus = r.act2_bonus
+    rc.act3_bonus = r.act3_bonus
+    rc.key_bonus = r.key_bonus
+    rc.heart_bonus = r.heart_bonus
+    rc.enable_act4 = r.enable_act4
+    rc.force_last_chance_keys = r.force_last_chance_keys
+    rc.max_episode_steps = r.max_episode_steps
+    return rc
+
+
+def _make_mcts_cfg(s: SearchConfig) -> C.MctsConfig:
+    mc = C.MctsConfig()
+    mc.c_puct = s.c_puct
+    mc.fpu_reduction = s.fpu_reduction
+    mc.root_fpu_reduction = s.root_fpu_reduction
+    mc.max_forced_chain = s.max_forced_chain
+    mc.max_tree_depth = s.max_tree_depth
+    return mc
+
+
+def _summarize_episodes(eps: list[dict]) -> dict[str, float | int]:
+    n = len(eps)
+    if n == 0:
+        return {
+            "count": 0,
+            "heart_wins": 0,
+            "heart_win_rate": 0.0,
+            "act3_clears": 0,
+            "act3_clear_rate": 0.0,
+            "act4_entries": 0,
+            "avg_floor": 0.0,
+            "avg_act": 0.0,
+            "avg_keys": 0.0,
+            "avg_reward": 0.0,
+            "avg_steps": 0.0,
+            "truncated": 0,
+        }
+    hw = sum(e["heart_win"] for e in eps)
+    a3 = sum(e["act3_clear"] for e in eps)
+    a4 = sum(e["act4_entry"] for e in eps)
+    tr = sum(e["truncated"] for e in eps)
+    return {
+        "count": n,
+        "heart_wins": hw,
+        "heart_win_rate": hw / n,
+        "act3_clears": a3,
+        "act3_clear_rate": a3 / n,
+        "act4_entries": a4,
+        "avg_floor": sum(e["end_floor"] for e in eps) / n,
+        "avg_act": sum(e["end_act"] for e in eps) / n,
+        "avg_keys": sum(e["keys"] for e in eps) / n,
+        "avg_reward": sum(e["total_reward"] for e in eps) / n,
+        "avg_steps": sum(e["steps"] for e in eps) / n,
+        "truncated": tr,
+    }
+
+
+def _save_checkpoint(
+    run_dir: Path,
+    rank: int,
+    round_idx: int,
+    agent: AgentV2,
+    adam: torch.optim.Optimizer,
+    muon: torch.optim.Optimizer,
+    cfg: TrainConfig,
+    rng_rollout: np.random.Generator,
+    rng_update: np.random.Generator,
+    keep_last: int,
+) -> Path:
+    rdir = run_dir / f"rank{rank}"
+    rdir.mkdir(parents=True, exist_ok=True)
+    tmp_path = rdir / f"checkpoint-{round_idx}.pt.tmp"
+    final_path = rdir / f"checkpoint-{round_idx}.pt"
+    payload = {
+        "format": "sts2-v2-checkpoint-v1",
+        "obs_version": C.OBS_VERSION,
+        "round": round_idx,
+        "rank": rank,
+        "config": asdict(cfg),
+        "weight_sha256": weights_sha256(agent),
+        "agent": agent.state_dict(),
+        "adam": adam.state_dict(),
+        "muon": muon.state_dict(),
+        "rng_rollout": rng_rollout.bit_generator.state,
+        "rng_update": rng_update.bit_generator.state,
+    }
+    torch.save(payload, tmp_path)
+    tmp_path.replace(final_path)
+
+    # Prune old checkpoints beyond keep_last (never touch pinned checkpoints)
+    if keep_last > 0:
+        ckpts = sorted(
+            rdir.glob("checkpoint-*.pt"),
+            key=lambda p: int(p.stem.split("-")[1]),
+        )
+        for old in ckpts[:-keep_last]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return final_path
+
+
+def _find_latest_checkpoint(run_dir: Path, rank: int) -> Path | None:
+    rdir = run_dir / f"rank{rank}"
+    if not rdir.exists():
+        return None
+    ckpts = sorted(
+        rdir.glob("checkpoint-*.pt"),
+        key=lambda p: int(p.stem.split("-")[1]),
+    )
+    return ckpts[-1] if ckpts else None
+
+
+def _sync_initial_weights(agent: AgentV2, exchange) -> None:
+    """Broadcast identical rank-0 initialization across all cluster ranks via ring average."""
+    if exchange.world_size <= 1:
+        return
+    # Multiply rank 0 weights by world_size and zero others so ring.average gives exact rank 0 weights!
+    with torch.no_grad():
+        params = list(agent.parameters())
+        vec = torch.cat([p.detach().reshape(-1) for p in params])
+        if exchange.rank == 0:
+            vec = vec * float(exchange.world_size)
+        else:
+            vec = torch.zeros_like(vec)
+        avg, _ = exchange.ring.average(vec.cpu().contiguous())
+        avg = avg.to(device=vec.device, dtype=vec.dtype)
+        off = 0
+        for p in params:
+            sz = p.numel()
+            p.copy_(avg[off : off + sz].reshape_as(p))
+            off += sz
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Train Ironclad A20+Heart AI (sts2.v2)")
+    p.add_argument("output", type=Path, help="Output root directory")
+    p.add_argument("--run-id", required=True, help="Unique run identifier")
+    p.add_argument("--cluster", type=Path, default=None, help="SSH ring cluster.json for multi-GPU")
+    p.add_argument("--rounds", type=int, default=100, help="Number of training rounds to execute")
+    p.add_argument("--resume", type=Path, default=None, help="Checkpoint file to load weights/opt from")
+    p.add_argument("--weights-only", action="store_true", help="Load only model weights from --resume")
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+
+    # Environment & rollout
+    p.add_argument("--ascension", type=int, default=20)
+    p.add_argument("--num-envs", type=int, default=128)
+    p.add_argument("--horizon", type=int, default=512)
+    p.add_argument("--num-threads", type=int, default=16)
+    p.add_argument("--seed", type=int, default=20261201)
+    p.add_argument("--no-act4", action="store_true", help="Disable Act 4 (Act 3 win only)")
+    p.add_argument("--no-force-keys", action="store_true", help="Disable Act 3 last-chance key forcing")
+
+    # Model sizing
+    p.add_argument("--d-model", type=int, default=384)
+    p.add_argument("--n-layers", type=int, default=6)
+    p.add_argument("--n-heads", type=int, default=6)
+    p.add_argument("--ffn-dim", type=int, default=1024)
+    p.add_argument("--student-d", type=int, default=128)
+    p.add_argument("--student-layers", type=int, default=2)
+    p.add_argument("--no-map-dag", action="store_true")
+
+    # Search
+    p.add_argument("--search-start-round", type=int, default=15)
+    p.add_argument("--adaptive-start-round", type=int, default=80)
+    p.add_argument("--normal-worlds", type=int, default=4)
+    p.add_argument("--normal-sims", type=int, default=16)
+    p.add_argument("--elite-worlds", type=int, default=4)
+    p.add_argument("--elite-sims", type=int, default=24)
+    p.add_argument("--boss-worlds", type=int, default=8)
+    p.add_argument("--boss-sims", type=int, default=20)
+    p.add_argument("--no-search-prob", type=float, default=0.20)
+    p.add_argument("--quick-search-prob", type=float, default=0.20)
+    p.add_argument("--adaptive-compute-cost", type=float, default=0.00015)
+
+    # PPO & optimization
+    p.add_argument("--global-batch", type=int, default=32768)
+    p.add_argument("--microbatch", type=int, default=512)
+    p.add_argument("--ppo-epochs", type=int, default=1)
+    p.add_argument("--lr", type=float, default=2.5e-4)
+    p.add_argument("--muon-lr", type=float, default=1.0e-3)
+    p.add_argument("--warmup-rounds", type=int, default=10)
+    p.add_argument("--decay-rounds", type=int, default=400)
+    p.add_argument("--entropy-start", type=float, default=0.012)
+    p.add_argument("--entropy-end", type=float, default=0.002)
+    p.add_argument("--log-floor-eps", type=float, default=0.02)
+    p.add_argument("--log-floor-weight", type=float, default=0.002)
+    p.add_argument("--value-weight", type=float, default=0.5)
+    p.add_argument("--upper-policy-weight", type=float, default=1.5)
+    p.add_argument("--combat-lambda", type=float, default=0.95)
+    p.add_argument("--outer-lambda", type=float, default=0.95)
+    p.add_argument("--no-bf16", action="store_true")
+    p.add_argument("--keep-last", type=int, default=4)
+    p.add_argument("--probe-every", type=int, default=5)
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    device = torch.device(args.device)
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    run_dir = args.output / args.run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    exchange = Cluster(args.cluster, args.run_id) if args.cluster else LocalExchange()
+    rank = exchange.rank
+    world = exchange.world_size
+
+    cfg = TrainConfig(
+        ascension=args.ascension,
+        num_envs=args.num_envs,
+        horizon=args.horizon,
+        num_threads=args.num_threads,
+        base_seed=args.seed,
+        combat_lambda=args.combat_lambda,
+        outer_lambda=args.outer_lambda,
+        ppo_epochs=args.ppo_epochs,
+        global_batch_size=args.global_batch,
+        microbatch_size=args.microbatch,
+        value_weight=args.value_weight,
+        upper_policy_weight=args.upper_policy_weight,
+        entropy_start=args.entropy_start,
+        entropy_end=args.entropy_end,
+        log_floor_eps=args.log_floor_eps,
+        log_floor_weight=args.log_floor_weight,
+        lr=args.lr,
+        muon_lr=args.muon_lr,
+        warmup_rounds=args.warmup_rounds,
+        decay_rounds=args.decay_rounds,
+        use_bf16=not args.no_bf16,
+        keep_last=args.keep_last,
+        probe_every_rounds=args.probe_every,
+        model=ModelConfig(
+            d_model=args.d_model,
+            n_layers=args.n_layers,
+            n_heads=args.n_heads,
+            ffn_dim=args.ffn_dim,
+            use_map_dag=not args.no_map_dag,
+            student_d=args.student_d,
+            student_layers=args.student_layers,
+        ),
+        search=SearchConfig(
+            search_start_round=args.search_start_round,
+            adaptive_start_round=args.adaptive_start_round,
+            normal_worlds=args.normal_worlds,
+            normal_sims=args.normal_sims,
+            elite_worlds=args.elite_worlds,
+            elite_sims=args.elite_sims,
+            boss_worlds=args.boss_worlds,
+            boss_sims=args.boss_sims,
+            no_search_prob=args.no_search_prob,
+            quick_search_prob=args.quick_search_prob,
+            adaptive_compute_cost=args.adaptive_compute_cost,
+        ),
+        reward=RewardSettings(
+            enable_act4=not args.no_act4,
+            force_last_chance_keys=not args.no_force_keys,
+        ),
+    )
+
+    try:
+        torch.manual_seed(cfg.base_seed)
+        agent = AgentV2(cfg.model).to(device)
+        adam, muon = build_optimizers(agent, cfg)
+
+        rng_rollout = np.random.default_rng(cfg.base_seed + rank * 104729 + 17)
+        rng_update = np.random.default_rng(cfg.base_seed + rank * 104729 + 99)
+        start_round = 0
+
+        ckpt_path = args.resume or _find_latest_checkpoint(run_dir, rank)
+        if ckpt_path is not None and ckpt_path.exists():
+            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            agent.load_state_dict(ckpt["agent"])
+            if not args.weights_only:
+                adam.load_state_dict(ckpt["adam"])
+                muon.load_state_dict(ckpt["muon"])
+                if "rng_rollout" in ckpt:
+                    rng_rollout.bit_generator.state = ckpt["rng_rollout"]
+                if "rng_update" in ckpt:
+                    rng_update.bit_generator.state = ckpt["rng_update"]
+                start_round = int(ckpt["round"])
+            print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only})", flush=True)
+        else:
+            _sync_initial_weights(agent, exchange)
+
+        t_params = sum(p.numel() for p in agent.teacher.parameters())
+        s_params = sum(p.numel() for p in agent.student.parameters())
+        print(
+            f"[rank{rank}/{world}] run={args.run_id} A{cfg.ascension} act4={cfg.reward.enable_act4} "
+            f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]}",
+            flush=True,
+        )
+
+        env = C.VecStsEnv(
+            cfg.num_envs,
+            ascension=cfg.ascension,
+            base_seed=cfg.base_seed + rank * 1000000007 + start_round * 131071,
+            num_threads=cfg.num_threads,
+            reward_config=_make_reward_cfg(cfg.reward),
+        )
+        mcts = C.BatchedMctsEngine(_make_mcts_cfg(cfg.search))
+        prefix_bank = RoomPrefixBank(cfg.num_envs, device)
+
+        rdir = run_dir / f"rank{rank}"
+        rdir.mkdir(parents=True, exist_ok=True)
+
+        for step_r in range(1, args.rounds + 1):
+            round_idx = start_round + step_r
+            t_wall0 = time.perf_counter()
+
+            batch = collect_rollout(env, mcts, agent, prefix_bank, cfg, round_idx, rng_rollout, device)
+            upd = update_agent(agent, adam, muon, batch, cfg, round_idx, exchange, rng_update, device)
+
+            wsha = weights_sha256(agent)
+            if device.type == "cuda":
+                peak_vram_gb = float(torch.cuda.max_memory_allocated(device) / 1e9)
+                torch.cuda.reset_peak_memory_stats(device)
+            else:
+                peak_vram_gb = 0.0
+
+            probes = {}
+            if rank == 0 and cfg.probe_every_rounds > 0 and (round_idx % cfg.probe_every_rounds == 0 or step_r == 1):
+                probes = run_resource_value_probes(agent, device, use_bf16=cfg.use_bf16, n_seeds=32)
+
+            _save_checkpoint(run_dir, rank, round_idx, agent, adam, muon, cfg, rng_rollout, rng_update, cfg.keep_last)
+
+            ep_sum = _summarize_episodes(batch.completed_episodes)
+            wall_sec = time.perf_counter() - t_wall0
+            global_steps_per_sec = float(cfg.num_envs * cfg.horizon * world) / max(1e-6, wall_sec)
+
+            # Aggregate cluster-level episode metrics cleanly via exchange.scalars
+            agg = exchange.scalars({
+                "ep_count": float(ep_sum["count"]),
+                "heart_wins": float(ep_sum["heart_wins"]),
+                "act3_clears": float(ep_sum["act3_clears"]),
+                "act4_entries": float(ep_sum["act4_entries"]),
+                "floor_sum": float(ep_sum["avg_floor"] * ep_sum["count"]),
+                "keys_sum": float(ep_sum["avg_keys"] * ep_sum["count"]),
+                "rew_sum": float(ep_sum["avg_reward"] * ep_sum["count"]),
+                "camp_both_opp": float(batch.behavior_counters["camp_both_opp"]),
+                "camp_both_smith": float(batch.behavior_counters["camp_both_smith"]),
+                "camp_fullhp_opp": float(batch.behavior_counters["camp_fullhp_opp"]),
+                "camp_fullhp_smith": float(batch.behavior_counters["camp_fullhp_smith"]),
+                "gold_opp": float(batch.behavior_counters["gold_opp"]),
+                "gold_taken": float(batch.behavior_counters["gold_taken"]),
+                "relic_opp": float(batch.behavior_counters["relic_opp"]),
+                "relic_taken": float(batch.behavior_counters["relic_taken"]),
+                "potion_opp": float(batch.behavior_counters["potion_opp"]),
+                "potion_taken": float(batch.behavior_counters["potion_taken"]),
+                "card_opp": float(batch.behavior_counters["card_opp"]),
+                "card_skipped": float(batch.behavior_counters["card_skipped"]),
+            })
+            # exchange.scalars returns mean across ranks -> multiply by world for sums
+            tot_ep = max(1.0, agg["ep_count"] * world)
+            g_hw = agg["heart_wins"] * world
+            g_a3 = agg["act3_clears"] * world
+            g_a4 = agg["act4_entries"] * world
+            g_fl = (agg["floor_sum"] * world) / tot_ep
+            g_ky = (agg["keys_sum"] * world) / tot_ep
+            g_rw = (agg["rew_sum"] * world) / tot_ep
+
+            report = {
+                "run_id": args.run_id,
+                "round": round_idx,
+                "rank": rank,
+                "world": world,
+                "ascension": cfg.ascension,
+                "obs_version": C.OBS_VERSION,
+                "weight_sha256": wsha,
+                "wall_sec": wall_sec,
+                "global_steps_per_sec": global_steps_per_sec,
+                "peak_vram_gb": peak_vram_gb,
+                "rollout": batch.stats,
+                "train": upd,
+                "episodes_local": ep_sum,
+                "episodes_global": {
+                    "count": int(round(agg["ep_count"] * world)),
+                    "heart_wins": int(round(g_hw)),
+                    "heart_win_rate": g_hw / tot_ep,
+                    "act3_clears": int(round(g_a3)),
+                    "act3_clear_rate": g_a3 / tot_ep,
+                    "act4_entries": int(round(g_a4)),
+                    "avg_floor": g_fl,
+                    "avg_keys": g_ky,
+                    "avg_reward": g_rw,
+                },
+                "behavior_local": batch.behavior_counters,
+                "behavior_global_rates": {
+                    "camp_smith_rate": agg["camp_both_smith"] / max(1e-6, agg["camp_both_opp"]),
+                    "camp_fullhp_smith_rate": agg["camp_fullhp_smith"] / max(1e-6, agg["camp_fullhp_opp"]),
+                    "gold_rate": agg["gold_taken"] / max(1e-6, agg["gold_opp"]),
+                    "relic_rate": agg["relic_taken"] / max(1e-6, agg["relic_opp"]),
+                    "potion_rate": agg["potion_taken"] / max(1e-6, agg["potion_opp"]),
+                    "card_skip_rate": agg["card_skipped"] / max(1e-6, agg["card_opp"]),
+                },
+                "probes": probes,
+            }
+            (rdir / f"round-{round_idx}.json").write_text(json.dumps(report, indent=2))
+
+            if rank == 0:
+                br = report["behavior_global_rates"]
+                print(
+                    f"[R{round_idx:04d}] wall={wall_sec:.1f}s (col={batch.stats['rollout_sec']:.1f}s "
+                    f"mcts={batch.stats['mcts_sec']:.1f}s upd={upd['update_sec']:.1f}s) "
+                    f"sps={global_steps_per_sec:.0f} | "
+                    f"ep={int(round(agg['ep_count']*world))} heart={int(round(g_hw))} ({g_hw/tot_ep*100:.2f}%) "
+                    f"act3={int(round(g_a3))} ({g_a3/tot_ep*100:.2f}%) fl={g_fl:.1f} ky={g_ky:.2f} rew={g_rw:.3f} | "
+                    f"ev={upd['ev_all']:.3f}/{upd['ev_exit']:.3f} stu_kl={upd['student_policy_kl']:.3f} "
+                    f"stu_vmae={upd['student_value_mae_vs_teacher']:.4f} | "
+                    f"smith={br['camp_smith_rate']*100:.1f}% fullhp_smith={br['camp_fullhp_smith_rate']*100:.1f}% "
+                    f"gold={br['gold_rate']*100:.1f}% pot={br['potion_rate']*100:.1f}% | sha={wsha[:8]}",
+                    flush=True,
+                )
+    finally:
+        exchange.close()
+
+
+if __name__ == "__main__":
+    main()

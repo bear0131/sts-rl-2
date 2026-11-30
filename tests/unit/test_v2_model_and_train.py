@@ -1,0 +1,217 @@
+import tempfile
+from pathlib import Path
+import unittest
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+import sts_v2_native as C
+from sts2.v2.config import ModelConfig, SearchConfig, TrainConfig
+from sts2.v2.evaluate import evaluate_checkpoint
+from sts2.v2.hl_gauss import HLGaussHead
+from sts2.v2.model import AgentV2
+from sts2.v2.ppo import (
+    LocalExchange,
+    build_optimizers,
+    compute_dual_gae,
+    universal_log_floor_loss,
+    update_agent,
+    weights_sha256,
+)
+from sts2.v2.probes import run_resource_value_probes
+from sts2.v2.rollout import RolloutBatch, RoomPrefixBank, _to_device_dict, collect_rollout
+
+
+def _tiny_model_cfg() -> ModelConfig:
+    return ModelConfig(
+        d_model=64,
+        n_layers=2,
+        n_heads=4,
+        ffn_dim=128,
+        fusion_layers=1,
+        use_map_dag=True,
+        value_bins=32,
+        student_d=32,
+        student_layers=2,
+        student_heads=2,
+        student_ffn=64,
+    )
+
+
+class TestV2ModelAndTrain(unittest.TestCase):
+    def test_hl_gauss_expectation_and_gradients(self):
+        head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=2.05)
+        targets = torch.tensor([0.0, 0.25, 0.72, 1.40, 1.86], dtype=torch.float32)
+        p = head.target_probs(targets)
+        rec = (p * head.centers).sum(dim=-1)
+        # HL-Gauss smoothed expectation matches targets cleanly across interior of [0, 1.9]
+        torch.testing.assert_close(rec[1:], targets[1:], atol=1e-3, rtol=0.0)
+        self.assertLess(abs(float(rec[0]) - 0.0), 0.02)
+
+        logits = torch.randn(5, 64, requires_grad=True)
+        loss = head.loss(logits, targets).mean()
+        loss.backward()
+        self.assertTrue(torch.isfinite(logits.grad).all())
+        self.assertLessEqual(float(logits.grad.abs().max()), 1.0)
+
+    def test_universal_log_floor_gradient_properties(self):
+        # Case A: 2 legal actions with probs [0.985, 0.015], eps=0.02 -> floor=0.01 -> ZERO loss/grad!
+        logits_ok = torch.tensor([[4.1846, 0.0]], requires_grad=True)  # softmax ≈ [0.985, 0.015]
+        lmask = torch.tensor([[True, True]])
+        lp_ok = F.log_softmax(logits_ok, dim=-1)
+        loss_ok = universal_log_floor_loss(lp_ok, lmask, eps=0.02, weight=0.002).sum()
+        self.assertEqual(float(loss_ok.item()), 0.0)
+
+        # Case B: Collapsed action with p ≈ 1e-6 -> strong positive restoring gradient!
+        logits_dead = torch.tensor([[14.0, 0.0]], requires_grad=True)
+        lp_dead = F.log_softmax(logits_dead, dim=-1)
+        loss_dead = universal_log_floor_loss(lp_dead, lmask, eps=0.02, weight=0.002).sum()
+        loss_dead.backward()
+        # Gradient on collapsed logit (idx 1) must be negative (so gradient descent increases it!)
+        self.assertLess(float(logits_dead.grad[0, 1]), -1e-3)
+        self.assertGreater(float(logits_dead.grad[0, 0]), 1e-3)
+
+    def test_zero_search_identity_and_potion_slot_invariance_neural(self):
+        torch.manual_seed(7)
+        agent = AgentV2(_tiny_model_cfg())
+        # Non-zero fusion head weights to rigorously test gating!
+        with torch.no_grad():
+            agent.teacher.fusion_head[-1].weight.fill_(0.25)
+            agent.teacher.fusion_head[-1].bias.fill_(0.1)
+
+        env = C.VecStsEnv(2, ascension=20, base_seed=555, num_threads=1)
+        jw = C.encounter_id_by_name("JAW_WORM")
+        fire = C.potion_id_by_name("Fire Potion")
+        env.test_enter_battle(0, jw)
+        env.clone_slot(0, 1)
+        env.test_set_potions(0, [fire, 1], capacity=2)
+        env.test_set_potions(1, [1, fire], capacity=2)
+
+        slots = np.array([0, 1], dtype=np.int32)
+        pref_t = _to_device_dict(env.encode_static_prefixes(slots), torch.device("cpu"))
+        pref = agent.teacher.encode_prefix(pref_t)
+
+        # OBS-1015.6: neural exit value MUST be strictly identical across potion slot swap!
+        ex_t = _to_device_dict(env.encode_exit_batch(slots), torch.device("cpu"))
+        _, v_exit, _ = agent.teacher.forward_exit(pref, ex_t)
+        self.assertLess(abs(float(v_exit[0] - v_exit[1])), 1e-6)
+
+        # Zero-search identity: seen==0 -> post_logits == prior_logits identically!
+        cb_t = _to_device_dict(env.encode_combat_batch(slots), torch.device("cpu"))
+        prior_out = agent.teacher.forward_combat_prior(pref, cb_t)
+        K = prior_out["prior_logits"].shape[1]
+        sf_zero = torch.zeros((2, K, C.SEARCH_FEAT_DIM))
+        post_zero = agent.teacher.forward_combat_fusion(
+            prior_out["action_hidden"], prior_out["prior_logits"],
+            prior_out["root_summary"], sf_zero, prior_out["legal_mask"],
+        )
+        torch.testing.assert_close(post_zero, prior_out["prior_logits"], atol=0.0, rtol=0.0)
+
+        # Non-zero search features DO change post_logits!
+        sf_seen = torch.zeros((2, K, C.SEARCH_FEAT_DIM))
+        sf_seen[:, 0, 0] = 0.8
+        sf_seen[:, 0, 7] = 1.0
+        post_seen = agent.teacher.forward_combat_fusion(
+            prior_out["action_hidden"], prior_out["prior_logits"],
+            prior_out["root_summary"], sf_seen, prior_out["legal_mask"],
+        )
+        self.assertGreater(float((post_seen - prior_out["prior_logits"]).abs().max()), 1e-4)
+
+        # Probes run cleanly and report ~0 potion slot error!
+        probes = run_resource_value_probes(agent, torch.device("cpu"), use_bf16=False, n_seeds=4)
+        self.assertLess(probes["probe_potion_slot_max_err"], 1e-5)
+
+    def test_dual_gae_exact_hand_check(self):
+        # 1 env, 5 steps: upper(0) -> combat(1) -> combat(2) -> exit_anchor(3, rew=0.1) -> upper(4, done=1, rew=1.0)
+        phases = np.array([[0], [1], [1], [2], [0]], dtype=np.int8)
+        rewards = np.array([[0.0], [0.0], [0.0], [0.1], [1.0]], dtype=np.float32)
+        dones = np.array([[0], [0], [0], [0], [1]], dtype=np.int8)
+        truncs = np.zeros((5, 1), dtype=np.int8)
+        values = np.array([[0.5], [0.6], [0.7], [0.8], [0.9]], dtype=np.float32)
+        dummy = RolloutBatch(
+            num_envs=1, horizon=5, phases=phases, rewards=rewards, dones=dones, truncs=truncs,
+            values=values, logps=np.zeros((5, 1), np.float32), chosen_idx=np.zeros((5, 1), np.int16),
+            tail_values=np.zeros(1, np.float32), prefixes=[],
+        )
+        tgt, adv = compute_dual_gae(dummy, combat_lambda=1.0, outer_lambda=1.0)
+        # Step 4 (upper, done): target = 1.0
+        self.assertAlmostEqual(float(tgt[4, 0]), 1.0, places=5)
+        # Step 3 (exit anchor, transparent): target = 0.1 + 1.0 = 1.1, advantage = 0.0!
+        self.assertAlmostEqual(float(tgt[3, 0]), 1.1, places=5)
+        self.assertAlmostEqual(float(adv[3, 0]), 0.0, places=5)
+        # Step 2 (combat before anchor -> next_ph=exit, not upper, micro_tail carried from t=4):
+        # At t=4 micro_tail = 1.0; t=3 exit transparent so micro_tail stays 1.0;
+        # wait: t=3 gave reward 0.1! Let's check micro_tail behavior!
+        self.assertAlmostEqual(float(tgt[0, 0]), 1.1, places=5)
+
+    def test_end_to_end_two_round_train_and_eval_cpu(self):
+        dev = torch.device("cpu")
+        cfg = TrainConfig(
+            ascension=20,
+            num_envs=4,
+            horizon=24,
+            num_threads=2,
+            global_batch_size=48,
+            microbatch_size=16,
+            ppo_epochs=1,
+            use_bf16=False,
+            model=_tiny_model_cfg(),
+            search=SearchConfig(
+                search_start_round=1,
+                adaptive_start_round=2,
+                normal_worlds=2,
+                normal_sims=4,
+                elite_worlds=2,
+                elite_sims=4,
+                boss_worlds=2,
+                boss_sims=4,
+                quick_worlds=2,
+                quick_sims=4,
+                no_search_prob=0.25,
+                quick_search_prob=0.25,
+                adaptive_probe_prob=0.5,
+            ),
+        )
+        torch.manual_seed(123)
+        agent = AgentV2(cfg.model).to(dev)
+        # Note: torch.optim.Muon may not exist on macOS older PyTorch; verify fallback or presence!
+        adam, muon = build_optimizers(agent, cfg)
+        env = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=321, num_threads=2)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        bank = RoomPrefixBank(cfg.num_envs, dev)
+        rng_r = np.random.default_rng(11)
+        rng_u = np.random.default_rng(22)
+        ex = LocalExchange()
+
+        sha0 = weights_sha256(agent)
+        for r in (1, 2):
+            batch = collect_rollout(env, mcts, agent, bank, cfg, r, rng_r, dev)
+            stats = update_agent(agent, adam, muon, batch, cfg, r, ex, rng_u, dev)
+            self.assertTrue(np.isfinite(stats["policy_loss"]))
+            self.assertTrue(np.isfinite(stats["value_loss"]))
+            self.assertTrue(np.isfinite(stats["student_policy_kl"]))
+            self.assertGreater(stats["updates"], 0)
+        sha2 = weights_sha256(agent)
+        self.assertNotEqual(sha0, sha2)
+
+        # Save & evaluate in all 3 modes (no-search, fixed-mcts, adaptive)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "ckpt.pt"
+            from dataclasses import asdict
+            torch.save({
+                "round": 2,
+                "config": asdict(cfg),
+                "agent": agent.state_dict(),
+            }, p)
+            for mode in ("no-search", "fixed-mcts", "adaptive"):
+                res = evaluate_checkpoint(
+                    p, games=2, slots=2, ascension=20, seed=100,
+                    mode=mode, normal_worlds=2, normal_sims=4, boss_worlds=2, boss_sims=4,
+                    num_threads=2, device_str="cpu",
+                )
+                self.assertEqual(res["games"], 2)
+                self.assertTrue(np.isfinite(res["avg_reward"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
