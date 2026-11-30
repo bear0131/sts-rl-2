@@ -54,6 +54,11 @@ def evaluate_checkpoint(
     rc = C.RewardConfig()
     rc.enable_act4 = True
     rc.force_last_chance_keys = True
+    r_raw = ckpt.get("config", {}).get("reward", {})
+    if isinstance(r_raw, dict):
+        for fld in ("floor_reward", "act1_bonus", "act2_bonus", "act3_bonus", "key_bonus", "act4_entry_bonus", "heart_bonus"):
+            if fld in r_raw:
+                setattr(rc, fld, float(r_raw[fld]))
 
     B = min(slots, games)
     env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)

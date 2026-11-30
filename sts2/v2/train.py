@@ -242,6 +242,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-floor-weight", type=float, default=0.002)
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--upper-policy-weight", type=float, default=1.5)
+    p.add_argument("--prior-distill-weight", type=float, default=0.25)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
     p.add_argument("--no-bf16", action="store_true")
@@ -278,6 +279,7 @@ def main() -> None:
         microbatch_size=args.microbatch,
         value_weight=args.value_weight,
         upper_policy_weight=args.upper_policy_weight,
+        prior_distill_weight=args.prior_distill_weight,
         entropy_start=args.entropy_start,
         entropy_end=args.entropy_end,
         log_floor_eps=args.log_floor_eps,
