@@ -22,7 +22,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
     device_state::require(step >= 0 && step < window.limit);
     const int row = step * window.games + g;
     auto &out = window.steps[row];
-    const int leaves = worlds[g] ? budgets[g] : 0;
+    const int leaves = worlds[g] ? (scores.waveEnd ? scores.waveEnd[g] : budgets[g]) : 0;
     const auto outcome = games[g].outcome;
     const bool recycle = step + 1 < window.limit;
     const bool again = outcome == sts::Outcome::UNDECIDED && recycle;
@@ -50,7 +50,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
         auto &leaf = progress[task];
         device_state::require(leases[task] == 1 && leaf.page==-1 && leaf.depth == 1 + leaf.draws + leaf.forced &&
                               leaf.transitions <= leaf.depth &&
-                              (leaf.depth == 200 || leaf.outcome != int(sts::Outcome::UNDECIDED)));
+                              (leaf.cut || leaf.outcome != int(sts::Outcome::UNDECIDED)));
         totals[0] += firstMoves[task];
         totals[1] += leaf.depth;
         totals[2] += leaf.transitions;
@@ -81,6 +81,7 @@ extern "C" __global__ void rollout_finish_decision(sts::train::RealWork real, st
         } else if (again) {
             scores.received[g] = 0;
             scores.published[g] = 0;
+            if (scores.waveEnd) scores.waveEnd[g] = 0;
             worlds[g] = 0;
             out.advancedBeforeValue = !(decisionReceipts(out) & teacherWritten);
             real.rows[g] = RealReceipt{};

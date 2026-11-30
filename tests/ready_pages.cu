@@ -15,7 +15,7 @@ struct Fixture {
     unsigned ruleWords[4][4], studentWords[4], counts[2][4];
     int owners[pageCount], claimed[2][4][pageCount], fifo[128], taken[pageCount + tile];
     StudentCursor cursor;
-    unsigned freeWords[4], unseeded[games], seeded[games * cap];
+    unsigned freeWords[4], unseeded[games], waveBase[games], seeded[games * cap];
     int occupants[pageCount];
     StudentCharges charges[studentAdmissionThreads];
     int admitted;
@@ -59,8 +59,9 @@ __global__ void recycle(BattlePages pool, Fixture *f) {
 void checkWorlds(Fixture &f, cudaStream_t a, cudaStream_t b) {
     const unsigned free[] = {0x0f0f0f0fu, 0x11001100u, 0x80000001u, 1u};
     std::copy(free, free + 4, f.freeWords);
-    BattlePages pool{f.freeWords, f.unseeded, pageCount, games};
+    BattlePages pool{f.freeWords, f.unseeded, pageCount, games, f.waveBase};
     for (const auto &budgets : {std::vector<unsigned>{33, 60, 16}, std::vector<unsigned>{0, 1, 64}}) {
+        std::fill(f.waveBase, f.waveBase + games, 0u);
         std::copy(budgets.begin(), budgets.end(), f.unseeded);
         std::fill(f.seeded, f.seeded + games * cap, 0u);
         for (int turn = 0; turn < games * cap; ++turn) {
@@ -77,6 +78,32 @@ void checkWorlds(Fixture &f, cudaStream_t a, cudaStream_t b) {
                 if (f.seeded[game * cap + leaf] != unsigned(unsigned(leaf) < budgets[game]))
                     throw std::runtime_error("wrong leaf multiplicity after reserving worlds");
     }
+    // Verify multi-wave range publication with non-zero base offsets.
+    std::fill(f.seeded, f.seeded + games * cap, 0u);
+    const unsigned wave0[games] = {12, 8, 20}, wave1[games] = {15, 22, 10};
+    for (int g = 0; g < games; ++g) { f.waveBase[g] = 0; f.unseeded[g] = wave0[g]; }
+    for (int turn = 0; turn < games * cap; ++turn) {
+        seed<<<4,32,0,a>>>(pool, &f);
+        seed<<<4,32,0,b>>>(pool, &f);
+        check(cudaDeviceSynchronize());
+        recycle<<<4,32,0,a>>>(pool, &f);
+        check(cudaStreamSynchronize(a));
+        if (!std::any_of(f.unseeded, f.unseeded + games, [](unsigned n){ return n != 0; })) break;
+    }
+    for (int g = 0; g < games; ++g) { f.waveBase[g] = wave0[g]; f.unseeded[g] = wave1[g]; }
+    for (int turn = 0; turn < games * cap; ++turn) {
+        seed<<<4,32,0,a>>>(pool, &f);
+        seed<<<4,32,0,b>>>(pool, &f);
+        check(cudaDeviceSynchronize());
+        recycle<<<4,32,0,a>>>(pool, &f);
+        check(cudaStreamSynchronize(a));
+        if (!std::any_of(f.unseeded, f.unseeded + games, [](unsigned n){ return n != 0; })) break;
+    }
+    if (!std::equal(free, free + 4, f.freeWords)) throw std::runtime_error("lost page in multi-wave test");
+    for (int game = 0; game < games; ++game)
+        for (int leaf = 0; leaf < cap; ++leaf)
+            if (f.seeded[game * cap + leaf] != unsigned(unsigned(leaf) < wave0[game] + wave1[game]))
+                throw std::runtime_error("wrong leaf multiplicity after multi-wave publish");
 }
 void checkAdmission(Fixture &f, cudaStream_t stream) {
     StudentReady ready{{nullptr, nullptr, studentPacketRows}, nullptr, &f.cursor, 0};

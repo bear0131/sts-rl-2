@@ -50,8 +50,13 @@ int main(int argc, char **argv) {
                                          "-DSTS_PLAIN_DECISION=1",
                                          std::string("--gpu-architecture=") + argv[3]};
         options.push_back("-I"+std::filesystem::absolute(argv[1]).parent_path().string());
-        for (int i = rooms ? 5 : 4; i < argc; ++i)
-            options.push_back(std::string("-I") + argv[i]);
+        for (int i = rooms ? 5 : 4; i < argc; ++i) {
+            const std::string arg(argv[i]);
+            if (arg.rfind("--maxrregcount", 0) == 0 || arg.rfind("-D", 0) == 0)
+                options.push_back(arg);
+            else
+                options.push_back(std::string("-I") + arg);
+        }
         std::vector<const char *> flags;
         for (const auto &opt : options)
             flags.push_back(opt.c_str());

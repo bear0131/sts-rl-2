@@ -3,7 +3,7 @@
 #include <ATen/ATen.h>
 #include <numeric>
 namespace sts::train {
-at::Tensor CombatTeacher::bindStudentInputs() {
+at::Tensor CombatTeacher::bindStudentInputs(bool transposedWeights) {
     static_assert(int(sts::CardId::SEARING_BLOW) == 288);
     using namespace vocab;
     using at::Tensor;
@@ -45,23 +45,23 @@ at::Tensor CombatTeacher::bindStudentInputs() {
                    at::tensor(damage, f),
                    at::tensor(block, f),
                    at::full({1}, 32768, integer),
-                   s("player_projection.weight"),
+                   transposedWeights ? s("player_projection.weight").transpose(0, 1) : s("player_projection.weight"),
                    s("player_projection.bias"),
                    s("turn_bucket.weight"),
                    s("choice_reason.weight"),
                    s("roles.weight"),
                    at::linear(cards, s("card_projection.weight").narrow(1, 0, 64), s("card_projection.bias")),
                    s("card_projection.weight").select(1, 64),
-                   s("hand_context.weight"),
+                   transposedWeights ? s("hand_context.weight").transpose(0, 1) : s("hand_context.weight"),
                    s("hand_context.bias"),
-                   s("choice_context.weight"),
+                   transposedWeights ? s("choice_context.weight").transpose(0, 1) : s("choice_context.weight"),
                    s("choice_context.bias"),
                    s("choice_zone.weight"),
                    s("potion.weight"),
                    at::linear(s("monster_id.weight"), mw.narrow(1, 0, 32)),
                    at::linear(s("monster_move.weight"), mw.narrow(1, 32, 32)),
                    at::linear(s("monster_intent.weight"), mw.narrow(1, 64, 16)),
-                   mw.slice(1, 80),
+                   transposedWeights ? mw.slice(1, 80).transpose(0, 1) : mw.slice(1, 80),
                    s("monster_projection.bias"),
                    at::linear(projected.select(1, 0), pile),
                    at::linear(projected.select(1, 1) - projected.select(1, 0), pile),

@@ -122,7 +122,7 @@ void restoreExits(Arena &mem, const Module &module, const Roots &packet, CUdevic
 }
 void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module &live,
              const Module &roomModule, const char *handoffFile, const char *advancedFile,
-             const char *trajectoryFile, int horizon) {
+             const char *trajectoryFile, int horizon, const RolloutTune &tune) {
     Arena mem;
     c10::InferenceMode inference;
     auto contexts = packet.contexts;
@@ -164,6 +164,8 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     live.run("rollout_battle_storage_layout", 1, 1, abi);
     const auto parts = readback<int>(abi, 2);
     require(parts[0] > 0 && parts[1] > 0, "invalid native battle storage sizes");
+    std::cout << "battle_context_bytes=" << layout[2] << " branch_data_bytes=" << parts[0]
+              << " origin_bytes=" << parts[1] << '\n';
     const auto rootData = mem.allocate(std::size_t(count) * parts[0], false);
     const auto origins = mem.allocate(std::size_t(count) * parts[1], false);
     const auto states = mem.allocate(std::size_t(count) * layout[2], false);
@@ -231,12 +233,14 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     std::size_t available{}, totalMemory{};
     check(cuMemGetInfo(&available, &totalMemory), "available search memory");
     const auto desired = std::max<std::size_t>(budget, std::size_t(count) * cp.normalBudget);
-    const auto studentAbi = mem.allocate(12 * sizeof(int));
+    const auto studentAbi = mem.allocate(13 * sizeof(int));
     live.run("rollout_student_layout", 1, 1, studentAbi);
-    const auto studentLayout = readback<int>(studentAbi, 12);
+    const auto studentLayout = readback<int>(studentAbi, 13);
     require(studentLayout[10] > 0 && studentLayout[11] > 0, "missing student page layout");
     const auto bytesPerPage = std::size_t(layout[2]) + parts[0] + studentLayout[10] + studentLayout[11];
-    const int physicalPages = int(std::min({leaves, desired, available / 3 / bytesPerPage}));
+    int physicalPages = int(std::min({leaves, desired, available / 3 / bytesPerPage}));
+    if (tune.maxPages > 0)
+        physicalPages = std::min(physicalPages, tune.maxPages);
     require(physicalPages > 0, "insufficient memory for a search battle");
     const auto storage = mem.allocate(std::size_t(physicalPages) * layout[2], false);
     const auto branchData = mem.allocate(std::size_t(physicalPages) * parts[0], false);
@@ -246,10 +250,13 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto remaining = mem.upload(std::vector<int>{count});
     const int capacity = int(leaves + packet.anchors.size() + count);
     const std::size_t columns = std::size_t(count) * sts::train::studentButtons;
-    const sts::train::ScoreWork scores{epochs(shards), epochs(1),       ints(capacity), ints(count),
-                                       ints(count),    ints(columns),   ints(columns),  ints(count),
-                                       floats(leaves), floats(columns), epochs(1),      epochs(1),
-                                       ints(count),    ints(leaves)};
+    const sts::train::ScoreWork scores{
+        epochs(shards), epochs(1),       ints(capacity), ints(count),
+        ints(count),    ints(columns),   ints(columns),  ints(count),
+        floats(leaves), floats(columns), epochs(1),      epochs(1),
+        ints(count),    ints(leaves),    ints(count),
+        reinterpret_cast<unsigned *>(mem.allocate(leaves * sizeof(unsigned), false)),
+        reinterpret_cast<sts::train::RootRaceState *>(mem.allocate(std::size_t(count) * sizeof(sts::train::RootRaceState)))};
     auto inventories = packet.inventories;
     for (const auto &ctx : packet.anchorContexts)
         inventories.push_back(ctx.inventory);
@@ -267,10 +274,12 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     if (anchors) {
         scorePublished(model, exits, anchors, capacity, live, rooms.flow, initial);
     }
+    const auto searchStart = std::chrono::steady_clock::now();
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
                          worlds, storage, leases, played, remaining, inventory, exits, exitCount,
-                         real, scores, rooms, made, cp, bank, physicalPages, studentLayout, rootData, origins, branchData);
+                         real, scores, rooms, made, cp, bank, physicalPages, studentLayout, rootData, origins, branchData, tune);
+    const double searchSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - searchStart).count();
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);
     const auto upper = readback<sts::train::UpperLane>(search.upperLanes, count);
@@ -354,6 +363,15 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     }
     const int blockSteps = std::max(1, int((4u << 20) / (columns * sizeof(float))));
     std::vector<float> behavior;
+    int epWins = 0, epLosses = 0, epTruncs = 0;
+    long long epFloorSum = 0, epActSum = 0;
+    double totalEnvReward = 0.0;
+    std::vector<int> curFloor(count, 0), curAct(count, 1);
+    for (int g = 0; g < count; ++g) {
+        const auto &r = packet.rooms.at(rooms.slots[g]).room;
+        curFloor[g] = r.floorNum;
+        curAct[g] = r.act;
+    }
     for (int step = 0; step < horizon; ++step) {
         if (archive && step % blockSteps == 0) {
             const auto base =
@@ -369,6 +387,34 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 room.phase ? room.outcome != int(sts::GameOutcome::UNDECIDED) || room.newAct > 3
                            : combat.outcome == int(sts::Outcome::PLAYER_LOSS);
             const bool end = endedNaturally || limit.truncated;
+            double stepReward = 0.0;
+            if (room.phase) {
+                curFloor[g] = room.newFloor;
+                curAct[g] = room.newAct;
+                stepReward = .002 * std::max(0, room.newFloor - room.floor);
+                if (room.act <= 1 && room.newAct > 1)
+                    stepReward += .1;
+                if (room.act <= 2 && room.newAct > 2)
+                    stepReward += .2;
+                if (end && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) || room.newAct > 3))
+                    stepReward += 1.;
+                totalEnvReward += stepReward;
+            }
+            if (endedNaturally) {
+                const bool won = room.phase && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) || room.newAct > 3);
+                if (won) ++epWins;
+                else ++epLosses;
+                epFloorSum += curFloor[g];
+                epActSum += curAct[g];
+            } else if (limit.truncated) {
+                ++epTruncs;
+                epFloorSum += curFloor[g];
+                epActSum += curAct[g];
+            }
+            if (end) {
+                curFloor[g] = 0;
+                curAct[g] = 1;
+            }
             if (archive) {
                 sts::train::TrainingTarget target{};
                 target.starts = starts[g];
@@ -384,15 +430,8 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
                 if (room.phase) {
                     target.endAct = room.newAct;
                     target.endFloor = room.newFloor;
-                    double reward = .002 * std::max(0, room.newFloor - room.floor);
-                    if (room.act <= 1 && room.newAct > 1)
-                        reward += .1;
-                    if (room.act <= 2 && room.newAct > 2)
-                        reward += .2;
-                    if (end && (room.outcome == int(sts::GameOutcome::PLAYER_VICTORY) || room.newAct > 3))
-                        reward += 1.;
-                    target.environmentReward = reward;
-                    target.rewards = float(reward);
+                    target.environmentReward = stepReward;
+                    target.rewards = float(stepReward);
                 }
                 target.rewards += limit.bootstrap;
                 if (room.phase == 1) {
@@ -493,9 +532,18 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     live.run("rollout_destroy_battles", (count + 7) / 8, 8, states, made, count);
     rooms.release();
     check(cuCtxSynchronize(), "retire battle packet");
+    const double totalSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const int epTotal = epWins + epLosses + epTruncs;
+    const double winRate = (epWins + epLosses) ? double(epWins) / double(epWins + epLosses) : 0.0;
+    const double avgFloor = epTotal ? double(epFloorSum) / double(epTotal) : 0.0;
+    const double avgLeaves = searched ? double(allocations) / double(searched) : 0.0;
+    std::cout << "timing total_sec=" << totalSec << " search_sec=" << searchSec
+              << " avg_leaves_per_root=" << avgLeaves
+              << " episodes=" << epTotal << " wins=" << epWins << " losses=" << epLosses
+              << " truncations=" << epTruncs << " win_rate=" << winRate
+              << " avg_end_floor=" << avgFloor << " total_env_reward=" << totalEnvReward << '\n';
     if (archive)
-        archive->finish(starts,
-                        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+        archive->finish(starts, totalSec,
                         samples, moves + upperMoves, searched, allocations, search.buttons, search.transitions,
                         physicalPages, search.draws, search.cutoffs, resolved - anchors);
     std::cout << "rank=" << cp.rank << " round=" << cp.round << " owners=" << count << " battles=" << initial
@@ -516,22 +564,127 @@ int main(int argc, char **argv) {
         const char *trajectoryFile = nullptr;
         require(argc >= 5 && (argc - 5) % 2 == 0,
                 "expected model.pt current-state.stsbat live.cubin room.cubin [--steps N] [--save-advanced "
-                "FILE] [--trajectory DIR]");
+                "FILE] [--trajectory DIR] [--race-preset off|hq|balanced|fast]");
         int horizon = 768;
+        RolloutTune tune{};
+        auto applyRacePreset = [&](const std::string &name) {
+            if (name == "off") {
+                tune.race.enabled = 0;
+            } else if (name == "hq") {
+                tune.race.enabled = 1;
+                tune.race.w0Normal = 6;
+                tune.race.w0Boss = 10;
+                tune.race.stepNormal = 256;
+                tune.race.stepBoss = 1024;
+                tune.race.maxWorldsNormal = 48;
+                tune.race.maxWorldsBoss = 160;
+                tune.race.maxSurvivorsWave1 = 0;
+                tune.race.zElim = 2.0f;
+                tune.race.elimMargin = 0.005f;
+                tune.race.tieMargin = 0.005f;
+            } else if (name == "balanced") {
+                tune.race.enabled = 1;
+                tune.race.w0Normal = 4;
+                tune.race.w0Boss = 6;
+                tune.race.stepNormal = 256;
+                tune.race.stepBoss = 1024;
+                tune.race.maxWorldsNormal = 32;
+                tune.race.maxWorldsBoss = 96;
+                tune.race.maxSurvivorsWave1 = 0;
+                tune.race.zElim = 1.65f;
+                tune.race.elimMargin = 0.008f;
+                tune.race.tieMargin = 0.008f;
+            } else if (name == "fast") {
+                tune.race.enabled = 1;
+                tune.race.w0Normal = 3;
+                tune.race.w0Boss = 5;
+                tune.race.stepNormal = 256;
+                tune.race.stepBoss = 1024;
+                tune.race.maxWorldsNormal = 24;
+                tune.race.maxWorldsBoss = 80;
+                tune.race.maxSurvivorsWave1 = 0;
+                tune.race.zElim = 1.60f;
+                tune.race.elimMargin = 0.008f;
+                tune.race.tieMargin = 0.01f;
+            } else {
+                throw std::runtime_error("unknown race preset: " + name);
+            }
+        };
+        auto parseInt = [](const char *s, int minVal, const char *err) {
+            std::size_t end;
+            int v = std::stoi(s, &end);
+            require(end == std::strlen(s) && v >= minVal, err);
+            return v;
+        };
+        auto parseFloat = [](const char *s, float minVal, const char *err) {
+            std::size_t end;
+            float v = std::stof(s, &end);
+            require(end == std::strlen(s) && std::isfinite(v) && v >= minVal, err);
+            return v;
+        };
         for (int i = 5; i < argc; i += 2) {
             const std::string flag(argv[i]);
+            const char *val = argv[i + 1];
             if (flag == "--save-advanced")
-                advancedFile = argv[i + 1];
+                advancedFile = val;
             else if (flag == "--trajectory")
-                trajectoryFile = argv[i + 1];
-            else if (flag == "--steps" || flag == "--combat-steps") {
-                std::size_t end;
-                horizon = std::stoi(argv[i + 1], &end);
-                require(end == std::strlen(argv[i + 1]) && horizon > 0, "invalid combat step limit");
-            }
+                trajectoryFile = val;
+            else if (flag == "--steps" || flag == "--combat-steps")
+                horizon = parseInt(val, 1, "invalid combat step limit");
+            else if (flag == "--effect-block-dim")
+                tune.effectBlockDim = parseInt(val, 1, "invalid effect block dim");
+            else if (flag == "--effect-blocks")
+                tune.effectBlocks = parseInt(val, 0, "invalid effect blocks");
+            else if (flag == "--action-block-dim")
+                tune.actionBlockDim = parseInt(val, 1, "invalid action block dim");
+            else if (flag == "--input-block-dim") {
+                tune.inputBlockDim = parseInt(val, 32, "invalid input block dim");
+                require(tune.inputBlockDim % 32 == 0, "input block dim must be a multiple of 32");
+            } else if (flag == "--normal-block-dim") {
+                tune.normalBlockDim = parseInt(val, 32, "invalid normal block dim");
+                require(tune.normalBlockDim % 32 == 0, "normal block dim must be a multiple of 32");
+            } else if (flag == "--decision-block-dim") {
+                tune.decisionBlockDim = parseInt(val, 32, "invalid decision block dim");
+                require(tune.decisionBlockDim % 32 == 0, "decision block dim must be a multiple of 32");
+            } else if (flag == "--max-warp-blocks")
+                tune.maxWarpBlocks = parseInt(val, 0, "invalid max warp blocks");
+            else if (flag == "--max-pages")
+                tune.maxPages = parseInt(val, 0, "invalid max pages");
+            else if (flag == "--live-batch")
+                tune.liveBatch = parseInt(val, 1, "invalid live batch");
+            else if (flag == "--wave-limit")
+                tune.waveLimit = parseInt(val, 1, "invalid wave limit");
+            else if (flag == "--race-preset")
+                applyRacePreset(val);
+            else if (flag == "--race")
+                tune.race.enabled = parseInt(val, 0, "invalid race flag");
+            else if (flag == "--race-w0")
+                tune.race.w0Normal = parseInt(val, 1, "invalid race w0");
+            else if (flag == "--race-boss-w0")
+                tune.race.w0Boss = parseInt(val, 1, "invalid race boss w0");
+            else if (flag == "--race-step")
+                tune.race.stepNormal = parseInt(val, 1, "invalid race step");
+            else if (flag == "--race-boss-step")
+                tune.race.stepBoss = parseInt(val, 1, "invalid race boss step");
+            else if (flag == "--race-max-worlds")
+                tune.race.maxWorldsNormal = parseInt(val, 1, "invalid race max worlds");
+            else if (flag == "--race-boss-max-worlds")
+                tune.race.maxWorldsBoss = parseInt(val, 1, "invalid race boss max worlds");
+            else if (flag == "--race-halve")
+                tune.race.maxSurvivorsWave1 = parseInt(val, 0, "invalid race halve");
+            else if (flag == "--race-z")
+                tune.race.zElim = parseFloat(val, 0.f, "invalid race z");
+            else if (flag == "--race-elim")
+                tune.race.elimMargin = parseFloat(val, 0.f, "invalid race elim margin");
+            else if (flag == "--race-tie")
+                tune.race.tieMargin = parseFloat(val, 0.f, "invalid race tie margin");
+            else if (flag == "--max-depth")
+                tune.race.maxDepth = parseInt(val, 1, "invalid max depth");
+            else if (flag == "--max-turns")
+                tune.race.maxTurns = parseInt(val, 0, "invalid max turns");
 #ifdef STS_VERIFY_MODEL
             else if (flag == "--save-test-boundary")
-                handoffFile = argv[i + 1];
+                handoffFile = val;
 #endif
             else
                 throw std::runtime_error("unknown option: " + flag);
@@ -568,7 +721,7 @@ int main(int argc, char **argv) {
         check(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 512ull << 20), "device heap");
         {
             Module live(argv[3]), rooms(argv[4]);
-            execute(checkpoint, packet, live, rooms, handoffFile, advancedFile, trajectoryFile, horizon);
+            execute(checkpoint, packet, live, rooms, handoffFile, advancedFile, trajectoryFile, horizon, tune);
         }
         check(cuDevicePrimaryCtxRelease(device), "release context");
     } catch (const std::exception &error) {

@@ -24,6 +24,11 @@ last=$((number + 10#$6))
 steps=${STS_ROLLOUT_STEPS:-768}
 sampler=${STS_NATIVE_SAMPLER:-sts-branch-packet}
 python=${STS_OPTIMIZER_PYTHON:-python}
+sampler_flags_raw=${STS_SAMPLER_FLAGS:-}
+sampler_flags=()
+if [[ -n "$sampler_flags_raw" ]]; then
+    read -r -a sampler_flags <<< "$sampler_flags_raw"
+fi
 exec 9>"$output/.native-rank.lock"
 flock -n 9 || { echo "rank output already in use" >&2; exit 1; }
 module_digest=$(sha256sum -- "$live" "$room" | cut -d' ' -f1)
@@ -44,7 +49,11 @@ while (( number < last )); do
     published=()
     if [[ -d "$dest" ]]; then stage="$dest"; published=(--published); fi
     source_digest=$(sha256sum -- "$checkpoint" "$boundary" | cut -d' ' -f1)
-    receipt=$(printf '%s\n' "$source_digest" "$module_digest" "$steps")
+    if [[ -n "$sampler_flags_raw" ]]; then
+        receipt=$(printf '%s\n' "$source_digest" "$module_digest" "$steps" "$sampler_flags_raw")
+    else
+        receipt=$(printf '%s\n' "$source_digest" "$module_digest" "$steps")
+    fi
     if [[ ! -d "$stage" ]]; then
         fresh=$(mktemp -d -- "$output/.init-$next.XXXXXXXX")
         printf '%s\n' "$receipt" > "$fresh/source.sha256"
@@ -56,7 +65,7 @@ while (( number < last )); do
     if [[ ! -d "$stage/rollout" ]]; then
         [[ "$stage" != "$dest" ]] || { echo "published boundary is missing" >&2; exit 1; }
         scratch=$(mktemp -d -- "$stage/.sample.XXXXXXXX")
-        "$sampler" "$checkpoint" "$boundary" "$live" "$room" --steps "$steps" --trajectory "$scratch/rollout"
+        "$sampler" "$checkpoint" "$boundary" "$live" "$room" --steps "$steps" "${sampler_flags[@]}" --trajectory "$scratch/rollout"
         mv -T -- "$scratch/rollout" "$stage/rollout"
         rmdir -- "$scratch"
     fi

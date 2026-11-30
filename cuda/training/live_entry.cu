@@ -1,5 +1,21 @@
 // All queue callbacks, constructed battles and their destructors live in this module.
 #include "device_std.h"
+#ifdef __CUDACC_RTC__
+#ifndef STS_COMPACT_CARD_CAP
+#define STS_COMPACT_CARD_CAP 64
+#endif
+enum class PlayerStatus : std::uint8_t;
+namespace sts {
+struct CardInstance;
+struct PlayerBomb;
+}
+namespace std {
+template<> struct vector_capacity<sts::CardInstance> { static constexpr int value = STS_COMPACT_CARD_CAP; };
+template<> struct vector_capacity<::PlayerStatus> { static constexpr int value = 8; };
+template<> struct vector_capacity<sts::PlayerBomb> { static constexpr int value = 2; };
+template<> struct vector_capacity<int> { static constexpr int value = 16; };
+}
+#endif
 #include "src/combat/Actions.cpp"
 #include "src/combat/BattleContext.cpp"
 #include "src/combat/CardInstance.cpp"
@@ -38,6 +54,7 @@ extern "C" __global__ void rollout_enter_battles(sts::BattleContext *states, int
 #include "training/room_capture.cuh"
 #include "training/live_archive.cuh"
 #define STS_NATIVE_PRINTED_CARDS
+#define STS_TRANSPOSED_WEIGHTS
 #include "rollout/paired_pcg.cuh"
 #include "../deck_inputs.cuh"
 #include "training/successor_branches.cuh"
@@ -75,6 +92,7 @@ extern "C" __global__ void rollout_admit_room_roots(
         cursors[g]=upper[g].decision;
         real.window.position[g]=int(upper[g].decision.ordinal-upper[g].first);
         worlds[g]=scores.received[g]=scores.published[g]=0;
+        if(scores.waveEnd) scores.waveEnd[g]=0;
         real.rows[g]={};real.rooms.notice[g]={};
         real.boundaryHeaders[g*5]=0;
         for(int k=0;k<3;++k)inputs[g*68+64+k]=entry.keys[k];

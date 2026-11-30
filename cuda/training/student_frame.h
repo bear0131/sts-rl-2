@@ -44,11 +44,36 @@ struct RealWork {
     CombatWindow window;
     RoomFlow rooms;
 };
+struct SearchRaceConfig {
+    int enabled = 0;
+    int w0Normal = 4;
+    int w0Boss = 6;
+    int stepNormal = 8;
+    int stepBoss = 12;
+    int maxWorldsNormal = 24;
+    int maxWorldsBoss = 64;
+    int maxSurvivorsWave1 = 0;
+    float zElim = 1.65f;
+    float elimMargin = 0.005f;
+    float tieMargin = 0.005f;
+    int maxDepth = 200;
+    int maxTurns = 0;
+};
+struct RootRaceState {
+    int usedLeaves;
+    int waveWorlds;
+    int survivorCount;
+    int waveIndex;
+    unsigned char survivors[studentButtons];
+};
 struct ScoreWork {
     unsigned long long *exitHeads, *rootHead;
     int *exitNext, *rootNext, *received, *publicOrder, *visits, *published;
     float *values, *means;
     unsigned long long *policyHead, *cutHead;
     int *policyNext, *cutNext;
+    int *waveEnd;
+    unsigned *slotSpec;
+    RootRaceState *race;
 };
 } // namespace sts::train

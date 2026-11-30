@@ -36,6 +36,11 @@ extern "C" __global__ void rollout_student_layout(int *out) {
     out[9] = sizeof(sts::train::RealWork);
     out[10] = sizeof(training_battle::LiveInputs);
     out[11] = sizeof(deck_input::ProjectedButtons);
+#ifdef STS_TRANSPOSED_WEIGHTS
+    out[12] = 1;
+#else
+    out[12] = 0;
+#endif
 }
 extern "C" __global__ void rollout_remaining(int *remaining, int *counts, const int *publishedRooms) {
     counts[3] = atomicAdd(remaining, 0);
@@ -70,7 +75,6 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
     using namespace student_dispatch;
     static_assert(deck_input::TOKENS == studentSlots);
     __shared__ int actionStart, allocator[5], legal[7];
-    __shared__ unsigned bits[studentButtons];
     __shared__ training_battle::RowScratch scratch;
     const int tid = threadIdx.x;
     for (int row = blockIdx.x; row < work->counts[0]; row += gridDim.x) {
@@ -86,7 +90,7 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
             device_state::require(moves.count > 1);
             actionStart = atomicAdd(frame.totals + 5, moves.count);
             deck_input::prepare_projected<true, true, true>(
-                b, moves.by_id, moves.mask, moves.count, 0, leaf.prefix, weights, bits, frame.keys + actionStart,
+                b, moves.by_id, moves.mask, moves.count, 0, leaf.prefix, weights, nullptr, frame.keys + actionStart,
                 nullptr, nullptr, nullptr, nullptr, nullptr, frame.meta + row * 4, nullptr, allocator, studentButtons, 0,
                 rawSpace + row * deck_input::RAW, catSpace + row * deck_input::CAT, legal,
                 frame.selected + row * 10, frame.remaining + row, false, frame.masks + row * 8,
@@ -174,7 +178,8 @@ extern "C" __global__ void rollout_load_variant(sts::train::VariantCache v, cons
     if (!threadIdx.x) *v.input = v.pending[work->offsets[5]];
 }
 extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queues, sts::train::SearchLeaf *progress,
-                                                  sts::train::PackedStudent frame, deck_input::ProjectedButtons *buttons) {
+                                                  sts::train::PackedStudent frame, deck_input::ProjectedButtons *buttons,
+                                                  int maxDepth) {
     using namespace student_dispatch;
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= frame.totals[4]) return;
@@ -196,7 +201,7 @@ extern "C" __global__ void rollout_student_choose(sts::train::SearchQueues queue
     ++leaf.draws;
     auto &moves = buttons[leaf.page];
     unsigned chosen = moves.by_id[frame.keys[start + pick]];
-    if ((chosen >> 29) == 7 && leaf.depth + 1 < 200) {
+    if ((chosen >> 29) == 7 && leaf.depth + 1 < maxDepth) {
         const int group = int(chosen & 0xffffu);
         device_state::require(group < 15 && leaf.prefix == split_target::mode);
         deck_chain::select_source(chosen, leaf.prefix);

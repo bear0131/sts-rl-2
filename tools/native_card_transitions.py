@@ -22,7 +22,8 @@ def hand_assignments(source, owner, expected):
 
 
 def emit_card_transitions(game, program):
-    header = (game / "include/combat/CardManager.h").read_text()
+    existing = program / "combat/CardManager.h"
+    header = (existing if existing.is_file() else game / "include/combat/CardManager.h").read_text()
     fields = ", ".join("c." + name for name in CARD_FIELDS)
     index = '''        #include "training/native_hand_slots.inc"
         template<class Archive> friend void visit(Archive &a, CardManager &c) {

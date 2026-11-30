@@ -18,8 +18,12 @@ __device__ inline unsigned takeBits(unsigned *word) {
                  : "=r"(bits) : "l"(word), "r"(0u) : "memory");
     return bits;
 }
+__device__ inline void publishWorldRange(BattlePages pool, int game, unsigned base, unsigned count) {
+    if (pool.waveBase) pool.waveBase[game] = base;
+    asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(pool.unseeded + game), "r"(count) : "memory");
+}
 __device__ inline void publishWorlds(BattlePages pool, int game, unsigned budget) {
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(pool.unseeded + game), "r"(budget) : "memory");
+    publishWorldRange(pool, game, 0u, budget);
 }
 // A root owns the contiguous leaf numbers [0, unseeded). Reserve the high end.
 // A successful claim pins the root until every claimed leaf has returned its score.
@@ -45,25 +49,29 @@ __device__ inline int assignWorld(BattlePages pool, unsigned page, int cap) {
     unsigned bits = lane == 0 ? takeBits(pool.freeWords + word) : 0;
     bits = __shfl_sync(~0u, bits, 0);
     if (!bits) return -1;
-    unsigned n = 0, first = 0;
+    unsigned n = 0, first = 0, base = 0;
     int game = word % pool.games;
     if (!lane) {
         const unsigned available = __popc(bits);
         for (int tried = 0; tried < pool.games; ++tried) {
             n = claimWorlds(pool.unseeded + game, available, first);
-            if (n) break;
+            if (n) {
+                base = pool.waveBase ? pool.waveBase[game] : 0u;
+                break;
+            }
             if (++game == pool.games) game = 0;
         }
     }
     n = __shfl_sync(~0u, n, 0);
     first = __shfl_sync(~0u, first, 0);
+    base = __shfl_sync(~0u, base, 0);
     game = __shfl_sync(~0u, game, 0);
     const unsigned bit = 1u << lane, index = __popc(bits & (bit - 1));
     const bool unused = (bits & bit) && index >= n;
     const unsigned returned = __ballot_sync(~0u, unused);
     if (!lane && returned) publishBits(pool.freeWords + word, returned);
     __syncwarp();
-    return (bits & bit) && index < n ? game * cap + int(first + index) : -1;
+    return (bits & bit) && index < n ? game * cap + int(base + first + index) : -1;
 }
 
 __device__ inline int studentCount(StudentReady queue, int capacity) {

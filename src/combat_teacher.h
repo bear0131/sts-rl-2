@@ -51,7 +51,7 @@ class CombatTeacher {
     // teacher value per row in publication order.
     at::Tensor scoreExits(const ExitRow *rows, int count, bool independent = false,
                           const ExitShape *shape = nullptr) const;
-    at::Tensor bindStudentInputs();
+    at::Tensor bindStudentInputs(bool transposedWeights = false);
     const at::Tensor &prepareStudentBank(int owners, int extraPrefixes = 0);
     std::map<std::string, at::Tensor> packedStudentWeights() const;
     at::Tensor updateVariantPrefix(const PrefixVariant *variant);

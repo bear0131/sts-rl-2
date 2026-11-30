@@ -114,7 +114,7 @@ template<bool compact_mask=false,bool direct=false,bool scalar_buttons=false,cla
   while(candidates){
    const int id=32*word+__ffs(candidates)-1;
    candidates&=candidates-1;
-   int at=start+a++;bits[at]=store.set(id,by_id[id]);
+   int at=start+a++;if(bits)bits[at]=store.set(id,by_id[id]);
    if constexpr(scalar_buttons) keys[at]=id;
    else for(int k=0;k<10;++k){keys[at*10+k]=k==0?id:-1;source_rows[at*10+k]=-1;}
    int source=-1,target=-1;
@@ -366,7 +366,6 @@ inline float hand_input(const unsigned long long*w,float role,int id,int level,f
                         int selected,int dim){
  const int levels=upgrade_levels(w)[0];device_state::require(level>=0&&level<levels);
  const float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
- const float*v=hand_weight(w)+dim*4;
 #ifdef STS_NATIVE_PRINTED_CARDS
  const int index=id*2+int(level>0);
  const float dmg=id==int(sts::CardId::SEARING_BLOW) ? float(double(level)*(level+7.)*.5+12.) : damage(w)[index];
@@ -374,7 +373,13 @@ inline float hand_input(const unsigned long long*w,float role,int id,int level,f
 #else
  const float dmg=damage(w)[id*levels+level], blk=block(w)[id*levels+level];
 #endif
+#ifdef STS_TRANSPOSED_WEIGHTS
+ const float*v=hand_weight(w)+dim;
+ const float extra=hand_bias(w)[dim]+cost*v[0]+dmg/DMG_SCALE*v[64]+blk/BLOCK_SCALE*v[128]+float(selected)*v[192];
+#else
+ const float*v=hand_weight(w)+dim*4;
  const float extra=hand_bias(w)[dim]+cost*v[0]+dmg/DMG_SCALE*v[1]+blk/BLOCK_SCALE*v[2]+float(selected)*v[3];
+#endif
  return role+(card_value+extra);
 }
 // warp_features requires every lane in a full warp to own the same token,
@@ -394,16 +399,29 @@ template<bool warp_features=false,class Piles,class Scalars,class Categories> in
     while(nonzero){
      const int j=__ffs(nonzero)-1;
      float x=__shfl_sync(0xffffffffu,feature,j);
+#ifdef STS_TRANSPOSED_WEIGHTS
+     p+=player_weight(w)[(base+j)*64+dim]*x;
+#else
      p+=player_weight(w)[dim*SCALAR_WIDTH+base+j]*x;
+#endif
      nonzero&=nonzero-1;
     }
    }
    // A sum that cancels to zero can inherit the sign of a skipped zero term.
    if(p==0.f){
     p=player_bias(w)[dim];
+#ifdef STS_TRANSPOSED_WEIGHTS
+    for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[k*64+dim]*player_feature(w,s,root,prefix,k);
+#else
     for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[dim*SCALAR_WIDTH+k]*player_feature(w,s,root,prefix,k);
+#endif
    }
-  }else for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[dim*SCALAR_WIDTH+k]*player_feature(w,s,root,prefix,k);
+  }else
+#ifdef STS_TRANSPOSED_WEIGHTS
+   for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[k*64+dim]*player_feature(w,s,root,prefix,k);
+#else
+   for(int k=0;k<SCALAR_WIDTH;++k)p+=player_weight(w)[dim*SCALAR_WIDTH+k]*player_feature(w,s,root,prefix,k);
+#endif
   int turn=std::clamp(int(s[4]+1.f),0,31),reason_id=select_context(w)[c[30]];
   return value+((p+turn_bucket(w)[turn*64+dim])+reason(w)[reason_id*64+dim])+root[dim];
  }
@@ -413,16 +431,26 @@ template<bool warp_features=false,class Piles,class Scalars,class Categories> in
   float cost=scaled_cost(s[hand?HAND+2*j+1:PICK+100+j]);
   if(hand)return hand_input(w,value,id,int(s[HAND+2*j]),up,cost,(prefix>>j)&1,dim);
   float card_value=card_token(w)[(id*2+int(up>0))*64+dim]+up*card_magnitude(w)[dim];
+#ifdef STS_TRANSPOSED_WEIGHTS
+  float extra=choice_bias(w)[dim]+cost*choice_weight(w)[dim]+float(c[127+j]>0&&id==0)*choice_weight(w)[64+dim];
+#else
   float extra=choice_bias(w)[dim]+cost*choice_weight(w)[dim*2]+float(c[127+j]>0&&id==0)*choice_weight(w)[dim*2+1];
+#endif
   return value+((card_value+extra)+zone(w)[c[223]*64+dim]);
  }
  if(slot<=15){
   int j=slot-11,mi=monster(w)[c[10+j]],move_id=move(w)[c[15+j]],intent=c[20+j];
   bool explosion=move_id==EXPLODER_MOVE;if(explosion)intent=0;
   float total=monster_bias(w)[dim]+monster_id_token(w)[mi*64+dim]+monster_move_token(w)[move_id*64+dim]+monster_intent_token(w)[intent*64+dim];
-  const int m=6+PS+24+1+j*6;const float*weight=monster_weight(w)+dim*(6+MONSTER_BUFF_WIDTH);
+  const int m=6+PS+24+1+j*6;
   const float numeric[6]={s[m+0],fminf(s[m+1],HP_SCALE)/HP_SCALE,s[m+2]?s[m+1]/s[m+2]:0.f,s[m+3]/BLOCK_SCALE,explosion?0.f:s[m+4]/DMG_SCALE,explosion?0.f:s[m+5]/HITS_SCALE};
+#ifdef STS_TRANSPOSED_WEIGHTS
+  const float*weight=monster_weight(w)+dim;
+  for(int k=0;k<6;++k)total+=numeric[k]*weight[k*64];
+#else
+  const float*weight=monster_weight(w)+dim*(6+MONSTER_BUFF_WIDTH);
   for(int k=0;k<6;++k)total+=numeric[k]*weight[k];
+#endif
   float before_buffs=total;
   if constexpr(warp_features){
    for(int base=0;base<MONSTER_BUFF_WIDTH;base+=32){
@@ -432,14 +460,22 @@ template<bool warp_features=false,class Piles,class Scalars,class Categories> in
     unsigned nonzero=__ballot_sync(0xffffffffu,v!=0.f);
     while(nonzero){
      const int index=__ffs(nonzero)-1;
+#ifdef STS_TRANSPOSED_WEIGHTS
+     total+=__shfl_sync(0xffffffffu,v,index)*weight[(6+base+index)*64];
+#else
      total+=__shfl_sync(0xffffffffu,v,index)*weight[6+base+index];
+#endif
      nonzero&=nonzero-1;
     }
    }
   }
   if(!warp_features || total==0.f){
    total=before_buffs;
+#ifdef STS_TRANSPOSED_WEIGHTS
+   for(int k=0;k<MONSTER_BUFF_WIDTH;++k){int at=monster_status_columns(w)[k];float v=(at<0||s[m+0]<=0)?0.f:s[6+PS+25+30+j*MS+at]/BUFF_SCALE;total+=v*weight[(6+k)*64];}
+#else
    for(int k=0;k<MONSTER_BUFF_WIDTH;++k){int at=monster_status_columns(w)[k];float v=(at<0||s[m+0]<=0)?0.f:s[6+PS+25+30+j*MS+at]/BUFF_SCALE;total+=v*weight[6+k];}
+#endif
   }
   return value+total;
  }

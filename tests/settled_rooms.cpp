@@ -79,7 +79,7 @@ void checkSearchService(Arena &mem, const Module &module) {
     const SearchQueues queues{pages, pages, pages, pages, fifo, 1, {pages.words, pages.words, 32, 1}};
     body.kernels([&](CUstream s) {
         module.runOn(s, "room_begin_search_service", 1, 1, start, service, counts);
-        module.runOn(s, "room_student_delivery", 1, 1, drain, collect, work, service);
+        module.runOn(s, "room_student_delivery", 1, 1, drain, collect, work, service, 8);
     });
     auto mark = [&](CUgraphConditionalHandle flag, int column) {
         auto branch = body.branch(flag, CU_GRAPH_COND_TYPE_IF);
@@ -95,7 +95,7 @@ void checkSearchService(Arena &mem, const Module &module) {
         module.runOn(s, "room_packet_condition", 1, 1, outer, drain, counts, rooms, delivered);
     });
     body.kernels([&](CUstream s) {
-        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, committed, queues, service);
+        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, committed, open, queues, service);
     });
     mark(outer, 3);
     CUgraphConditionalHandle grids[4];

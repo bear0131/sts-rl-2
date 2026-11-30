@@ -81,18 +81,18 @@ __device__ inline U64 worldSeed(Decision cursor, int world) {
 
 // Return from world construction before entering a rule handler. These call
 // frames contain unrelated large temporaries and must not nest on the GPU.
-__device__ __noinline__ unsigned prepare(sts::BattleContext *dest, sts::BattleBranchData *data, const sts::BattleContext &state, int j,
-                                         const ActionOrder &order, Decision cursor, int prefix) {
+__device__ __noinline__ unsigned prepare(sts::BattleContext *dest, sts::BattleBranchData *data, const sts::BattleContext &state,
+                                         int worldIdx, int actionIdx, const ActionOrder &order, Decision cursor, int prefix) {
     auto &battle = *new (dest) sts::BattleContext(data, state);
-    sts::search::noslRedeterminize(battle, worldSeed(cursor, j / order.count));
-    unsigned bits = order.bits[j % order.count];
+    sts::search::noslRedeterminize(battle, worldSeed(cursor, worldIdx));
+    unsigned bits = order.bits[actionIdx];
     if ((bits >> 29) == 7)
         device_state::require(prefix == split_target::mode && (bits & 0xffff) < 15);
     else if ((bits >> 29) >= 5)
         device_state::require(sts::search::validAutoregressiveAction(sts::search::Action(bits), battle,
                                                                      prefix & split_target::hand_mask));
     else
-        bits = battle_actions::resolve(battle, bits, order.semantic[j % order.count]);
+        bits = battle_actions::resolve(battle, bits, order.semantic[actionIdx]);
     return bits;
 }
 } // namespace successor_branches
@@ -138,11 +138,12 @@ __device__ inline void accept_leaf_value(sts::train::ScoreWork work, int game, i
                                          float value, int *remaining) {
     device_state::require(isfinite(value));
     work.values[task] = value;
+    const int target = work.waveEnd ? work.waveEnd[game] : budget;
     int before;
     asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
                  : "=r"(before) : "l"(work.received + game) : "memory");
-    device_state::require(before >= 0 && before < budget);
-    if (before + 1 == budget)
+    device_state::require(before >= 0 && before < target);
+    if (before + 1 == target)
         successor_branches::pushRange(work.rootHead, work.rootNext, game, game);
     else
         atomicSub(remaining, 1);
@@ -163,19 +164,53 @@ extern "C" __global__ void rollout_successor_layout(int *sizes) {
 extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decision *cursors,
         sts::BattleContext *states, const int *prefixes, const int *budgets,
         successor_branches::ActionOrder *order, int *worlds, int cap, int *remaining,
-        sts::train::BattlePages pool, sts::train::RealWork real, sts::train::ScoreWork scores) {
+        sts::train::BattlePages pool, sts::train::RealWork real, sts::train::ScoreWork scores,
+        const int *boss, sts::train::SearchRaceConfig race) {
     using namespace successor_branches;
     const int g = popTask(real.window.open, real.window.openNext);
     if (g < 0) return;
     admit(g, cursors, states, prefixes, budgets, order, worlds, real.rows[g], scores.publicOrder);
     if (!worlds[g]) {
+        if (scores.waveEnd) scores.waveEnd[g] = 0;
         pushRange(scores.policyHead, scores.policyNext, g, g);
         return;
     }
     const int budget = budgets[g];
-    device_state::require(budget > 0 && budget <= cap);
-    atomicAdd(remaining, budget);
-    sts::train::publishWorlds(pool, g, budget);
+    const int n = order[g].count;
+    device_state::require(budget > 0 && budget <= cap && n >= 2);
+    if (!race.enabled) {
+        if (scores.waveEnd) scores.waveEnd[g] = budget;
+        atomicAdd(remaining, budget);
+        sts::train::publishWorlds(pool, g, budget);
+        atomicSub(remaining, 1);
+        return;
+    }
+    const int targetW0 = boss[g] ? race.w0Boss : race.w0Normal;
+    const int maxW = boss[g] ? race.maxWorldsBoss : race.maxWorldsNormal;
+    const int w0 = min(targetW0, min(maxW, budget / n));
+    unsigned *spec = scores.slotSpec + g * cap;
+    auto &rs = scores.race[g];
+    int waveLeaves = 0;
+    if (w0 <= 0) {
+        waveLeaves = budget;
+        for (int j = 0; j < budget; ++j)
+            spec[j] = (unsigned(j / n) << 8) | unsigned(j % n);
+        rs.usedLeaves = budget;
+        rs.waveWorlds = 0;
+    } else {
+        waveLeaves = w0 * n;
+        for (int w = 0; w < w0; ++w)
+            for (int a = 0; a < n; ++a)
+                spec[w * n + a] = (unsigned(w) << 8) | unsigned(a);
+        rs.usedLeaves = waveLeaves;
+        rs.waveWorlds = w0;
+    }
+    rs.survivorCount = n;
+    rs.waveIndex = 0;
+    for (int a = 0; a < n; ++a) rs.survivors[a] = static_cast<unsigned char>(a);
+    scores.waveEnd[g] = waveLeaves;
+    atomicAdd(remaining, waveLeaves);
+    sts::train::publishWorldRange(pool, g, 0u, unsigned(waveLeaves));
     atomicSub(remaining, 1);
 }
 
@@ -183,7 +218,7 @@ extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decisio
 extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cursors,
         const sts::BattleContext *states, const int *prefixes, const successor_branches::ActionOrder *order,
         int cap, sts::BattleContext *storage, int *ownership, sts::train::SearchLeaf *progress,
-        sts::train::SearchQueues queues, sts::BattleBranchData *data) {
+        sts::train::SearchQueues queues, sts::BattleBranchData *data, const unsigned *slotSpec, int raceEnabled) {
     using namespace successor_branches;
     const auto pool = queues.pages;
     const int page = blockIdx.x * blockDim.x + threadIdx.x;
@@ -193,69 +228,89 @@ extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cur
     auto &leaf = progress[task];
     device_state::require(!leaf.depth && changeOwner(ownership + task, 0, -1));
     leaf.page = page;
+    leaf.rootTurn = states[g].turn;
+    leaf.cut = false;
     queues.rules.tasks[page] = task;
     leaf.prefix = prefixes[g];
-    leaf.chosen = prepare(storage + page, data + page, states[g], j, order[g], cursors[g], leaf.prefix);
+    const int actionIdx = raceEnabled ? int(slotSpec[task] & 0xffu) : (j % order[g].count);
+    const int worldIdx = raceEnabled ? int(slotSpec[task] >> 8) : (j / order[g].count);
+    leaf.chosen = prepare(storage + page, data + page, states[g], worldIdx, actionIdx, order[g], cursors[g], leaf.prefix);
     U64 world[5];
-    writeWorld(cursors[g], j / order[g].count, world);
+    writeWorld(cursors[g], worldIdx, world);
     for (int i = 0; i < 4; ++i) leaf.rng[i] = world[i + 1];
     sts::train::publishPage(queues.rules, page);
 }
 
+__device__ inline bool leafCutoff(const sts::train::SearchLeaf &leaf, const sts::BattleContext &battle,
+                                  int maxDepth, int maxTurns) {
+    return leaf.depth >= maxDepth || (maxTurns > 0 && battle.turn - leaf.rootTurn >= maxTurns);
+}
 __device__ inline void publishSettledDecision(sts::train::SearchQueues queues,
-        const sts::train::SearchLeaf &leaf, const sts::BattleContext &battle) {
-    const bool needsButtons = leaf.depth < 200 && battle.outcome == sts::Outcome::UNDECIDED;
+        const sts::train::SearchLeaf &leaf, const sts::BattleContext &battle,
+        int maxDepth, int maxTurns) {
+    const bool needsButtons = battle.outcome == sts::Outcome::UNDECIDED && !leafCutoff(leaf, battle, maxDepth, maxTurns);
     publishPage(needsButtons ? queues.normal : queues.decisions, leaf.page);
 }
 // Every selected button, including the first button of a new world, enters here once.
 // Complex cards retain their enqueued item. Only their outstanding effects transfer.
 extern "C" __global__ void rollout_start_search_actions(sts::train::RuleBatch batch,
         sts::BattleContext *storage, sts::train::SearchLeaf *progress, int *firstMoves,
-        sts::train::SearchQueues queues) {
+        sts::train::SearchQueues queues, int maxDepth, int maxTurns) {
     using namespace successor_branches;
-    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= *batch.count) return;
-    const int task = batch.tasks[row];
-    auto &leaf = progress[task];
-    const bool moved = !deck_chain::select_source(leaf.chosen, leaf.prefix);
-    if (!leaf.depth) firstMoves[task] = moved;
-    ++leaf.depth;
-    auto &battle = storage[leaf.page];
-    if (!moved) {
-        publishSettledDecision(queues, leaf, battle);
-        return;
-    }
-    ++leaf.transitions;
-    const auto native = deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix);
-    leaf.prefix &= split_target::mode;
-    if (native.getActionType() == sts::search::ActionType::CARD) {
-        enqueuePlayerCard(battle, native);
-        if (battle.tryPlainPlayerCard()) {
-            publishSettledDecision(queues, leaf, battle);
-            return;
+    const unsigned count = *batch.count;
+    const unsigned stride = gridDim.x * blockDim.x;
+    for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < count; row += stride) {
+        const int task = batch.tasks[row];
+        auto &leaf = progress[task];
+        const bool moved = !deck_chain::select_source(leaf.chosen, leaf.prefix);
+        if (!leaf.depth) firstMoves[task] = moved;
+        ++leaf.depth;
+        auto &battle = storage[leaf.page];
+        if (!moved) {
+            publishSettledDecision(queues, leaf, battle, maxDepth, maxTurns);
+            continue;
         }
-        leaf.beginEffect = false;
-    } else {
-        leaf.chosen = native.bits;
-        leaf.beginEffect = true;
+        ++leaf.transitions;
+        const auto native = deck_chain::resolve_choice(sts::search::Action(leaf.chosen), leaf.prefix);
+        leaf.prefix &= split_target::mode;
+        if (native.getActionType() == sts::search::ActionType::CARD) {
+            enqueuePlayerCard(battle, native);
+            if (battle.tryPlainPlayerCard()) {
+                publishSettledDecision(queues, leaf, battle, maxDepth, maxTurns);
+                continue;
+            }
+            leaf.beginEffect = false;
+        } else {
+            leaf.chosen = native.bits;
+            leaf.beginEffect = true;
+        }
+        publishPage(queues.effects, leaf.page);
     }
-    publishPage(queues.effects, leaf.page);
 }
 
 extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
-        sts::BattleContext *storage, sts::train::SearchLeaf *progress, sts::train::SearchQueues queues) {
+        sts::BattleContext *storage, sts::train::SearchLeaf *progress, sts::train::SearchQueues queues,
+        int maxDepth, int maxTurns) {
     using namespace successor_branches;
-    const unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= *batch.count) return;
-    auto &leaf = progress[batch.tasks[row]];
-    auto &battle = storage[leaf.page];
-    bool pending = true;
-    if (leaf.beginEffect) {
-        leaf.beginEffect = false;
-        pending = begin(battle, sts::search::Action(leaf.chosen));
+    const unsigned count = *batch.count;
+    const unsigned tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned stride = gridDim.x * blockDim.x;
+    if (tid >= count) return;
+    unsigned row = tid;
+    for (;;) {
+        auto &leaf = progress[batch.tasks[row]];
+        auto &battle = storage[leaf.page];
+        bool pending = true;
+        if (leaf.beginEffect) {
+            leaf.beginEffect = false;
+            pending = begin(battle, sts::search::Action(leaf.chosen));
+        }
+        if (pending) battle.resolveDecision();
+        publishSettledDecision(queues, leaf, battle, maxDepth, maxTurns);
+        if (count <= stride) return;
+        row = stride + atomicAdd(batch.cursor, 1u);
+        if (row >= count) return;
     }
-    if (pending) battle.resolveDecision();
-    publishSettledDecision(queues, leaf, battle);
 }
 
 // One warp owns one settled hand. Lanes enumerate card and potion sources in
@@ -329,7 +384,8 @@ extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
         sts::BattleContext *storage, sts::train::SearchLeaf *progress, int *ownership,
         deck_input::ProjectedButtons *, const sts::train::RunInventory *inventory,
         sts::train::ExitRow *exits, int *exitCount, int anchorCount, int cap, const int *budgets,
-        int *remaining, sts::train::SearchQueues queues, sts::train::ScoreWork scores) {
+        int *remaining, sts::train::SearchQueues queues, sts::train::ScoreWork scores,
+        int maxDepth, int maxTurns) {
     using namespace successor_branches;
     const int lane = threadIdx.x & 31;
     const unsigned first = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
@@ -354,7 +410,8 @@ extern "C" __global__ void rollout_search_decisions(sts::train::RuleBatch batch,
                 release_battle_page(queues.pages, storage, leaf);
                 accept_leaf_value(scores, g, task, budgets[g], 0.f, remaining);
             } else {
-                device_state::require(outcome == sts::Outcome::UNDECIDED && leaf.depth == 200);
+                device_state::require(outcome == sts::Outcome::UNDECIDED && leafCutoff(leaf, battle, maxDepth, maxTurns));
+                leaf.cut = true;
                 pushRange(scores.cutHead, scores.cutNext, task, task);
             }
         }
@@ -393,21 +450,184 @@ __device__ inline void deliver_exit_value(sts::train::ScoreWork work, const int 
 #include "training/exit_memo.cuh"
 
 extern "C" __global__ void rollout_reduce_ready(sts::train::ScoreWork work, int cap, const int *budgets,
-                                                const successor_branches::ActionOrder *orders, int *remaining) {
+                                                const successor_branches::ActionOrder *orders, int *remaining,
+                                                const int *boss, sts::train::BattlePages pool,
+                                                sts::train::SearchRaceConfig race) {
     using namespace sts::rollout;
     __shared__ int root;
     if (!threadIdx.x) root = successor_branches::popTask(work.rootHead, work.rootNext);
     __syncthreads();
     if (root < 0) return;
     const int n = orders[root].count, budget = budgets[root];
-    for (int i = threadIdx.x / 32; i < min(n, budget); i += blockDim.x / 32) {
-        const int visits = 1 + (budget - 1 - i) / n;
-        const float mean = meanWorlds(work.values + root * cap + i, n, visits);
-        if (!(threadIdx.x & 31)) {
-            const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
-            work.visits[dst] = visits;
-            work.means[dst] = mean;
+    if (!race.enabled) {
+        for (int i = threadIdx.x / 32; i < min(n, budget); i += blockDim.x / 32) {
+            const int visits = 1 + (budget - 1 - i) / n;
+            const float mean = meanWorlds(work.values + root * cap + i, n, visits);
+            if (!(threadIdx.x & 31)) {
+                const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
+                work.visits[dst] = visits;
+                work.means[dst] = mean;
+            }
         }
+        __syncthreads();
+        if (!threadIdx.x) {
+            const int outstanding = atomicAdd(remaining, 0);
+            device_state::require(successor_branches::changeOwner(work.published + root, 0, outstanding));
+            successor_branches::pushRange(work.policyHead, work.policyNext, root, root);
+        }
+        return;
+    }
+
+    __shared__ float actionSum[public_buttons];
+    __shared__ int actionCnt[public_buttons];
+    __shared__ float bestVals[1024];
+    __shared__ float diffSum[public_buttons];
+    __shared__ float diffSqSum[public_buttons];
+    __shared__ int bestAction, nextAddLeaves, nextOldUsed, nextNewS, nextAddW, nextOldW;
+    __shared__ unsigned char nextSurv[public_buttons];
+
+    auto &rs = work.race[root];
+    const int used = rs.usedLeaves;
+    const int base = root * cap;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        actionSum[i] = 0.f;
+        actionCnt[i] = 0;
+        diffSum[i] = 0.f;
+        diffSqSum[i] = 0.f;
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < used; j += blockDim.x) {
+        const unsigned spec = work.slotSpec[base + j];
+        const int a = int(spec & 0xffu);
+        atomicAdd(actionSum + a, work.values[base + j]);
+        atomicAdd(actionCnt + a, 1);
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        int best = int(rs.survivors[0]);
+        float bestM = actionCnt[best] > 0 ? actionSum[best] / float(actionCnt[best]) : -1e30f;
+        for (int k = 1; k < rs.survivorCount; ++k) {
+            const int a = int(rs.survivors[k]);
+            if (actionCnt[a] <= 0) continue;
+            const float m = actionSum[a] / float(actionCnt[a]);
+            if (m > bestM) {
+                bestM = m;
+                best = a;
+            }
+        }
+        bestAction = best;
+    }
+    __syncthreads();
+    const int best = bestAction;
+    const int waveW = rs.waveWorlds;
+    for (int j = threadIdx.x; j < used; j += blockDim.x) {
+        const unsigned spec = work.slotSpec[base + j];
+        if (int(spec & 0xffu) == best) {
+            const int w = int(spec >> 8);
+            if (w < waveW && w < 1024) bestVals[w] = work.values[base + j];
+        }
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < used; j += blockDim.x) {
+        const unsigned spec = work.slotSpec[base + j];
+        const int a = int(spec & 0xffu), w = int(spec >> 8);
+        if (w < waveW && w < 1024) {
+            const float d = bestVals[w] - work.values[base + j];
+            atomicAdd(diffSum + a, d);
+            atomicAdd(diffSqSum + a, d * d);
+        }
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        const int W = rs.waveWorlds;
+        int newS = 0;
+        nextSurv[newS++] = static_cast<unsigned char>(best);
+        float maxPairVar = 0.f, maxUpperGap = 0.f;
+        const float bestMean = actionCnt[best] > 0 ? actionSum[best] / float(actionCnt[best]) : 0.f;
+        const bool allZero = bestMean <= 1e-4f;
+        float bestSpread = 0.f;
+        for (int w = 0; w < W && w < 1024; ++w)
+            bestSpread = fmaxf(bestSpread, fabsf(bestVals[w] - bestMean));
+        const float tMult = W <= 4 ? 1.6f : (W <= 6 ? 1.25f : (W <= 10 ? 1.12f : 1.0f));
+        for (int k = 0; k < rs.survivorCount; ++k) {
+            const int a = int(rs.survivors[k]);
+            if (a == best) continue;
+            if (W >= 2 && actionCnt[a] == W) {
+                const float meanDiff = diffSum[a] / float(W);
+                const float varDiff = fmaxf(0.f, (diffSqSum[a] - float(W) * meanDiff * meanDiff) / float(W - 1));
+                const float se = sqrtf(varDiff / float(W));
+                const bool detLoss = !allZero && varDiff <= 1e-10f && meanDiff > race.elimMargin;
+                const bool statLoss = meanDiff > fmaxf(race.elimMargin, race.zElim * tMult * se);
+                if (detLoss || statLoss) continue;
+                maxPairVar = fmaxf(maxPairVar, varDiff);
+                maxUpperGap = fmaxf(maxUpperGap, meanDiff + race.zElim * tMult * se);
+            }
+            nextSurv[newS++] = static_cast<unsigned char>(a);
+        }
+        if (rs.waveIndex == 0 && race.maxSurvivorsWave1 > 0 && newS > race.maxSurvivorsWave1) {
+            const int keep = race.maxSurvivorsWave1;
+            for (int i = 1; i < keep; ++i) {
+                int top = i;
+                float topM = actionSum[nextSurv[i]] / float(max(1, actionCnt[nextSurv[i]]));
+                for (int j = i + 1; j < newS; ++j) {
+                    const float m = actionSum[nextSurv[j]] / float(max(1, actionCnt[nextSurv[j]]));
+                    if (m > topM) { topM = m; top = j; }
+                }
+                if (top != i) {
+                    const unsigned char tmp = nextSurv[i];
+                    nextSurv[i] = nextSurv[top];
+                    nextSurv[top] = tmp;
+                }
+            }
+            newS = keep;
+        }
+        const bool stop = (W <= 0) || (newS <= 1) ||
+                          (!allZero && W >= 2 && maxPairVar <= 1e-10f && bestSpread <= 1e-5f) ||
+                          (!allZero && W >= 2 && maxUpperGap <= race.tieMargin);
+        const int maxW = boss[root] ? race.maxWorldsBoss : race.maxWorldsNormal;
+        const int stepW = boss[root] ? race.stepBoss : race.stepNormal;
+        const int addW = stop ? 0 : min(stepW, min(max(0, maxW - W), (budget - used) / newS));
+        nextAddW = addW;
+        nextNewS = newS;
+        nextOldUsed = used;
+        nextOldW = W;
+        nextAddLeaves = addW * newS;
+    }
+    __syncthreads();
+    if (nextAddLeaves > 0) {
+        for (int k = threadIdx.x; k < nextAddLeaves; k += blockDim.x) {
+            const int dw = k / nextNewS, si = k % nextNewS;
+            work.slotSpec[base + nextOldUsed + k] = (unsigned(nextOldW + dw) << 8) | unsigned(nextSurv[si]);
+        }
+        __syncthreads();
+        if (!threadIdx.x) {
+            rs.usedLeaves = nextOldUsed + nextAddLeaves;
+            rs.waveWorlds = nextOldW + nextAddW;
+            rs.survivorCount = nextNewS;
+            ++rs.waveIndex;
+            for (int k = 0; k < nextNewS; ++k) rs.survivors[k] = nextSurv[k];
+            work.waveEnd[root] = rs.usedLeaves;
+            atomicAdd(remaining, nextAddLeaves);
+            sts::train::publishWorldRange(pool, root, unsigned(nextOldUsed), unsigned(nextAddLeaves));
+            atomicSub(remaining, 1);
+        }
+        return;
+    }
+    const float bestMean = actionCnt[best] > 0 ? actionSum[best] / float(actionCnt[best]) : 0.f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const int cnt = actionCnt[i];
+        float mean = 0.f;
+        if (cnt > 0) {
+            if (cnt == rs.waveWorlds || rs.waveWorlds <= 0) {
+                mean = actionSum[i] / float(cnt);
+            } else {
+                const float gap = diffSum[i] / float(cnt);
+                mean = bestMean - fmaxf(0.f, gap);
+            }
+        }
+        const int dst = root * public_buttons + work.publicOrder[root * public_buttons + i];
+        work.visits[dst] = cnt;
+        work.means[dst] = mean;
     }
     __syncthreads();
     if (!threadIdx.x) {

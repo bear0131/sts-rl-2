@@ -4,7 +4,17 @@ import re
 from training_battle import replace_once, write
 
 
-def emit_battle_state(program):
+def emit_battle_state(game, program):
+    player_header = (game / "include/combat/Player.h").read_text()
+    bomb_def = """        struct Bomb {
+            int turns;
+            int damage;
+        };"""
+    if bomb_def in player_header:
+        player_header = replace_once(player_header, "\nstruct Player {",
+            "\n    struct PlayerBomb {\n        int turns;\n        int damage;\n    };\n\nstruct Player {")
+        player_header = replace_once(player_header, bomb_def, "        using Bomb = PlayerBomb;")
+        write(program / "combat/Player.h", player_header)
     header = program / "combat/BattleContext.h"
     source = header.read_text()
     begin = source.index("    struct BattleContext {")

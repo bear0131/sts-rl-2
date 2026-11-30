@@ -60,13 +60,13 @@ extern "C" __global__ void room_student_grid(unsigned long long tiny, unsigned l
     cudaGraphSetConditional(large, rows && demand > studentGridRows[2]);
 }
 extern "C" __global__ void room_student_delivery(unsigned long long drain, unsigned long long dispatch,
-        sts::train::StudentWork *work, sts::train::SearchService *service) {
+        sts::train::StudentWork *work, sts::train::SearchService *service, int waveLimit) {
     const int n = work->counts[0];
     work->packets += n > 0;
     work->decisions += n;
     // Drain several student waves between opportunities to collect teacher work.
     // An empty wave immediately services other queues, including new room entries.
-    const bool collect = !n || ++work->wave >= 8;
+    const bool collect = !n || ++work->wave >= waveLimit;
     if (collect) work->wave = 0;
     const bool overlap = service->teacherOwnsReceipt != 0;
     const bool returned = overlap && rule_conditions::readyWord(&service->teacherFinished);

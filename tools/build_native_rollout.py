@@ -35,13 +35,16 @@ def emit_projected_observation(deck, output):
     )
 
 
-def build(inputs, output, compiler, architecture, student_modules=None):
+def build(inputs, output, compiler, architecture, student_modules=None, live_flags=(), maxrregcount=80):
     manifest = json.loads((ROOT / "cuda/inputs.json").read_bytes())
     for name, expected in manifest.items():
         if sha(inputs / name) != expected:
             raise ValueError(f"simulator input differs from the manifest: {name}")
     if output.exists():
         raise FileExistsError(output)
+    extra_live_flags = list(live_flags)
+    if maxrregcount > 0 and not any(flag.startswith("--maxrregcount") for flag in extra_live_flags):
+        extra_live_flags.append(f"--maxrregcount={maxrregcount}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".native-build-") as temp:
         stage = Path(temp)
@@ -77,6 +80,7 @@ def build(inputs, output, compiler, architecture, student_modules=None):
                 compact,
                 cuda,
                 deck,
+                *extra_live_flags,
             ],
             check=True,
         )
@@ -112,5 +116,15 @@ if __name__ == "__main__":
     parser.add_argument("--compiler", default="sts-compile-rollout")
     parser.add_argument("--architecture", default="sm_120")
     parser.add_argument("--student-modules", type=Path, help="use a previously compiled packed student directory")
+    parser.add_argument("--live-flag", action="append", default=[], help="extra NVRTC flag for live.cubin")
+    parser.add_argument("--maxrregcount", type=int, default=80, help="NVRTC register cap for live.cubin (0 disables)")
     args = parser.parse_args()
-    build(args.inputs.resolve(), args.output.resolve(), args.compiler, args.architecture, args.student_modules)
+    build(
+        args.inputs.resolve(),
+        args.output.resolve(),
+        args.compiler,
+        args.architecture,
+        args.student_modules,
+        args.live_flag,
+        args.maxrregcount,
+    )

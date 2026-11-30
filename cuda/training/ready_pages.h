@@ -4,6 +4,7 @@ namespace sts::train {
 struct BattlePages {
     unsigned *freeWords, *unseeded;
     int count, games;
+    unsigned *waveBase = nullptr;
 };
 struct ReadyPages {
     unsigned *words;
@@ -14,6 +15,7 @@ struct ReadyPages {
 struct RuleBatch {
     unsigned *count;
     int *tasks;
+    unsigned *cursor = nullptr;
 };
 struct RuleBatches {
     RuleBatch actions, effects, normal, decisions;

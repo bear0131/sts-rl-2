@@ -102,7 +102,7 @@ def object_instructions(source):
 
 
 def emit_native_rules(game, program):
-    emit(game, program, flat=True, plain=True)
+    emit(game, program, flat=True, plain=True, track_piles=True)
     api = program / "combat/Actions.h"
     battle = program / "combat/BattleContext.h"
     actions = program / "src/combat/Actions.cpp"
@@ -141,5 +141,5 @@ def emit_native_rules(game, program):
     point = "void ProgramEffect::applyNumbered(const RuleOperands &rule, BattleContext &b) {\n    switch (rule.id) {"
     write(actions, replace_once(source, point, "\n".join(status_helpers) + "\n" + point + "\n" + "\n".join(cases + object_cases)))
     emit_closed_effects(game, program)
-    emit_battle_state(program)
+    emit_battle_state(game, program)
     emit_card_transitions(game, program)
