@@ -17,9 +17,10 @@ else:
     from token_trajectories import rank_ssh, write_json
 
 
-def read_rank(directory, name, rank, after):
+def read_rank(directory, name, rank, after, proc_root="/proc"):
     """Runs on the training host with only the Python standard library."""
     import json
+    import os
     from pathlib import Path
     import time
 
@@ -43,14 +44,23 @@ def read_rank(directory, name, rank, after):
             raise ValueError(f"incorrect V2 receipt identity at round {n}")
         reports.append(report)
     pid = None
-    for proc in Path("/proc").glob("[0-9]*"):
+    for proc in Path(proc_root).glob("[0-9]*"):
         try:
             args = (proc / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
         if b"-m" not in args or args[args.index(b"-m") + 1:][:1] != [b"sts2.v2.train"]:
             continue
-        if b"--run-id" in args and args[args.index(b"--run-id") + 1:][:1] == [name.encode()]:
+        if b"--run-id" not in args or args[args.index(b"--run-id") + 1:][:1] != [name.encode()]:
+            continue
+        actual_rank = 0
+        if b"--cluster" in args:
+            try:
+                cluster = proc / "cwd" / os.fsdecode(args[args.index(b"--cluster") + 1])
+                actual_rank = int(json.loads(cluster.read_bytes())["rank"])
+            except (OSError, ValueError, KeyError, IndexError):
+                continue
+        if actual_rank == rank:
             pid = int(proc.name)
             break
     stamp = (folder / f"round-{latest}.json").stat().st_mtime if latest else None
@@ -62,6 +72,11 @@ def read_rank(directory, name, rank, after):
 
 
 RANK_READER = inspect.getsource(read_rank)
+
+
+def comparison_connection(config):
+    ssh = config["v2_comparison"].get("ssh", {})
+    return config | {key: ssh[key] for key in ("hosts", "ports", "ssh_key", "ssh_known_hosts") if key in ssh}
 
 
 def fetch_rank(config, ref, rank, after):
@@ -197,6 +212,7 @@ def combine(reports, expected_steps, reward_history=()):
 
 
 def refresh(config, previous, reader=fetch_rank):
+    config = comparison_connection(config)
     ref = config["v2_comparison"]
     name = ref["run_id"]
     if previous and previous["run_id"] != name:
@@ -213,9 +229,9 @@ def refresh(config, previous, reader=fetch_rank):
                 if rank["rank"] != i:
                     raise ValueError("V2 machine rank mismatch")
                 batches.append(rank.pop("reports"))
-                ranks.append(dict(rank, connection_error=None))
+                ranks.append(dict(rank, ssh_port=config["ports"][i], connection_error=None))
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-                ranks.append(dict(old_ranks.get(i, {}), rank=i, connection_error=str(exc)))
+                ranks.append(dict(old_ranks.get(i, {}), rank=i, ssh_port=config["ports"][i], connection_error=str(exc)))
                 batches.append([])
     error = None
     for group in zip(*batches):
@@ -245,16 +261,19 @@ def watch_comparison(config, interval, stop):
             from .v2_trajectories import collect
         else:
             from v2_trajectories import collect
-        inventory = Path(inventory)
+        complete = Path(inventory)
+        complete.parent.mkdir(parents=True, exist_ok=True)
+        inventory = Path(config["v2_comparison"].get("live_inventory_file", inventory))
         inventory.parent.mkdir(parents=True, exist_ok=True)
-        saved = json.loads(inventory.read_bytes()) if inventory.is_file() else {}
+        last = inventory if inventory.is_file() else complete
+        saved = json.loads(last.read_bytes()) if last.is_file() else {}
     while not stop.is_set():
         try:
             previous = json.loads(path.read_bytes()) if path.is_file() else {}
             current = refresh(config, previous)
             write_json(path, current)
             if inventory:
-                saved = collect(config, current, inventory, saved)
+                saved = collect(config, current, inventory, saved, complete_path=complete if inventory != complete else None)
         except Exception:
             logging.exception("Could not refresh V2 training comparison")
         stop.wait(interval)

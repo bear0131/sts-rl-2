@@ -120,6 +120,76 @@ class V2Monitor(unittest.TestCase):
             self.assertTrue(handle(req, cfg, page))
             req.send_error.assert_called_once_with(404)
 
+    def test_reconnect_uses_v2_ranks_for_curves_and_inventories_and_preserves_complete_history(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+
+        hosts = ['retained-0', 'new-1', 'new-2', 'retained-3']
+        ports = [5001, 5002, 5003, 5004]
+        ssh = dict(hosts=hosts, ports=ports, ssh_known_hosts='v2-known-hosts')
+        def receipts(config, ref, rank, after):
+            self.assertEqual((config['hosts'], config['ports'], config['ssh_known_hosts']), (hosts, ports, 'v2-known-hosts'))
+            return dict(rank=rank, inventory_rounds=[1], reports=[receipt(rank, n) for n in range(after+1, 3)])
+        def inventory(config, rank, number):
+            self.assertEqual((config['hosts'][rank], config['ports'][rank]), (hosts[rank], ports[rank]))
+            game = dict(slot=0, terminal=False, seed=str(rank), deck=[['Bash', 1]], relics=['Pen Nib'])
+            return dict(schema_version=1, rank=rank, round=number, run_id='heart', weight_sha256=str(number),
+                        ascension=20, slots=1, rows=[game], captured_at=100+number)
+        with tempfile.TemporaryDirectory() as tmp:
+            complete, live = Path(tmp)/'complete.json', Path(tmp)/'live.json'
+            cfg = dict(CONFIG, run_id='old', hosts=['old']*4, ssh_known_hosts='old-trust', trajectories={},
+                       v2_comparison=dict(REF, ssh=ssh, inventory_file=str(complete), live_inventory_file=str(live)))
+            state = refresh(cfg, {}, receipts)
+            self.assertEqual(cfg['hosts'], ['old']*4)
+            self.assertEqual(cfg['ports'], [1, 2, 3, 4])
+            self.assertEqual([r['ssh_port'] for r in state['ranks']], ports)
+            self.assertEqual([r['rollout_round'] for r in state['rows']], [1, 2])
+            def save(previous):
+                return collect(cfg, state, live, previous, inventory, lambda *args: {}, complete_path=complete)
+            def api(query):
+                req = Mock(path='/api/trajectories?run=heart'+query, wfile=BytesIO())
+                self.assertTrue(handle(req, cfg, None))
+                return json.loads(req.wfile.getvalue())
+            first = save({})
+            self.assertTrue(first['complete'])
+            self.assertEqual(json.loads(complete.read_bytes()), first)
+            old = {k: v for k, v in first.items() if k not in ('complete', 'present_ranks', 'total_ranks', 'last_complete_round')}
+            complete.write_text(json.dumps(old), encoding='utf8')
+            self.assertEqual(api('&coverage=complete')['present_ranks'], [0, 1, 2, 3])
+            self.assertIs(api('&coverage=complete')['complete'], True)
+            state['ranks'][0]['inventory_rounds'] = [1, 2]
+            self.assertIs(save(first), first)
+            for i, r in enumerate(state['ranks']):
+                r['inventory_rounds'] = [2] if i in (0, 3) else []
+            partial = save(first)
+            self.assertFalse(partial['complete'])
+            self.assertEqual((partial['rollout_round'], partial['present_ranks'], partial['total_ranks']), (2, [0, 3], 4))
+            self.assertEqual({r['rank'] for r in partial['rows']}, {0, 3})
+            self.assertEqual((api('')['last_complete_round'], api('&coverage=complete')['rollout_round']), (1, 1))
+            self.assertEqual(json.loads(complete.read_bytes()), old)
+            self.assertIs(save(partial), partial)
+            for r in state['ranks']:
+                r['inventory_rounds'] = [2]
+            recovered = save(partial)
+            self.assertTrue(recovered['complete'])
+            self.assertEqual(recovered['present_ranks'], [0, 1, 2, 3])
+            self.assertEqual(api('')['last_complete_round'], 2)
+            self.assertEqual(json.loads(complete.read_bytes()), recovered)
+
+    def test_old_rank_directory_does_not_identify_a_migrated_trainer_as_alive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp/'heart'/'rank2').mkdir(parents=True)
+            proc = tmp/'proc'/'47'
+            proc.mkdir(parents=True)
+            cluster = tmp/'cluster.json'
+            args = ['python', '-m', 'sts2.v2.train', '--run-id', 'heart', '--cluster', str(cluster)]
+            (proc/'cmdline').write_bytes(b'\0'.join(os.fsencode(a) for a in args))
+            cluster.write_text('{"rank":0}')
+            self.assertFalse(read_rank(tmp, 'heart', 2, 0, tmp/'proc')['alive'])
+            cluster.write_text('{"rank":2}')
+            self.assertEqual(read_rank(tmp, 'heart', 2, 0, tmp/'proc')['pid'], 47)
+
     def test_round_weights_and_independent_units(self):
         rows = [receipt(i) for i in range(4)]
         merged = combine(rows, 256)

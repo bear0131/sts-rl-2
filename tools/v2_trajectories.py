@@ -1,4 +1,4 @@
-"""Serve actual V2 inventories from one committed generation across all training ranks."""
+"""Serve same-round V2 inventories with explicit coverage and retain the latest complete snapshot."""
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
@@ -17,8 +17,10 @@ import zipfile
 
 if __package__:
     from .token_trajectories import rank_ssh, write_json
+    from .v2_monitor import comparison_connection
 else:
     from token_trajectories import rank_ssh, write_json
+    from v2_monitor import comparison_connection
 
 
 def fetch(config, rank, number):
@@ -29,9 +31,11 @@ def fetch(config, rank, number):
     return json.loads(gzip.decompress(call.stdout))
 
 
-def merge(bundles, state, number):
+def merge(bundles, state, number, expected_ranks=None):
     row = next(r for r in reversed(state["rows"]) if r["rollout_round"] == number)
-    if sorted(b["rank"] for b in bundles) != list(range(len(state["ranks"]))):
+    if expected_ranks is None:
+        expected_ranks = [r["rank"] for r in state["ranks"]]
+    if sorted(b["rank"] for b in bundles) != sorted(expected_ranks):
         raise ValueError("missing inventory rank")
     expected = (state["run_id"], number, row["v2/weight_sha256"], row["ascension"])
     result = []
@@ -110,22 +114,40 @@ def catalog(settings, rows, previous):
     return {k: previous.get(k, {}) | new[k] for k in ("cards", "relics")}
 
 
-def collect(config, state, path, previous, reader=fetch, artwork=catalog):
+def collect(config, state, path, previous, reader=fetch, artwork=catalog, *, complete_path=None):
     ranks = state["ranks"]
-    if not ranks or not state["rows"] or any(r.get("connection_error") for r in ranks):
+    if not ranks or not state["rows"]:
         return previous
-    common = set.intersection(*(set(r.get("inventory_rounds", [])) for r in ranks))
-    last = state["rows"][-1]["rollout_round"]
-    number = max((n for n in common if n <= last), default=0)
-    if number <= previous.get("rollout_round", 0):
+    prior_round = previous.get("rollout_round", 0)
+    last_round = state["rows"][-1]["rollout_round"]
+    candidates = {}
+    for rank in ranks:
+        if not rank.get("connection_error"):
+            for n in rank.get("inventory_rounds", []):
+                if prior_round <= n <= last_round:
+                    candidates.setdefault(n, set()).add(rank["rank"])
+    prior_count = len(previous.get("present_ranks", ranks))
+    eligible = [(len(ids), n) for n, ids in candidates.items() if complete_path is not None or len(ids) == len(ranks)]
+    if not eligible:
         return previous
-    with ThreadPoolExecutor(len(ranks)) as pool:
-        bundles = list(pool.map(lambda r: reader(config, r["rank"], number), ranks))
-    rows = merge(bundles, state, number)
+    count, number = max(eligible)  # Prefer the best available same-round coverage, then the newest round.
+    if number == prior_round and count <= prior_count:
+        return previous
+    present = sorted(candidates[number])
+    connection = comparison_connection(config)
+    with ThreadPoolExecutor(len(present)) as pool:
+        bundles = list(pool.map(lambda rank: reader(connection, rank, number), present))
+    rows = merge(bundles, state, number, present)
+    complete = len(present) == len(ranks)
+    last_complete = previous.get("last_complete_round", prior_round or None)
     data = dict(schema_version=2, run_id=state["run_id"], label=f"A{state['ascension']} · {state['label']}",
                 kind="v2_training_inventories", rollout_round=number, global_step=number * state["iteration_steps"],
+                present_ranks=present, total_ranks=len(ranks), complete=complete,
+                last_complete_round=number if complete else last_complete,
                 captured_at=min(b["captured_at"] for b in bundles), updated_at=time.time(), rows=rows,
                 catalog=artwork(config["trajectories"], rows, previous.get("catalog", {})))
+    if complete_path is not None and complete:
+        write_json(complete_path, data)
     write_json(path, data)
     return data
 
@@ -140,6 +162,7 @@ def handle(handler, config, template):
     if not page and (url.path != "/api/trajectories" or "run" not in query):
         return False
     name = query.get("run", [ref["run_id"]])[0]
+    complete_only = query.get("coverage") == ["complete"]
     if name not in (ref["run_id"], config["run_id"]):
         handler.send_error(404)
         return True
@@ -147,19 +170,47 @@ def handle(handler, config, template):
         handler.path = "/api/trajectories"
         return False
     if page:
-        query_string = "?" + urlencode({"run": name})
+        params = {"run": name}
+        if complete_only and name == ref["run_id"]:
+            params["coverage"] = "complete"
+        query_string = "?" + urlencode(params)
         html = template.read_text(encoding="utf8")
         html = html.replace("fetch('/api/trajectories'", "fetch(" + json.dumps("/api/trajectories" + query_string))
         html = html.replace('href="/"', 'href="/' + escape(query_string, quote=True) + '"', 1)
         if name == ref["run_id"]:
             html = html.replace("个累计环境步", "个累计采样行")
+            html = html.replace("else if(value.global_step!==data.global_step)",
+                                "else if(value.global_step!==data.global_step||value.present_ranks?.length!==data.present_ranks?.length)")
+            html = html.replace("function notice(value){", """function notice(value){
+ if(value.complete===false&&!value.error){
+   const node=$('notice');
+   node.className='warning';
+   node.textContent='第 '+value.rollout_round+' 轮收到 '+value.present_ranks.length+'/'+value.total_ranks
+     +' 台机器的卡组和遗物。当前显示机器 '+value.present_ranks.map(r=>r+1).join('、')+'。';
+   if(value.stale)node.append('这份快照已超过 15 分钟。');
+   if(value.last_complete_round){
+     const link=document.createElement('a'),url=new URL(location.href);
+     url.searchParams.set('coverage','complete');link.href=url;
+     link.textContent='查看第 '+value.last_complete_round+' 轮全部机器的完整快照';node.append(' ',link);
+   }
+   return;
+ }""")
         body, content = html.encode(), "text/html"
     else:
         path = Path(ref["inventory_file"])
+        if not complete_only and ref.get("live_inventory_file"):
+            live = Path(ref["live_inventory_file"])
+            if live.is_file():
+                path = live
         if path.is_file():
             data = json.loads(path.read_bytes())
             if data["run_id"] != name:
                 raise ValueError("saved inventory belongs to another run")
+            if "complete" not in data and data.get("kind") == "v2_training_inventories":
+                # Earlier releases only wrote complete snapshots.
+                present = sorted({r["rank"] for r in data["rows"]})
+                data.update(present_ranks=present, total_ranks=len(present), complete=True,
+                            last_complete_round=data["rollout_round"])
             data["stale"] = time.time() - data["captured_at"] > 900
         else:
             data = dict(run_id=name, label=f"A{ref['ascension']} · {ref['label']}", rows=[], updated_at=None,

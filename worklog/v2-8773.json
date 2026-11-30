@@ -236,6 +236,24 @@
   ],
   "inventory_training_activation": "next planned restart",
   "inventory_native_sha256": "59ce53fd0faaefdb356b3c0bc545231b93c34b0a595a265c995e834a580e8e64",
+  "rank_migration_at_round_219": {
+    "ports_by_rank": [19861, 12981, 31061, 31714],
+    "last_common_round_before_migration": 218,
+    "first_verified_round_after_migration": 219,
+    "browser_verified_through": 233,
+    "weight_sha256_at_233": "b584e830f196b6c328184af6bf2f2e5517fdc059e1ba8c54b1aa39b3a429a276",
+    "connection_config": "v2_comparison.ssh",
+    "live_inventory_file": "<monitor-directory>/live-inventories.json",
+    "inventory_at_233": {
+      "present_ranks": [0, 3],
+      "total_ranks": 4,
+      "complete": false,
+      "last_complete_round": 218,
+      "live_slots": 512,
+      "last_completed_slots": 512
+    },
+    "complete_snapshot_query": "/api/trajectories?run=a20heart-v2-r1&coverage=complete"
+  },
   "frozen_evaluation_r175": {
     "source": "worklog/2026-12-01.md at dc0bb7d / milestone 9",
     "seed_start": 20271201,

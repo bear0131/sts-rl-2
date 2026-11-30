@@ -94,6 +94,7 @@ function renderV2Summary() {
   }
   state.ranks.forEach((rank, i) => {
     const card = $('ranks').children[i];
+    if (rank.ssh_port) card.append(' · SSH ' + rank.ssh_port);
     if (rank.reported_round != null) card.append(' · 已上报 ' + rank.reported_round + ' 轮');
   });
   if (state.poll_error) {
