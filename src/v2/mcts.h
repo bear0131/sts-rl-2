@@ -27,10 +27,149 @@ inline std::uint64_t streamSeed64(std::uint64_t nonce, std::uint64_t stream) {
     return splitmix64(nonce ^ splitmix64(stream));
 }
 
+// Sample a monster's current hidden intent under Runic Dome strictly from publicly
+// observable state (`moveHistory[1..2]`, HP, statuses, alive count, and redeterminized
+// `bc.aiRng`) — NEVER reading hidden `m.moveHistory[0]` or `m.inactiveIntentDamage`!
+inline MonsterMoveId sampleRunicDomeIntent(BattleContext &bc, const Monster &m) {
+    using MMID = MonsterMoveId;
+    using MS = MonsterStatus;
+
+    // Build shadow monster whose moveHistory[0..1] holds ONLY past executed moves!
+    Monster prev = m;
+    prev.moveHistory[0] = m.moveHistory[1];
+    prev.moveHistory[1] = m.moveHistory[2];
+    prev.moveHistory[2] = MMID::INVALID;
+    prev.inactiveIntentDamage = -1;
+
+    const MMID last = prev.moveHistory[0];
+    const MMID prev2 = prev.moveHistory[1];
+
+    // Publicly forced state overrides (HP thresholds / public statuses)
+    if (m.hasStatus<MS::ASLEEP>()) return MMID::LAGAVULIN_SLEEP;
+    if (m.curHp <= m.maxHp / 2) {
+        if (m.id == MonsterId::ACID_SLIME_L) return MMID::ACID_SLIME_L_SPLIT;
+        if (m.id == MonsterId::SPIKE_SLIME_L) return MMID::SPIKE_SLIME_L_SPLIT;
+        if (m.id == MonsterId::SLIME_BOSS) return MMID::SLIME_BOSS_SPLIT;
+    }
+    if (m.id == MonsterId::BYRD && !m.hasStatus<MS::FLIGHT>()) {
+        if (last == MMID::BYRD_HEADBUTT) return MMID::BYRD_FLY;
+        if (last == MMID::BYRD_STUNNED) return MMID::BYRD_HEADBUTT;
+        return MMID::BYRD_STUNNED;
+    }
+    if (m.id == MonsterId::THE_GUARDIAN) {
+        if (!m.hasStatus<MS::MODE_SHIFT>()) {
+            if (last == MMID::THE_GUARDIAN_DEFENSIVE_MODE) return MMID::THE_GUARDIAN_ROLL_ATTACK;
+            if (last == MMID::THE_GUARDIAN_ROLL_ATTACK) return MMID::THE_GUARDIAN_TWIN_SLAM;
+            return MMID::THE_GUARDIAN_DEFENSIVE_MODE;
+        }
+        if (last == MMID::THE_GUARDIAN_CHARGING_UP) return MMID::THE_GUARDIAN_FIERCE_BASH;
+        if (last == MMID::THE_GUARDIAN_FIERCE_BASH) return MMID::THE_GUARDIAN_VENT_STEAM;
+        if (last == MMID::THE_GUARDIAN_VENT_STEAM || last == MMID::THE_GUARDIAN_TWIN_SLAM) {
+            return MMID::THE_GUARDIAN_WHIRLWIND;
+        }
+        return MMID::THE_GUARDIAN_CHARGING_UP;
+    }
+    if (m.id == MonsterId::LAGAVULIN) {
+        if (last == MMID::LAGAVULIN_SLEEP) {
+            // Woke up naturally at miscInfo >= 3 -> ATTACK; woke via HP damage -> stunned (SLEEP)
+            return (m.miscInfo >= 3) ? MMID::LAGAVULIN_ATTACK : MMID::LAGAVULIN_SLEEP;
+        }
+        if (last == MMID::LAGAVULIN_ATTACK && prev2 == MMID::LAGAVULIN_ATTACK) {
+            return MMID::LAGAVULIN_SIPHON_SOUL;
+        }
+        return MMID::LAGAVULIN_ATTACK;
+    }
+    if (m.id == MonsterId::LOOTER) {
+        if (last == MMID::INVALID) return MMID::LOOTER_MUG;
+        if (last == MMID::LOOTER_MUG) {
+            if (m.thiefSlashCount >= 2) {
+                return bc.aiRng.randomBoolean(0.5f) ? MMID::LOOTER_SMOKE_BOMB : MMID::LOOTER_LUNGE;
+            }
+            return MMID::LOOTER_MUG;
+        }
+        if (last == MMID::LOOTER_LUNGE) return MMID::LOOTER_SMOKE_BOMB;
+        return MMID::LOOTER_ESCAPE;
+    }
+    if (m.id == MonsterId::MUGGER) {
+        if (last == MMID::INVALID) return MMID::MUGGER_MUG;
+        if (last == MMID::MUGGER_MUG) {
+            if (m.thiefSlashCount >= 2) {
+                return bc.aiRng.randomBoolean(0.5f) ? MMID::MUGGER_SMOKE_BOMB : MMID::MUGGER_LUNGE;
+            }
+            return MMID::MUGGER_MUG;
+        }
+        if (last == MMID::MUGGER_LUNGE) return MMID::MUGGER_SMOKE_BOMB;
+        return MMID::MUGGER_ESCAPE;
+    }
+
+    // Exact deterministic transitions after publicly observed `last` move
+    switch (last) {
+        case MMID::ACID_SLIME_S_LICK: return MMID::ACID_SLIME_S_TACKLE;
+        case MMID::ACID_SLIME_S_TACKLE: return MMID::ACID_SLIME_S_LICK;
+        case MMID::BEAR_BEAR_HUG: return MMID::BEAR_LUNGE;
+        case MMID::BEAR_LUNGE: return MMID::BEAR_MAUL;
+        case MMID::BEAR_MAUL: return MMID::BEAR_LUNGE;
+        case MMID::ROMEO_MOCK:
+        case MMID::ROMEO_CROSS_SLASH: return MMID::ROMEO_AGONIZING_SLASH;
+        case MMID::ROMEO_AGONIZING_SLASH: return MMID::ROMEO_CROSS_SLASH;
+        case MMID::CULTIST_INCANTATION: return MMID::CULTIST_DARK_STRIKE;
+        case MMID::HEXAGHOST_ACTIVATE: return MMID::HEXAGHOST_DIVIDER;
+        case MMID::SENTRY_BEAM: return MMID::SENTRY_BOLT;
+        case MMID::SENTRY_BOLT: return MMID::SENTRY_BEAM;
+        case MMID::SHELLED_PARASITE_STUNNED: return MMID::SHELLED_PARASITE_FELL;
+        case MMID::SHIELD_GREMLIN_PROTECT:
+            return (bc.monsters.getAliveCount() > 1)
+                ? MMID::SHIELD_GREMLIN_PROTECT : MMID::SHIELD_GREMLIN_SHIELD_BASH;
+        case MMID::SLIME_BOSS_GOOP_SPRAY: return MMID::SLIME_BOSS_PREPARING;
+        case MMID::SLIME_BOSS_PREPARING: return MMID::SLIME_BOSS_SLAM;
+        case MMID::SLIME_BOSS_SLAM: return MMID::SLIME_BOSS_GOOP_SPRAY;
+        case MMID::SPHERIC_GUARDIAN_ACTIVATE: return MMID::SPHERIC_GUARDIAN_ATTACK_DEBUFF;
+        case MMID::SPHERIC_GUARDIAN_ATTACK_DEBUFF:
+        case MMID::SPHERIC_GUARDIAN_HARDEN: return MMID::SPHERIC_GUARDIAN_SLAM;
+        case MMID::SPHERIC_GUARDIAN_SLAM: return MMID::SPHERIC_GUARDIAN_HARDEN;
+        case MMID::EXPLODER_SLAM:
+            return (prev2 == MMID::EXPLODER_SLAM) ? MMID::EXPLODER_EXPLODE : MMID::EXPLODER_SLAM;
+        case MMID::THE_MAW_NOM: return MMID::THE_MAW_DROOL;
+        case MMID::TRANSIENT_ATTACK: return MMID::TRANSIENT_ATTACK;
+        case MMID::DAGGER_STAB: return MMID::DAGGER_EXPLODE;
+        case MMID::DONU_BEAM: return MMID::DONU_CIRCLE_OF_POWER;
+        case MMID::DONU_CIRCLE_OF_POWER: return MMID::DONU_BEAM;
+        case MMID::DECA_BEAM: return MMID::DECA_SQUARE_OF_PROTECTION;
+        case MMID::DECA_SQUARE_OF_PROTECTION: return MMID::DECA_BEAM;
+        case MMID::AWAKENED_ONE_REBIRTH: return MMID::AWAKENED_ONE_DARK_ECHO;
+        case MMID::CORRUPT_HEART_BLOOD_SHOTS:
+            return (prev2 == MMID::CORRUPT_HEART_ECHO)
+                ? MMID::CORRUPT_HEART_BUFF : MMID::CORRUPT_HEART_ECHO;
+        case MMID::CORRUPT_HEART_ECHO:
+            return (prev2 == MMID::CORRUPT_HEART_BLOOD_SHOTS)
+                ? MMID::CORRUPT_HEART_BUFF : MMID::CORRUPT_HEART_BLOOD_SHOTS;
+        case MMID::SPIRE_SHIELD_BASH:
+            return (prev2 == MMID::SPIRE_SHIELD_FORTIFY)
+                ? MMID::SPIRE_SHIELD_SMASH : MMID::SPIRE_SHIELD_FORTIFY;
+        case MMID::SPIRE_SHIELD_FORTIFY:
+            return (prev2 == MMID::SPIRE_SHIELD_BASH)
+                ? MMID::SPIRE_SHIELD_SMASH : MMID::SPIRE_SHIELD_BASH;
+        case MMID::SPIRE_SPEAR_BURN_STRIKE:
+            return (prev2 == MMID::SPIRE_SPEAR_PIERCER)
+                ? MMID::SPIRE_SPEAR_SKEWER : MMID::SPIRE_SPEAR_PIERCER;
+        case MMID::SPIRE_SPEAR_PIERCER:
+            return (prev2 == MMID::SPIRE_SPEAR_BURN_STRIKE)
+                ? MMID::SPIRE_SPEAR_SKEWER : MMID::SPIRE_SPEAR_BURN_STRIKE;
+        default:
+            break;
+    }
+
+    int tmpMisc = prev.miscInfo;
+    return prev.getMoveForRoll(bc, tmpMisc, bc.aiRng.random(99));
+}
+
 // Information-preserving combat redeterminization:
-// Strictly preserves publicly known top-of-draw-pile cards (`knownDrawTop` from
-// Headbutt/Warcry, or entire drawPile under Frozen Eye), canonicalizing and
-// shuffling ONLY the hidden prefix `[0 .. drawSize - known)`.
+// - Strictly preserves publicly known top-of-draw-pile cards (`knownDrawTop` from
+//   Headbutt/Warcry, or entire drawPile under Frozen Eye), canonicalizing and
+//   shuffling ONLY the hidden prefix `[0 .. drawSize - known)`.
+// - Under Runic Dome, redeterminizes every living monster's hidden current intent
+//   strictly from publicly observable history and the fresh world `aiRng` so MCTS
+//   never leaks hidden monster moves (V2-DOME).
 inline void redeterminizePreserveKnown(BattleContext &bc, std::uint64_t nonce) {
     bc.aiRng = sts::Random(streamSeed64(nonce, 1));
     bc.cardRandomRng = sts::Random(streamSeed64(nonce, 2));
@@ -58,6 +197,15 @@ inline void redeterminizePreserveKnown(BattleContext &bc, std::uint64_t nonce) {
             hiddenEnd,
             java::Random(streamSeed64(nonce, 7))
         );
+    }
+
+    if (bc.player.hasRelic<RelicId::RUNIC_DOME>()) {
+        for (int i = 0; i < bc.monsters.monsterCount; ++i) {
+            auto &m = bc.monsters.arr[i];
+            if (m.id == MonsterId::INVALID || m.isDeadOrEscaped() || m.isHalfDead()) continue;
+            m.moveHistory[0] = sampleRunicDomeIntent(bc, m);
+            m.inactiveIntentDamage = -1;
+        }
     }
 }
 

@@ -682,7 +682,7 @@ inline void encodeCombatBoard(
                   p.lastTargetedMonster != i &&
                   !bc.monsters.arr[std::clamp<int>(p.lastTargetedMonster, 0, kMaxEnemies - 1)].isDeadOrEscaped())
             ? 1.0f : 0.0f;
-        ef[13] = static_cast<float>(m.miscInfo) / 20.0f;
+        ef[13] = hasDome ? 0.0f : static_cast<float>(m.miscInfo) / 20.0f;
         ef[14] = static_cast<float>(m.thiefGoldAmount) / 50.0f;
         ef[15] = static_cast<float>(std::max(0, m.hexaghostDividerDamage)) / 20.0f;
         ef[16] = static_cast<float>(m.moveHistory[1] != MonsterMoveId::INVALID) +

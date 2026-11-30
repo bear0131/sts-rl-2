@@ -513,7 +513,7 @@ private:
                 if (actionId == kUpperRewardPotion + s.cursor.potion) ++beh.potion_taken;
             } else if (s.cursor.stage == kStageCard && r.cardRewardCount > 0) {
                 ++beh.card_opp;
-                if (actionId == kUpperRewardSkip) ++beh.card_skipped;
+                if (actionId == kUpperRewardSkip || actionId == kUpperProceed) ++beh.card_skipped;
             }
         } else if (gc.screenState == ScreenState::BOSS_RELIC_REWARDS) {
             ++beh.boss_relic_opp;

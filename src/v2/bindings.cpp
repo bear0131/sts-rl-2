@@ -928,6 +928,17 @@ PYBIND11_MODULE(sts_v2_native, m) {
             }
             s.bc.monsters.arr[mIdx].curHp = hp;
         })
+        .def("test_set_monster_moves", [](VecStsEnv &env, int idx, int mIdx, int m0, int m1, int m2) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle || mIdx < 0 || mIdx >= s.bc.monsters.monsterCount) {
+                throw std::invalid_argument("invalid monster index");
+            }
+            auto &mon = s.bc.monsters.arr[mIdx];
+            mon.moveHistory[0] = static_cast<MonsterMoveId>(m0);
+            mon.moveHistory[1] = static_cast<MonsterMoveId>(m1);
+            mon.moveHistory[2] = static_cast<MonsterMoveId>(m2);
+            mon.inactiveIntentDamage = -1;
+        })
         .def("test_set_map_pos_and_screen", [](VecStsEnv &env, int idx, int x, int y, int screen) {
             auto &s = env.slot(idx);
             s.gc.curMapNodeX = x;

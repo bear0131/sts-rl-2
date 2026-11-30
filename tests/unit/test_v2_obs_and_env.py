@@ -437,6 +437,157 @@ class TestV2ObsAndEnv(unittest.TestCase):
         self.assertEqual(int(done[0]), 0)
         self.assertEqual(int(next_phases[0]), C.PHASE_UPPER)
 
+    def test_v2_actions_singing_bowl_keeps_plain_skip(self):
+        # V2-ACTIONS #1: with Singing Bowl on card reward screen, BOTH plain skip (no Max HP)
+        # AND Singing Bowl (+2 Max HP) must be distinct legal actions!
+        env = C.VecStsEnv(2, ascension=20, base_seed=31337, num_threads=1)
+        bowl = C.relic_id_by_name("SINGING_BOWL")
+        lament = C.relic_id_by_name("NEOWS_LAMENT")
+        hourglass = C.relic_id_by_name("MERCURY_HOURGLASS")
+        for s in (0, 1):
+            env.reset_slot(s, 31337)
+            env.test_add_relic(s, bowl, -1)
+            env.test_add_relic(s, lament, 3)
+            env.test_add_relic(s, hourglass, -1)
+            # Advance Neow -> Map -> Turn-0 battle -> Exit anchor -> Rewards -> Card stage
+            for _ in range(12):
+                st = env.slot_info(s)
+                if st["phase"] == C.PHASE_EXIT_ANCHOR:
+                    env.test_step_slot(s, 0, False)
+                else:
+                    u = env.encode_upper_batch(_slot_arr(s))
+                    acts = u["legal_action_id"][0, :u["n_legal"][0]].tolist()
+                    if C.UPPER_REWARD_SKIP in acts:
+                        break
+                    # Pick Neow/Map action 0, or on rewards proceed past gold/potion via last action
+                    aid = acts[-1] if (C.UPPER_PROCEED in acts) else acts[0]
+                    env.test_step_slot(s, int(aid), False)
+
+        u0 = env.encode_upper_batch(_slot_arr(0))
+        acts0 = set(u0["legal_action_id"][0, :u0["n_legal"][0]].tolist())
+        # Must expose cards (17..19), plain skip (22), AND Singing Bowl (63)!
+        self.assertIn(C.UPPER_REWARD_CARD + 0, acts0)
+        self.assertIn(C.UPPER_REWARD_SKIP, acts0)
+        self.assertIn(C.UPPER_PROCEED, acts0)
+
+        max_hp_before = env.slot_info(0)["max_hp"]
+        # Slot 0: plain skip -> Max HP MUST remain unchanged!
+        env.test_step_slot(0, C.UPPER_REWARD_SKIP, False)
+        self.assertEqual(env.slot_info(0)["max_hp"], max_hp_before)
+        # Slot 1: Singing Bowl -> Max HP MUST increase by +2!
+        env.test_step_slot(1, C.UPPER_PROCEED, False)
+        self.assertEqual(env.slot_info(1)["max_hp"], max_hp_before + 2)
+
+    def test_v2_actions_act3_chest_hungry_face_allows_skip(self):
+        # V2-ACTIONS #2: Act 3 y>=8 chest without Blue Key:
+        # - With N'loth's Hungry Face (1 charge, no Matryoshka): opening eats relic+key, so skip MUST remain legal!
+        # - Without Hungry Face (or with Matryoshka): last guaranteed key opportunity MUST force open!
+        env = C.VecStsEnv(3, ascension=20, base_seed=808, num_threads=1)
+        hungry = C.relic_id_by_name("NLOTHS_HUNGRY_FACE")
+        matryoshka = C.relic_id_by_name("MATRYOSHKA")
+        for s in (0, 1, 2):
+            env.reset_slot(s, 808)
+            env.test_transition_act(s, 3)
+            env.test_set_keys(s, True, True, False)
+            env.test_set_map_pos_and_screen(s, 0, 8, 6)  # TREASURE_ROOM = 6
+        env.test_add_relic(0, hungry, 1)
+        # Slot 1: no Hungry Face
+        # Slot 2: Hungry Face + Matryoshka (Matryoshka relic eaten, Sapphire relic survives!)
+        env.test_add_relic(2, hungry, 1)
+        env.test_add_relic(2, matryoshka, 1)
+
+        acts0 = set(env.encode_upper_batch(_slot_arr(0))["legal_action_id"][0, :2].tolist())
+        u1 = env.encode_upper_batch(_slot_arr(1))
+        acts1 = set(u1["legal_action_id"][0, :u1["n_legal"][0]].tolist())
+        u2 = env.encode_upper_batch(_slot_arr(2))
+        acts2 = set(u2["legal_action_id"][0, :u2["n_legal"][0]].tolist())
+
+        self.assertEqual(acts0, {C.UPPER_CHEST + 0, C.UPPER_CHEST + 1})
+        self.assertEqual(acts1, {C.UPPER_CHEST + 0})
+        self.assertEqual(acts2, {C.UPPER_CHEST + 0})
+
+    def test_v2_dome_zero_search_leakage(self):
+        # V2-DOME: two Runic Dome combat roots with identical public obs & history, differing ONLY in
+        # hidden current monster move (Jaw Worm CHOMP vs BELLOW):
+        # 1) Root CombatBoardObs must be byte-for-byte identical.
+        # 2) With fixed MCTS seed and uniform priors/values, search_feats, q, and visits must be IDENTICAL!
+        env = C.VecStsEnv(2, ascension=20, base_seed=808, num_threads=1)
+        dome = C.relic_id_by_name("RUNIC_DOME")
+        jw = C.encounter_id_by_name("JAW_WORM")
+        strike = C.card_id_by_name("STRIKE_RED")
+        defend = C.card_id_by_name("DEFEND_RED")
+
+        for s in (0, 1):
+            env.reset_slot(s, 808)
+            env.test_add_relic(s, dome, -1)
+            env.test_enter_battle(s, jw)
+            env.test_set_hp(s, 56, 75)
+            env.test_set_energy(s, 3)
+            env.test_set_hand(s, [(strike, 0, 0), (defend, 0, 0), (defend, 0, 0)])
+
+        # Set identical past history (moveHistory[1]=JAW_WORM_CHOMP=102, moveHistory[2]=INVALID=0),
+        # differing ONLY in hidden current moveHistory[0] (102=CHOMP vs 101=BELLOW)!
+        cb_init = env.encode_combat_batch(_slot_arr(0))
+        # Use Jaw Worm's real move IDs directly by stepping turn 1 -> observing moveHistory[1]:
+        # Better: step slot 0 END_TURN once so moveHistory[1] is real JAW_WORM_CHOMP, then clone to slot 1
+        # and flip ONLY hidden moveHistory[0] between attack (CHOMP) and buff (BELLOW)!
+        env.test_step_slot(0, C.COMBAT_END_TURN, False)
+        env.test_set_hp(0, 56, 75)
+        env.test_set_energy(0, 3)
+        env.test_set_hand(0, [(strike, 0, 0), (defend, 0, 0), (defend, 0, 0)])
+        env.clone_slot(0, 1)
+        # Read Jaw Worm's real turn-1 move id from moveHistory[1] (visible in enemy_int[0, 2])!
+        cb_check = env.encode_combat_batch(_slot_arr(0))
+        chomp_id = int(cb_check["enemy_int"][0, 0, 2])
+        self.assertGreater(chomp_id, 0)
+        # Jaw Worm enum order in MonsterMoveId: BELLOW = CHOMP + 1 or CHOMP - 1; pick two distinct moves
+        # by testing both chomp_id and chomp_id - 1 (JAW_WORM_BELLOW / JAW_WORM_CHOMP / JAW_WORM_THRASH)!
+        # Test BOTH hidden current moves (CHOMP vs BELLOW) on the EXACT same slot 0 so MCTS world RNG
+        # stream is bitwise identical — zero hidden-move leakage means bitwise-identical search stats!
+        env.test_set_monster_moves(0, 0, chomp_id, chomp_id, 0)
+        cb0 = env.encode_combat_batch(_slot_arr(0))
+        nl = int(cb0["n_legal"][0])
+        priors = np.full((1, nl), 1.0 / nl, dtype=np.float32)
+        rvals = np.array([0.20], dtype=np.float32)
+
+        def run_det_search():
+            mc = C.MctsConfig()
+            mc.vl_batch = 2
+            mcts = C.BatchedMctsEngine(mc)
+            mcts.begin_search(env, _slot_arr(0), priors, rvals,
+                              np.array([4], dtype=np.int32), np.array([12], dtype=np.int32), 123)
+            for _ in range(32):
+                n_mid, _, m_obs, n_ex, _, ex_obs = mcts.select_leaves(env)
+                if n_mid == 0 and n_ex == 0:
+                    break
+                # Value depends directly on HP after END_TURN so any hidden damage leak shows up immediately!
+                mv = m_obs["hp_cur_flt"][:, 0].astype(np.float32) if n_mid > 0 else np.zeros(0, dtype=np.float32)
+                ml = m_obs["legal_action_id"].shape[1] if n_mid > 0 else 1
+                mp = np.full((n_mid, ml), 1.0 / max(1, ml), dtype=np.float32) if n_mid > 0 else np.zeros((0, 1), dtype=np.float32)
+                ev = ex_obs["hp_cur_flt"][:, 0].astype(np.float32) if n_ex > 0 else np.zeros(0, dtype=np.float32)
+                mcts.backup_leaves(env, mv, mp, ev)
+            return mcts.extract_root_stats(env, nl)
+
+        f0, q0, n0 = run_det_search()
+        env.test_set_monster_moves(0, 0, chomp_id - 1, chomp_id, 0)
+        cb1 = env.encode_combat_batch(_slot_arr(0))
+        for k in cb0:
+            np.testing.assert_array_equal(cb0[k], cb1[k], err_msg=f"Root obs mismatch on key={k}")
+        f1, q1, n1 = run_det_search()
+        np.testing.assert_array_equal(f0, f1)
+        np.testing.assert_array_equal(q0, q1)
+        np.testing.assert_array_equal(n0, n1)
+
+        # Also directly confirm redeterminizePreserveKnown produces identical post-END_TURN HP on both!
+        env.clone_slot(0, 1)
+        env.test_set_monster_moves(0, 0, chomp_id, chomp_id, 0)
+        env.test_set_monster_moves(1, 0, chomp_id - 1, chomp_id, 0)
+        env.test_redeterminize_slot(0, 123)
+        env.test_redeterminize_slot(1, 123)
+        env.test_step_slot(0, C.COMBAT_END_TURN, False)
+        env.test_step_slot(1, C.COMBAT_END_TURN, False)
+        self.assertEqual(env.slot_info(0)["hp"], env.slot_info(1)["hp"])
+
 
 if __name__ == "__main__":
     unittest.main()

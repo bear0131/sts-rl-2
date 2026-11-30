@@ -288,8 +288,12 @@ inline void encodeUpperObs(
                         }
                     }
                     float sflt[kUpperObjFltDim]{};
-                    sflt[0] = gc.hasRelic(RelicId::SINGING_BOWL) ? 1.0f : 0.0f;
-                    addObj(18, 2, 0, sflt, kUpperRewardSkip);
+                    addObj(18, 2, 0, sflt, kUpperRewardSkip);  // plain skip (preserves Max HP)
+                    if (gc.hasRelic(RelicId::SINGING_BOWL)) {
+                        float bflt[kUpperObjFltDim]{};
+                        bflt[0] = 1.0f;
+                        addObj(18, 5, 0, bflt, kUpperProceed);  // Singing Bowl (+2 Max HP)
+                    }
                     break;
                 }
                 case kStageDone:
@@ -330,7 +334,15 @@ inline void encodeUpperObs(
 
         case ScreenState::TREASURE_ROOM: {
             addDrinkablePotions();
-            const bool forceOpen = forceLastChanceKeys && gc.act == 3 && !gc.blueKey && gc.curMapNodeY >= 8;
+            // N'loth's Hungry Face removes the sole chest relic (and its linked Sapphire Key)
+            // unless Matryoshka adds an extra relic first. Never force-open a chest that cannot yield the key!
+            const bool hungryFaceEatsKey =
+                gc.hasRelic(RelicId::NLOTHS_HUNGRY_FACE) &&
+                gc.relics.getRelicValue(RelicId::NLOTHS_HUNGRY_FACE) > 0 &&
+                !(gc.hasRelic(RelicId::MATRYOSHKA) &&
+                  gc.relics.getRelicValue(RelicId::MATRYOSHKA) > 0);
+            const bool forceOpen = forceLastChanceKeys && gc.act == 3 && !gc.blueKey &&
+                gc.curMapNodeY >= 8 && !hungryFaceEatsKey;
             float fltOpen[kUpperObjFltDim]{};
             fltOpen[0] = gc.info.haveGold ? 1.0f : 0.0f;
             addObj(10, static_cast<int>(gc.info.chestSize) + 1, 0, fltOpen, kUpperChest + 0);
@@ -534,9 +546,9 @@ inline void applyUpperAction(GameContext &gc, RewardCursor &cur, int actionId) {
         } else if (cur.stage == kStageCard) {
             const int offer = r.cardRewardCount - 1;
             if (actionId == kUpperRewardSkip) {
-                if (gc.hasRelic(RelicId::SINGING_BOWL)) {
-                    gc.playerIncreaseMaxHp(2);
-                }
+                // Plain skip: do not trigger Singing Bowl!
+            } else if (actionId == kUpperProceed && gc.hasRelic(RelicId::SINGING_BOWL)) {
+                gc.playerIncreaseMaxHp(2);
             } else {
                 const int slot = actionId - kUpperRewardCard;
                 if (slot < 0 || slot >= r.cardRewards[offer].size()) {
