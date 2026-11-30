@@ -68,10 +68,12 @@ struct Timing {
 };
 Timing run(const Module &live, const Module &room,
            const std::vector<Segment> &data, int first, int n, int bytes,
-           int repeats) {
+           int repeats, int branchBytes, int originBytes) {
   Arena arena;
   auto ints = [&](int k) { return arena.allocate(k * sizeof(int)); };
   auto states = arena.allocate(size_t(n) * bytes, false), made = ints(n);
+  auto branchData = arena.allocate(size_t(n) * branchBytes, false);
+  auto origins = arena.allocate(size_t(n) * originBytes, false);
   auto prefix = ints(n), arrivals = ints(n),
        head = arena.allocate(sizeof(Word)), next = ints(n);
   auto idle = arena.allocate(sizeof(Word)), remaining = ints(1),
@@ -137,7 +139,7 @@ Timing run(const Module &live, const Module &room,
     check(cuMemcpyDtoDAsync(prefix, initial, n * sizeof(int), nullptr),
           "initial prefixes");
     live.run("rollout_restore_battles", (n + 7) / 8, 8, states, made, original,
-             lengths, n);
+             lengths, n, branchData, origins);
     check(cuCtxSynchronize(), "restore archived starts");
     auto begin = std::chrono::steady_clock::now();
     check(cuEventRecord(start, nullptr), "start actions");
@@ -250,11 +252,13 @@ int main(int argc, char **argv) {
     auto abi = a.allocate(8 * sizeof(int));
     live.run("rollout_successor_layout", 1, 1, abi);
     auto layout = readback<int>(abi, 8);
+    live.run("rollout_battle_storage_layout", 1, 1, abi);
+    const auto parts = readback<int>(abi, 2);
     Timing totals;
     for (int first = 0; first < int(corpus.size()); first += batch) {
       auto t = run(live, room, corpus, first,
                    std::min(batch, int(corpus.size()) - first), layout.at(2),
-                   repeats);
+                   repeats, parts.at(0), parts.at(1));
       totals.ms += t.ms;
       totals.wall += t.wall;
       totals.words += t.words;

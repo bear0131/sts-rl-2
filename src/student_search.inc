@@ -17,7 +17,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
                               const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
-                              int physicalPages, const std::vector<int> &sizes) {
+                              int physicalPages, const std::vector<int> &sizes, CUdeviceptr rootData,
+                              CUdeviceptr origins, CUdeviceptr branchData) {
     using namespace sts::train;
     const auto &rooms = resident.module;
     const auto roomStates = resident.states;
@@ -166,7 +167,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 }
                 model.enterRooms(rows, shape, count);
                 rooms.run("room_write_entrances", len, 64, roomStates, expiryOwners, entries);
-                live.run("rollout_enter_battles", (len + 7) / 8, 8, states, made, entries, expiryOwners, len);
+                live.run("rollout_enter_battles", (len + 7) / 8, 8, states, made, entries, expiryOwners, len, rootData, origins);
                 live.run("rollout_admit_room_roots", len, 64, entries, expiryOwners, len, upper,
                          cp.normalBudget, cp.bossBudget, lanes, prefix, budgets, inventory, inputs, growing,
                          boss, real, scores, worlds, false);
@@ -254,7 +255,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         });
         const auto seeded = job(seeds, [&](CUstream s) {
             live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
-                       order, cap, storage, leases, progress, queues);
+                       order, cap, storage, leases, progress, queues, branchData);
         });
         const auto started = job(actions, [&](CUstream s) {
             live.runOn(s, "rollout_start_search_actions", pageBlocks, 128, batches.actions, storage, progress,
@@ -407,7 +408,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             model.enterRooms(reinterpret_cast<const UpperRow *>(entranceRows), opening, count);
             rooms.run("room_write_entrances", opening.count, 64, roomStates, entryOwners, entries);
             live.run("rollout_enter_battles", (opening.count + 7) / 8, 8, states, made, entries, entryOwners,
-                     opening.count);
+                     opening.count, rootData, origins);
             live.run("rollout_admit_room_roots", opening.count, 64, entries, entryOwners, opening.count, upper,
                      cp.normalBudget, cp.bossBudget, lanes, prefix, budgets, inventory, inputs, growing, boss,
                      real, scores, worlds, true);
@@ -487,7 +488,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         if (const int n = sizes[1]) {
             const auto ids = entryOwners;
             rooms.run("room_write_entrances", n, 64, roomStates, ids, entries);
-            live.run("rollout_enter_battles", (n + 7) / 8, 8, states, made, entries, ids, n);
+            live.run("rollout_enter_battles", (n + 7) / 8, 8, states, made, entries, ids, n, rootData, origins);
             live.run("rollout_admit_room_roots", n, 64, entries, ids, n, upper, cp.normalBudget, cp.bossBudget,
                      lanes, prefix, budgets, inventory, inputs, growing, boss, real, scores, worlds, false);
         }

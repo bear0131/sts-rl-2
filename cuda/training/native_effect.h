@@ -56,6 +56,12 @@ public:
         return kind == Kind::opening ? &opening : nullptr;
     }
     const RuleOperands *operands() const { return kind == Kind::numbered ? &rule : nullptr; }
+    training_battle::PendingCards *detachCards() {
+        assert(kind == Kind::cards);
+        auto *result = cards;
+        kind = Kind::empty;
+        return result;
+    }
     static void applyNumbered(const RuleOperands &, BattleContext &);
     void operator()(BattleContext &) const;
 };

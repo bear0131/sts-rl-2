@@ -5,6 +5,7 @@ import re
 from training_battle import replace_once, write
 from training_rule_program import emit
 from native_captured_effects import emit_closed_effects
+from native_battle_state import emit_battle_state
 
 
 # These IDs are independent of the order of factory definitions and of the
@@ -139,3 +140,4 @@ def emit_native_rules(game, program):
     point = "void ProgramEffect::applyNumbered(const RuleOperands &rule, BattleContext &b) {\n    switch (rule.id) {"
     write(actions, replace_once(source, point, "\n".join(status_helpers) + "\n" + point + "\n" + "\n".join(cases + object_cases)))
     emit_closed_effects(game, program)
+    emit_battle_state(program)

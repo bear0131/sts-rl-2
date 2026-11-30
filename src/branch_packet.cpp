@@ -86,7 +86,7 @@ void scorePublished(sts::train::CombatTeacher &model, CUdeviceptr published, int
     std::cout << '\n';
 }
 void restoreExits(Arena &mem, const Module &module, const Roots &packet, CUdeviceptr states, CUdeviceptr made,
-                  int leafBase, CUdeviceptr output, sts::train::RoomFlow flow) {
+                  int leafBase, CUdeviceptr output, sts::train::RoomFlow flow, CUdeviceptr data, CUdeviceptr origins) {
     auto slots = packet.anchorGames;
     slots.insert(slots.end(), packet.lossGames.begin(), packet.lossGames.end());
     const int n = int(slots.size());
@@ -107,7 +107,7 @@ void restoreExits(Arena &mem, const Module &module, const Roots &packet, CUdevic
     const auto saved = mem.upload(words), sizes = mem.upload(lengths);
     const auto items = inventory.empty() ? CUdeviceptr{} : mem.upload(inventory);
     module.run("rollout_restore_exits", (n + 7) / 8, 8, states, made, saved, sizes, items, output,
-               int(packet.games.size()), leafBase, n, flow, mem.upload(cursors));
+               int(packet.games.size()), leafBase, n, flow, mem.upload(cursors), data, origins);
 #ifdef STS_VERIFY_MODEL
     if (packet.anchors.empty())
         return;
@@ -161,6 +161,11 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     require(samples <= maxIndex / sts::train::studentButtons &&
                 samples * budget <= maxIndex - packet.anchors.size(),
             "combat window exceeds device indices");
+    live.run("rollout_battle_storage_layout", 1, 1, abi);
+    const auto parts = readback<int>(abi, 2);
+    require(parts[0] > 0 && parts[1] > 0, "invalid native battle storage sizes");
+    const auto rootData = mem.allocate(std::size_t(count) * parts[0], false);
+    const auto origins = mem.allocate(std::size_t(count) * parts[1], false);
     const auto states = mem.allocate(std::size_t(count) * layout[2], false);
     const auto made = mem.allocate(count * sizeof(int));
     const auto words = initial ? mem.upload(packet.words) : CUdeviceptr{},
@@ -230,10 +235,11 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     live.run("rollout_student_layout", 1, 1, studentAbi);
     const auto studentLayout = readback<int>(studentAbi, 12);
     require(studentLayout[10] > 0 && studentLayout[11] > 0, "missing student page layout");
-    const auto bytesPerPage = std::size_t(layout[2]) + studentLayout[10] + studentLayout[11];
+    const auto bytesPerPage = std::size_t(layout[2]) + parts[0] + studentLayout[10] + studentLayout[11];
     const int physicalPages = int(std::min({leaves, desired, available / 3 / bytesPerPage}));
     require(physicalPages > 0, "insufficient memory for a search battle");
     const auto storage = mem.allocate(std::size_t(physicalPages) * layout[2], false);
+    const auto branchData = mem.allocate(std::size_t(physicalPages) * parts[0], false);
     const auto leases = mem.allocate(leaves * sizeof(int));
     const auto played = mem.allocate(leaves * sizeof(int));
     constexpr int shards = 16;
@@ -252,10 +258,10 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto exits = mem.allocate(std::size_t(capacity) * sizeof(sts::train::ExitRow));
     const auto exitCount = mem.upload(std::vector<int>{int(packet.anchors.size())});
     restoreExits(mem, live, packet, states + std::size_t(initial) * layout[2], made + initial * sizeof(int),
-                 int(leaves), exits, rooms.flow);
+                 int(leaves), exits, rooms.flow, rootData + std::size_t(initial) * parts[0], origins + std::size_t(initial) * parts[1]);
 
     if (initial)
-        live.run("rollout_restore_battles", (initial + 7) / 8, 8, states, made, words, lengths, initial);
+        live.run("rollout_restore_battles", (initial + 7) / 8, 8, states, made, words, lengths, initial, rootData, origins);
     sts::train::CombatTeacher model(cp, contexts, at::Device(at::kCUDA, 0));
     const int anchors = int(packet.anchors.size());
     if (anchors) {
@@ -264,7 +270,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     const auto search =
         runStudentSearch(mem, live, model, packet, count, budget, shards, lanes, states, prefix, budgets, order,
                          worlds, storage, leases, played, remaining, inventory, exits, exitCount,
-                         real, scores, rooms, made, cp, bank, physicalPages, studentLayout);
+                         real, scores, rooms, made, cp, bank, physicalPages, studentLayout, rootData, origins, branchData);
     const int resolved = readback<int>(exitCount, 1)[0];
     const auto cursors = readback<sts::rollout::Decision>(lanes, count);
     const auto upper = readback<sts::train::UpperLane>(search.upperLanes, count);
@@ -477,7 +483,7 @@ void execute(const sts::train::Checkpoint &cp, const Roots &packet, const Module
     if (handoffFile) {
         require(initial > 0, "single combat handoff needs a live battle");
         const auto original = mem.allocate(layout[2], false), fresh = mem.allocate(sizeof(int));
-        live.run("rollout_restore_battles", 1, 1, original, fresh, words, lengths, 1);
+        live.run("rollout_restore_battles", 1, 1, original, fresh, words, lengths, 1, mem.allocate(parts[0], false), mem.allocate(parts[1], false));
         checkCurrentHandoff(live, original, packet, handoffFile);
         live.run("rollout_destroy_battles", 1, 1, original, fresh, 1);
     }

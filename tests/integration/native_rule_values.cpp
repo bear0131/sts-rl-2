@@ -2,6 +2,7 @@
 #include "game/Game.h"
 #include "native/include/state_codec.h"
 #include <iostream>
+#include <cstddef>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -68,12 +69,94 @@ void checkAutoplayOperands() {
 }
 #endif
 
+// Run the complete interpreter in both binaries. Public state and RNG are
+// compared in their archive order after each completed boundary.
+void checkDecisionBoundaries() {
+    for (int scenario = 0; scenario < 7; ++scenario) {
+#ifdef CHECK_RULE_VALUES
+        alignas(BattleBranchData) std::byte data[sizeof(BattleBranchData)];
+        alignas(BattleOrigin) std::byte origin[sizeof(BattleOrigin)];
+        BattleContext b(reinterpret_cast<BattleBranchData *>(data), reinterpret_cast<BattleOrigin *>(origin));
+#else
+        BattleContext b{};
+#endif
+        b.cardRandomRng = Random(267);
+        b.shuffleRng = Random(35);
+        b.player.curHp = b.player.maxHp = 40;
+        b.monsters.monsterCount = b.monsters.monstersAlive = 1;
+        auto &monster = b.monsters.arr[0];
+        monster.id = MonsterId::CULTIST;
+        monster.idx = 0;
+        monster.isDyingB = false;
+        monster.curHp = 12;
+        monster.maxHp = 20;
+        b.monsterTurnIdx = 1;
+        b.inputState = InputState::EXECUTING_ACTIONS;
+        if (scenario == 0 || scenario == 1) {
+            b.addToBot(Actions::GainBlock(2));
+            if (scenario == 1) {
+                b.player.cc = CharacterClass::IRONCLAD;
+                b.addToBot(Actions::DiscoveryAction(CardType::ATTACK, 1, Potion::INVALID));
+            }
+            b.addToBot(Actions::GainBlock(5));
+            b.executeActions();
+            if (scenario == 1) {
+                if (b.inputState != InputState::CARD_SELECT || b.actionQueue.size != 1 || b.player.block != 2)
+                    throw std::runtime_error("discovery advanced past player input");
+                b.chooseDiscoveryCard(b.cardSelectInfo.cards[1]);
+                b.inputState = InputState::EXECUTING_ACTIONS;
+                b.executeActions();
+            }
+            if (b.inputState != InputState::PLAYER_NORMAL || b.player.block != 7)
+                throw std::runtime_error("ordinary effects failed to settle");
+        } else if (scenario == 2) {
+            b.player.setHasRelic<R::UNCEASING_TOP>(true);
+            b.cards.drawPile.push_back(CardInstance(CardId::STRIKE_RED));
+            b.executeActions();
+            if (b.inputState != InputState::PLAYER_NORMAL || b.cards.cardsInHand != 1)
+                throw std::runtime_error("forced draw did not reach a player choice");
+        } else if (scenario == 3) {
+            b.turnHasEnded = b.stopAfterEnemyTurn = b.skipMonsterTurn = true;
+            b.executeActions();
+            if (!b.postEnemyTurnBoundary || b.turn != 1)
+                throw std::runtime_error("enemy boundary was skipped");
+        } else if (scenario == 4) {
+            b.outcome = Outcome::PLAYER_VICTORY;
+            b.addToBot(Actions::HealMonster(0, 4));
+            b.executeActions();
+            if (monster.curHp != 16 || b.outcome != Outcome::PLAYER_VICTORY)
+                throw std::runtime_error("effect surviving victory was skipped");
+        } else if (scenario == 5) {
+            b.turn = 501;
+            b.executeActions();
+            if (b.outcome != Outcome::PLAYER_LOSS)
+                throw std::runtime_error("combat turn limit was ignored");
+        } else {
+            b.monsters.monstersAlive = 0;
+            monster.curHp = 0;
+            monster.isDyingB = true;
+            b.executeActions();
+            if (b.outcome != Outcome::PLAYER_VICTORY)
+                throw std::runtime_error("last enemy death was ignored");
+        }
+        if (!b.actionQueue.isEmpty()) throw std::runtime_error("pending effects left at a settled boundary");
+        drain(b);
+    }
+}
+
 int main() {
+    checkDecisionBoundaries();
 #ifdef CHECK_RULE_VALUES
     checkAutoplayOperands();
 #endif
     for (int mask = 0; mask < 8; ++mask) {
+#ifdef CHECK_RULE_VALUES
+        alignas(BattleBranchData) std::byte rootData[sizeof(BattleBranchData)], childData[sizeof(BattleBranchData)];
+        alignas(BattleOrigin) std::byte origin[sizeof(BattleOrigin)];
+        BattleContext b(reinterpret_cast<BattleBranchData *>(rootData), reinterpret_cast<BattleOrigin *>(origin));
+#else
         BattleContext b{};
+#endif
         b.cardRandomRng = Random(267);
         b.player.curHp = b.player.maxHp = 40;
         b.monsters.monsterCount = b.monsters.monstersAlive = 2;
@@ -128,7 +211,15 @@ int main() {
         b.addToBot(Actions::ResolveUnplayedCard(failed));
         card.specialData = -3;
         if (b.cardRandomRng.counter != rng) throw std::runtime_error("draw RNG consumed during issue");
+#ifdef CHECK_RULE_VALUES
+        static_assert(!std::is_copy_constructible_v<BattleContext>);
+        BattleContext copy(reinterpret_cast<BattleBranchData *>(childData), b);
+        if (&b.cards == &copy.cards || &b.monsters == &copy.monsters || &b.player == &copy.player ||
+            &b.actionQueue == &copy.actionQueue || &b.onUseRelicOrder != &copy.onUseRelicOrder)
+            throw std::runtime_error("branch state ownership is invalid");
+#else
         auto copy = b;
+#endif
         if (mask & 2) copy.actionQueue.clearOnCombatVictory();
         if (mask & 4) copy.monsters.arr[1].curHp = 0;
         drain(copy);

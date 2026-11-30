@@ -18,8 +18,7 @@ __device__ inline bool begin_live_choice(sts::BattleContext &state, int &prefix,
 __device__ inline bool apply_live_choice(sts::BattleContext &state, int &prefix, unsigned bits) {
     bool moved;
     bool pending = begin_live_choice(state, prefix, bits, moved);
-    while (pending)
-        pending = successor_branches::step(state);
+    if (pending) state.resolveDecision();
     return moved;
 }
 

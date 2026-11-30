@@ -81,9 +81,9 @@ __device__ inline U64 worldSeed(Decision cursor, int world) {
 
 // Return from world construction before entering a rule handler. These call
 // frames contain unrelated large temporaries and must not nest on the GPU.
-__device__ __noinline__ unsigned prepare(sts::BattleContext *dest, const sts::BattleContext &state, int j,
+__device__ __noinline__ unsigned prepare(sts::BattleContext *dest, sts::BattleBranchData *data, const sts::BattleContext &state, int j,
                                          const ActionOrder &order, Decision cursor, int prefix) {
-    auto &battle = *new (dest) sts::BattleContext(state);
+    auto &battle = *new (dest) sts::BattleContext(data, state);
     sts::search::noslRedeterminize(battle, worldSeed(cursor, j / order.count));
     unsigned bits = order.bits[j % order.count];
     if ((bits >> 29) == 7)
@@ -183,7 +183,7 @@ extern "C" __global__ void rollout_open_search_roots(const sts::rollout::Decisio
 extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cursors,
         const sts::BattleContext *states, const int *prefixes, const successor_branches::ActionOrder *order,
         int cap, sts::BattleContext *storage, int *ownership, sts::train::SearchLeaf *progress,
-        sts::train::SearchQueues queues) {
+        sts::train::SearchQueues queues, sts::BattleBranchData *data) {
     using namespace successor_branches;
     const auto pool = queues.pages;
     const int page = blockIdx.x * blockDim.x + threadIdx.x;
@@ -195,7 +195,7 @@ extern "C" __global__ void rollout_seed_worlds(const sts::rollout::Decision *cur
     leaf.page = page;
     queues.rules.tasks[page] = task;
     leaf.prefix = prefixes[g];
-    leaf.chosen = prepare(storage + page, states[g], j, order[g], cursors[g], leaf.prefix);
+    leaf.chosen = prepare(storage + page, data + page, states[g], j, order[g], cursors[g], leaf.prefix);
     U64 world[5];
     writeWorld(cursors[g], j / order[g].count, world);
     for (int i = 0; i < 4; ++i) leaf.rng[i] = world[i + 1];
@@ -254,9 +254,8 @@ extern "C" __global__ void rollout_continue_effects(sts::train::RuleBatch batch,
         leaf.beginEffect = false;
         pending = begin(battle, sts::search::Action(leaf.chosen));
     }
-    for (int i = 0; i < 4 && pending; ++i) pending = step(battle);
-    if (pending) publishPage(queues.effects, leaf.page);
-    else publishSettledDecision(queues, leaf, battle);
+    if (pending) battle.resolveDecision();
+    publishSettledDecision(queues, leaf, battle);
 }
 
 // One warp owns one settled hand. Lanes enumerate card and potion sources in
