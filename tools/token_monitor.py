@@ -163,6 +163,39 @@ def dashboard_html(html):
     # Upgrade the already-installed single-pass plot when serving an existing run.
     old_student = ["搜索链学生蒸馏", ["token/student_kl"], ["实战大策略到学生的 KL · 多选战斗根"], False]
     html = html.replace(json.dumps(old_student, ensure_ascii=False), json.dumps(specs[2], ensure_ascii=False))
+    specs.insert(0, [
+        "能休息时的敲牌概率",
+        ["upper/campfire_smith_when_rest_policy_probability",
+         "upper/campfire_smith_when_both_policy_probability"],
+        ["能休息的全部营火", "休息和敲牌都可选"], True,
+    ])
+    if "function campfirePercent(" not in html and "function plot(i,sets," in html:
+        html = html.replace("function plot(i,sets,", """function campfirePercent(p) {
+ const v = p * 100;
+ if (!finite(p)) return '—';
+ if (v === 0) return '0%';
+ return (v < 0.01 ? v.toExponential(2) : Number(v.toPrecision(4)).toString()) + '%';
+}
+function campfireCounts(key,row) {
+ const group = key.slice(0, -'policy_probability'.length);
+ return '实际敲牌 ' + row[group+'chosen'].toLocaleString('zh-CN') + ' / ' +
+        row[group+'decisions'].toLocaleString('zh-CN') + ' 次';
+}
+function plot(i,sets,""")
+        html = html.replace("const nativeOnly=sets.length", """const campfire=keys[0].startsWith('upper/campfire_smith_when_') && keys.every(k=>k.endsWith('_policy_probability'));
+ const showValue=(v,pct)=>campfire?campfirePercent(v):fmt(v,pct);
+ const nativeOnly=sets.length""")
+        html = html.replace("visible.flatMap(run=>run.rows.map(row=>({run,row,x:run.x(row)})))",
+                            "visible.flatMap(run=>(campfire?run.rows.filter(r=>keys.some(k=>finite(r[k]))):run.rows).map(row=>({run,row,x:run.x(row)})))")
+        html = html.replace("visible.length===1&&(keys[0].endsWith('/explained_variance')",
+                            "visible.length===1&&(campfire||keys[0].endsWith('/explained_variance')")
+        html = html.replace("if(run.mainline&&measured.at(-1).rollout_round", """if(campfire){
+ const row=measured.at(-1);
+ span.textContent+=' · 第 '+row.rollout_round+' 轮 '+campfirePercent(row[key])+' · '+campfireCounts(key,row);
+}if(run.mainline&&measured.at(-1).rollout_round""")
+        html = html.replace("},fmt(v,pct))", "},showValue(v,pct))")
+        html = html.replace("${fmt(row?.[k],pct)}${rewardDetail(k,row)}",
+                            "${showValue(row?.[k],pct)}${campfire&&finite(row?.[k])?' · '+campfireCounts(k,row):''}${rewardDetail(k,row)}")
     specs = [spec for spec in specs if spec[1][0] not in html]
     if not specs:
         return html
@@ -551,6 +584,15 @@ def combine(reports, loss_weights=None):
         row["upper/campfire_" + key + "_policy_probability"] = ratio(
             stats[p + "_sum"], stats[p + "_n"]
         )
+    joint = ("camp_rest_smith_n", "camp_rest_smith_sum", "camp_rest_smith_chosen")
+    if all(all(key in report["stats"] for key in joint) for report in reports):
+        # Smith has zero probability in rest-legal states where smith is unavailable.
+        for condition, decisions in (("rest", stats["camp_rest_n"]), ("both", stats["camp_rest_smith_n"])):
+            prefix = "upper/campfire_smith_when_" + condition + "_"
+            row[prefix + "decisions"] = decisions
+            row[prefix + "chosen"] = stats["camp_rest_smith_chosen"]
+            row[prefix + "choice_rate"] = ratio(stats["camp_rest_smith_chosen"], decisions)
+            row[prefix + "policy_probability"] = ratio(stats["camp_rest_smith_sum"], decisions)
     return row
 
 

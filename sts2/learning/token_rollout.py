@@ -42,6 +42,24 @@ def sample_buttons(log_probabilities, draws):
     return actions, probabilities
 
 
+_CAMP_BUTTONS = {A._CAMP + idx: name for name, idx in ga.CAMPFIRE_OPTIONS.items()}
+_CAMP_BUTTONS[A._PROCEED] = "skip"
+_REST = A._CAMP + ga.CAMPFIRE_OPTIONS["rest"]
+_SMITH = A._CAMP + ga.CAMPFIRE_OPTIONS["smith"]
+
+
+def record_campfire(stats, legal, probabilities, action):
+    for button, kind in _CAMP_BUTTONS.items():
+        if legal[button]:
+            stats["camp_" + kind + "_n"] += 1
+            stats["camp_" + kind + "_sum"] += probabilities[button]
+            stats["camp_" + kind + "_chosen"] += int(action == button)
+    if legal[_REST] and legal[_SMITH]:
+        stats["camp_rest_smith_n"] += 1
+        stats["camp_rest_smith_sum"] += probabilities[_SMITH] / probabilities.sum()
+        stats["camp_rest_smith_chosen"] += int(action == _SMITH)
+
+
 def advance_search_games(slots, buttons, games, observations, live_rows):
     """Own the real transition and publish its observation while other roots are in flight."""
     results = {}
@@ -184,11 +202,10 @@ def collect_tokens(
             raise ValueError("expected an integer game action per rollout step and slot")
     buf = TokenRollout(observations[0], cfg, on_policy=replay_actions is None)
     input_buffers = None
-    stats = Counter()
+    # Explicit zeros distinguish a measured round without joint offers from an old report.
+    stats = Counter(camp_rest_smith_n=0, camp_rest_smith_sum=0., camp_rest_smith_chosen=0)
     endings, exit_probes = [], []
     last_report = time.monotonic()
-    camp = {A._CAMP + idx: name for name, idx in ga.CAMPFIRE_OPTIONS.items()}
-    camp[A._PROCEED] = "skip"
     from sts2.game.vocab import PHASE_VOCAB_INDEX
 
     live_rows = None
@@ -354,11 +371,7 @@ def collect_tokens(
             if before["combat_exit_anchor"].any() and len(exit_probes) < 128:
                 exit_probes.append(before)
             if before["phase"][0] == PHASE_VOCAB_INDEX["rest"]:
-                for button, kind in camp.items():
-                    if before["combat_legal"][button]:
-                        stats["camp_" + kind + "_n"] += 1
-                        stats["camp_" + kind + "_sum"] += probs[i, button]
-                        stats["camp_" + kind + "_chosen"] += int(action == button)
+                record_campfire(stats, before["combat_legal"], probs[i], action)
             if reuse_target_observation:
                 if i in advanced:
                     obs, reward, term, trunc, info = advanced[i]

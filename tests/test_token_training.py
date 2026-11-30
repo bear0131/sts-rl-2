@@ -15,6 +15,29 @@ from sts2.token_train import recovery_round
 
 
 class TokenPoolInputs(unittest.TestCase):
+    def test_campfire_policy_uses_mask_and_keeps_tiny_probabilities(self):
+        from collections import Counter
+        from sts2.game import action_space as A, game_actions as ga
+        from sts2.learning.token_rollout import record_campfire
+
+        rest, smith, recall = (A._CAMP + ga.CAMPFIRE_OPTIONS[k] for k in ("rest", "smith", "recall"))
+        legal = np.zeros(max(A._PROCEED, A._CAMP + max(ga.CAMPFIRE_OPTIONS.values())) + 1, bool)
+        weights = np.zeros_like(legal, dtype=np.float64)
+        stats = Counter()
+        for options, values, chosen in (
+            ([rest], [1.], rest), ([smith], [1.], smith),
+            ([rest, smith, recall], [1., 1.e-20, 1.], recall),
+        ):
+            legal[:] = False
+            weights[:] = 0.
+            legal[options], weights[options] = True, values
+            record_campfire(stats, legal, weights, chosen)
+        self.assertEqual(stats["camp_rest_n"], 2)
+        self.assertEqual(stats["camp_smith_chosen"], 1)
+        self.assertEqual(stats["camp_rest_smith_n"], 1)
+        self.assertEqual(stats["camp_rest_smith_chosen"], 0)
+        self.assertEqual(stats["camp_rest_smith_sum"], 5.e-21)
+
     def test_early_choices_use_the_slot_draw_and_original_masked_distribution(self):
         from sts2.learning.token_rollout import sample_buttons
 
@@ -975,6 +998,7 @@ class SearchConditionedPolicy(unittest.TestCase):
             self.assertEqual(result.count("anchor/hp_mean_delta"), 1)
             self.assertIn("specs.splice(2,0,", result)
             self.assertIn("清零首个非零跨战斗遗物计数", result)
+            self.assertEqual(result.count('"能休息时的敲牌概率"'), 1)
             self.assertEqual(result.count('"PPO 总 loss"'), 1)
             self.assertIn('["pure_rl/total_loss", "token/joint_total_loss"]', result)
             self.assertIn("keys[0].startsWith('anchor/')", result)
@@ -1006,6 +1030,26 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertIn("catalogSelection=signature", updated)
         self.assertIn("plot('raw',sets,[key])", updated)
         self.assertIn("renderRawMetric(sets,runs);", updated)
+        self.assertEqual(dashboard_html(updated), updated)
+
+    def test_campfire_plot_shows_the_latest_counts_and_preserves_small_probabilities(self):
+        page = """const specs=[];
+let state=null;
+function plot(i,sets,spec=specs[i]){
+ const nativeOnly=sets.length>0;
+ if(run.mainline&&measured.at(-1).rollout_round<run.rows.at(-1).rollout_round){}
+ const tooltip=`${fmt(row?.[k],pct)}${rewardDetail(k,row)}`;
+ add('text',{},fmt(v,pct));
+}
+"""
+        updated = dashboard_html(page)
+        self.assertIn('campfireCounts(key,row)', updated)
+        self.assertIn('row.rollout_round+\' 轮 \'+campfirePercent(row[key])', updated)
+        self.assertIn('v.toExponential(2)', updated)
+        self.assertIn("if (!finite(p)) return '—'", updated)
+        self.assertIn("if (v === 0) return '0%'", updated)
+        self.assertIn("},showValue(v,pct))", updated)
+        self.assertIn("showValue(row?.[k],pct)", updated)
         self.assertEqual(dashboard_html(updated), updated)
 
     def test_ppo_history_matches_the_source_and_its_recorded_training_rows(self):
@@ -1069,6 +1113,24 @@ function renderCurves(runs){renderRawMetric(sets);}
             )
 
         row = combine([rank(0), rank(1)])
+        prefix = "upper/campfire_smith_when_"
+        joint = [rank(0), rank(1)]
+        joint[0]["stats"].update(camp_rest_n=9, camp_rest_smith_n=2,
+                                 camp_rest_smith_sum=.5, camp_rest_smith_chosen=1)
+        self.assertNotIn(prefix + "rest_policy_probability", combine(joint))
+        joint[1]["stats"].update(camp_rest_n=1, camp_rest_smith_n=0,
+                                 camp_rest_smith_sum=0., camp_rest_smith_chosen=0)
+        camp = combine(joint)
+        for condition, count in (("rest", 10), ("both", 2)):
+            key = prefix + condition + "_"
+            self.assertEqual(camp[key + "decisions"], count)
+            self.assertEqual(camp[key + "chosen"], 1)
+            self.assertEqual(camp[key + "policy_probability"], .5 / count)
+            self.assertEqual(camp[key + "choice_rate"], 1 / count)
+        joint[0]["stats"] = dict(joint[1]["stats"])
+        camp = combine(joint)
+        self.assertEqual(camp[prefix + "rest_policy_probability"], 0.)
+        self.assertIsNone(camp[prefix + "both_policy_probability"])
         self.assertNotIn("pure_rl/total_loss", row)
         reports = [rank(0), rank(1)]
         weights = {"value": .25, "entropy": .12}
