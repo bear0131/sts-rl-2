@@ -413,6 +413,30 @@ class TestV2ObsAndEnv(unittest.TestCase):
         self.assertEqual(int(cb0["n_select"][0]), 0)
         self.assertEqual(int(cb0["n_hand"][0]), 2)
 
+    def test_turn0_instant_victory_neows_lament_mercury_hourglass(self):
+        env = C.VecStsEnv(1, ascension=20, base_seed=31337, num_threads=1)
+        lament = C.relic_id_by_name("NEOWS_LAMENT")
+        hourglass = C.relic_id_by_name("MERCURY_HOURGLASS")
+        env.test_add_relic(0, lament, 3)
+        env.test_add_relic(0, hourglass, -1)
+
+        # Pick first Neow option, then enter first Floor-1 monster room from map ->
+        # Neow's Lament (1 HP) + Mercury Hourglass (3 dmg start of turn) finishes battle on Turn 0!
+        for _ in range(4):
+            phases, _, _, _, _ = env.get_phases_and_versions()
+            if int(phases[0]) != C.PHASE_UPPER:
+                break
+            u = env.encode_upper_batch(_slot_arr(0))
+            aid = int(u["legal_action_id"][0, 0])
+            env.step_all(np.array([aid], dtype=np.int32), True)
+
+        phases, _, _, _, _ = env.get_phases_and_versions()
+        self.assertEqual(int(phases[0]), C.PHASE_EXIT_ANCHOR)
+        # Stepping exit anchor action 0 cleanly settles battle into rewards (PHASE_UPPER) without throwing!
+        rew, done, trunc, next_phases, _ = env.step_all(np.array([0], dtype=np.int32), True)
+        self.assertEqual(int(done[0]), 0)
+        self.assertEqual(int(next_phases[0]), C.PHASE_UPPER)
+
 
 if __name__ == "__main__":
     unittest.main()

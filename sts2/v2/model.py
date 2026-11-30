@@ -57,7 +57,7 @@ class FastRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return F.rms_norm(x, self.normalized_shape, self.weight.to(dtype=x.dtype), self.eps)
+        return F.rms_norm(x, self.normalized_shape, self.weight.to(dtype=x.dtype), self.eps).to(dtype=x.dtype)
 
 
 class ModernBlock(nn.Module):
@@ -888,9 +888,9 @@ class SearchNetV2(nn.Module):
         k_layers: list[torch.Tensor] = []
         v_layers: list[torch.Tensor] = []
         for i in range(self.n_layers):
-            kv = self.prefix_kv_projs[i](s_h.to(dtype=self.prefix_kv_projs[i].weight.dtype))
+            kv = self.prefix_kv_projs[i](s_h)
             k, v = kv.chunk(2, dim=-1)
-            k = self.prefix_k_norms[i](k.view(B, S, self.n_heads, self.head_dim)).transpose(1, 2)
+            k = self.prefix_k_norms[i](k.view(B, S, self.n_heads, self.head_dim)).to(dtype=v.dtype).transpose(1, 2)
             v = v.view(B, S, self.n_heads, self.head_dim).transpose(1, 2)
             k_layers.append(k)
             v_layers.append(v)

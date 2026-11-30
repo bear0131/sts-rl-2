@@ -86,11 +86,11 @@ class RoomPrefixBank:
             for i, v in enumerate(t_cache.v_layers)
         ]
         self.s_k = [
-            grow_4d(None if self.s_k is None else self.s_k[i], k.shape[1], k.shape[3], sdtype)
+            grow_4d(None if self.s_k is None else self.s_k[i], k.shape[1], k.shape[3], k.dtype)
             for i, k in enumerate(s_cache.k_layers)
         ]
         self.s_v = [
-            grow_4d(None if self.s_v is None else self.s_v[i], v.shape[1], v.shape[3], sdtype)
+            grow_4d(None if self.s_v is None else self.s_v[i], v.shape[1], v.shape[3], v.dtype)
             for i, v in enumerate(s_cache.v_layers)
         ]
         self.s_valid = grow_mask(self.s_valid)
@@ -130,17 +130,17 @@ class RoomPrefixBank:
             assert self.t_hidden is not None and self.t_k is not None and self.t_v is not None
             assert self.s_k is not None and self.s_v is not None and self.s_valid is not None
             self.t_hidden[idx_t] = 0
-            self.t_hidden[idx_t, :S] = t_cache.s_hidden
+            self.t_hidden[idx_t, :S] = t_cache.s_hidden.to(dtype=self.t_hidden.dtype)
             for i in range(len(self.t_k)):
                 self.t_k[i][idx_t] = 0
-                self.t_k[i][idx_t, :, :S] = t_cache.k_layers[i]
+                self.t_k[i][idx_t, :, :S] = t_cache.k_layers[i].to(dtype=self.t_k[i].dtype)
                 self.t_v[i][idx_t] = 0
-                self.t_v[i][idx_t, :, :S] = t_cache.v_layers[i]
+                self.t_v[i][idx_t, :, :S] = t_cache.v_layers[i].to(dtype=self.t_v[i].dtype)
             for i in range(len(self.s_k)):
                 self.s_k[i][idx_t] = 0
-                self.s_k[i][idx_t, :, :S] = s_cache.k_layers[i]
+                self.s_k[i][idx_t, :, :S] = s_cache.k_layers[i].to(dtype=self.s_k[i].dtype)
                 self.s_v[i][idx_t] = 0
-                self.s_v[i][idx_t, :, :S] = s_cache.v_layers[i]
+                self.s_v[i][idx_t, :, :S] = s_cache.v_layers[i].to(dtype=self.s_v[i].dtype)
             self.s_valid[idx_t] = False
             self.s_valid[idx_t, :S] = t_cache.s_valid
             self.versions[stale_slots] = cur_versions[stale_slots]

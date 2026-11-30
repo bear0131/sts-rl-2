@@ -300,7 +300,10 @@ public:
         s.enteredAct4 = 0;
         ++s.prefixVersion;
         advanceRewardCursor(s.gc, s.cursor);
-        syncBattleEntry(s);
+        float dummyRew = 0.0f;
+        bool dummyDone = false;
+        std::vector<EpisodeRecord> dummyComp;
+        syncBattleEntry(idx, false, dummyRew, dummyDone, dummyComp);
     }
 
     // Step all `numEnvs_` slots in parallel.
@@ -397,7 +400,14 @@ public:
     }
 
 private:
-    void syncBattleEntry(EnvSlot &s) {
+    void syncBattleEntry(
+        int idx,
+        bool autoReset,
+        float &outRew,
+        bool &outDone,
+        std::vector<EpisodeRecord> &compOut
+    ) {
+        auto &s = slots_[idx];
         if (s.gc.outcome == GameOutcome::UNDECIDED && s.gc.screenState == ScreenState::BATTLE && !s.inBattle) {
             s.battleStartAct = s.gc.act;
             s.battleStartFloor = s.gc.floorNum;
@@ -407,9 +417,23 @@ private:
             s.bc = BattleContext{};
             s.bc.init(s.gc);
             s.inBattle = true;
-            s.atExitAnchor = false;
             s.pendingMultiMask = 0;
             ++s.prefixVersion;
+            if (s.bc.outcome == Outcome::PLAYER_VICTORY || s.bc.outcome == Outcome::PLAYER_ESCAPE) {
+                // Instant turn-0 win (e.g. Neow's Lament + Mercury Hourglass): jump straight to exit anchor!
+                s.atExitAnchor = true;
+            } else if (s.bc.outcome == Outcome::PLAYER_LOSS) {
+                // Instant turn-0 loss: settle defeat immediately!
+                s.bc.exitBattle(s.gc);
+                s.inBattle = false;
+                s.atExitAnchor = false;
+                outRew = 0.0f;
+                outDone = true;
+                compOut.push_back(makeEpisodeRecord(s, false));
+                if (autoReset) resetSlot(idx);
+            } else {
+                s.atExitAnchor = false;
+            }
         }
     }
 
@@ -542,7 +566,7 @@ private:
                 return;
             }
             // Note: on A20 Act 3 Boss 1 -> Boss 2, screenState is immediately BATTLE!
-            syncBattleEntry(s);
+            syncBattleEntry(idx, autoReset, outRew, outDone, compOut);
             return;
         }
 
@@ -604,7 +628,7 @@ private:
             if (autoReset) resetSlot(idx);
             return;
         }
-        syncBattleEntry(s);
+        syncBattleEntry(idx, autoReset, outRew, outDone, compOut);
     }
 
     EpisodeRecord makeEpisodeRecord(const EnvSlot &s, bool truncated) const {
