@@ -9,7 +9,10 @@ struct ProjectedButtons {
  Slots<198> mask;
  unsigned by_id[198];
  int count;
- unsigned char sourceTargets[15];
+ union {
+     unsigned char sourceTargets[15];
+     struct { unsigned char zone, count; } selection;
+ };
 
  // A source choice changes only the policy prefix. All native target handles
  // were enumerated on this same battle page before source IDs were collapsed.

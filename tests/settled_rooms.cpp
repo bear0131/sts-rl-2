@@ -71,7 +71,8 @@ void checkSearchService(Arena &mem, const Module &module) {
     const auto counts = mem.allocate(12 * sizeof(int)), rooms = mem.allocate(sizeof(RoomBatch));
     const auto delivered = mem.allocate(sizeof(int)), marks = mem.allocate(4 * sizeof(unsigned));
     const auto work = mem.allocate(sizeof(StudentWork)), service = mem.allocate(sizeof(SearchService));
-    const auto open = mem.allocate(sizeof(Word)), word = mem.allocate(sizeof(unsigned));
+    const auto open = mem.allocate(sizeof(Word)), committed = mem.allocate(sizeof(Word));
+    const auto word = mem.allocate(sizeof(unsigned));
     const auto cursor = mem.allocate(sizeof(StudentCursor));
     const ReadyPages pages{reinterpret_cast<unsigned *>(word), nullptr, 32};
     const StudentReady fifo{pages, nullptr, reinterpret_cast<StudentCursor *>(cursor), 31};
@@ -94,7 +95,7 @@ void checkSearchService(Arena &mem, const Module &module) {
         module.runOn(s, "room_packet_condition", 1, 1, outer, drain, counts, rooms, delivered);
     });
     body.kernels([&](CUstream s) {
-        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, queues, service);
+        module.runOn(s, "room_continue_search_service", 1, 32, outer, open, committed, queues, service);
     });
     mark(outer, 3);
     CUgraphConditionalHandle grids[4];
@@ -143,6 +144,9 @@ void checkSearchService(Arena &mem, const Module &module) {
     run({1, 0, 0}, 0, 0, 0, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 1}, 3, 0, 4, 1, 1, 1, {1, 0, 0, 0}, 0);
     run({1, 1, 0}, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, 0);
+    // With every search queue empty, a committed action still wakes the device service.
+    check(cuMemsetD32Async(committed, 1, 1, nullptr), "publish committed game");
+    run({1, 0, 0}, 0, 0, 0, 1, 0, 0, {1, 0, 0, 1}, 0);
     auto checkGrid = [&](int rows, int tokens, int queries, int actions, int expected) {
         const int totals[] = {tokens, queries, 0, 0, rows, actions};
         check(cuMemcpyHtoD(frameTotals, totals, sizeof(totals)), "set packed frame totals");

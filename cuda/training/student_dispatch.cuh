@@ -3,12 +3,21 @@
 #include "training/upper_room.h"
 #include "training/teacher_frame.h"
 #include "training/relic_vector.cuh"
+#include "projected_observation.cuh"
 #define STS_FRAME_SELECTIONS
 #include "training/branch_vector_cache.cuh"
 #undef STS_FRAME_SELECTIONS
 namespace student_dispatch {
 using namespace sts::train;
 using namespace successor_branches;
+struct SelectionObservation {
+    const deck_input::ProjectedButtons &page;
+    template<class Row> void operator()(const sts::BattleContext &battle, Row &row) const {
+        struct Choices { int zone; SelectionCards cards; };
+        device_state::require(battle.inputState == sts::InputState::CARD_SELECT);
+        compact_leaf::packWithChoices<false>(battle, row, Choices{page.selection.zone, {battle, page}});
+    }
+};
 inline void returnChoice(SearchQueues queues, SearchLeaf &leaf, unsigned bits) {
     leaf.chosen = bits;
     publishPage(queues.rules, leaf.page);
@@ -80,7 +89,8 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                 b, moves.by_id, moves.mask, moves.count, 0, leaf.prefix, weights, bits, frame.keys + actionStart,
                 nullptr, nullptr, nullptr, nullptr, nullptr, frame.meta + row * 4, nullptr, allocator, studentButtons, 0,
                 rawSpace + row * deck_input::RAW, catSpace + row * deck_input::CAT, legal,
-                frame.selected + row * 10, frame.remaining + row, false, frame.masks + row * 8);
+                frame.selected + row * 10, frame.remaining + row, false, frame.masks + row * 8,
+                deck_input::LocalActions{}, SelectionObservation{moves});
             device_state::require(!allocator[2] && frame.meta[row * 4 + 3]);
             frame.meta[row * 4 + 2] = actionStart;
             for (int i = 0; i < 7; ++i) frame.legal[row * 7 + i] = legal[i];

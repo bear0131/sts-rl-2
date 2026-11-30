@@ -17,7 +17,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                               CUdeviceptr exits, CUdeviceptr exitCount, sts::train::RealWork real,
                               sts::train::ScoreWork scores, const ResidentRooms &resident, CUdeviceptr made,
                               const sts::train::Checkpoint &cp, sts::train::DeviceTrajectory archive,
-                              int physicalPages, const std::vector<int> &sizes) {
+                              int physicalPages, const std::vector<int> &sizes, CUdeviceptr rootData,
+                              CUdeviceptr origins, CUdeviceptr branchData) {
     using namespace sts::train;
     const auto &rooms = resident.module;
     const auto roomStates = resident.states;
@@ -166,7 +167,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
                 }
                 model.enterRooms(rows, shape, count);
                 rooms.run("room_write_entrances", len, 64, roomStates, expiryOwners, entries);
-                live.run("rollout_enter_battles", (len + 7) / 8, 8, states, made, entries, expiryOwners, len);
+                live.run("rollout_enter_battles", (len + 7) / 8, 8, states, made, entries, expiryOwners, len, rootData, origins);
                 live.run("rollout_admit_room_roots", len, 64, entries, expiryOwners, len, upper,
                          cp.normalBudget, cp.bossBudget, lanes, prefix, budgets, inventory, inputs, growing,
                          boss, real, scores, worlds, false);
@@ -188,15 +189,17 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     live.run("rollout_open_pages", (pageWords + 127) / 128, 128, pool);
     const auto previousDelivery = mem.allocate(sizeof(int));
     const auto service = mem.allocate(sizeof(SearchService));
+    auto finishGames = [&](CUstream s, CUdeviceptr successors) {
+        live.runOn(s, "rollout_finish_decision", successors ? count : std::min(count, 32), 128, real, scores,
+                   states, leases, progress, played, worlds, budgets, cap, remaining, inventory, exits, upper, successors);
+    };
     auto preparePacket = [&](CUstream stream, CUgraphConditionalHandle flag, CUgraphConditionalHandle drain) {
         live.runOn(stream, "rollout_reduce_ready", std::min(count, 32), 128, scores, cap, budgets, order, remaining);
         check(cuMemsetD8Async(totals, 0, sizeof(DispatchCounts), stream), "clear packet counts");
         live.runOn(stream, "rollout_teacher_inputs", liveBatch, 128, scores, real, states, storage, lanes, prefix,
                  progress, cap, weights, inventory, boss, teacherRows, totals + 5 * sizeof(int), teacherRaw,
                  teacherCat, remaining, CUdeviceptr{}, 0, pool);
-        live.runOn(stream, "rollout_apply_real", (count + 31) / 32, 32, real, states, lanes, prefix, remaining);
-        live.runOn(stream, "rollout_finish_decision", std::min(count, 32), 128, real, scores, states, leases, progress,
-                 played, worlds, budgets, cap, remaining, inventory, exits, upper);
+        finishGames(stream, CUdeviceptr{});
         check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(memo.rawCount), 0, 1, stream), "clear exit count");
         check(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(memo.table), ~0u, 2 * exitBatch, stream), "clear exit lookup");
         live.runOn(stream, "rollout_ready_exits", exitBatch, 128, scores, exits, shards, memo.raw, memo.rawCount);
@@ -223,6 +226,8 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     const int normalBlocks = std::min((physicalPages + 3) / 4, live.residentBlocks("rollout_normal_search_decisions", 128));
     const int inputBlocks = std::min(batch, live.residentBlocks("rollout_student_inputs", 128));
     auto runRules = [&](GraphBody &body, RuleBatches batches) {
+        const auto committed = body.condition();
+        const auto successors = mem.allocate(count * sizeof(int), false);
         const auto roots = body.condition(), seeds = body.condition(), actions = body.condition();
         const auto effects = body.condition(), normal = body.condition(), decisions = body.condition();
         body.kernels([&](CUstream s) {
@@ -231,7 +236,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_collect_rule_stages", pageBlocks, 128, queues.rules, queues.effects,
                        queues.normal, queues.decisions, batches);
             rooms.runOn(s, "room_select_rule_stages", 1, 32, roots, seeds, actions, effects, normal, decisions,
-                        real.window.open, pool, batches);
+                        committed, real.head, real.window.open, pool, batches);
         });
         // The service phases own disjoint work. Fork each from the same snapshot.
         auto job = [&](CUgraphConditionalHandle flag, auto launch) {
@@ -240,13 +245,17 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             child.kernels(launch);
             return parent.last;
         };
+        const auto advanced = job(committed, [&](CUstream s) {
+            live.runOn(s, "rollout_apply_real", (count + 7) / 8, 8, real, states, lanes, prefix, remaining, successors);
+            finishGames(s, successors);
+        });
         const auto opened = job(roots, [&](CUstream s) {
             live.runOn(s, "rollout_open_search_roots", (count + 31) / 32, 32, lanes, states, prefix, budgets,
                        order, worlds, cap, remaining, pool, real, scores);
         });
         const auto seeded = job(seeds, [&](CUstream s) {
             live.runOn(s, "rollout_seed_worlds", (physicalPages + 31) / 32, 32, lanes, states, prefix,
-                       order, cap, storage, leases, progress, queues);
+                       order, cap, storage, leases, progress, queues, branchData);
         });
         const auto started = job(actions, [&](CUstream s) {
             live.runOn(s, "rollout_start_search_actions", pageBlocks, 128, batches.actions, storage, progress,
@@ -265,12 +274,12 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             live.runOn(s, "rollout_normal_search_decisions", normalBlocks, 128, batches.normal, storage,
                        progress, pageButtons, queues);
         });
-        body.join({opened, seeded, started, settled, hands, observed});
+        body.join({advanced, opened, seeded, started, settled, hands, observed});
     };
     StudentDeviceGraph ruleGraph([&](GraphBody &root, StudentDeviceGraph &) {
         const auto flag = root.condition();
         auto condition = [&](CUstream s) {
-            rooms.runOn(s, "room_rule_service_condition", 1, 32, flag, real.window.open, queues, service);
+            rooms.runOn(s, "room_rule_service_condition", 1, 32, flag, real.window.open, real.head, queues, service);
         };
         root.kernels(condition);
         auto sweep = root.branch(flag, CU_GRAPH_COND_TYPE_WHILE);
@@ -331,7 +340,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         harvest.kernels([&](CUstream s) { preparePacket(s, outer, drain); });
         epoch.join({ruleSweep.last, epoch.last});
         epoch.kernels([&](CUstream s) {
-            rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, queues, service);
+            rooms.runOn(s, "room_continue_search_service", 1, 32, outer, real.window.open, real.head, queues, service);
         });
     });
     SearchStream rules, continuation;
@@ -399,7 +408,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
             model.enterRooms(reinterpret_cast<const UpperRow *>(entranceRows), opening, count);
             rooms.run("room_write_entrances", opening.count, 64, roomStates, entryOwners, entries);
             live.run("rollout_enter_battles", (opening.count + 7) / 8, 8, states, made, entries, entryOwners,
-                     opening.count);
+                     opening.count, rootData, origins);
             live.run("rollout_admit_room_roots", opening.count, 64, entries, entryOwners, opening.count, upper,
                      cp.normalBudget, cp.bossBudget, lanes, prefix, budgets, inventory, inputs, growing, boss,
                      real, scores, worlds, true);
@@ -479,7 +488,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         if (const int n = sizes[1]) {
             const auto ids = entryOwners;
             rooms.run("room_write_entrances", n, 64, roomStates, ids, entries);
-            live.run("rollout_enter_battles", (n + 7) / 8, 8, states, made, entries, ids, n);
+            live.run("rollout_enter_battles", (n + 7) / 8, 8, states, made, entries, ids, n, rootData, origins);
             live.run("rollout_admit_room_roots", n, 64, entries, ids, n, upper, cp.normalBudget, cp.bossBudget,
                      lanes, prefix, budgets, inventory, inputs, growing, boss, real, scores, worlds, false);
         }
@@ -500,7 +509,9 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
     result.upperLanes = upper;
     result.rooms = readback<UpperReceipt>(upperTrace, std::size_t(count) * real.window.limit);
     result.timeLimits = readback<TimeLimitValue>(timeLimits, std::size_t(count) * real.window.limit);
+    int advancedBeforeValue = 0;
     for (const auto &step : result.steps) {
+        advancedBeforeValue += step.advancedBeforeValue;
         result.buttons += step.buttons;
         result.draws += step.draws;
         result.forced += step.forced;
@@ -508,6 +519,7 @@ SearchTotals runStudentSearch(Arena &mem, const Module &live, sts::train::Combat
         result.losses += step.losses;
         result.cutoffs += step.cuts;
     }
+    std::cout << "real_successors_before_teacher=" << advancedBeforeValue << std::endl;
     require(studentDecisions == static_cast<Word>(result.draws), "device student draw count differs from search leaves");
     std::cout << "device_student_packets=" << packets << " student_decisions=" << studentDecisions
               << " host_receipts=" << hostReceipts << " student_only_host_receipts=0" << std::endl;

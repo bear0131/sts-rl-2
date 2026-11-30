@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 #include "training/ready_pages.cuh"
 #include "training/student_admission.cuh"
+#include "leaf_growth_probe.cuh"
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -181,6 +182,20 @@ int main() {
         check(cudaStreamCreateWithFlags(&a, cudaStreamNonBlocking));
         check(cudaStreamCreateWithFlags(&b, cudaStreamNonBlocking));
         exercise(*data, a, b);
+        int *growth;
+        check(cudaMallocManaged(&growth, 9 * sizeof(int)));
+        test_leaf_growth<<<1,32,0,a>>>(growth);
+        check(cudaStreamSynchronize(a));
+        for (int slot = 0; slot < 9; ++slot) {
+            int expected = -1;
+            auto visit = [&](int i) {
+                if (slot < 8 && i % 12 - 2 == slot && i % 5 != 0) expected = i;
+            };
+            for (int i = 0; i < 97; ++i) visit(i);
+            for (int i = 5; i < 12; ++i) visit(i);
+            if (growth[slot] != expected) throw std::runtime_error("deck growth write order");
+        }
+        check(cudaFree(growth));
         check(cudaStreamDestroy(a));
         check(cudaStreamDestroy(b));
         check(cudaFree(data));

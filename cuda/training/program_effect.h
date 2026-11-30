@@ -2,15 +2,8 @@
 // expressed as a numbered rule keep a callable. The slow and fast executors
 // consume the same operands and can pass pending work without re-enqueueing it.
 #pragma once
+#include "training/rule_operands.h"
 namespace sts {
-struct RuleOperands {
-    int id;
-    int args[8];
-    template<int Id, class... T> static RuleOperands make(T... values) {
-        static_assert(Id > 0 && sizeof...(T) <= 8);
-        return {Id, {int(values)...}};
-    }
-};
 class ProgramEffect {
     using Callback = std::function<void(BattleContext &)>;
     enum class Kind { callback, numbered, opening };

@@ -248,8 +248,10 @@ extern "C" __global__ void rollout_teacher_choose(sts::train::ScoreWork scores, 
         return;
     }
     const float *p = logp + i * public_buttons;
-    for (int k = t; k < public_buttons; k += 32)
-        scores.behavior[g * public_buttons + k] = p[k];
+    const int pos = row.step * real.window.games + g;
+    if (real.window.behavior)
+        for (int k = t; k < public_buttons; k += 32)
+            real.window.behavior[pos * public_buttons + k] = p[k];
     __syncwarp();
     __shared__ double cdf[public_buttons];
     const int selected =
@@ -257,14 +259,15 @@ extern "C" __global__ void rollout_teacher_choose(sts::train::ScoreWork scores, 
     if (!t) {
         device_state::require(isfinite(values[i]) && selected >= 0 && row.bits[selected] != ~0u &&
                               isfinite(p[selected]));
-        auto &r = real.rows[g];
-        r.value = values[i];
-        r.logp = p[selected];
+        auto &record = real.window.steps[pos];
+        record.value = values[i];
+        record.logp = p[selected];
         if (row.nLegal != 1) {
-            r.button = selected;
-            r.bits = row.bits[selected];
-            successor_branches::pushRange(real.head, real.next, g, g);
+            real.rows[g].button = selected;
+            real.rows[g].bits = row.bits[selected];
         }
-        release_decision(real.window,g,remaining);
+        publishReceipt(real.window, g, record, teacherWritten);
+        atomicSub(remaining, 1);
+        if (row.nLegal != 1) successor_branches::pushRange(real.head, real.next, g, g);
     }
 }

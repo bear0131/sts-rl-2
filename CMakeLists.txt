@@ -59,6 +59,7 @@ target_link_libraries(sts-native-checkpoint-test PRIVATE sts_training_checkpoint
 add_executable(sts-branch-rules-test tests/branch_rules.cpp)
 target_include_directories(sts-branch-rules-test PRIVATE cuda)
 target_link_libraries(sts-branch-rules-test PRIVATE sts_game)
+add_test(NAME branch-selections COMMAND sts-branch-rules-test --selections)
 set(STS_BATTLE_ROOT_PACKET "" CACHE FILEPATH "Archived combat roots for rule-equivalence tests")
 if(STS_BATTLE_ROOT_PACKET)
     add_test(NAME branch-rules COMMAND sts-branch-rules-test "${STS_BATTLE_ROOT_PACKET}")

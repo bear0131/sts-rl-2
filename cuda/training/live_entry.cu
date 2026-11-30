@@ -18,12 +18,12 @@
 #include "../../game/include/combat/RoomOpening.h"
 extern "C" __global__ void rollout_enter_battles(sts::BattleContext *states, int *made,
                                                  const sts::train::BattleEntrance *entries,
-                                                 const int *owners, int count) {
+                                                 const int *owners, int count, sts::BattleBranchData *data, sts::BattleOrigin *origins) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= count) return;
     const int g = owners[row];
     if (made[g]) states[g].~BattleContext();
-    auto &battle = *new (states + g) sts::BattleContext();
+    auto &battle = *new (states + g) sts::BattleContext(data + g, origins + g);
     const auto &entry = entries[g];
     sts::startRoomBattle(battle, entry, entry.encounter, entry.burningBuff,
                          [](const sts::MonsterGroup &group) { return hasBossMonster(group); });
@@ -74,7 +74,7 @@ extern "C" __global__ void rollout_admit_room_roots(
         prefixes[g]=split_target::mode;
         cursors[g]=upper[g].decision;
         real.window.position[g]=int(upper[g].decision.ordinal-upper[g].first);
-        real.window.arrivals[g]=worlds[g]=scores.received[g]=scores.published[g]=0;
+        worlds[g]=scores.received[g]=scores.published[g]=0;
         real.rows[g]={};real.rooms.notice[g]={};
         real.boundaryHeaders[g*5]=0;
         for(int k=0;k<3;++k)inputs[g*68+64+k]=entry.keys[k];
@@ -85,36 +85,41 @@ extern "C" __global__ void rollout_admit_room_roots(
 }
 
 // Only committed game work enters this queue. Keep the game on its own GPU
-// page and yield a long effect chain without holding any search worker.
+// page while the independent rule stages and the teacher consume their own work.
 extern "C" __global__ void rollout_apply_real(sts::train::RealWork work, sts::BattleContext *games,
-                                              sts::rollout::Decision *cursors, int *prefixes, int *remaining) {
+                                              sts::rollout::Decision *cursors, int *prefixes, int *remaining,
+                                              int *successors) {
+    const int worker = blockIdx.x * blockDim.x + threadIdx.x;
+    if (worker >= work.window.games) return;
+    successors[worker] = -1;
     const int game = successor_branches::popTask(work.head, work.next);
     if (game < 0)
         return;
     auto &row = work.rows[game];
     auto &state = games[game];
-    bool pending = true;
-    if (!row.started) {
-        bool moved;
-        pending = begin_live_choice(state, prefixes[game], row.bits, moved);
-        row.moved = moved;
-        row.started = 1;
-    }
-    for (int effect = 0; effect < 4 && pending; ++effect)
-        pending = successor_branches::step(state);
-    if (pending) {
-        successor_branches::pushRange(work.head, work.next, game, game);
-        return;
-    }
+    device_state::require(!row.started);
+    bool moved;
+    bool pending = begin_live_choice(state, prefixes[game], row.bits, moved);
+    row.moved = moved;
+    row.started = 1;
+    if (pending) state.resolveDecision();
     if (state.outcome != sts::Outcome::UNDECIDED) {
         int *header = work.boundaryHeaders + 5 * game;
         export_battle(state, work.boundaryWords + 8192 * game, header);
         device_state::require(header[0] > 0 && header[0] <= 8192 && header[4]);
     }
     row.nextOrdinal = ++cursors[game].ordinal;
-    row.otherWork = atomicAdd(remaining,0) - (2-atomicAdd(work.window.arrivals+game,0));
-    device_state::require(row.otherWork >= 0);
-    release_decision(work.window,game,remaining);
+    const int step = work.window.position[game];
+    auto &record = work.window.steps[step * work.window.games + game];
+    const auto &clock = work.rooms.clock[game];
+    const bool teacherDone = decisionReceipts(record) & teacherWritten;
+    row.otherWork = max(0, atomicAdd(remaining, 0) - (teacherDone ? 1 : 2));
+    if (state.outcome == sts::Outcome::UNDECIDED && step + 1 < work.window.limit &&
+        clock.elapsed + int((row.bits >> 29) != 7) < clock.limit) {
+        successors[worker] = game;
+    } else {
+        publishReceipt(work.window, game, record, atRoomBoundary);
+    }
 }
 
 #include "training/combat_window.cuh"
@@ -125,12 +130,13 @@ extern "C" __global__ void rollout_expired_anchors(const sts::BattleContext *gam
 }
 
 extern "C" __global__ void rollout_restore_battles(sts::BattleContext *states, int *made,
-                                                   unsigned long long *words, const int *lengths, int count) {
+                                                   unsigned long long *words, const int *lengths, int count,
+                                                   sts::BattleBranchData *data, sts::BattleOrigin *origins) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count)
         return;
     device_state::require(!made[i] && lengths[i] > 0 && lengths[i] <= 8192);
-    auto &battle = *new (states + i) sts::BattleContext{};
+    auto &battle = *new (states + i) sts::BattleContext(data + i, origins + i);
     device_state::Archive<true> input{words + i * 8192, lengths[i]};
     input.field(battle);
     device_state::require(input.at == lengths[i] && battle.outcome == sts::Outcome::UNDECIDED);
@@ -150,12 +156,12 @@ extern "C" __global__ void rollout_restore_exits(sts::BattleContext *states, int
                                                  const sts::train::RunInventory *inventory,
                                                  sts::train::ExitRow *output, int rootBase, int leafBase,
                                                  int count, sts::train::RoomFlow rooms,
-                                                 const sts::rollout::Decision *lanes) {
+                                                 const sts::rollout::Decision *lanes, sts::BattleBranchData *data, sts::BattleOrigin *origins) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count)
         return;
     device_state::require(!made[i] && lengths[i] > 0 && lengths[i] <= 8192);
-    auto &battle = *new (states + i) sts::BattleContext{};
+    auto &battle = *new (states + i) sts::BattleContext(data + i, origins + i);
     device_state::Archive<true> in{words + i * 8192, lengths[i]};
     in.field(battle);
     device_state::require(in.at == lengths[i] && battle.outcome != sts::Outcome::UNDECIDED);
@@ -176,4 +182,9 @@ extern "C" __global__ void rollout_release_saved_anchors(sts::train::RoomFlow ro
     device_state::require(row.anchor && !row.ready && isfinite(values[i]));
     row.value = values[i];
     rooms.publish(first + i);
+}
+
+extern "C" __global__ void rollout_battle_storage_layout(int *out) {
+    out[0] = sizeof(sts::BattleBranchData);
+    out[1] = sizeof(sts::BattleOrigin);
 }

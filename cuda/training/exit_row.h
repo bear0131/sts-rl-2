@@ -63,8 +63,7 @@ STS_EXIT_HD inline float exitCounter(RelicId id, float initial, const Player &p)
         return initial;
     }
 }
-STS_EXIT_HD inline void writeExit(const BattleContext &b, const RunInventory &inventory, int owner, int leaf,
-                                  ExitRow &out) {
+STS_EXIT_HD inline void writeExitHeader(const BattleContext &b, int owner, int leaf, ExitRow &out) {
     out.owner = owner;
     out.leaf = leaf;
     out.hp = (b.player.curHp < 200 ? b.player.curHp : 200) / 200.f;
@@ -75,6 +74,10 @@ STS_EXIT_HD inline void writeExit(const BattleContext &b, const RunInventory &in
         const int id = j < b.potionCapacity ? int(b.potions[j]) : 0;
         out.potions[j] = id > int(Potion::EMPTY_POTION_SLOT) ? id - 1 : 0;
     }
+}
+STS_EXIT_HD inline void writeExit(const BattleContext &b, const RunInventory &inventory, int owner, int leaf,
+                                  ExitRow &out) {
+    writeExitHeader(b, owner, leaf, out);
     for (int j = 0; j < inventory.relicCount; ++j)
         out.counters[j] =
             exitCounter(RelicId(inventory.relics[j] - 1), inventory.initialCounters[j], b.player);

@@ -8,9 +8,31 @@ import subprocess
 import tempfile
 
 from build_cuda import search_rule_overlay, sha
-from training_rule_program import emit
+from native_rule_instructions import emit_native_rules
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def emit_projected_observation(deck, output):
+    """Compile the pinned observation schema with the page's immutable candidate list."""
+    source = (deck / "compact-observation-device.h").read_text()
+    begin = "template <bool IncludePileHistograms = true, typename Output>"
+    end = "template <bool IncludePileHistograms = true>\ninline Row pack("
+    if source.count(begin) != 1 or source.count(end) != 1:
+        raise ValueError("observation schema entry points changed")
+    body = source[source.index(begin):source.index(end)]
+    for old, new in (
+        (begin, "template <bool IncludePileHistograms, typename Output, typename Choices>"),
+        ("void packInto(const sts::BattleContext &bc, Output &row)",
+         "void packWithChoices(const sts::BattleContext &bc, Output &row, const Choices &choices)"),
+        ("    const auto choices = sts::search::combatChoices(bc);\n", ""),
+    ):
+        if body.count(old) != 1:
+            raise ValueError("observation schema candidate input changed")
+        body = body.replace(old, new)
+    (output / "projected_observation.cuh").write_text(
+        "#pragma once\nnamespace compact_leaf {\n" + body + "}\n"
+    )
 
 
 def build(inputs, output, compiler, architecture, student_modules=None):
@@ -37,7 +59,8 @@ def build(inputs, output, compiler, architecture, student_modules=None):
         patched = search_rule_overlay(continuation, stage / "base")
         shutil.copyfile(patched / "src/combat/BattleContext.cpp", game / "src/combat/BattleContext.cpp")
         program = stage / "program"
-        emit(game, program, flat=True, plain=True)
+        emit_native_rules(game, program)
+        emit_projected_observation(deck, program)
         cuda = ROOT / "cuda"
         subprocess.run(
             [
