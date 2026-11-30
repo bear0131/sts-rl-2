@@ -15,7 +15,7 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def build(source, configured, out):
+def build(source, configured, out, *, check_zone_vectors=False):
     out.mkdir()
     production = source / "src"
     main = (production / "branch_packet.cpp").read_text()
@@ -94,6 +94,9 @@ def build(source, configured, out):
     std::cout << "mode=" << mode << " remaining_tape_entries=" << remainingEntries << std::endl;
     """
     search = replace_once(search, "    return result;", audit + "\n    return result;")
+    if check_zone_vectors:
+        from check_zone_vectors import add_counts
+        search = add_counts(search)
     for name, contents in [("branch_packet.cpp", main), ("student_search.inc", search)]:
         (out / name).write_text(contents)
     gpu_source = Path(__file__).with_name("native_student_tape.cu")
@@ -118,5 +121,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source", "configured", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--check-zone-vectors", action="store_true",
+                        help="read reuse counts from the device module instrumented by check_zone_vectors.py")
     args = parser.parse_args()
-    build(args.source.resolve(), args.configured.resolve(), args.out.resolve())
+    build(args.source.resolve(), args.configured.resolve(), args.out.resolve(), check_zone_vectors=args.check_zone_vectors)

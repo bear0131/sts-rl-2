@@ -62,9 +62,9 @@ inline void follow_rules(LiveInputs& branch, const sts::BattleContext& b, int ro
     branch.value_mode = mode;
 }
 
-struct LiveVectors : BranchVectors {
+template<class Cache> struct PageVectors : BranchVectors {
     long long base_words;
-    LiveInputs* branch;
+    Cache* branch;
     long long offset(int slot) const { return base_words + BranchVectors::offset(slot); }
     template<class Scalars, class Categories>
     void update(const sts::BattleContext& battle, const unsigned long long* weights, Scalars s, Categories c,
@@ -80,5 +80,6 @@ struct LiveVectors : BranchVectors {
                             prefix, dim);
     }
 };
+using LiveVectors = PageVectors<LiveInputs>;
 struct LiveActions : BranchActions { static constexpr bool write_frame_mask = false; };
 } // namespace training_battle

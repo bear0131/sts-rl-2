@@ -10,6 +10,49 @@
 namespace student_dispatch {
 using namespace sts::train;
 using namespace successor_branches;
+// The branch page is the sole owner of its mutations until it publishes a
+// student decision. Reading this receipt clears only the observed zone bits.
+struct StudentPageInputs {
+    training_battle::BranchInputs row;
+    training_battle::RelicCounters relic[2];
+    unsigned long long generation, simulated;
+    int root, initialized, prefix, native;
+    unsigned availableZones;
+    deck_input::IntentFields intents[5];
+    bool rememberIntent(int i, deck_input::IntentFields current) {
+        const auto previous = intents[i];
+        intents[i] = current;
+        return previous.damage != current.damage || previous.hits != current.hits || previous.kind != current.kind;
+    }
+
+    void follow(sts::BattleContext &battle, int game, unsigned long long identity,
+                unsigned long long transitions, int currentPrefix) {
+        using namespace training_battle;
+        const bool ordinary = deck_input::native_turn(battle, currentPrefix, false);
+        const unsigned available = (((1u << battle.cards.cardsInHand) - 1) << 1) |
+                                   (((1u << battle.monsters.monsterCount) - 1) << 11) |
+                                   (((1u << battle.potionCapacity) - 1) << 16);
+        const unsigned dirty = takeEntityWrites(battle) | (available ^ availableZones);
+        if (!initialized || generation != identity || root != game) {
+            row.admit();
+        } else if (ordinary != bool(native) || simulated != transitions) {
+            const unsigned retained = ordinary && native ? (row.valid[0] & zoneSlots & ~dirty) : 0;
+            row.discard_vectors();
+            row.valid[0] = retained;
+        } else {
+            row.valid[0] &= ~dirty;
+        }
+        row.select(prefix, currentPrefix);
+        row.valid[0] &= ~1u;
+        root = game;
+        generation = identity;
+        simulated = transitions;
+        prefix = currentPrefix;
+        native = ordinary;
+        initialized = 1;
+        availableZones = available;
+    }
+};
 struct SelectionObservation {
     const deck_input::ProjectedButtons &page;
     template<class Row> void operator()(const sts::BattleContext &battle, Row &row) const {
@@ -34,7 +77,7 @@ extern "C" __global__ void rollout_student_layout(int *out) {
     out[7] = sizeof(sts::train::SearchQueues);
     out[8] = sizeof(sts::train::CombatStep);
     out[9] = sizeof(sts::train::RealWork);
-    out[10] = sizeof(training_battle::LiveInputs);
+    out[10] = sizeof(student_dispatch::StudentPageInputs);
     out[11] = sizeof(deck_input::ProjectedButtons);
 }
 extern "C" __global__ void rollout_remaining(int *remaining, int *counts, const int *publishedRooms) {
@@ -61,11 +104,11 @@ extern "C" __global__ void rollout_student_charges(sts::train::StudentReady queu
 
 extern "C" __global__ void
 rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *progress,
-                       const sts::BattleContext *pages, const unsigned long long *weights,
+                       sts::BattleContext *pages, const unsigned long long *weights,
                        const sts::train::RunInventory *inventory, const float *contexts,
                        const int *growth, int cap, sts::train::PackedStudent frame,
                        sts::train::StudentWork *work, float *rawSpace, int *catSpace,
-                       training_battle::LiveInputs *cache, const int *positions,
+                       student_dispatch::StudentPageInputs *cache, const int *positions,
                        const deck_input::ProjectedButtons *buttons, sts::train::VariantCache variants) {
     using namespace student_dispatch;
     static_assert(deck_input::TOKENS == studentSlots);
@@ -107,13 +150,13 @@ rollout_student_inputs(sts::train::SearchQueues queues, sts::train::SearchLeaf *
                 if (changed) variants.changed[atomicAdd(work->counts + 2, 1)] = row;
             }
             const auto generation = (static_cast<unsigned long long>(positions[g]) << 32) | unsigned(task);
-            training_battle::follow_rules(cached, b, g, generation, leaf.transitions, leaf.prefix, 0);
+            cached.follow(pages[page], g, generation, leaf.transitions, leaf.prefix);
         }
         __syncthreads();
         const int nt = frame.tokenCapacity, nb = frame.capacity * ((studentSlots + 15) / 16);
         const long long offset = static_cast<long long>(page) * (sizeof(cached) / sizeof(float));
-        training_battle::LiveVectors carried{{&cached.row, 0}, offset, &cached};
-        training_battle::write_row<false, false, true>(training_battle::Block{}, scratch, b, row, leaf.prefix, false,
+        training_battle::PageVectors<StudentPageInputs> carried{{&cached.row, 0}, offset, &cached};
+        training_battle::write_row<false, false, true, true>(training_battle::Block{}, scratch, b, row, leaf.prefix, false,
             weights, frame.meta, allocator, rawSpace, catSpace, frame.legal, inv.relics, inv.initialCounters,
             contexts + g * 68, frame.masks, frame.features, frame.symbols, frame.slots, frame.present, frame.queries,
             frame.blocks1, frame.blocks2, frame.actionOwners, frame.starts, frame.lengths, frame.queryMap, frame.scores,

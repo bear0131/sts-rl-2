@@ -18,7 +18,8 @@ struct RowScratch {
   int token_slot[deck_input::TOKENS];
   int token_base, query_base, block1_base, block2_base, overflow;
 };
-template<bool separate_normal_features = false, bool layout_only = false, bool branch_legal = false, class Group,
+template<bool separate_normal_features = false, bool layout_only = false, bool branch_legal = false,
+         bool observe_enemy_intents = false, class Group,
          class Carried = NoChainVectors>
 inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext &battle,
     int row, int prefix, bool value_mode, const unsigned long long *weights,
@@ -89,6 +90,16 @@ inline void write_row(Group group, RowScratch &scratch, const sts::BattleContext
   const bool native = deck_input::native_turn(battle, prefix, value_mode);
   if (!separate_normal_features && native && tid < 5)
     scratch.intents[tid] = deck_input::normal_intent(battle, tid);
+  if constexpr (observe_enemy_intents) {
+    static_assert(!separate_normal_features);
+    // The monster can keep every field while the player becomes Vulnerable
+    // or turns to face a different target. Compare the final displayed intent.
+    if (native && tid < 32) {
+      const bool changed = tid < 5 && carried.branch->rememberIntent(tid, scratch.intents[tid]);
+      const unsigned changes = __ballot_sync(0xffffffffu, changed);
+      if (!tid) carried.state->valid[0] &= ~(changes << 11);
+    }
+  }
   for (int sl = tid; sl < 161; sl += group.width()) {
     int query = -1;
     if (sl < deck_input::TOKENS) {

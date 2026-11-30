@@ -99,6 +99,29 @@ def object_instructions(source):
     return source, cases
 
 
+def emit_observed_zones(game, program):
+    # Only the native rollout owns these mutable page types. Their archive
+    # visitors serialize the same game fields as the canonical simulator.
+    header = (game / "include/combat/CardManager.h").read_text()
+    header = replace_once(header, "namespace sts {", '#include "training/observed_zones.h"\nnamespace sts {')
+    header = replace_once(header, "std::array<CardInstance, MAX_HAND_SIZE> hand;",
+                          "training_battle::ObservedSlots<CardInstance, MAX_HAND_SIZE> hand;")
+    for pile in ("drawPile", "discardPile", "exhaustPile"):
+        pattern = rf"^(\s*)(std::vector<CardInstance>|fixed_list<CardInstance, MAX_GROUP_SIZE>) {pile};"
+        header, count = re.subn(pattern, rf"\1training_battle::StudentPile<\2, training_battle::PileWrites> {pile};",
+                                header, flags=re.M)
+        if count not in (1, 2):
+            raise ValueError(f"missing native card zone {pile}")
+    write(program / "combat/CardManager.h", header)
+    enemies = (game / "include/combat/MonsterGroup.h").read_text()
+    enemies = replace_once(enemies, "namespace sts {", '#include "training/observed_zones.h"\nnamespace sts {')
+    write(program / "combat/MonsterGroup.h", replace_once(enemies, "std::array<Monster, 5> arr;",
+                                                           "training_battle::ObservedSlots<Monster, 5> arr;"))
+    path = program / "combat/BattleContext.h"
+    write(path, replace_once(path.read_text(), "std::array<Potion, 5> potions;",
+                             "training_battle::ObservedSlots<Potion, 5> potions;"))
+
+
 def emit_native_rules(game, program):
     emit(game, program, flat=True, plain=True)
     api = program / "combat/Actions.h"
@@ -139,3 +162,4 @@ def emit_native_rules(game, program):
     point = "void ProgramEffect::applyNumbered(const RuleOperands &rule, BattleContext &b) {\n    switch (rule.id) {"
     write(actions, replace_once(source, point, "\n".join(status_helpers) + "\n" + point + "\n" + "\n".join(cases + object_cases)))
     emit_closed_effects(game, program)
+    emit_observed_zones(game, program)

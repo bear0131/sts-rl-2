@@ -24,11 +24,84 @@ static_assert(std::is_same_v<decltype(Actions::MakeTempCardInDiscard(CardInstanc
 static_assert(std::is_same_v<decltype(Actions::GainBlock(1)), PendingInstruction>);
 #endif
 
+#ifdef CHECK_RULE_VALUES
+// This oracle reads only values visible in an ordinary model row.
+using ZoneValues = std::array<std::vector<int>, 25>;
+ZoneValues zoneValues(const BattleContext &b) {
+    ZoneValues result;
+    for (int i = 0; i < b.cards.cardsInHand; ++i) {
+        const auto &c = b.cards.hand[i];
+        result[1 + i] = {int(c.getId()), c.getUpgradeCount(), c.freeToPlayOnce ? 0 : int(c.costForTurn)};
+    }
+    for (int i = 0; i < b.monsters.monsterCount; ++i) {
+        const auto &m = b.monsters.arr[i];
+        result[11 + i] = {int(m.id), int(m.moveHistory[0]), m.curHp, m.block, int(m.strength)};
+    }
+    for (int i = 0; i < b.potionCapacity; ++i) result[16 + i] = {int(b.potions[i])};
+    for (int i = 0; i < 3; ++i) {
+        const auto &pile = i == 0 ? b.cards.drawPile : i == 1 ? b.cards.discardPile : b.cards.exhaustPile;
+        for (const auto &c : pile) {
+            result[22 + i].push_back(int(c.getId()));
+            result[22 + i].push_back(c.getUpgradeCount());
+        }
+    }
+    return result;
+}
+void checkZoneWrites() {
+    using training_battle::takeEntityWrites;
+    BattleContext b{};
+    auto expect = [&](unsigned bits) {
+        if (takeEntityWrites(b) != bits || takeEntityWrites(b) != 0)
+            throw std::runtime_error("incorrect rule-owned entity mask");
+    };
+    expect(training_battle::zoneSlots);
+    CardInstance card(CardId::STRIKE_RED);
+    b.cards.moveToHand(card);
+    b.cards.moveToDrawPileTop(card);
+    b.potions[1] = Potion::EMPTY_POTION_SLOT;
+    b.monsters.arr[2].block = 9;
+    expect((1u << 1) | (1u << 22) | (1u << 17) | (1u << 13));
+    auto copy = b;
+    if (takeEntityWrites(copy) != training_battle::zoneSlots) throw std::runtime_error("copied stale observer");
+    copy.cards.hand[0].upgrade();
+    copy.cards.moveToDiscardPile(card);
+    if (takeEntityWrites(copy) != ((1u << 1) | (1u << 23))) throw std::runtime_error("copied writes missing");
+    (void)zoneValues(b);
+    expect(0);
+    b.monsters.arr[0].curHp = 30;
+    const auto &enemy = static_cast<const BattleContext &>(b).monsters.arr[0];
+    expect(1u << 11);
+    const int shown = enemy.getIntentDamage(b, 10);
+    b.player.stance = Stance::WRATH;
+    if (!shown || enemy.getIntentDamage(b, 10) != 2 * shown) throw std::runtime_error("missing cross-entity intent");
+    expect(0);  // The observer must use the newly computed intent even without a monster write.
+    std::vector<unsigned long long> words(8192);
+    device_state::Archive<false> written{words.data(), int(words.size())};
+    written.field(b);
+    expect(0);
+    device_state::Archive<true> restored{words.data(), written.at};
+    restored.field(b);
+    expect(training_battle::zoneSlots);
+}
+#endif
+
 // Compare the canonical logical state once the queue has drained. Include the
 // ordered intermediate observations so an incorrectly commuted effect is seen.
 void drain(BattleContext &b) {
     while (!b.actionQueue.isEmpty()) {
+#ifdef CHECK_RULE_VALUES
+        const auto before = zoneValues(b);
+        training_battle::takeEntityWrites(b);
+#endif
         b.actionQueue.runFront(b);
+#ifdef CHECK_RULE_VALUES
+        const auto after = zoneValues(b);
+        const auto dirty = training_battle::takeEntityWrites(b);
+        for (unsigned i = 0; i < after.size(); ++i)
+            if (before[i] != after[i] && !(dirty & (1u << i)) &&
+                (i >= 22 || before[i].empty() == after[i].empty()))
+                throw std::runtime_error("rule changed a visible entity without publishing it");
+#endif
         std::cout << b.actionQueue.size << ' ' << b.monsters.arr[0].curHp << ' '
                   << b.player.getStatus<PS::WEAK>() << ' ' << b.cardRandomRng.counter << ' '
                   << b.cards.drawPile.size() << ' ' << b.cards.discardPile.size() << '\n';
@@ -70,6 +143,7 @@ void checkAutoplayOperands() {
 
 int main() {
 #ifdef CHECK_RULE_VALUES
+    checkZoneWrites();
     checkAutoplayOperands();
 #endif
     for (int mask = 0; mask < 8; ++mask) {
