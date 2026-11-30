@@ -1,0 +1,223 @@
+{
+  "run_id": "token4x128-a20-from1047-20261130",
+  "paused": {
+    "run_id": "token4x128-885-lam1-smoothhot-20261130",
+    "round": 936,
+    "weights_sha256": "e21d9319c163857098fe21cb18c8178977bfd505ff30f7d4525b71d715355360",
+    "checkpoints_sha256": [
+      "e48da9f20edb987a20b63ac38acbd3d924fd1c377cc12197a31936f1a0f825df",
+      "db1860cdfb4bbaed8a623be38844ec13e8ef2b38f37edaf6a202a2c147c49853",
+      "5702b06b5ede5dc6d3d6f78cb338a1c6d8e0e652e580b5f5a8f8932f30e620ee",
+      "b1b5a3ae354d9de30ef744d6d7899bddb677dd2f9a2e28cb0cc6179d2486d9c6"
+    ],
+    "native_next_states_sha256": [
+      "4cb78fbb1d49072d88c34dd752386cbac38fa974531d205c06c2266fd31cc584",
+      "d31a2391f1e169ffc7bb2419467e52ffe61cba012d596feb4796568f5f410b6e",
+      "729509d8aeae066b07a3ab5d78ab649b911accafe2cc7a1de15762f078ed6d68",
+      "773eb16f1c1abbd706b2222d650ee0eaa271c7b43795fd903d8016620d4887ed"
+    ]
+  },
+  "parent": {
+    "run_id": "token4x128-885-ent0-vclip005-20261130",
+    "round": 1047,
+    "ascension": 0,
+    "weights_sha256": "e863d5ed51ebc09bcc6310a1b9211f2918ea4af71caea87735fbd3209d958547",
+    "checkpoints_sha256": [
+      "5fc5da6ba64cdc328f0a0465bfa32cb9e420c3dfc768d264ebace44f5e7b1ba5",
+      "505eb3fb049cc9dd3950a25e9a3d5334b79dd0381725495453d294cd730a8d2a",
+      "10a1fc1a96e822df53f48f43d0e05900e9e17e7a7db352b40e0dbee2de7583dc",
+      "533238eb5dacb710ed4e2788a8b5278fdcda704e98c689192a5baff96e6d9431"
+    ],
+    "release_entry_sha256": "ff105206bc4cc206fa5854929997acec1db969f40f85a7857257442116d4b856",
+    "adam_states": 213,
+    "muon_states": 24,
+    "fresh_games": 512,
+    "initial_hp": [
+      68,
+      75
+    ]
+  },
+  "config": {
+    "returns": "dual-gae",
+    "lam": 0.95,
+    "entropy": 0.0,
+    "value_weight": 0.5,
+    "value_clip": 0.05,
+    "lr": 3.75e-05,
+    "muon_lr": 7.5e-05,
+    "microbatch": 1024,
+    "normal": 256,
+    "boss": 1024
+  },
+  "rounds": [
+    {
+      "round": 1048,
+      "ascension": 20,
+      "weights_sha256": "a076f0f552ee52e080ed1bed8401822c2600763ccf652d72dd740243170b430e",
+      "optimizer_updates": 12,
+      "max_wall_sec": 138.59,
+      "recent_wins_games": [
+        1,
+        400
+      ],
+      "checked_restored_slots": 32,
+      "rows": 393216,
+      "transitions": 285053,
+      "search_roots": 212949,
+      "search_leaves": 79219968,
+      "wins": 1,
+      "ends": 680,
+      "clipped": 37081,
+      "optimizer_rows": 393216
+    },
+    {
+      "round": 1049,
+      "ascension": 20,
+      "weights_sha256": "0d149249f8945535de9877460f0b6207a913cf8045d65f87cbfa1dd7b892e692",
+      "optimizer_updates": 12,
+      "max_wall_sec": 153.07,
+      "recent_wins_games": [
+        13,
+        400
+      ],
+      "checked_restored_slots": 32,
+      "rows": 393216,
+      "transitions": 285312,
+      "search_roots": 217653,
+      "search_leaves": 87960576,
+      "wins": 31,
+      "ends": 845,
+      "clipped": 62465,
+      "optimizer_rows": 393216
+    },
+    {
+      "round": 1050,
+      "ascension": 20,
+      "weights_sha256": "2e09052943738c947a9ae1246c5afd6f814eebb2bfec0c2812387f9c6cb506f1",
+      "optimizer_updates": 12,
+      "max_wall_sec": 152.889,
+      "recent_wins_games": [
+        9,
+        400
+      ],
+      "checked_restored_slots": 32,
+      "rows": 393216,
+      "transitions": 285294,
+      "search_roots": 215141,
+      "search_leaves": 86488832,
+      "wins": 22,
+      "ends": 829,
+      "clipped": 86576,
+      "optimizer_rows": 393216
+    },
+    {
+      "round": 1051,
+      "ascension": 20,
+      "weights_sha256": "87f4ab6f6e562fa5ae2d4061f1a635542d9a71b76ee7faf3d1d45f33e6e4b249",
+      "optimizer_updates": 12,
+      "max_wall_sec": 157.004,
+      "recent_wins_games": [
+        15,
+        400
+      ],
+      "checked_restored_slots": 32,
+      "rows": 393216,
+      "transitions": 286190,
+      "search_roots": 216181,
+      "search_leaves": 87735040,
+      "wins": 31,
+      "ends": 804,
+      "clipped": 88808,
+      "optimizer_rows": 393216
+    },
+    {
+      "round": 1052,
+      "ascension": 20,
+      "weights_sha256": "3b1efe418b61ce99b995bd276010f191a11f090e7e6ec1c60fcd075ce6cb4755",
+      "optimizer_updates": 12,
+      "max_wall_sec": 161.937,
+      "recent_wins_games": [
+        13,
+        400
+      ],
+      "checked_restored_slots": 32,
+      "rows": 393216,
+      "transitions": 285383,
+      "search_roots": 218496,
+      "search_leaves": 88695552,
+      "wins": 21,
+      "ends": 858,
+      "clipped": 99124,
+      "optimizer_rows": 393216
+    }
+  ],
+  "recovery": {
+    "after_round": 1049,
+    "weights_sha256": "0d149249f8945535de9877460f0b6207a913cf8045d65f87cbfa1dd7b892e692",
+    "first_failed_collective": "normalize_advantages / scalar schema exchange, before first PPO update",
+    "first_errors": [
+      [
+        "BrokenPipeError: [Errno 32] Broken pipe"
+      ],
+      [
+        "ConnectionError: ring peer closed the connection"
+      ],
+      [
+        "ConnectionError: ring peer closed the connection"
+      ],
+      [
+        "ConnectionError: ring peer closed the connection"
+      ]
+    ],
+    "memory_cgroup_oom_kills_by_rank": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "original_ssh_stderr": "discarded",
+    "first_retry_failed_collective": "recovery_round / gather",
+    "first_retry_observed_refusal": {
+      "sender_rank": 3,
+      "receiver_rank": 0
+    },
+    "successful_ssh_probes_per_edge": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "previous_streams_per_edge": 8,
+    "streams_per_edge": 1,
+    "last_committed_per_rank": [
+      1052,
+      1052,
+      1052,
+      1052
+    ],
+    "next_sampling_round": 1053,
+    "next_sampling_steps_per_rank": [
+      120,
+      127,
+      124,
+      121
+    ],
+    "new_tunnel_error_counts": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "monitor": {
+    "port": 8773,
+    "first_round": 1048,
+    "verified_round": 1052,
+    "recent_wins_games": [
+      13,
+      400
+    ],
+    "chart_right_round": 1052,
+    "live_ranks": 4
+  }
+}

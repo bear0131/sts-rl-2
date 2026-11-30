@@ -299,10 +299,12 @@ def initialise(state, config):
             history.update(mainline=True, original_mainline=True)
     parent = config.get("token_parent")
     boundary = parent["round"] if parent else 0
-    if parent:
+    if parent and config.get("ascension", 0) != parent.get("ascension", 0):
+        state["rows"] = [r for r in state["rows"] if r["rollout_round"] > boundary]
+    elif parent:
         history = next(c for c in state["comparisons"] if c["run_id"] == parent["run_id"])
         prefix = [r for r in history["rows"] if r["rollout_round"] <= boundary]
-        if [r["rollout_round"] for r in prefix] != list(range(1, boundary + 1)):
+        if [r["rollout_round"] for r in prefix] != list(range(parent.get("first_round", 1), boundary + 1)):
             raise ValueError("incomplete token parent history")
         state["rows"] = prefix + [r for r in state["rows"] if r["rollout_round"] > boundary]
     state.update(
@@ -434,6 +436,7 @@ def combine(reports, loss_weights=None):
     if (
         {r["rank"] for r in reports} != set(range(world))
         or len(reports) != world
+        or any(r.get("ascension", 0) != first.get("ascension", 0) for r in reports)
         or any(
             (r["round"], r["run_id"], r["weight_sha256"], r["rows"], r["adam_steps"])
             != (n, name, first["weight_sha256"], first["rows"], first["adam_steps"])
@@ -458,6 +461,7 @@ def combine(reports, loss_weights=None):
     trained = losses["optimizer_rows"]
     row = dict(
         rollout_round=n,
+        ascension=first.get("ascension", 0),
         global_timesteps=n * rows,
         transitions_global=rows,
         training_source=name,
@@ -729,7 +733,7 @@ def combine(reports, loss_weights=None):
 
 def completed_rows(state, ranks):
     pending = state.setdefault("mainline_pending", {})
-    last = state["rows"][-1]["rollout_round"] if state["rows"] else 0
+    last = state["rows"][-1]["rollout_round"] if state["rows"] else state.get("history_through", 0)
     number = state.get("token_loss_replay_from", last + 1)
     for r in ranks:
         for report in r.pop("token_reports", []):
@@ -743,7 +747,7 @@ def completed_rows(state, ranks):
     while len(pending.get(str(number), {})) == state["original_rank_count"]:
         row = combine(list(pending[str(number)].values()), state.get("token_loss_weights"))
         if number <= last:
-            existing = state["rows"][number - 1]
+            existing = state["rows"][number - state["rows"][0]["rollout_round"]]
             if any(existing[k] != row[k] for k in ("training_source", "rollout_round", "global_timesteps")):
                 raise ValueError("PPO loss replay belongs to a different round")
             existing.update({k: row[k] for k in ("pure_rl/total_loss", "token/joint_total_loss") if k in row})

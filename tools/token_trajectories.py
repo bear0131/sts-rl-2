@@ -98,6 +98,7 @@ def checkpoint_games(root, name, rank, number):
             last = dict(last, run_stats={k: stats.get(k) for k in ("outcome", "act")})
         games.append(
             dict(
+                ascension=cp["signature"].get("ascension", 0),
                 base=encode(game["base"]),
                 visible=game["visible_observation_sha256"],
                 last=last,
@@ -224,7 +225,7 @@ def replay_slot(item):
 
     rank, slot, game = item
     base = decode(game["base"])
-    session = Session(None, split_targets=base.get("split_targets", False))
+    session = Session(None, ascension=game.get("ascension", 0), split_targets=base.get("split_targets", False))
     try:
         env = session.env
         env._token_rollout_info = env._defer_normal_for_batch = True

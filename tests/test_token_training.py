@@ -509,6 +509,54 @@ class NativeSearchObservation(unittest.TestCase):
 
 
 class RoundRecovery(unittest.TestCase):
+    def test_ascension_changes_only_on_an_explicit_fork(self):
+        from dataclasses import asdict
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import can_resume
+
+        old = dict(schema=1, run_id="old", world=4, config=asdict(TokenConfig()))
+        new = dict(old, run_id="a20", ascension=20, fork_from=dict(run_id="old", round=1047))
+        self.assertTrue(can_resume(old, new, 1047))
+        self.assertTrue(can_resume(new, new, 1048))
+        self.assertFalse(can_resume(old, dict(old, ascension=20), 1047))
+        self.assertFalse(can_resume(new, dict(new, ascension=0), 1048))
+        self.assertFalse(can_resume(old, new, 1046))
+
+    @unittest.skipUnless(find_spec("slaythespire"), "requires the native simulator")
+    def test_ascension_fork_starts_new_episodes_and_resumes_them(self):
+        from sts2.learning.token_ppo import TokenConfig
+        from sts2.token_train import run
+        from sts2.session import Session
+        from tools.token_trajectories import replay_slot
+
+        cfg = TokenConfig(slots=2, horizon=4, batch=8, microbatch=8, epochs=1)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            def checkpoint(name, n):
+                return root / name / "rank0" / f"checkpoint-{n}.pt"
+            run(root, "old", cfg, device="cpu", rounds=1)
+            state = torch.load(checkpoint("old", 1), weights_only=False)
+            state["completed"] = 70
+            state["recent"] = [(1, 51, 1.2, 0)]
+            torch.save(state, checkpoint("old", 1))
+            kwargs = dict(device="cpu", rounds=1, ascension=20, fork_from=dict(run_id="old", round=1))
+            run(root, "a20", cfg, **kwargs)
+            first = torch.load(checkpoint("a20", 2), weights_only=False)
+            self.assertEqual(first["completed"], 0)
+            self.assertEqual(first["recent"], [])
+            self.assertEqual(first["signature"]["ascension"], 20)
+            with patch.object(Session, "reset", side_effect=AssertionError("unexpected episode reset")):
+                run(root, "a20", cfg, **kwargs)
+            second = torch.load(checkpoint("a20", 3), weights_only=False)
+            game = Session(None, ascension=20)
+            self.addCleanup(game.close)
+            for slot, (before, after) in enumerate(zip(first["games"], second["games"], strict=True)):
+                self.assertEqual(before["base"]["backend_seed"], after["base"]["backend_seed"])
+                self.assertEqual(game.restore(after)["ascension"].item(), 1.)
+                live, = replay_slot((0, slot, dict(base=after["base"], visible=after["visible_observation_sha256"],
+                                                  ascension=20, last=None)))
+                self.assertEqual(live["seed"], str(after["base"]["backend_seed"]))
+
     def test_value_clip_uses_rollout_value_and_only_limits_improving_predictions(self):
         from sts2.learning.token_ppo import TokenConfig, value_errors
 
@@ -585,6 +633,20 @@ class RoundRecovery(unittest.TestCase):
             initialise(state, cfg)
             self.assertEqual(state["rows"], [*parent[:2], child])
             self.assertEqual(state["history_step"], 200)
+
+    def test_monitor_records_first_round_at_new_difficulty_without_parent_games(self):
+        parent = {"rollout_round": 1047}
+        child = {"rollout_round": 1048, "game/round_completed_wins": 1, "game/round_completed_games": 10}
+        state = dict(run_id="a20", comparisons=[dict(run_id="a0", rows=[parent])], rows=[parent])
+        cfg = dict(token_parent=dict(run_id="a0", round=1047), ascension=20, iteration_steps=100, ports=[1])
+        initialise(state, cfg)
+        self.assertEqual(state["rows"], [])
+        ranks = [dict(rank=0, token_reports=[dict(rank=0, round=1048, run_id="a20")])]
+        with patch("tools.token_monitor.combine", return_value=child):
+            state["rows"].extend(completed_rows(state, ranks))
+        initialise(state, cfg)
+        self.assertEqual(state["rows"], [child])
+        self.assertEqual(state["comparisons"][0]["rows"], [parent])
 
     def test_archived_mainline_keeps_its_curve_scope_alongside_the_active_run(self):
         from tools.token_monitor import initialise
@@ -729,9 +791,9 @@ class RoundRecovery(unittest.TestCase):
         from sts2.token_train import checkpoint_signature
 
         cfg = TokenConfig()
-        full = dict(world=4, config=asdict(cfg))
-        legacy = {**full, "config": {k: v for k, v in full["config"].items()
-                                     if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round", "combat_return")}}
+        full = dict(world=4, ascension=0, config=asdict(cfg))
+        legacy = {"world": 4, "config": {k: v for k, v in full["config"].items()
+                                         if k not in ("adam_eps", "room_lambda", "initial_lr", "initial_lr_end_round", "combat_return")}}
         self.assertEqual(checkpoint_signature(legacy), full)
         for changes in (dict(room_lambda=.97), dict(adam_eps=5e-6), dict(initial_lr=3e-5),
                         dict(lr=5e-5), dict(epochs=1)):

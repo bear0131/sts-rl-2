@@ -13,6 +13,7 @@ import time
 import numpy as np
 import torch
 
+from .game.encode import ASCENSION_SCALE
 from .learning.cluster import Cluster
 from .learning.token_ppo import (EXIT, POOLED_PILE_LAYOUT, TokenAgent, TokenConfig, screens,
                                  switch_student_matrices, token_optimizers, transformer_matrices, update_tokens)
@@ -37,7 +38,7 @@ def checkpoint_signature(signature):
     # The first early-LR launch finished its taper immediately before its original switch.
     config.setdefault("initial_lr_end_round", max(1, config["anchor_round"] - 1)
                       if config["initial_lr"] is not None else 64)
-    return {**signature, "config": config}
+    return {"ascension": 0, **signature, "config": config}
 
 
 def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
@@ -58,6 +59,7 @@ def can_resume(saved, requested, saved_round, *, resume_from_lr=None):
         saved["shared_hand_slot"] = True
     parent = requested.get("fork_from")
     if parent and (saved.get("run_id"), saved_round) == (parent["run_id"], parent["round"]):
+        saved["ascension"] = requested["ascension"]
         for field in ("combat_return", "normal_budget", "boss_budget", "batch", "entropy", "value_clip",
                       "outer_lambda", "upper_smooth_hot"):
             saved["config"][field] = requested["config"][field]
@@ -140,7 +142,7 @@ def value_moments(buf):
     return data
 
 
-def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_student_piles=False,
+def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", ascension=0, pool_student_piles=False,
         entity_student_depth=None, split_targets=False, policy_hidden=None, shared_hand_slot=False,
         resume_from_lr=None, fork_from=None, observe_loss_round=None, value_token=False, muon_lr=None,
         reuse_target_observation=False, batch_completed_roots=False, search_step_batch=4,
@@ -163,12 +165,14 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             raise ValueError("student Muon requires an entity student, teacher Muon, positive LR and start round")
     elif student_muon_from_round != 1:
         raise ValueError("student Muon start round requires a student Muon learning rate")
+    if ascension not in range(21):
+        raise ValueError("ascension must be between 0 and 20")
     out = output / name / f"rank{rank}"
     out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     torch.manual_seed(cfg.seed)
-    games = [Session(None, split_targets=split_targets) for _ in range(cfg.slots)]
+    games = [Session(None, ascension=ascension, split_targets=split_targets) for _ in range(cfg.slots)]
     agent = TokenAgent(games[0].env.observation_space, pool_student_piles=pool_student_piles,
                        entity_student_depth=entity_student_depth, split_targets=split_targets,
                        policy_hidden=policy_hidden, shared_hand_slot=shared_hand_slot, value_token=value_token).to(device)
@@ -182,6 +186,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
     search_rng = np.random.default_rng(streams[-2])
     update_rng = np.random.default_rng(streams[-1])
     signature = dict(schema=1, run_id=name, world=world, config=asdict(cfg))
+    if ascension:
+        signature["ascension"] = ascension
     if student_batch is not None:
         signature["student_update"] = dict(batch=student_batch, epochs=student_epochs, from_round=student_update_from_round)
     search_runtime = "training_battle_pool"
@@ -230,6 +236,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
 
     parent_report = None
+    game_seeds = streams[cfg.slots : 2 * cfg.slots]
     if number:
         source = out
         if fork_from and number == fork_from["round"]:
@@ -248,24 +255,25 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             raise ValueError("checkpoint identity or optimizer configuration differs")
         agent.load_state_dict(state["agent"])
         restore_optimizer(agent, adam, state, muon)
-        obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
-        starts, balances, completed = (
-            state["starts"],
-            state["balances"],
-            state["completed"],
-        )
-        recent.extend(state["recent"])
-        recent_slots = state["recent_slots"]
+        if parent_report is not None and state["signature"].get("ascension", 0) != ascension:
+            # A different difficulty starts new episodes and a new history of outcomes.
+            game_seeds = np.random.SeedSequence([cfg.seed, rank, number, ascension]).spawn(cfg.slots)
+        else:
+            game_seeds = None
+            obs = [g.restore(s) for g, s in zip(games, state["games"], strict=True)]
+            starts, balances, completed = state["starts"], state["balances"], state["completed"]
+            recent.extend(state["recent"])
+            recent_slots = state["recent_slots"]
         previous_delta = state["delta"]
         for generator, saved_rng in zip(
             [*action_rng, search_rng, update_rng], state["rng"], strict=True
         ):
             generator.bit_generator.state = saved_rng
         del state
-    else:
+    if game_seeds is not None:
         obs = [
             g.reset(int(s.generate_state(1, dtype=np.uint64)[0]) % (2**63 - 1))
-            for g, s in zip(games, streams[cfg.slots : 2 * cfg.slots], strict=True)
+            for g, s in zip(games, game_seeds, strict=True)
         ]
     start_weights = weight_vector(agent)
     start_hash = hashlib.sha256(start_weights.numpy()).hexdigest()
@@ -314,6 +322,8 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
         )
         if search is not None:
             search.close()
+        if not np.all(buf.obs["ascension"] == np.float32(ascension / ASCENSION_SCALE)):
+            raise RuntimeError("rollout observations do not match the configured ascension")
         moments = value_moments(buf)
         collection = time.monotonic() - start
         rollout_peak = update_peak = None
@@ -385,6 +395,7 @@ def run(output, name, cfg, *, exchange=None, rounds=None, device="cuda", pool_st
             round=n,
             world=world,
             weight_sha256=digest,
+            ascension=ascension,
             search_runtime=search_runtime,
             learning_rate=learning_rate,
             ppo_loss_weights={"value": cfg.value_weight, "entropy": cfg.entropy},
@@ -465,6 +476,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
     cli.add_argument("--run-id", required=True)
+    cli.add_argument("--ascension", type=int, choices=range(21), default=0,
+                     help="game difficulty; a change on a named fork starts fresh games")
     cli.add_argument("--cluster", type=Path)
     cli.add_argument("--rounds", type=int)
     cli.add_argument("--observe-loss-round", type=int,
@@ -542,7 +555,7 @@ if __name__ == "__main__":
     )
     cluster = Cluster(args.cluster, args.run_id) if args.cluster else None
     try:
-        run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds,
+        run(args.output, args.run_id, config, exchange=cluster, rounds=args.rounds, ascension=args.ascension,
             pool_student_piles=args.pool_student_piles, entity_student_depth=args.entity_student_depth,
             split_targets=args.split_targets, policy_hidden=args.policy_hidden, shared_hand_slot=args.shared_hand_slot,
             resume_from_lr=args.resume_from_lr, fork_from=args.fork_from, observe_loss_round=args.observe_loss_round,
