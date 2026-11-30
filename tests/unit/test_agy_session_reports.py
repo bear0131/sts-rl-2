@@ -1,0 +1,65 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools import agy_session_reports as reports
+
+
+class AgySessionReportsTest(unittest.TestCase):
+    def test_live_locks_follow_processes_in_the_checkout(self):
+        first = "10000000-0000-0000-0000-000000000001"
+        second = "20000000-0000-0000-0000-000000000002"
+        other = "30000000-0000-0000-0000-000000000003"
+
+        def proc(pid, folder, sid):
+            lock = reports.AGY / "presence" / (sid + ".lock")
+            return f"p{pid}\nfcwd\nn{folder}\nf12\nn{lock}\n"
+
+        a = proc(1, reports.PROJECT, first)
+        b = proc(2, reports.PROJECT / "src", second)
+        c = proc(3, reports.PROJECT.parent / (reports.PROJECT.name + "-old"), other)
+        for output, expected in [(a+c, [first]), (a+b+c, [first, second]), (b+c, [second]), (c, []), ("", [])]:
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0 if output else 1, stdout=output, stderr=""
+            )):
+                self.assertEqual(reports.active_locks(), expected)
+
+    def test_only_completed_assistant_text_reaches_the_site(self):
+        base = dict(source="MODEL", type="PLANNER_RESPONSE", status="DONE", created_at="2026-11-30T17:00:00Z")
+        rows = [dict(base, content="可见报告", thinking="private", tool_calls=["private"]),
+                dict(base, type="GENERIC", content="tool output"),
+                dict(base, source="USER_EXPLICIT", type="USER_INPUT", content="user input"),
+                dict(base, status="RUNNING", content="partial"),
+                dict(base, content="password=hunter2")]
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "transcript.jsonl"
+            p.write_text("\n".join(json.dumps(row) for row in rows) + '\n{"partial":')
+            visible = reports.visible_reports(p)
+        self.assertEqual([row["text"] for row in visible], ["此条报告含有疑似凭据信息，已隐藏。", "可见报告"])
+        self.assertTrue(all(set(row) == {"time", "text"} for row in visible))
+
+    def test_child_reports_belong_to_parent_and_respect_visibility(self):
+        parent = "10000000-0000-0000-0000-000000000001"
+        child = "20000000-0000-0000-0000-000000000002"
+        with tempfile.TemporaryDirectory() as folder, patch.object(reports, "AGY", Path(folder)):
+            base = Path(folder) / "brain" / parent / ".system_generated"
+            (base / "subagents").mkdir(parents=True)
+            (base / "messages").mkdir()
+            descriptor = {"conversationId": child, "workspaceUris": [reports.PROJECT.as_uri()],
+                          "subagentDescriptor": {"role": "research"}, "state": "SUBAGENT_STATE_ALIVE"}
+            (base / "subagents" / (child + ".json")).write_text(json.dumps(descriptor))
+            message = {"sender": child, "recipient": parent, "content": "调研结果", "timestamp": "2026-12-01T00:00:00Z",
+                       "sourceMetadata": {"conversationId": child, "contentKind": "CONTENT_KIND_CONVERSATION",
+                                          "tool": {"toolCall": {"name": "send_message"}}}}
+            for i, fields in enumerate([{}, {"hideFromUser": True}, {"recipient": child}, {"sender": parent}]):
+                (base / "messages" / f"{i}.json").write_text(json.dumps(dict(message, **fields)))
+            states = {child: ("CASCADE_RUN_STATUS_IDLE", False)}
+            entry, = reports.session_data(parent, states, {parent})["children"]
+            self.assertEqual((entry["role"], entry["state"]), ("research", "空闲"))
+            self.assertEqual(entry["deliveries"], [{"time": message["timestamp"], "text": "调研结果"}])
+            descriptor["workspaceUris"] = [reports.PROJECT.parent.as_uri()]
+            (base / "subagents" / (child + ".json")).write_text(json.dumps(descriptor))
+            self.assertEqual(reports.session_data(parent, states, {parent})["children"], [])
