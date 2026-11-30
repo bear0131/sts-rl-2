@@ -151,6 +151,110 @@ class TestV2ModelAndTrain(unittest.TestCase):
         # wait: t=3 gave reward 0.1! Let's check micro_tail behavior!
         self.assertAlmostEqual(float(tgt[0, 0]), 1.1, places=5)
 
+    def test_dual_gae_decoupled_value_lambda_and_skip_trivial_upper(self):
+        # Trajectory: t=0 upper (K>=2, V=0.1), t=1 upper (K==1 forced proceed, V=0.2),
+        #             t=2 upper (K>=2, V=0.3, rew=1.0, done=1).
+        phases = np.array([[C.PHASE_UPPER], [C.PHASE_UPPER], [C.PHASE_UPPER]], dtype=np.int8)
+        upper_multi = np.array([[1], [0], [1]], dtype=np.int8)
+        rewards = np.array([[0.0], [0.0], [1.0]], dtype=np.float32)
+        dones = np.array([[0], [0], [1]], dtype=np.int8)
+        truncs = np.zeros((3, 1), dtype=np.int8)
+        values = np.array([[0.1], [0.2], [0.3]], dtype=np.float32)
+        dummy = RolloutBatch(
+            num_envs=1, horizon=3, phases=phases, rewards=rewards, dones=dones, truncs=truncs,
+            values=values, logps=np.zeros((3, 1), np.float32), chosen_idx=np.zeros((3, 1), np.int16),
+            tail_values=np.zeros(1, np.float32), prefixes=[], upper_multi=upper_multi,
+        )
+        # 1) Decoupled outer_value_lambda=1.0 vs outer_lambda=0.5 with skip_trivial_upper_lambda=True:
+        #    t=2: ret_v=1.0, ret_a=1.0; macro_v_tail=1.0; macro_a_tail=0.3+0.5*(1.0-0.3)=0.65
+        #    t=1 (K==1, skipped!): ret_v=1.0, ret_a=0.65; tails unchanged!
+        #    t=0 (K>=2): tgt=1.0, adv=0.65 - 0.1 = 0.55!
+        tgt, adv = compute_dual_gae(
+            dummy, combat_lambda=0.95, outer_lambda=0.5,
+            outer_value_lambda=1.0, skip_trivial_upper_lambda=True,
+        )
+        self.assertAlmostEqual(float(tgt[0, 0]), 1.0, places=5)
+        self.assertAlmostEqual(float(adv[0, 0]), 0.55, places=5)
+        # 2) Without skip_trivial_upper_lambda, t=1 DOES decay macro_a_tail:
+        #    t=1 -> 0.2 + 0.5*(0.65 - 0.2) = 0.425 -> adv[0] = 0.425 - 0.1 = 0.325
+        tgt2, adv2 = compute_dual_gae(
+            dummy, combat_lambda=0.95, outer_lambda=0.5,
+            outer_value_lambda=1.0, skip_trivial_upper_lambda=False,
+        )
+        self.assertAlmostEqual(float(tgt2[0, 0]), 1.0, places=5)
+        self.assertAlmostEqual(float(adv2[0, 0]), 0.325, places=5)
+
+    def test_upper_lookahead_distill_and_upper_eval_cpu(self):
+        from sts2.v2.upper_eval import eval_counterfactual_rollouts, eval_cross_play, eval_upper_audit
+
+        dev = torch.device("cpu")
+        cfg = TrainConfig(
+            ascension=20,
+            num_envs=4,
+            horizon=16,
+            num_threads=2,
+            global_batch_size=32,
+            microbatch_size=16,
+            ppo_epochs=1,
+            outer_lambda=0.985,
+            outer_value_lambda=0.995,
+            skip_trivial_upper_lambda=True,
+            upper_lookahead_distill_weight=0.25,
+            use_bf16=False,
+            model=_tiny_model_cfg(),
+            search=SearchConfig(
+                search_start_round=1,
+                adaptive_start_round=10,
+                normal_worlds=2,
+                normal_sims=2,
+                elite_worlds=2,
+                elite_sims=2,
+                boss_worlds=2,
+                boss_sims=2,
+                quick_worlds=2,
+                quick_sims=2,
+                no_search_prob=0.5,
+                quick_search_prob=0.25,
+                upper_lookahead_prob=1.0,
+                upper_lookahead_tau=0.003,
+                upper_lookahead_clip=2.0,
+                upper_lookahead_scratch=64,
+            ),
+        )
+        torch.manual_seed(77)
+        agent = AgentV2(cfg.model).to(dev)
+        adam, muon = build_optimizers(agent, cfg)
+        env = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=555, num_threads=2)
+        scratch = C.VecStsEnv(64, ascension=20, base_seed=556, num_threads=2)
+        cs_env = C.VecStsEnv(64, ascension=20, base_seed=557, num_threads=2)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        bank = RoomPrefixBank(cfg.num_envs, dev)
+        rng_r = np.random.default_rng(13)
+        rng_u = np.random.default_rng(17)
+        ex = LocalExchange()
+
+        batch = collect_rollout(
+            env, mcts, agent, bank, cfg, 1, rng_r, dev,
+            scratch_env=scratch, cs_env=cs_env,
+        )
+        self.assertGreater(batch.stats["upper_lookahead_samples"], 0)
+        upd = update_agent(agent, adam, muon, batch, cfg, 1, ex, rng_u, dev)
+        self.assertGreater(upd["n_upper_lookahead"], 0.0)
+        self.assertTrue(np.isfinite(upd["upper_lookahead_kl"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "ckpt.pt"
+            from dataclasses import asdict
+            torch.save({"round": 1, "config": asdict(cfg), "agent": agent.state_dict()}, p)
+            r_cp = eval_cross_play(p, p, games=2, slots=2, seed=42, combat_mode="no-search", upper_lookahead=True, num_threads=2, device_str="cpu")
+            self.assertEqual(r_cp["games"], 2)
+            self.assertGreater(r_cp["lookahead_calls"], 0)
+            r_au = eval_upper_audit(p, games=2, slots=2, seed=42, combat_mode="no-search", sample_rate=1.0, num_threads=2, device_str="cpu")
+            self.assertEqual(r_au["games"], 2)
+            self.assertIn("NEOW", r_au["per_screen"])
+            r_cf = eval_counterfactual_rollouts(p, pairs=1, seed=42, combat_mode="no-search", max_collect_steps=40, num_threads=2, device_str="cpu")
+            self.assertIn("scenarios", r_cf)
+
     def test_end_to_end_two_round_train_and_eval_cpu(self):
         dev = torch.device("cpu")
         cfg = TrainConfig(

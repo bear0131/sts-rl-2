@@ -38,6 +38,9 @@ def compute_dual_gae(
     batch: RolloutBatch,
     combat_lambda: float,
     outer_lambda: float,
+    *,
+    outer_value_lambda: float | None = None,
+    skip_trivial_upper_lambda: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute dual-clock GAE returns & advantages (gamma=1.0).
 
@@ -45,18 +48,23 @@ def compute_dual_gae(
       the next upper map/reward transition or next fight, while treating
       `PHASE_EXIT_ANCHOR` as transparent.
     - Upper (`PHASE_UPPER`) and Exit Anchor (`PHASE_EXIT_ANCHOR`) rows use
-      `outer_lambda`, stepping only on upper rows.
+      `outer_value_lambda` (defaults to `outer_lambda`) for Critic value targets
+      and `outer_lambda` for Actor advantages, stepping only on upper rows
+      (or only on `K >= 2` upper decision rows when `skip_trivial_upper_lambda=True`).
     - Truncated episodes (`truncs == 1`) bootstrap at their own value and break
       the backward chain cleanly across auto-reset boundaries.
     """
     H, N = batch.phases.shape
     targets = np.zeros((H, N), dtype=np.float32)
     advantages = np.zeros((H, N), dtype=np.float32)
+    ov_lam = outer_lambda if outer_value_lambda is None else float(outer_value_lambda)
+    use_multi_clock = bool(skip_trivial_upper_lambda and batch.upper_multi is not None)
 
     next_val = batch.tail_values.astype(np.float64, copy=True)
     next_ph = np.full(N, C.PHASE_UPPER, dtype=np.int8)
     micro_tail = next_val.copy()
-    macro_tail = next_val.copy()
+    macro_v_tail = next_val.copy()
+    macro_a_tail = next_val.copy()
 
     for t in range(H - 1, -1, -1):
         ph = batch.phases[t]
@@ -68,6 +76,7 @@ def compute_dual_gae(
         is_combat = ph == C.PHASE_COMBAT
         is_exit = ph == C.PHASE_EXIT_ANCHOR
         is_upper = ph == C.PHASE_UPPER
+        step_macro = (is_upper & (batch.upper_multi[t] != 0)) if use_multi_clock else is_upper
 
         # Combat micro clock: cuts when exiting a combat into upper rewards/map or entering a new combat (e.g. A20 Boss 2)
         next_is_combat = next_ph == C.PHASE_COMBAT
@@ -75,23 +84,32 @@ def compute_dual_gae(
         next_micro = np.where(done, 0.0, np.where(cut, next_val, micro_tail))
         micro_ret = np.where(trunc, val, rew + next_micro)
 
-        # Macro clock: upper & exit anchor (intervening combat & exit rewards accrue transparently!)
-        next_macro = np.where(done, 0.0, macro_tail)
-        macro_ret = np.where(trunc, val, rew + next_macro)
+        # Macro clock: upper & exit anchor (intervening combat, exit, and optional K==1 rows are transparent!)
+        next_macro_v = np.where(done, 0.0, macro_v_tail)
+        macro_v_ret = np.where(trunc, val, rew + next_macro_v)
+        next_macro_a = np.where(done, 0.0, macro_a_tail)
+        macro_a_ret = np.where(trunc, val, rew + next_macro_a)
 
-        tgt = np.where(is_combat, micro_ret, macro_ret)
+        tgt = np.where(is_combat, micro_ret, macro_v_ret)
+        adv_ret = np.where(is_combat, micro_ret, macro_a_ret)
         targets[t] = tgt.astype(np.float32)
-        advantages[t] = np.where(is_exit | trunc, 0.0, tgt - val).astype(np.float32)
+        advantages[t] = np.where(is_exit | trunc, 0.0, adv_ret - val).astype(np.float32)
 
         # Advance clocks backward (exit anchors are transparent to both clocks, carrying rew[t]!)
         new_micro = np.where(is_exit, micro_ret, val + combat_lambda * (micro_ret - val))
         micro_tail = np.where(trunc, val, new_micro)
 
-        if outer_lambda >= 1.0 - 1e-7:
-            new_macro = macro_ret
+        if ov_lam >= 1.0 - 1e-7:
+            new_macro_v = macro_v_ret
         else:
-            new_macro = np.where(is_upper, val + outer_lambda * (macro_ret - val), macro_ret)
-        macro_tail = np.where(trunc, val, new_macro)
+            new_macro_v = np.where(step_macro, val + ov_lam * (macro_v_ret - val), macro_v_ret)
+        macro_v_tail = np.where(trunc, val, new_macro_v)
+
+        if outer_lambda >= 1.0 - 1e-7:
+            new_macro_a = macro_a_ret
+        else:
+            new_macro_a = np.where(step_macro, val + outer_lambda * (macro_a_ret - val), macro_a_ret)
+        macro_a_tail = np.where(trunc, val, new_macro_a)
 
         next_val = val
         next_ph = ph
@@ -285,7 +303,13 @@ def update_agent(
         pg["lr"] = cfg.muon_lr * lr_scale * float(pg.get("lr_mult", 1.0))
     ent_coef = scheduled_entropy(round_idx, cfg)
 
-    targets, raw_adv = compute_dual_gae(batch, cfg.combat_lambda, cfg.outer_lambda)
+    targets, raw_adv = compute_dual_gae(
+        batch,
+        cfg.combat_lambda,
+        cfg.outer_lambda,
+        outer_value_lambda=cfg.outer_value_lambda,
+        skip_trivial_upper_lambda=cfg.skip_trivial_upper_lambda,
+    )
     adv_norm = _normalize_advantages_distributed(raw_adv, batch.phases, exchange)
 
     # Pre-update value quality telemetry
@@ -337,6 +361,7 @@ def update_agent(
         "entropy_combat": 0.0,
         "log_floor_loss": 0.0,
         "prior_distill_loss": 0.0,
+        "upper_lookahead_loss": 0.0,
         "student_policy_loss": 0.0,
         "student_value_loss": 0.0,
         "student_value_mae": 0.0,
@@ -346,6 +371,7 @@ def update_agent(
         "clip_frac": 0.0,
         "n_policy_rows": 0.0,
         "n_upper_multi": 0.0,
+        "n_upper_lookahead": 0.0,
         "n_combat_multi": 0.0,
         "n_searched": 0.0,
         "n_student_val": 0.0,
@@ -403,7 +429,33 @@ def update_agent(
                 ent = masked_entropy(logp_all, lmask) * multi
                 fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
 
-                total = (p_loss + v_loss - ent_coef * ent + fl_loss).sum() / denom
+                # Optional universal 1-step Upper Lookahead KL distillation (Wish 3)
+                ula_loss = p_loss.new_zeros(B)
+                n_ula = 0.0
+                kl_ula_sum = 0.0
+                if cfg.upper_lookahead_distill_weight > 0.0:
+                    max_leg_u = logits.shape[1]
+                    has_ula_np = np.zeros(B, dtype=np.bool_)
+                    ula_tgt_np = np.zeros((B, max_leg_u), dtype=np.float32)
+                    for b_i, row_i in enumerate(chunk):
+                        rec_u = batch.upper_records[upper_rows[row_i][0]]
+                        if "has_lookahead" in rec_u:
+                            ku = upper_rows[row_i][1]
+                            if rec_u["has_lookahead"][ku]:
+                                has_ula_np[b_i] = True
+                                w = rec_u["lookahead_target"].shape[1]
+                                ula_tgt_np[b_i, :w] = rec_u["lookahead_target"][ku].astype(np.float32)
+                    if has_ula_np.any():
+                        has_ula_t = torch.from_numpy(has_ula_np).to(device=device, dtype=torch.float32) * multi
+                        ula_t = torch.from_numpy(ula_tgt_np).to(device=device) * lmask.float()
+                        ula_clamped = ula_t.clamp_min(1e-8) * lmask.float()
+                        ula_norm = ula_clamped / ula_clamped.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+                        kl_ula = (ula_norm * (torch.log(ula_norm.clamp_min(1e-8)) - logp_all.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
+                        ula_loss = cfg.upper_lookahead_distill_weight * kl_ula * has_ula_t
+                        n_ula = float(has_ula_t.sum().item())
+                        kl_ula_sum = float((kl_ula * has_ula_t).sum().item())
+
+                total = (p_loss + v_loss - ent_coef * ent + fl_loss + ula_loss).sum() / denom
                 total.backward()
 
                 with torch.no_grad():
@@ -412,6 +464,8 @@ def update_agent(
                     m["entropy"] += float(ent.sum().item())
                     m["entropy_upper"] += float(ent.sum().item())
                     m["log_floor_loss"] += float(fl_loss.sum().item())
+                    m["upper_lookahead_loss"] += kl_ula_sum
+                    m["n_upper_lookahead"] += n_ula
                     m["approx_kl"] += float(((old_lp - new_lp) * multi).sum().item())
                     m["clip_frac"] += float((((ratio - 1.0).abs() > cfg.clip_eps).float() * multi).sum().item())
                     m["n_policy_rows"] += float(multi.sum().item())
@@ -604,6 +658,8 @@ def update_agent(
         "entropy_combat": m["entropy_combat"] / max(1.0, m["n_combat_multi"]),
         "log_floor_loss": m["log_floor_loss"] / n_pol,
         "prior_distill_kl": m["prior_distill_loss"] / max(1.0, m["n_searched"]),
+        "upper_lookahead_kl": m["upper_lookahead_loss"] / max(1.0, m["n_upper_lookahead"]),
+        "n_upper_lookahead": m["n_upper_lookahead"],
         "student_policy_kl": m["student_policy_loss"] / max(1.0, m["n_combat_multi"]),
         "student_value_loss": m["student_value_loss"] / max(1.0, m["n_student_val"]),
         "student_value_mae_vs_teacher": m["student_value_mae"] / max(1.0, m["n_student_val"]),

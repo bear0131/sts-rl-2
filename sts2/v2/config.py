@@ -60,6 +60,12 @@ class SearchConfig:
     adaptive_start_round: int = 80
     adaptive_probe_prob: float = 0.15
     adaptive_compute_cost: float = 8e-6     # calibrated on R75 empirical VoI (~50% T0, 29% T1, 21% T2)
+    # Universal leak-free 1-step Upper Lookahead Distillation (Wish 3, location-agnostic)
+    upper_lookahead_prob: float = 0.0       # 0.0 = disabled; >0 runs identically on all K>=2 upper states
+    upper_lookahead_tau: float = 0.003      # KL-regularized Mirror Descent temperature (reward units)
+    upper_lookahead_clip: float = 2.0       # max log-odds shift per update (bounds critic exploitation)
+    upper_lookahead_scratch: int = 256      # scratch slots for batched C++ expansion when enabled
+    upper_lookahead_resolve_cs: bool = True # resolve 2-step CARD_SELECT children (Smith / Remove / Events)
 
 
 @dataclass
@@ -87,6 +93,8 @@ class TrainConfig:
     # PPO & GAE
     combat_lambda: float = 0.95
     outer_lambda: float = 0.95
+    outer_value_lambda: float | None = None    # None -> same as outer_lambda; decouples Critic vs Actor horizon
+    skip_trivial_upper_lambda: bool = False    # True -> K==1 forced upper transitions don't decay outer_lambda
     clip_eps: float = 0.2
     ppo_epochs: int = 1
     global_batch_size: int = 32768
@@ -94,6 +102,7 @@ class TrainConfig:
     value_weight: float = 1.0
     value_clip: float | None = None
     upper_policy_weight: float = 1.5   # compensate ~4:1 combat:upper row ratio (location-agnostic)
+    upper_lookahead_distill_weight: float = 0.25  # KL weight when search.upper_lookahead_prob > 0
 
     # Universal location-agnostic exploration (Constraint 3)
     entropy_start: float = 0.012

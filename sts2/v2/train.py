@@ -227,6 +227,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-search-prob", type=float, default=0.20)
     p.add_argument("--quick-search-prob", type=float, default=0.20)
     p.add_argument("--adaptive-compute-cost", type=float, default=8e-6)
+    p.add_argument("--upper-lookahead-prob", type=float, default=0.0)
+    p.add_argument("--upper-lookahead-tau", type=float, default=0.003)
+    p.add_argument("--upper-lookahead-clip", type=float, default=2.0)
+    p.add_argument("--upper-lookahead-distill-weight", type=float, default=0.25)
 
     # PPO & optimization
     p.add_argument("--global-batch", type=int, default=32768)
@@ -245,6 +249,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--prior-distill-weight", type=float, default=0.25)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
+    p.add_argument("--outer-value-lambda", type=float, default=None)
+    p.add_argument("--skip-trivial-upper-lambda", action="store_true")
     p.add_argument("--no-bf16", action="store_true")
     p.add_argument("--keep-last", type=int, default=4)
     p.add_argument("--milestone-every", type=int, default=50)
@@ -274,11 +280,14 @@ def main() -> None:
         base_seed=args.seed,
         combat_lambda=args.combat_lambda,
         outer_lambda=args.outer_lambda,
+        outer_value_lambda=args.outer_value_lambda,
+        skip_trivial_upper_lambda=args.skip_trivial_upper_lambda,
         ppo_epochs=args.ppo_epochs,
         global_batch_size=args.global_batch,
         microbatch_size=args.microbatch,
         value_weight=args.value_weight,
         upper_policy_weight=args.upper_policy_weight,
+        upper_lookahead_distill_weight=args.upper_lookahead_distill_weight,
         prior_distill_weight=args.prior_distill_weight,
         entropy_start=args.entropy_start,
         entropy_end=args.entropy_end,
@@ -317,6 +326,9 @@ def main() -> None:
             no_search_prob=args.no_search_prob,
             quick_search_prob=args.quick_search_prob,
             adaptive_compute_cost=args.adaptive_compute_cost,
+            upper_lookahead_prob=args.upper_lookahead_prob,
+            upper_lookahead_tau=args.upper_lookahead_tau,
+            upper_lookahead_clip=args.upper_lookahead_clip,
         ),
         reward=RewardSettings(
             key_bonus=args.key_bonus,
@@ -374,6 +386,24 @@ def main() -> None:
             env.enable_inventory()
         mcts = C.BatchedMctsEngine(_make_mcts_cfg(cfg.search))
         prefix_bank = RoomPrefixBank(cfg.num_envs, device)
+        scratch_env = None
+        cs_env = None
+        if cfg.search.upper_lookahead_prob > 0.0:
+            sc_cap = max(32, int(cfg.search.upper_lookahead_scratch))
+            scratch_env = C.VecStsEnv(
+                sc_cap,
+                ascension=cfg.ascension,
+                base_seed=cfg.base_seed + 900001 + rank * 7919,
+                num_threads=min(16, cfg.num_threads),
+                reward_config=_make_reward_cfg(cfg.reward),
+            )
+            cs_env = C.VecStsEnv(
+                sc_cap,
+                ascension=cfg.ascension,
+                base_seed=cfg.base_seed + 950001 + rank * 7919,
+                num_threads=min(16, cfg.num_threads),
+                reward_config=_make_reward_cfg(cfg.reward),
+            )
 
         rdir = run_dir / f"rank{rank}"
         rdir.mkdir(parents=True, exist_ok=True)
@@ -382,7 +412,10 @@ def main() -> None:
             round_idx = start_round + step_r
             t_wall0 = time.perf_counter()
 
-            batch = collect_rollout(env, mcts, agent, prefix_bank, cfg, round_idx, rng_rollout, device)
+            batch = collect_rollout(
+                env, mcts, agent, prefix_bank, cfg, round_idx, rng_rollout, device,
+                scratch_env=scratch_env, cs_env=cs_env,
+            )
             upd = update_agent(agent, adam, muon, batch, cfg, round_idx, exchange, rng_update, device)
 
             wsha = weights_sha256(agent)

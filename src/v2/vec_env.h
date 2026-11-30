@@ -425,6 +425,147 @@ public:
         return res;
     }
 
+    // Deep-copy a slot cleanly (including duplicating shared_ptr<Map> so Act transitions
+    // in cloned/lookahead/forked slots NEVER mutate the source slot's map!).
+    void cloneSlot(int src, int dst) {
+        if (src == dst) return;
+        slots_.at(dst) = slots_.at(src);
+        if (slots_.at(src).gc.map) {
+            slots_.at(dst).gc.map = std::make_shared<sts::Map>(*slots_.at(src).gc.map);
+        }
+        ++slots_.at(dst).prefixVersion;
+    }
+
+    // Step a single slot without auto-reset and return (reward, done, trunc, next_phase)
+    // Used by leak-free upper-level diagnostic lookahead & counterfactual evaluators.
+    void stepSingleSlot(
+        int idx,
+        int actionId,
+        float &outRew,
+        bool &outDone,
+        bool &outTrunc,
+        int &outPhase
+    ) {
+        std::vector<EpisodeRecord> tmpComp;
+        BehaviorCounters tmpBeh{};
+        stepSlotInternal(idx, actionId, false, outRew, outDone, outTrunc, tmpComp, tmpBeh);
+        outPhase = slots_[idx].phase();
+    }
+
+    // Leak-free overworld redeterminization: re-seeds gc.seed + all hidden overworld RNG streams,
+    // canonically re-shuffles unrevealed relic/event/encounter pools, and re-samples hidden A20
+    // Act 3 secondBoss so upper-level lookahead NEVER peeks at unrevealed future outcomes.
+    void redeterminizeUpperSlot(int idx, std::uint64_t nonce) {
+        auto &gc = slots_[idx].gc;
+        auto mix = [](std::uint64_t x) -> std::uint64_t {
+            x += 0x9e3779b97f4a7c15ULL;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            return x ^ (x >> 31);
+        };
+        auto stream = [&](std::uint64_t s) -> std::uint64_t { return mix(nonce ^ mix(s)); };
+
+        gc.seed = stream(0);
+        gc.aiRng = sts::Random(stream(1));
+        gc.cardRandomRng = sts::Random(stream(2));
+        gc.cardRng = sts::Random(stream(3));
+        gc.eventRng = sts::Random(stream(4));
+        gc.mathUtilRng = sts::Random(stream(5));
+        gc.merchantRng = sts::Random(stream(6));
+        gc.miscRng = sts::Random(stream(7));
+        gc.monsterHpRng = sts::Random(stream(8));
+        gc.monsterRng = sts::Random(stream(9));
+        gc.neowRng = sts::Random(stream(10));
+        gc.potionRng = sts::Random(stream(11));
+        gc.relicRng = sts::Random(stream(12));
+        gc.shuffleRng = sts::Random(stream(13));
+        gc.treasureRng = sts::Random(stream(14));
+
+        auto reshuffleVec = [&](auto &vec, std::uint64_t s) {
+            if (vec.size() <= 1) return;
+            std::sort(vec.begin(), vec.end());
+            java::Collections::shuffle(vec.begin(), vec.end(), java::Random(stream(s)));
+        };
+        reshuffleVec(gc.commonRelicPool, 21);
+        reshuffleVec(gc.uncommonRelicPool, 22);
+        reshuffleVec(gc.rareRelicPool, 23);
+        reshuffleVec(gc.shopRelicPool, 24);
+        reshuffleVec(gc.bossRelicPool, 25);
+        reshuffleVec(gc.eventList, 26);
+        reshuffleVec(gc.shrineList, 27);
+        reshuffleVec(gc.specialOneTimeEventList, 28);
+
+        if (gc.monsterListOffset < static_cast<int>(gc.monsterList.size()) - 1) {
+            auto beg = gc.monsterList.begin() + gc.monsterListOffset;
+            auto end = gc.monsterList.end();
+            std::sort(beg, end);
+            java::Collections::shuffle(beg, end, java::Random(stream(29)));
+        }
+        if (gc.eliteMonsterListOffset < static_cast<int>(gc.eliteMonsterList.size()) - 1) {
+            auto beg = gc.eliteMonsterList.begin() + gc.eliteMonsterListOffset;
+            auto end = gc.eliteMonsterList.end();
+            std::sort(beg, end);
+            java::Collections::shuffle(beg, end, java::Random(stream(30)));
+        }
+        if (gc.act == 3 && gc.ascension >= 20 && gc.secondBoss != MonsterEncounter::INVALID) {
+            MonsterEncounter cands[3] = {
+                MonsterEncounter::AWAKENED_ONE,
+                MonsterEncounter::DONU_AND_DECA,
+                MonsterEncounter::TIME_EATER,
+            };
+            MonsterEncounter alt[2];
+            int nAlt = 0;
+            for (auto c : cands) {
+                if (c != gc.boss && nAlt < 2) alt[nAlt++] = c;
+            }
+            if (nAlt == 2) {
+                gc.secondBoss = alt[stream(31) & 1ULL];
+            }
+        }
+    }
+
+    // Parallel leak-free 1-step upper lookahead expansion: deep-copies `this->slots_[srcSlots[i]]`
+    // into `dstEnv.slots_[dstSlots[i]]`, optionally redeterminizes (`nonces[i] != 0`), and
+    // steps `actionIds[i]` without auto-reset. Safe when `&dstEnv == this` if `dstSlots` are
+    // distinct and disjoint from `srcSlots`.
+    void expandUpperLookahead(
+        VecStsEnv &dstEnv,
+        const std::int32_t *srcSlots,
+        const std::int32_t *actionIds,
+        const std::uint64_t *nonces,
+        const std::int32_t *dstSlots,
+        int count,
+        float *outRewards,
+        std::int8_t *outDones,
+        std::int8_t *outTruncs,
+        std::int8_t *outPhases,
+        std::int32_t *outScreens
+    ) {
+        pool_.parallelFor(count, [&](int i, int) {
+            const int src = srcSlots[i];
+            const int dst = dstSlots[i];
+            EnvSlot copy = slots_[src];
+            if (copy.gc.map) {
+                copy.gc.map = std::make_shared<sts::Map>(*copy.gc.map);
+            }
+            ++copy.prefixVersion;
+            dstEnv.slots_[dst] = std::move(copy);
+            if (nonces[i] != 0) {
+                dstEnv.redeterminizeUpperSlot(dst, nonces[i]);
+            }
+            float rew = 0.0f;
+            bool done = false;
+            bool trunc = false;
+            int ph = 0;
+            dstEnv.stepSingleSlot(dst, actionIds[i], rew, done, trunc, ph);
+            outRewards[i] = rew;
+            outDones[i] = done ? 1 : 0;
+            outTruncs[i] = trunc ? 1 : 0;
+            outPhases[i] = static_cast<std::int8_t>(ph);
+            outScreens[i] = static_cast<std::int32_t>(dstEnv.slots_[dst].gc.screenState);
+        });
+    }
+
 private:
     void syncBattleEntry(
         int idx,

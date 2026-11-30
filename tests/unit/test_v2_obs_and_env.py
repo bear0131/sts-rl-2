@@ -611,6 +611,74 @@ class TestV2ObsAndEnv(unittest.TestCase):
         env.test_step_slot(1, C.COMBAT_END_TURN, False)
         self.assertEqual(env.slot_info(0)["hp"], env.slot_info(1)["hp"])
 
+    def test_upper_redeterminize_no_leakage(self):
+        # Two different run seeds (different hidden relic pools!) placed at the same Treasure Room:
+        # After redeterminize_upper_slot with identical nonce, opening the chest must reveal the EXACT
+        # same relic & gold on both slots (zero peeking at hidden run RNG / relic pools!).
+        env = C.VecStsEnv(2, ascension=20, base_seed=1001, num_threads=1)
+        env.reset_slot(0, 1001)
+        env.reset_slot(1, 99999)
+        for s in (0, 1):
+            env.test_set_map_pos_and_screen(s, 0, 8, 6)  # TREASURE_ROOM = 6
+            env.redeterminize_upper_slot(s, 424242)
+            env.eval_step_slot(s, C.UPPER_CHEST + 0)
+        u0 = env.encode_upper_batch(_slot_arr(0))
+        u1 = env.encode_upper_batch(_slot_arr(1))
+        self.assertEqual(int(u0["obj_ent1"][0, 0]), int(u1["obj_ent1"][0, 0]))
+        self.assertEqual(int(u0["n_legal"][0]), int(u1["n_legal"][0]))
+
+    def test_clone_slot_deep_copies_map(self):
+        # GameContext::transitionToAct writes `*map = Map::fromSeed(...)` in place.
+        # clone_slot MUST deep-copy shared_ptr<Map> so Act transitions in a cloned slot
+        # NEVER mutate the source slot's Act 1 map!
+        env = C.VecStsEnv(2, ascension=20, base_seed=777, num_threads=1)
+        env.reset_slot(0, 777)
+        u0_before = env.encode_upper_batch(_slot_arr(0))
+        bx_before = env.slot_info(0)["burning_x"]
+        by_before = env.slot_info(0)["burning_y"]
+        env.clone_slot(0, 1)
+        env.test_transition_act(1, 2)
+        u0_after = env.encode_upper_batch(_slot_arr(0))
+        self.assertEqual(env.slot_info(0)["act"], 1)
+        self.assertEqual(env.slot_info(1)["act"], 2)
+        self.assertEqual(env.slot_info(0)["burning_x"], bx_before)
+        self.assertEqual(env.slot_info(0)["burning_y"], by_before)
+        np.testing.assert_array_equal(u0_before["map_room"], u0_after["map_room"])
+        np.testing.assert_array_equal(u0_before["map_flt"], u0_after["map_flt"])
+
+    def test_expand_upper_lookahead_zero_seed_leakage(self):
+        # Two different run seeds at Floor 0 MAP_SCREEN entering their first monster room
+        # via parallel `expand_upper_lookahead` with identical nonce MUST see identical
+        # encounter, monster HP, and starting hand (zero gc.seed / shuffleRng / monsterList leak!).
+        env = C.VecStsEnv(2, ascension=20, base_seed=111, num_threads=2)
+        scratch = C.VecStsEnv(4, ascension=20, base_seed=555, num_threads=2)
+        env.reset_slot(0, 111)
+        env.reset_slot(1, 999999)
+        # Put both slots directly on Floor 0 MAP_SCREEN with identical starter deck,
+        # differing ONLY in hidden run seed / monsterList / RNG streams!
+        map_acts = []
+        for s in (0, 1):
+            env.test_set_map_pos_and_screen(s, -1, -1, 5)  # ScreenState::MAP_SCREEN = 5
+            u = env.encode_upper_batch(_slot_arr(s))
+            la = u["legal_action_id"][0, :u["n_legal"][0]].tolist()
+            m_acts = [a for a in la if C.UPPER_MAP <= a < C.UPPER_MAP + 7]
+            self.assertGreater(len(m_acts), 0)
+            map_acts.append(int(m_acts[0]))
+        self.assertEqual(len(map_acts), 2)
+        rews, dones, truncs, phases, screens = env.expand_upper_lookahead(
+            scratch,
+            np.array([0, 1], dtype=np.int32),
+            np.array(map_acts, dtype=np.int32),
+            np.array([987654321, 987654321], dtype=np.uint64),
+            np.array([0, 1], dtype=np.int32),
+        )
+        self.assertEqual(int(phases[0]), C.PHASE_COMBAT)
+        self.assertEqual(int(phases[1]), C.PHASE_COMBAT)
+        st0 = scratch.slot_info(0)
+        st1 = scratch.slot_info(1)
+        self.assertEqual(st0["monster_hp"], st1["monster_hp"])
+        self.assertEqual(st0["hand_ids"], st1["hand_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

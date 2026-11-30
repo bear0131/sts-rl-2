@@ -196,6 +196,220 @@ class RolloutBatch:
     completed_episodes: list[dict] = field(default_factory=list)
     behavior_counters: dict = field(default_factory=dict)
     stats: dict = field(default_factory=dict)
+    # Optional [H, N] int8 mask: 1 iff PHASE_UPPER with n_legal >= 2 (for skip_trivial_upper_lambda)
+    upper_multi: np.ndarray | None = None
+
+
+SCREEN_CARD_SELECT = 4
+
+
+@torch.no_grad()
+def eval_slot_values(
+    env: C.VecStsEnv,
+    agent: AgentV2,
+    slot_ids: list[int] | np.ndarray,
+    phases: list[int] | np.ndarray,
+    dones: list[bool] | np.ndarray,
+    device: torch.device,
+    use_bf16: bool,
+) -> np.ndarray:
+    """Evaluate Teacher Critic V(s') across arbitrary upper, combat, or exit-anchor slots."""
+    K = len(slot_ids)
+    vals = np.zeros(K, dtype=np.float32)
+    if K == 0:
+        return vals
+
+    u_pos = [i for i in range(K) if (not bool(dones[i])) and int(phases[i]) == C.PHASE_UPPER]
+    c_pos = [i for i in range(K) if (not bool(dones[i])) and int(phases[i]) == C.PHASE_COMBAT]
+    e_pos = [i for i in range(K) if (not bool(dones[i])) and int(phases[i]) == C.PHASE_EXIT_ANCHOR]
+
+    if u_pos:
+        sids = np.array([int(slot_ids[i]) for i in u_pos], dtype=np.int32)
+        u_obs = env.encode_upper_batch(sids)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            v = agent.teacher.forward_upper(_to_device_dict(u_obs, device))["value"].cpu().numpy()
+        for k, idx in enumerate(u_pos):
+            vals[idx] = float(v[k])
+
+    if c_pos:
+        sids = np.array([int(slot_ids[i]) for i in c_pos], dtype=np.int32)
+        pref_t = _to_device_dict(env.encode_static_prefixes(sids), device)
+        cb_t = _to_device_dict(env.encode_combat_batch(sids), device)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            pref = agent.teacher.encode_prefix(pref_t)
+            v = agent.teacher.forward_combat_prior(pref, cb_t)["value"].cpu().numpy()
+        for k, idx in enumerate(c_pos):
+            vals[idx] = float(v[k])
+
+    if e_pos:
+        sids = np.array([int(slot_ids[i]) for i in e_pos], dtype=np.int32)
+        pref_t = _to_device_dict(env.encode_static_prefixes(sids), device)
+        ex_t = _to_device_dict(env.encode_exit_batch(sids), device)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            pref = agent.teacher.encode_prefix(pref_t)
+            _, v, _ = agent.teacher.forward_exit(pref, ex_t)
+            v_np = v.cpu().numpy()
+        for k, idx in enumerate(e_pos):
+            vals[idx] = float(v_np[k])
+
+    return vals
+
+
+@torch.no_grad()
+def score_upper_lookahead_batch(
+    src_env: C.VecStsEnv,
+    scratch_env: C.VecStsEnv,
+    cs_env: C.VecStsEnv | None,
+    agent: AgentV2,
+    src_slots: list[int],
+    legal_lists: list[list[int]],
+    nonces: list[int],
+    device: torch.device,
+    use_bf16: bool,
+    *,
+    resolve_card_select: bool = True,
+    max_cs_cards: int = 24,
+) -> list[np.ndarray]:
+    """Compute leak-free redeterminized 1-step Bellman lookahead `Q_1step(s, a) = r + V(s')`
+    for a batch of upper roots in parallel via C++ `expand_upper_lookahead`.
+
+    When an expanded child enters `CARD_SELECT` (e.g. Campfire Smith, Shop Remove, or Event
+    card upgrade/remove) and `resolve_card_select=True`, expands its legal card picks (up to
+    `max_cs_cards`) into `cs_env` with `nonce=0` (preserving the already-redeterminized
+    worldline) and scores the parent with `r1 + max_c [r2_c + (1 - d2_c) * V(s''_c)]`.
+    Automatically chunks if total candidates exceed `scratch_env.num_envs`.
+    """
+    R = len(src_slots)
+    if R == 0:
+        return []
+    cap = int(scratch_env.num_envs)
+    out_qs: list[np.ndarray] = [np.zeros(len(la), dtype=np.float32) for la in legal_lists]
+
+    r_start = 0
+    while r_start < R:
+        # Greedily pack roots into one scratch chunk <= cap
+        r_end = r_start
+        total_m = 0
+        while r_end < R:
+            k_r = len(legal_lists[r_end])
+            if total_m > 0 and total_m + k_r > cap:
+                break
+            if k_r > cap:
+                raise ValueError(f"root has {k_r} legal actions > scratch_env capacity {cap}")
+            total_m += k_r
+            r_end += 1
+
+        flat_src = np.empty(total_m, dtype=np.int32)
+        flat_aid = np.empty(total_m, dtype=np.int32)
+        flat_nonce = np.empty(total_m, dtype=np.uint64)
+        flat_dst = np.arange(total_m, dtype=np.int32)
+        offsets: list[tuple[int, int, int]] = []
+        pos = 0
+        for r in range(r_start, r_end):
+            la = legal_lists[r]
+            k_r = len(la)
+            flat_src[pos : pos + k_r] = int(src_slots[r])
+            flat_aid[pos : pos + k_r] = la
+            flat_nonce[pos : pos + k_r] = np.uint64(nonces[r])
+            offsets.append((r, pos, k_r))
+            pos += k_r
+
+        rews, dones, truncs, phases, screens = src_env.expand_upper_lookahead(
+            scratch_env, flat_src, flat_aid, flat_nonce, flat_dst,
+        )
+        done_mask = (dones != 0) | (truncs != 0)
+
+        # Optional 2-step value lookahead for CARD_SELECT children (Smith / Shop Remove / Events)
+        cs_resolved = np.zeros(total_m, dtype=bool)
+        cs_best_val = np.zeros(total_m, dtype=np.float32)
+        if resolve_card_select and cs_env is not None:
+            cs_parents = [
+                j for j in range(total_m)
+                if (not done_mask[j]) and int(phases[j]) == C.PHASE_UPPER and int(screens[j]) == SCREEN_CARD_SELECT
+            ]
+            if cs_parents:
+                cs_p_arr = np.array(cs_parents, dtype=np.int32)
+                cs_obs = scratch_env.encode_upper_batch(cs_p_arr)
+                need_rank = any(int(cs_obs["n_legal"][idx]) > max_cs_cards for idx in range(len(cs_parents)))
+                cs_logits = None
+                if need_rank:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        cs_logits = agent.teacher.forward_upper(_to_device_dict(cs_obs, device))["logits"].float().cpu().numpy()
+
+                cs_cand_lists: list[list[int]] = []
+                for idx in range(len(cs_parents)):
+                    nl_c = int(cs_obs["n_legal"][idx])
+                    la_c = cs_obs["legal_action_id"][idx, :nl_c]
+                    if nl_c <= max_cs_cards:
+                        cs_cand_lists.append(la_c.tolist())
+                    else:
+                        assert cs_logits is not None
+                        top_idx = np.argpartition(cs_logits[idx, :nl_c], -max_cs_cards)[-max_cs_cards:]
+                        cs_cand_lists.append(la_c[top_idx].tolist())
+
+                cs_cap = int(cs_env.num_envs)
+                p_start = 0
+                while p_start < len(cs_parents):
+                    p_end = p_start
+                    cs_m = 0
+                    while p_end < len(cs_parents):
+                        kc = len(cs_cand_lists[p_end])
+                        if cs_m > 0 and cs_m + kc > cs_cap:
+                            break
+                        if kc > cs_cap:
+                            cs_cand_lists[p_end] = cs_cand_lists[p_end][:cs_cap]
+                            kc = cs_cap
+                        cs_m += kc
+                        p_end += 1
+
+                    c_src = np.empty(cs_m, dtype=np.int32)
+                    c_aid = np.empty(cs_m, dtype=np.int32)
+                    c_non = np.zeros(cs_m, dtype=np.uint64)  # 0 = keep parent's redeterminized worldline!
+                    c_dst = np.arange(cs_m, dtype=np.int32)
+                    c_offs: list[tuple[int, int, int]] = []
+                    cpos = 0
+                    for pi in range(p_start, p_end):
+                        cands = cs_cand_lists[pi]
+                        kc = len(cands)
+                        c_src[cpos : cpos + kc] = cs_parents[pi]
+                        c_aid[cpos : cpos + kc] = cands
+                        c_offs.append((cs_parents[pi], cpos, kc))
+                        cpos += kc
+
+                    r2, d2, tr2, ph2, _sc2 = scratch_env.expand_upper_lookahead(
+                        cs_env, c_src, c_aid, c_non, c_dst,
+                    )
+                    d2_mask = (d2 != 0) | (tr2 != 0)
+                    v2 = eval_slot_values(cs_env, agent, c_dst, ph2, d2_mask, device, use_bf16)
+                    q2 = r2 + np.where(d2_mask, 0.0, v2)
+                    for parent_j, c0, kc in c_offs:
+                        cs_resolved[parent_j] = True
+                        cs_best_val[parent_j] = float(q2[c0 : c0 + kc].max()) if kc > 0 else 0.0
+                    p_start = p_end
+
+        # Evaluate all non-done, non-CARD_SELECT children in ONE batched GPU forward pass
+        rem_idx = [j for j in range(total_m) if (not done_mask[j]) and (not cs_resolved[j])]
+        v1 = np.zeros(total_m, dtype=np.float32)
+        if rem_idx:
+            rem_vals = eval_slot_values(
+                scratch_env,
+                agent,
+                rem_idx,
+                [int(phases[j]) for j in rem_idx],
+                [False] * len(rem_idx),
+                device,
+                use_bf16,
+            )
+            for k, j in enumerate(rem_idx):
+                v1[j] = float(rem_vals[k])
+
+        q_flat = rews + np.where(cs_resolved, cs_best_val, np.where(done_mask, 0.0, v1))
+        for r, p0, k_r in offsets:
+            out_qs[r] = q_flat[p0 : p0 + k_r].astype(np.float32, copy=True)
+
+        r_start = r_end
+
+    return out_qs
 
 
 @torch.no_grad()
@@ -310,6 +524,9 @@ def collect_rollout(
     round_idx: int,
     rng: np.random.Generator,
     device: torch.device,
+    *,
+    scratch_env: C.VecStsEnv | None = None,
+    cs_env: C.VecStsEnv | None = None,
 ) -> RolloutBatch:
     """Collect `horizon * num_envs` transitions with Static-KV caching & intermediate-state MCTS."""
     agent.eval()
@@ -323,8 +540,14 @@ def collect_rollout(
     scfg = cfg.search
     search_active = (round_idx >= scfg.search_start_round)
     adaptive_active = search_active and (round_idx >= scfg.adaptive_start_round)
+    upper_la_active = (
+        search_active
+        and scfg.upper_lookahead_prob > 0.0
+        and scratch_env is not None
+    )
 
     phases_buf = np.empty((H, N), dtype=np.int8)
+    upper_multi_buf = np.zeros((H, N), dtype=np.int8)
     rewards_buf = np.zeros((H, N), dtype=np.float32)
     dones_buf = np.zeros((H, N), dtype=np.int8)
     truncs_buf = np.zeros((H, N), dtype=np.int8)
@@ -340,6 +563,7 @@ def collect_rollout(
     t_mcts = 0.0
     t_mcts_cpp = 0.0
     t_mcts_gpu = 0.0
+    t_upper_la = 0.0
     t_env = 0.0
     t_nn = 0.0
     tot_roots = 0
@@ -349,6 +573,9 @@ def collect_rollout(
     tot_exit_evals = 0
     tier_counts = [0, 0, 0]
     voi_samples = 0
+    ula_samples = 0
+    ula_agree_sum = 0.0
+    ula_regret_sum = 0.0
 
     for t in range(H):
         phases, versions, rooms, acts, floors = env.get_phases_and_versions()
@@ -369,7 +596,7 @@ def collect_rollout(
             logits = u_out["logits"]
             logp_all = F.log_softmax(logits, dim=-1)
             probs = logp_all.exp() * u_out["legal_mask"].float()
-            # Sample from policy
+            # Sample from policy (100% on-policy!)
             choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1)
             lp = logp_all.gather(1, choice.unsqueeze(-1)).squeeze(-1)
 
@@ -378,21 +605,75 @@ def collect_rollout(
             val_np = u_out["value"].cpu().numpy()
             t_nn += time.perf_counter() - t0
 
+            n_leg_u = u_obs_np["n_legal"]
             for k, sid in enumerate(upper_ids):
                 c_idx = int(choice_np[k])
                 actions[sid] = int(u_obs_np["legal_action_id"][k, c_idx])
                 chosen_buf[t, sid] = c_idx
                 logps_buf[t, sid] = float(lp_np[k])
                 values_buf[t, sid] = float(val_np[k])
+                if int(n_leg_u[k]) >= 2:
+                    upper_multi_buf[t, sid] = 1
 
-            upper_records.append({
+            rec_u: dict = {
                 "t": t,
                 "slots": upper_ids,
                 "obs": u_obs_np,
                 "chosen_idx": choice_np.astype(np.int16),
                 "old_logp": lp_np.astype(np.float32),
                 "old_value": val_np.astype(np.float32),
-            })
+            }
+
+            # Universal leak-free 1-step Upper Lookahead Distillation (location-agnostic across ALL K>=2 screens!)
+            if upper_la_active:
+                B_u = len(upper_ids)
+                max_leg_u = u_obs_np["legal_action_id"].shape[1]
+                la_sel = [
+                    k for k in range(B_u)
+                    if 2 <= int(n_leg_u[k]) <= 24 and rng.random() < scfg.upper_lookahead_prob
+                ]
+                if la_sel:
+                    t_la0 = time.perf_counter()
+                    probs_np = probs.float().cpu().numpy()
+                    src_list = [int(upper_ids[k]) for k in la_sel]
+                    leg_lists = [u_obs_np["legal_action_id"][k, : int(n_leg_u[k])].tolist() for k in la_sel]
+                    nonces = [int(rng.integers(1, 2**62)) for _ in la_sel]
+                    assert scratch_env is not None
+                    q_list = score_upper_lookahead_batch(
+                        env, scratch_env, cs_env, agent,
+                        src_list, leg_lists, nonces, device, use_bf16,
+                        resolve_card_select=scfg.upper_lookahead_resolve_cs,
+                    )
+                    la_tgt = np.zeros((B_u, max_leg_u), dtype=np.float16)
+                    has_la = np.zeros(B_u, dtype=bool)
+                    tau = max(1e-6, float(scfg.upper_lookahead_tau))
+                    clip_c = max(0.0, float(scfg.upper_lookahead_clip))
+                    for k, q1 in zip(la_sel, q_list):
+                        nl = int(n_leg_u[k])
+                        p_cur = probs_np[k, :nl]
+                        p_cur = np.clip(p_cur, 1e-8, 1.0)
+                        p_cur = p_cur / p_cur.sum()
+                        q_bar = float((p_cur * q1).sum())
+                        adv_1s = q1 - q_bar
+                        log_shift = np.clip(adv_1s / tau, -clip_c, clip_c)
+                        log_tgt = np.log(p_cur) + log_shift
+                        log_tgt -= float(log_tgt.max())
+                        tgt_p = np.exp(log_tgt)
+                        tgt_p = tgt_p / max(1e-12, float(tgt_p.sum()))
+                        la_tgt[k, :nl] = tgt_p.astype(np.float16)
+                        has_la[k] = True
+
+                        pi_arg = int(np.argmax(p_cur))
+                        q_arg = int(np.argmax(q1))
+                        ula_samples += 1
+                        if pi_arg == q_arg:
+                            ula_agree_sum += 1.0
+                        ula_regret_sum += float(q1[q_arg] - q1[pi_arg])
+                    rec_u["lookahead_target"] = la_tgt
+                    rec_u["has_lookahead"] = has_la
+                    t_upper_la += time.perf_counter() - t_la0
+
+            upper_records.append(rec_u)
 
         # ---- 2. Combat Exit Anchor slots ----
         exit_ids = np.where(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
@@ -662,6 +943,10 @@ def collect_rollout(
         "budget_tier_counts": tier_counts,
         "voi_samples": voi_samples,
         "unique_prefixes": len(prefix_bank.round_prefixes),
+        "upper_lookahead_sec": t_upper_la,
+        "upper_lookahead_samples": ula_samples,
+        "upper_lookahead_agree": ula_agree_sum / max(1, ula_samples),
+        "upper_lookahead_regret": ula_regret_sum / max(1, ula_samples),
     }
 
     return RolloutBatch(
@@ -682,4 +967,5 @@ def collect_rollout(
         completed_episodes=completed,
         behavior_counters=beh,
         stats=stats,
+        upper_multi=upper_multi_buf,
     )

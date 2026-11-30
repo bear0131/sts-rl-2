@@ -825,7 +825,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
             return d;
         })
         .def("clone_slot", [](VecStsEnv &env, int src, int dst) {
-            env.slot(dst) = env.slot(src);
+            env.cloneSlot(src, dst);
         })
         .def("test_set_hp", [](VecStsEnv &env, int idx, int curHp, int maxHp) {
             auto &s = env.slot(idx);
@@ -985,6 +985,49 @@ PYBIND11_MODULE(sts_v2_native, m) {
             auto &s = env.slot(idx);
             if (!s.inBattle) throw std::logic_error("not in battle");
             redeterminizePreserveKnown(s.bc, nonce);
+        })
+        .def("redeterminize_upper_slot", [](VecStsEnv &env, int idx, std::uint64_t nonce) {
+            env.redeterminizeUpperSlot(idx, nonce);
+        })
+        .def("eval_step_slot", [](VecStsEnv &env, int idx, int actionId) {
+            float rew = 0.0f;
+            bool done = false;
+            bool trunc = false;
+            int phase = 0;
+            env.stepSingleSlot(idx, actionId, rew, done, trunc, phase);
+            return py::make_tuple(rew, done, trunc, phase);
+        })
+        .def("expand_upper_lookahead", [](
+            VecStsEnv &env,
+            VecStsEnv &dstEnv,
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> srcSlots,
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> actionIds,
+            py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> nonces,
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> dstSlots
+        ) {
+            const int M = static_cast<int>(srcSlots.size());
+            if (actionIds.size() != M || nonces.size() != M || dstSlots.size() != M) {
+                throw std::invalid_argument("expand_upper_lookahead array length mismatch");
+            }
+            auto rewards = makeArr<float>({M});
+            auto dones = makeArr<std::int8_t>({M});
+            auto truncs = makeArr<std::int8_t>({M});
+            auto phases = makeArr<std::int8_t>({M});
+            auto screens = makeArr<std::int32_t>({M});
+            const auto *sPtr = srcSlots.data();
+            const auto *aPtr = actionIds.data();
+            const auto *nPtr = nonces.data();
+            const auto *dPtr = dstSlots.data();
+            auto *rPtr = rewards.mutable_data();
+            auto *dnPtr = dones.mutable_data();
+            auto *trPtr = truncs.mutable_data();
+            auto *phPtr = phases.mutable_data();
+            auto *scPtr = screens.mutable_data();
+            {
+                py::gil_scoped_release rel;
+                env.expandUpperLookahead(dstEnv, sPtr, aPtr, nPtr, dPtr, M, rPtr, dnPtr, trPtr, phPtr, scPtr);
+            }
+            return py::make_tuple(rewards, dones, truncs, phases, screens);
         })
         .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {
             auto &s = env.slot(idx);
