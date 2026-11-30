@@ -1,0 +1,644 @@
+﻿series,kind,round_or_checkpoint,sampling_seconds,actual_actions,gpus,aggregate_actions_per_s,search_leaves,window_wins,window_games,source,notes
+COMBAT49 / original,training_max_rank,1,33.47320556640625,786432,4,23494.374,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,2,30.588199615478516,786432,4,25710.307,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,3,31.265316009521484,786432,4,25153.496,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,4,30.759056091308594,786432,4,25567.495,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,5,31.87788963317871,786432,4,24670.14,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,6,30.32707405090332,786432,4,25931.681,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,7,31.465858459472656,786432,4,24993.184,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,8,31.088315963745117,786432,4,25296.706,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,9,32.06464767456055,786432,4,24526.451,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,10,31.179933547973633,786432,4,25222.376,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,11,31.394107818603516,786432,4,25050.306,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,12,31.46630859375,786432,4,24992.827,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,13,31.39149284362793,786432,4,25052.393,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,14,30.24424934387207,786432,4,26002.695,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,15,29.632122039794922,786432,4,26539.847,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,16,30.010650634765625,786432,4,26205.097,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,17,29.611637115478516,786432,4,26558.207,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,18,29.468032836914062,786432,4,26687.631,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,19,30.658411026000977,786432,4,25651.427,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,20,29.121932983398438,786432,4,27004.801,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,21,30.10731315612793,786432,4,26120.963,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,22,32.2417106628418,786432,4,24391.758,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,23,30.76451301574707,786432,4,25562.959,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,24,30.266738891601562,786432,4,25983.374,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,25,30.15126609802246,786432,4,26082.885,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,26,29.828794479370117,786432,4,26364.86,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,27,29.81852912902832,786432,4,26373.937,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,28,30.18947982788086,786432,4,26049.869,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,29,30.30626106262207,786432,4,25949.489,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,30,30.524812698364258,786432,4,25763.696,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,31,30.44508934020996,786432,4,25831.161,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,32,30.654407501220703,786432,4,25654.777,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,33,30.422842025756836,786432,4,25850.05,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,34,30.117158889770508,786432,4,26112.423,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,35,30.247886657714844,786432,4,25999.568,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,36,30.34292984008789,786432,4,25918.13,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,37,29.627300262451172,786432,4,26544.167,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,38,29.964139938354492,786432,4,26245.773,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,39,30.25571060180664,786432,4,25992.845,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,40,29.3831844329834,786432,4,26764.696,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,41,29.719331741333008,786432,4,26461.968,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,42,29.18656349182129,786432,4,26945.002,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,43,29.58159637451172,786432,4,26585.178,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,44,28.95253562927246,786432,4,27162.802,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,45,28.89349365234375,786432,4,27218.308,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,46,29.541473388671875,786432,4,26621.286,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,47,29.1666202545166,786432,4,26963.426,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,48,28.814897537231445,786432,4,27292.549,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,49,29.32784652709961,786432,4,26815.198,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,50,28.650156021118164,786432,4,27449.484,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,51,28.864152908325195,786432,4,27245.975,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,52,28.940536499023438,786432,4,27174.064,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,53,28.661705017089844,786432,4,27438.423,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,54,28.796592712402344,786432,4,27309.898,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,55,28.709491729736328,786432,4,27392.752,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,56,28.66498374938965,786432,4,27435.285,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,57,28.45881462097168,786432,4,27634.039,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,58,29.371583938598633,786432,4,26775.267,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,59,29.412769317626953,786432,4,26737.775,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,60,28.395524978637695,786432,4,27695.632,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,61,28.76923942565918,786432,4,27335.863,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,62,28.69112205505371,786432,4,27410.291,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,63,28.819690704345703,786432,4,27288.01,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,64,28.83049964904785,786432,4,27277.779,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,65,28.390636444091797,786432,4,27700.401,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,66,28.487136840820312,786432,4,27606.565,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,67,28.808910369873047,786432,4,27298.221,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,68,29.049325942993164,786432,4,27072.298,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,69,28.514766693115234,786432,4,27579.815,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,70,28.57828140258789,786432,4,27518.52,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,71,32.72560501098633,786432,4,24031.091,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,72,31.445354461669922,786432,4,25009.481,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,73,31.02591323852539,786432,4,25347.586,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,74,30.883161544799805,786432,4,25464.75,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,75,30.25056266784668,786432,4,25997.269,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,76,30.182884216308594,786432,4,26055.562,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,77,29.756376266479492,786432,4,26429.025,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,78,30.082870483398438,786432,4,26142.186,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,79,29.78213119506836,786432,4,26406.169,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,80,29.154644012451172,786432,4,26974.502,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,81,29.74627113342285,786432,4,26438.003,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,82,28.911964416503906,786432,4,27200.919,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,83,29.348360061645508,786432,4,26796.455,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,84,28.949941635131836,786432,4,27165.236,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,85,29.20313262939453,786432,4,26929.714,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,86,29.202978134155273,786432,4,26929.856,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,87,29.27978515625,786432,4,26859.213,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,88,29.25930404663086,786432,4,26878.015,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,89,29.142915725708008,786432,4,26985.358,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,90,28.86237335205078,786432,4,27247.655,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,91,28.88762855529785,786432,4,27223.834,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,92,29.38020133972168,786432,4,26767.414,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,93,28.930866241455078,786432,4,27183.147,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,94,29.16072654724121,786432,4,26968.875,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,95,29.536630630493164,786432,4,26625.65,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,96,28.983137130737305,786432,4,27134.123,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,97,29.10579490661621,786432,4,27019.774,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,98,29.183975219726562,786432,4,26947.391,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,99,28.964380264282227,786432,4,27151.694,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,100,28.953208923339844,786432,4,27162.171,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,101,29.360445022583008,786432,4,26785.425,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,102,28.94584083557129,786432,4,27169.085,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,103,29.152164459228516,786432,4,26976.796,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,104,29.070077896118164,786432,4,27052.972,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,105,29.357242584228516,786432,4,26788.347,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,106,29.459083557128906,786432,4,26695.739,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,107,29.470373153686523,786432,4,26685.512,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,108,33.75484848022461,786432,4,23298.342,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,109,31.757335662841797,786432,4,24763.79,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,110,31.5001277923584,786432,4,24965.994,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,111,31.38473892211914,786432,4,25057.784,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,112,31.770872116088867,786432,4,24753.239,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,113,31.83040428161621,786432,4,24706.943,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,114,31.1756649017334,786432,4,25225.829,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,115,30.79222869873047,786432,4,25539.951,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,116,30.918386459350586,786432,4,25435.739,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,117,30.170005798339844,786432,4,26066.684,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,118,30.444183349609375,786432,4,25831.93,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,119,30.106840133666992,786432,4,26121.373,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,120,31.14647674560547,786432,4,25249.469,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,121,30.403654098510742,786432,4,25866.365,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,122,30.1973934173584,786432,4,26043.042,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,123,30.361122131347656,786432,4,25902.6,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,124,30.493656158447266,786432,4,25790.02,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,125,30.826183319091797,786432,4,25511.819,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,126,30.81464958190918,786432,4,25521.368,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,127,30.72842788696289,786432,4,25592.979,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,128,30.796125411987305,786432,4,25536.719,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,129,30.445466995239258,786432,4,25830.84,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,130,30.840253829956055,786432,4,25500.179,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,131,30.529455184936523,786432,4,25759.778,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,132,30.304868698120117,786432,4,25950.682,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,133,34.49321365356445,786432,4,22799.615,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,134,31.62093734741211,786432,4,24870.61,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,135,30.629993438720703,786432,4,25675.226,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,136,31.24479103088379,786432,4,25170.02,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,137,30.808095932006836,786432,4,25526.797,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,138,30.708528518676758,786432,4,25609.563,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,139,30.13627052307129,786432,4,26095.863,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,140,30.999610900878906,786432,4,25369.093,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,141,31.07854652404785,786432,4,25304.658,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,142,31.07113265991211,786432,4,25310.696,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,143,31.039005279541016,786432,4,25336.894,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,144,30.91139030456543,786432,4,25441.496,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,145,30.891437530517578,786432,4,25457.928,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,146,34.218875885009766,786432,4,22982.403,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,147,32.04220199584961,786432,4,24543.632,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,148,32.236934661865234,786432,4,24395.372,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,149,32.032711029052734,786432,4,24550.904,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,150,31.473499298095703,786432,4,24987.117,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,151,31.646530151367188,786432,4,24850.497,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,152,31.692928314208984,786432,4,24814.116,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,153,32.026607513427734,786432,4,24555.582,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,154,31.454757690429688,786432,4,25002.005,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,155,31.593570709228516,786432,4,24892.153,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,156,31.6556339263916,786432,4,24843.35,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,157,31.49249839782715,786432,4,24972.042,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,158,31.579998016357422,786432,4,24902.851,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,159,30.85533332824707,786432,4,25487.717,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,160,31.394580841064453,786432,4,25049.928,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,161,30.95772361755371,786432,4,25403.418,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,162,31.250913619995117,786432,4,25165.088,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,163,31.084754943847656,786432,4,25299.604,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,164,31.348722457885742,786432,4,25086.573,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,165,31.210676193237305,786432,4,25197.532,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,166,30.98069953918457,786432,4,25384.579,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,167,31.2210636138916,786432,4,25189.148,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,168,31.325971603393555,786432,4,25104.792,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,169,30.88753890991211,786432,4,25461.142,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,170,31.790355682373047,786432,4,24738.069,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,171,31.183347702026367,786432,4,25219.614,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,172,30.968374252319336,786432,4,25394.681,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,173,30.81008529663086,786432,4,25525.148,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,174,31.247817993164062,786432,4,25167.581,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,175,30.92458724975586,786432,4,25430.639,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,176,32.400169372558594,786432,4,24272.466,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,177,32.158164978027344,786432,4,24455.127,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,178,32.09823989868164,786432,4,24500.783,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,179,31.426071166992188,786432,4,25024.827,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,180,31.79958152770996,786432,4,24730.891,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,181,31.362302780151367,786432,4,25075.71,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,182,31.278759002685547,786432,4,25142.685,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,183,31.876937866210938,786432,4,24670.877,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,184,31.03134536743164,786432,4,25343.149,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,185,30.955299377441406,786432,4,25405.408,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,186,31.53604507446289,786432,4,24937.559,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,187,31.111995697021484,786432,4,25277.453,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,188,31.25643539428711,786432,4,25160.643,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,189,30.981836318969727,786432,4,25383.647,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,190,31.475873947143555,786432,4,24985.232,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,191,31.419464111328125,786432,4,25030.09,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,192,31.295982360839844,786432,4,25128.849,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,193,31.26151466369629,786432,4,25156.555,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,194,30.98727798461914,786432,4,25379.189,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,195,31.008968353271484,786432,4,25361.437,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,196,31.351268768310547,786432,4,25084.535,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,197,31.195518493652344,786432,4,25209.775,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,198,31.10106086730957,786432,4,25286.34,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,199,31.17443084716797,786432,4,25226.828,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,200,30.599956512451172,786432,4,25700.429,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,201,31.02678871154785,786432,4,25346.871,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,202,31.070682525634766,786432,4,25311.063,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,203,31.643417358398438,786432,4,24852.941,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,204,35.18486404418945,786432,4,22351.429,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,205,32.17631149291992,786432,4,24441.335,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,206,31.77971076965332,786432,4,24746.355,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,207,31.4796085357666,786432,4,24982.267,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,208,31.69989013671875,786432,4,24808.666,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,209,32.00332260131836,786432,4,24573.449,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,210,31.292030334472656,786432,4,25132.022,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,211,31.42316436767578,786432,4,25027.142,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,212,31.430728912353516,786432,4,25021.119,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,213,31.413158416748047,786432,4,25035.114,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,214,31.444740295410156,786432,4,25009.97,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,215,31.817729949951172,786432,4,24716.785,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,216,31.61690330505371,786432,4,24873.783,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,217,31.214128494262695,786432,4,25194.745,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,218,31.40728187561035,786432,4,25039.798,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,219,31.04903793334961,786432,4,25328.708,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,220,31.093870162963867,786432,4,25292.188,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,221,31.191787719726562,786432,4,25212.79,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,222,30.851234436035156,786432,4,25491.103,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,223,31.5224609375,786432,4,24948.306,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,224,31.269243240356445,786432,4,25150.337,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,225,31.32087516784668,786432,4,25108.877,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,226,31.375795364379883,786432,4,25064.926,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,227,30.87883758544922,786432,4,25468.316,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,228,31.115856170654297,786432,4,25274.317,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,229,31.39887237548828,786432,4,25046.505,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,230,33.43470001220703,786432,4,23521.431,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,231,32.303775787353516,786432,4,24344.894,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,232,34.3825798034668,786432,4,22872.978,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,233,34.13311767578125,786432,4,23040.146,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,234,37.08176803588867,786432,4,21208.05,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,235,36.03389358520508,786432,4,21824.786,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,236,34.59473419189453,786432,4,22732.708,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,237,34.42738723754883,786432,4,22843.209,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,238,33.86336135864258,786432,4,23223.684,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,239,34.05221939086914,786432,4,23094.882,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,240,34.400360107421875,786432,4,22861.156,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,241,78.5221176147461,786432,4,10015.42,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,242,53.27403259277344,786432,4,14762.014,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,243,77.81809997558594,786432,4,10106.029,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,244,74.46988677978516,786432,4,10560.403,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,245,65.55589294433594,786432,4,11996.359,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,246,78.77050018310547,786432,4,9983.839,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,247,198.91346740722656,786432,4,3953.639,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,248,219.72222900390625,786432,4,3579.21,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,249,197.65480041503906,786432,4,3978.816,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,250,206.22967529296875,786432,4,3813.379,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,251,210.7015380859375,786432,4,3732.445,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,252,210.1245880126953,786432,4,3742.694,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,253,241.18341064453125,786432,4,3260.722,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,254,206.42347717285156,786432,4,3809.799,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,255,203.95620727539062,786432,4,3855.887,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,256,204.6267547607422,786432,4,3843.251,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,257,216.71595764160156,786432,4,3628.861,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,258,209.71641540527344,786432,4,3749.978,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,259,208.92454528808594,786432,4,3764.192,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,260,209.36163330078125,786432,4,3756.333,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,261,215.89120483398438,786432,4,3642.724,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,262,233.12376403808594,786432,4,3373.453,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,263,264.8729248046875,786432,4,2969.092,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,264,211.94583129882812,786432,4,3710.533,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,265,210.78271484375,786432,4,3731.008,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,266,210.14935302734375,786432,4,3742.253,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,267,215.68231201171875,786432,4,3646.252,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,268,218.339599609375,786432,4,3601.875,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,269,215.26219177246094,786432,4,3653.368,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,270,215.765625,786432,4,3644.844,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,271,231.5064239501953,786432,4,3397.02,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,272,226.90281677246094,786432,4,3465.942,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,273,227.57568359375,786432,4,3455.694,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,274,225.29345703125,786432,4,3490.701,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,275,221.0510711669922,786432,4,3557.694,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,276,228.1654815673828,786432,4,3446.762,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,277,219.9289093017578,786432,4,3575.846,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,278,224.47052001953125,786432,4,3503.498,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,279,231.8423309326172,786432,4,3392.098,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,280,230.99365234375,786432,4,3404.561,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,281,229.95774841308594,786432,4,3419.898,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,282,223.25926208496094,786432,4,3522.506,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,283,224.17083740234375,786432,4,3508.182,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,284,229.18385314941406,786432,4,3431.446,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,285,225.7485809326172,786432,4,3483.663,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,286,220.06825256347656,786432,4,3573.582,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,287,231.60690307617188,786432,4,3395.546,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,288,228.951171875,786432,4,3434.933,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,289,238.33775329589844,786432,4,3299.653,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,290,237.59283447265625,786432,4,3309.999,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,291,228.5425567626953,786432,4,3441.075,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,292,230.91290283203125,786432,4,3405.752,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,293,230.7637939453125,786432,4,3407.952,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,294,233.03457641601562,786432,4,3374.744,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,295,233.23617553710938,786432,4,3371.827,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,296,232.0159149169922,786432,4,3389.561,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,297,232.48162841796875,786432,4,3382.771,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,298,233.777099609375,786432,4,3364.025,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,299,231.1382293701172,786432,4,3402.432,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,300,229.8770294189453,786432,4,3421.099,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,301,235.52352905273438,786432,4,3339.08,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,302,242.2580108642578,786432,4,3246.258,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,303,235.0728759765625,786432,4,3345.482,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,304,234.26174926757812,786432,4,3357.065,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,305,237.09088134765625,786432,4,3317.007,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,306,236.70431518554688,786432,4,3322.424,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,307,249.49917602539062,786432,4,3152.042,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,308,248.5323028564453,786432,4,3164.305,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,309,243.12684631347656,786432,4,3234.657,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,310,233.44126892089844,786432,4,3368.864,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,311,235.6192169189453,786432,4,3337.724,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,312,230.8490753173828,786432,4,3406.693,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,313,239.49749755859375,786432,4,3283.675,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,314,232.4384307861328,786432,4,3383.399,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,315,237.66818237304688,786432,4,3308.949,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,316,231.44947814941406,786432,4,3397.856,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,317,247.5588836669922,786432,4,3176.747,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,318,238.9787139892578,786432,4,3290.804,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,319,246.28292846679688,786432,4,3193.205,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,320,260.0014953613281,786432,4,3024.721,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,321,256.4558410644531,786432,4,3066.54,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,322,245.43128967285156,786432,4,3204.286,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,323,258.1674499511719,786432,4,3046.209,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,324,247.73782348632812,786432,4,3174.453,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,325,253.3939971923828,786432,4,3103.594,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,326,255.25230407714844,786432,4,3080.999,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,327,243.44894409179688,786432,4,3230.378,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,328,244.52532958984375,786432,4,3216.158,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,329,255.5948944091797,786432,4,3076.869,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,330,244.28562927246094,786432,4,3219.313,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,331,247.369384765625,786432,4,3179.181,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,332,254.48712158203125,786432,4,3090.262,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,333,257.04986572265625,786432,4,3059.453,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,334,260.0417175292969,786432,4,3024.253,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,335,256.80535888671875,786432,4,3062.366,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,336,258.7059020996094,786432,4,3039.869,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,337,270.7617492675781,786432,4,2904.517,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,338,271.2204284667969,786432,4,2899.605,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,339,276.2195739746094,786432,4,2847.126,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,340,251.28829956054688,786432,4,3129.601,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,341,242.7259521484375,786432,4,3240.0,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,342,251.9060516357422,786432,4,3121.926,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,343,262.1777648925781,786432,4,2999.614,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,344,248.2734375,786432,4,3167.604,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,345,257.9137268066406,786432,4,3049.206,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,346,246.7189483642578,786432,4,3187.562,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,347,250.98837280273438,786432,4,3133.34,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,348,249.61891174316406,786432,4,3150.531,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,349,246.2747344970703,786432,4,3193.312,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,350,248.438232421875,786432,4,3165.503,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,351,245.8358612060547,786432,4,3199.013,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,352,241.05816650390625,786432,4,3262.416,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,353,240.87464904785156,786432,4,3264.901,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,354,249.6351318359375,786432,4,3150.326,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,355,247.85601806640625,786432,4,3172.939,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,356,243.519775390625,786432,4,3229.438,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,357,249.31739807128906,786432,4,3154.341,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,358,252.80990600585938,786432,4,3110.764,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,359,265.5310974121094,786432,4,2961.732,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,360,251.45716857910156,786432,4,3127.499,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,361,245.88783264160156,786432,4,3198.336,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,362,243.77293395996094,786432,4,3226.084,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,363,240.19898986816406,786432,4,3274.085,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,364,251.42039489746094,786432,4,3127.956,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,365,230.79237365722656,786432,4,3407.53,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,366,237.19451904296875,786432,4,3315.557,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,367,242.58204650878906,786432,4,3241.922,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,368,248.64303588867188,786432,4,3162.896,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,369,245.27093505859375,786432,4,3206.381,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,370,242.12387084960938,786432,4,3248.056,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,371,243.6758575439453,786432,4,3227.369,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,372,252.79661560058594,786432,4,3110.928,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,373,251.05870056152344,786432,4,3132.463,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,374,247.0870819091797,786432,4,3182.813,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,375,240.10528564453125,786432,4,3275.363,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,376,240.1998748779297,786432,4,3274.073,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,377,239.55667114257812,786432,4,3282.864,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,378,250.3957061767578,786432,4,3140.757,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,379,240.64730834960938,786432,4,3267.986,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,380,240.9159698486328,786432,4,3264.342,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,381,236.96908569335938,786432,4,3318.711,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,382,240.378662109375,786432,4,3271.638,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,383,241.1382293701172,786432,4,3261.333,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,384,238.11572265625,786432,4,3302.73,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,385,245.47557067871094,786432,4,3203.708,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,386,244.8485107421875,786432,4,3211.913,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,387,252.38711547851562,786432,4,3115.975,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,388,237.50033569335938,786432,4,3311.288,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,389,256.8072204589844,786432,4,3062.344,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,390,248.11412048339844,786432,4,3169.638,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,391,245.6529083251953,786432,4,3201.395,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,392,239.61849975585938,786432,4,3282.017,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,393,260.9788818359375,786432,4,3013.393,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,394,250.73748779296875,786432,4,3136.476,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,395,244.17416381835938,786432,4,3220.783,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,396,233.1558837890625,786432,4,3372.988,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,397,242.61146545410156,786432,4,3241.529,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,398,235.3633270263672,786432,4,3341.353,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,399,242.8851318359375,786432,4,3237.876,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,400,251.50376892089844,786432,4,3126.919,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,401,254.98919677734375,786432,4,3084.178,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,402,246.95114135742188,786432,4,3184.565,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,403,240.59046936035156,786432,4,3268.758,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,404,257.2918395996094,786432,4,3056.576,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,405,244.8990020751953,786432,4,3211.25,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,406,250.51107788085938,786432,4,3139.31,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,407,245.3426513671875,786432,4,3205.443,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,408,241.74754333496094,786432,4,3253.113,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,409,247.2598876953125,786432,4,3180.589,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,410,241.6221160888672,786432,4,3254.801,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,411,239.89785766601562,786432,4,3278.195,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,412,242.0776824951172,786432,4,3248.676,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,413,248.26412963867188,786432,4,3167.723,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,414,252.89828491210938,786432,4,3109.677,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,415,249.23912048339844,786432,4,3155.331,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,416,241.98265075683594,786432,4,3249.952,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,417,252.97909545898438,786432,4,3108.684,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,418,260.7696838378906,786432,4,3015.811,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,419,258.5250549316406,786432,4,3041.995,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,420,259.8115539550781,786432,4,3026.932,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,421,278.6785583496094,786432,4,2822.004,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,422,253.21788024902344,786432,4,3105.752,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,423,273.49200439453125,786432,4,2875.521,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,424,271.1075134277344,786432,4,2900.812,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,425,260.2400207519531,786432,4,3021.949,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,426,258.4925231933594,786432,4,3042.378,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,427,256.7891845703125,786432,4,3062.559,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,428,257.68536376953125,786432,4,3051.908,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,429,254.59730529785156,786432,4,3088.925,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,430,255.36741638183594,786432,4,3079.61,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,431,249.06954956054688,786432,4,3157.48,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,432,247.1319122314453,786432,4,3182.236,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,433,249.8032989501953,786432,4,3148.205,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,434,256.03955078125,786432,4,3071.525,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,435,253.46900939941406,786432,4,3102.675,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,436,243.86135864257812,786432,4,3224.914,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,437,251.8768768310547,786432,4,3122.287,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,438,251.4939727783203,786432,4,3127.041,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,439,248.27691650390625,786432,4,3167.56,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,440,249.68751525878906,786432,4,3149.665,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,441,248.72372436523438,786432,4,3161.87,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,442,252.99375915527344,786432,4,3108.504,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,443,247.99948120117188,786432,4,3171.103,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,444,246.689453125,786432,4,3187.943,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,445,264.635986328125,786432,4,2971.75,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,446,263.649169921875,786432,4,2982.873,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,447,260.7375793457031,786432,4,3016.182,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,448,266.7676696777344,786432,4,2948.003,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,449,271.920166015625,786432,4,2892.143,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,450,262.59490966796875,786432,4,2994.849,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,451,267.7872619628906,786432,4,2936.779,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,452,274.7687683105469,786432,4,2862.159,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,453,282.9123840332031,786432,4,2779.772,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,454,260.4438781738281,786432,4,3019.583,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,455,255.13888549804688,786432,4,3082.368,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,456,260.6051025390625,786432,4,3017.715,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,457,271.367919921875,786432,4,2898.029,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,458,256.1370544433594,786432,4,3070.356,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,459,261.5124206542969,786432,4,3007.245,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,460,258.52587890625,786432,4,3041.986,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,461,263.63018798828125,786432,4,2983.088,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,462,272.7872314453125,786432,4,2882.95,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,463,264.9834899902344,786432,4,2967.853,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,464,264.1360168457031,786432,4,2977.375,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,465,251.44288635253906,786432,4,3127.676,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,466,239.81651306152344,786432,4,3279.307,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,467,245.52235412597656,786432,4,3203.097,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,468,238.2873992919922,786432,4,3300.351,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,469,245.62477111816406,786432,4,3201.762,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,470,251.06594848632812,786432,4,3132.372,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,471,251.6728973388672,786432,4,3124.818,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,472,243.1367645263672,786432,4,3234.525,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,473,243.9041748046875,786432,4,3224.348,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,474,245.7755126953125,786432,4,3199.798,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,475,245.26565551757812,786432,4,3206.45,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,476,245.85488891601562,786432,4,3198.765,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,477,250.18946838378906,786432,4,3143.346,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,478,250.99256896972656,786432,4,3133.288,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,479,258.1468811035156,786432,4,3046.452,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,480,253.50596618652344,786432,4,3102.223,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,481,243.48599243164062,786432,4,3229.886,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,482,242.79092407226562,786432,4,3239.133,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,483,245.00680541992188,786432,4,3209.837,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,484,257.26092529296875,786432,4,3056.943,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,485,245.90194702148438,786432,4,3198.153,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,486,249.25418090820312,786432,4,3155.141,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,487,250.55087280273438,786432,4,3138.812,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,488,251.46070861816406,786432,4,3127.455,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,489,246.41561889648438,786432,4,3191.486,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,490,251.73475646972656,786432,4,3124.05,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,491,246.29461669921875,786432,4,3193.054,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,492,250.45896911621094,786432,4,3139.963,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,493,249.14906311035156,786432,4,3156.472,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,494,242.55929565429688,786432,4,3242.226,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,495,255.94065856933594,786432,4,3072.712,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,496,248.4210662841797,786432,4,3165.722,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,497,263.0004577636719,786432,4,2990.231,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,498,244.43896484375,786432,4,3217.294,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,499,246.8110809326172,786432,4,3186.372,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,500,253.7625274658203,786432,4,3099.086,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / original,training_max_rank,501,252.32034301757812,786432,4,3116.8,,,,original-1-501-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,502,295.4923400878906,786432,4,2661.429,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,503,311.4613952636719,786432,4,2524.974,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,504,305.6988220214844,786432,4,2572.571,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,505,297.1984558105469,786432,4,2646.151,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,506,304.8612976074219,786432,4,2579.639,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,507,314.34820556640625,786432,4,2501.786,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,508,314.596923828125,786432,4,2499.808,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,509,307.56439208984375,786432,4,2556.967,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,510,308.37445068359375,786432,4,2550.25,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,511,308.4855651855469,786432,4,2549.332,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,512,311.4457092285156,786432,4,2525.101,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,513,313.3868103027344,786432,4,2509.461,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,514,310.2733459472656,786432,4,2534.642,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,515,302.3716125488281,786432,4,2600.879,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,516,299.8714599609375,786432,4,2622.564,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,517,320.59808349609375,786432,4,2453.015,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,518,314.40313720703125,786432,4,2501.349,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,519,313.86590576171875,786432,4,2505.631,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,520,322.48675537109375,786432,4,2438.649,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,521,308.1422119140625,786432,4,2552.172,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,522,310.8513488769531,786432,4,2529.93,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,523,317.45953369140625,786432,4,2477.267,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,524,315.07501220703125,786432,4,2496.015,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,525,304.1454162597656,786432,4,2585.711,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,526,306.9154968261719,786432,4,2562.373,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,527,319.4414978027344,786432,4,2461.897,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,528,317.2485046386719,786432,4,2478.915,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,529,308.7150573730469,786432,4,2547.436,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,530,316.2074279785156,786432,4,2487.076,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,531,319.50567626953125,786432,4,2461.402,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,532,317.32562255859375,786432,4,2478.312,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,533,325.0254211425781,786432,4,2419.602,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,534,319.71893310546875,786432,4,2459.76,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,535,315.8099670410156,786432,4,2490.206,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,536,319.4181823730469,786432,4,2462.076,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,537,319.10760498046875,786432,4,2464.473,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,538,327.0423278808594,786432,4,2404.68,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,539,317.124755859375,786432,4,2479.882,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,540,306.4734802246094,786432,4,2566.069,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,541,321.9764404296875,786432,4,2442.514,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,542,319.0221252441406,786432,4,2465.133,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,543,322.7518615722656,786432,4,2436.646,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,544,311.4757995605469,786432,4,2524.857,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,545,315.58709716796875,786432,4,2491.965,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,546,313.3951416015625,786432,4,2509.394,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,547,316.732666015625,786432,4,2482.952,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,548,315.57586669921875,786432,4,2492.054,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,549,316.4120788574219,786432,4,2485.468,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / half-rate,training_max_rank,550,312.5514831542969,786432,4,2516.168,,,,half-rate-502-550-curves.json.gz,rollout_sec_max
+COMBAT49 / 512 slots,training_max_rank,746,169.4966110070236,393216,4,2319.905,,,,chain-speed-746-20261122.json,
+Token / four ranks,training_max_rank,568,149.02476234501228,393216,4,2638.595,,,,official-wall-568-569-20261128.json.gz,
+Token / four ranks,training_max_rank,569,147.24218333885074,393216,4,2670.539,,,,official-wall-568-569-20261128.json.gz,
+Token / two ranks,training_max_rank,570,254.12472067587078,393216,2,1547.335,83004672,,,training-two-ranks-570.json,
+Token / two ranks,training_max_rank,574,239.52173310518265,393216,2,1641.671,85080576,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,575,238.1261535352096,393216,2,1651.293,84978944,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,576,225.60726717673242,393216,2,1742.923,82644224,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,577,230.19449280481786,393216,2,1708.19,82941184,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,578,232.1403825795278,393216,2,1693.872,84069632,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,579,232.29935425706208,393216,2,1692.712,83892480,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,580,233.23041338473558,393216,2,1685.955,83178240,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,581,229.15953581221402,393216,2,1715.905,83594752,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,582,233.2414312362671,393216,2,1685.875,83511040,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,583,227.3041110318154,393216,2,1729.912,82943744,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,584,230.01119938772172,393216,2,1709.552,82933248,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,585,239.20883506443352,393216,2,1643.819,84041984,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,586,234.2697218125686,393216,2,1678.476,83434496,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,587,240.0714738741517,393216,2,1637.912,83558144,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,588,236.20168452057987,393216,2,1664.747,84320256,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,589,230.8018349967897,393216,2,1703.695,84381952,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,590,229.79683758877218,393216,2,1711.146,83941632,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,591,227.61679635196924,393216,2,1727.535,84024320,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,592,226.00606878567487,393216,2,1739.847,84072192,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,593,233.75022498238832,393216,2,1682.206,84322048,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,594,236.6704588457942,393216,2,1661.449,84909312,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,595,226.87039612885565,393216,2,1733.219,84490496,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,596,230.73945993650705,393216,2,1704.156,83861248,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,597,233.15027094446123,393216,2,1686.535,85558272,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,598,240.0962307844311,393216,2,1637.743,84049920,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,599,233.71611257083714,393216,2,1682.451,85080320,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,600,235.85250387433916,393216,2,1667.211,84788736,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,601,236.72138884104788,393216,2,1661.092,84509696,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,602,237.82933815009892,393216,2,1653.354,83579136,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,603,230.7542868340388,393216,2,1704.046,82374656,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,800,270.03766341041774,393216,2,1456.152,87086080,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,801,269.85915776062757,393216,2,1457.116,87947776,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,802,287.10910744406283,393216,2,1369.57,89020160,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,803,274.7638673512265,393216,2,1431.105,88188416,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,804,272.71939492505044,393216,2,1441.834,89422592,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,805,275.0567262247205,393216,2,1429.581,89399808,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,806,275.7940577529371,393216,2,1425.76,87946752,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,807,283.5161555632949,393216,2,1386.926,90186752,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,808,276.69372255075723,393216,2,1421.124,88280832,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,809,273.05617066659033,393216,2,1440.055,88356352,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,810,284.971695587039,393216,2,1379.842,89853440,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,811,274.7484613535926,393216,2,1431.185,87197184,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,812,273.8984279651195,393216,2,1435.627,88248832,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,813,272.5683721937239,393216,2,1442.633,88234496,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,814,278.64695445261896,393216,2,1411.162,89680896,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,815,275.9173189755529,393216,2,1425.123,88855296,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,816,279.17910163570195,393216,2,1408.472,88998400,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,817,286.43754266016185,393216,2,1372.781,89032192,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,818,289.78389155026525,393216,2,1356.928,89757184,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,819,287.40402799565345,393216,2,1368.165,90482176,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,820,280.0241520917043,393216,2,1404.222,89530112,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,821,285.5727532533929,393216,2,1376.938,90469120,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,822,286.57733730599284,393216,2,1372.111,89483264,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,823,287.3753434140235,393216,2,1368.301,89660416,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,824,292.6659168964252,393216,2,1343.566,90191104,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,825,298.63623428344727,393216,2,1316.706,90714368,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,826,278.74536740314215,393216,2,1410.664,88617984,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,827,285.2914828080684,393216,2,1378.296,90010880,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,828,300.36580094415694,393216,2,1309.124,90663424,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,829,299.68321397621185,393216,2,1312.106,89410048,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,830,299.2575905676931,393216,2,1313.972,90996224,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,831,303.9035233333707,393216,2,1293.884,91429632,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,832,297.0025460459292,393216,2,1323.948,91076864,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,833,295.32379381824285,393216,2,1331.474,90908672,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,834,290.7479538526386,393216,2,1352.429,90097408,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,835,286.41901230905205,393216,2,1372.87,89600512,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,836,287.2922891462222,393216,2,1368.697,91701248,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,837,279.47136380989105,393216,2,1406.999,90395392,,,training-search-and-boss-830-20261128.json.gz,
+Token / two ranks,training_max_rank,974,346.1914914222434,393216,2,1135.834,,,,outer-lambda-one-974.json,
+Token / two ranks,training_max_rank,988,368.9827862214297,393216,2,1065.676,,,,formal-resume-988.json,
+Token / four ranks,training_max_rank,1016,192.69923154264688,393216,4,2040.569,,,,formal-four-resume-1016.json,
+Token / two ranks,training_max_rank,997,366.94,393216,2,1071.608,,,,2026-11-30.md#第-997998-轮双机耗时告警,seconds rounded in worklog
+Token / two ranks,training_max_rank,998,365.17,393216,2,1076.803,,,,2026-11-30.md#第-997998-轮双机耗时告警,seconds rounded in worklog
+CP517 / original,matched_training_max_rank,518,552.6742319022305,786432,4,1422.958,227121933,,,original-501-sampling-time.json,same start
+CP517 / shared,matched_training_max_rank,518,304.8505684072152,786432,4,2579.729,227121933,,,original-501-sampling-time.json,same start
+original input reuse,experiment_mean_rank,502,218.74,393216,4,,,,,https://github.com/bear0131/sts-rl/blob/20d597d33bbc9ee2260da48e489a15ed64b7ed1d/worklog/2026-11-17.md#L96-L110,Mean of four rank sampling times; aggregate throughput requires the slowest rank.
+original input reuse,experiment_mean_rank,503,220.46,393216,4,,,,,https://github.com/bear0131/sts-rl/blob/20d597d33bbc9ee2260da48e489a15ed64b7ed1d/worklog/2026-11-17.md#L96-L110,Mean of four rank sampling times; aggregate throughput requires the slowest rank.
+shared scores and player features,experiment_mean_rank,502,206.85,393216,4,,,,,https://github.com/bear0131/sts-rl/blob/20d597d33bbc9ee2260da48e489a15ed64b7ed1d/worklog/2026-11-17.md#L96-L110,Mean of four rank sampling times; aggregate throughput requires the slowest rank.
+shared scores and player features,experiment_mean_rank,503,209.46,393216,4,,,,,https://github.com/bear0131/sts-rl/blob/20d597d33bbc9ee2260da48e489a15ed64b7ed1d/worklog/2026-11-17.md#L96-L110,Mean of four rank sampling times; aggregate throughput requires the slowest rank.
+原生规则,lab_full,568,141.096,98304,1,696.717,21128704,,,native-rule-values-568-48259.json,"rank 2, 48259, natural choices, no PPO"
+实战提前推进,lab_full,568,139.857,98304,1,702.889,21107968,,,independent-real-successors-568-48259.json,"rank 2, 48259, natural choices, no PPO"
+规则指令改写,lab_full,568,129.677,98304,1,758.068,21094912,,,typed-battle-events-568-48259.json,"rank 2, 48259, natural choices, no PPO"
+战斗状态改写,lab_full,568,130.47,98304,1,753.461,21128960,,,native-battle-state-568-48259.json,"rank 2, 48259, natural choices, no PPO"
+agy 复测起点,lab_full,568,130.891,98304,1,751.037,21130752,63,132,agy 5b51bacf / task-289.log / BASELINE 768-STEP,"rank 2, 48259, natural choices, no PPO"
+v2 调度与布局,lab_full,568,125.446,98304,1,783.636,21128704,63,132,agy 5b51bacf / task-444.log / 768-STEP EXACT,"rank 2, 48259, natural choices, no PPO"
+教师合批 · wave 2,lab_full,568,114.513,98304,1,858.453,21128704,63,132,agy 5b51bacf / task-465.log / 768-STEP EXACT,"rank 2, 48259, natural choices, no PPO"
+教师合批 · wave 1,lab_full,568,113.862,98304,1,863.361,21128704,63,132,agy 5b51bacf / task-469.log / 768-STEP EXACT,"rank 2, 48259, natural choices, no PPO"
+v3 满预算,lab_full,568,112.754,98304,1,871.845,21128448,63,132,agy 5b51bacf / task-482.log / 768-STEP EXACT ON,"rank 2, 48259, natural choices, no PPO"
+v2 限额 24/48,lab_limited,568,49.4958,98304,1,1986.108,6329069,59,137,agy 5b51bacf / task-444.log / 768-STEP cap_24_48,"rank 2, 48259, natural choices, no PPO"
