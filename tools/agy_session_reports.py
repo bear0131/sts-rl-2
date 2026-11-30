@@ -1,6 +1,8 @@
 """Publish user-visible agy reports for live sessions in this macOS checkout."""
 import collections
 import datetime
+import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -9,6 +11,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -56,8 +60,13 @@ def active_locks():
     })
 
 
+@functools.lru_cache(maxsize=1)
+def local_credentials():
+    return tuple(path.read_text().strip() for path in (KEY, KEY.parent / "同学邀请码.txt") if path.is_file())
+
+
 def public_text(body, limit):
-    if SENSITIVE.search(body):
+    if SENSITIVE.search(body) or any(secret and secret in body for secret in local_credentials()):
         return "此条报告含有疑似凭据信息，已隐藏。"
     body = body.replace(str(Path.home()) + "/", "~/").strip()
     return body if len(body) <= limit else body[:limit] + "\n…（节选）"
@@ -166,8 +175,14 @@ def session_data(sid, states, seen):
 def snapshot():
     live = active_locks()
     states = child_states() if live else {}
-    return {"observed": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "sessions": [session_data(sid, states, {sid}) for sid in live]}
+    sessions = [session_data(sid, states, {sid}) for sid in live]
+    for session in sessions:
+        marker = KEY.parent / "inbox" / session["id"] / "connected"
+        try:
+            session["canMessage"] = time.time() - marker.stat().st_mtime < 40
+        except FileNotFoundError:
+            session["canMessage"] = False
+    return {"observed": datetime.datetime.now(datetime.timezone.utc).isoformat(), "sessions": sessions}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -175,19 +190,96 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def site_request(path, method="GET", body=None):
+    request = urllib.request.Request(
+        SITE + path, method=method, data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
+        headers={"Content-Type": "application/json", "User-Agent": "sts-rl-2-report-publisher/1.0",
+                 "Authorization": "Bearer " + KEY.read_text().strip()},
+    )
+    proxy = KEY.parent / "https-proxy"
+    handlers = [NoRedirect]
+    if proxy.exists():
+        handlers.append(urllib.request.ProxyHandler({"https": proxy.read_text().strip()}))
+    return urllib.request.build_opener(*handlers).open(request, timeout=12)
+
+
+def attach_receiver(sid):
+    if (not KEY.exists() or not re.fullmatch(r"[a-f0-9-]{36}", sid)
+            or sid != os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            or not all(os.environ.get(k) for k in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"))):
+        return False
+    folder = KEY.parent / "inbox" / hashlib.sha256(sid.encode()).hexdigest()[:12]
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / "receiver.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        if sid not in active_locks():
+            return False
+        # The child inherits only its own agy session context and the held lock.
+        subprocess.Popen([sys.executable, __file__, "--receive", sid, str(lock.fileno())],
+                         cwd=PROJECT, start_new_session=True, pass_fds=(lock.fileno(),),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def receive(sid, lock_fd):
+    os.fstat(lock_fd)
+    target = hashlib.sha256(sid.encode()).hexdigest()[:12]
+    path = "/api/inbox/" + target
+    marker = KEY.parent / "inbox" / target / "connected"
+    agentapi = AGY / "bin/agentapi"
+    revision = Path(__file__).stat().st_mtime_ns
+    try:
+        while sid in active_locks():
+            if Path(__file__).stat().st_mtime_ns != revision:
+                os.set_inheritable(lock_fd, True)
+                os.execv(sys.executable, [sys.executable, __file__, "--receive", sid, str(lock_fd)])
+            try:
+                with site_request(path) as response:
+                    item = json.load(response)
+                marker.touch()
+                if item.get("state") == "queued" and sid in active_locks():
+                    change = {"id": item["id"], "state": "sending"}
+                    with site_request(path, "PATCH", change):
+                        pass
+                    # Claim first. An ambiguous response cannot cause a second delivery.
+                    try:
+                        result = subprocess.run([str(agentapi), "send-message", "--title=同学留言", sid,
+                                                 "来自报告页同学的留言：\n" + item["text"]],
+                                                capture_output=True, timeout=12)
+                        change["state"] = "sent" if result.returncode == 0 else "failed"
+                    except (OSError, subprocess.TimeoutExpired):
+                        change["state"] = "failed"
+                    with site_request(path, "PATCH", change):
+                        pass
+            except (OSError, ValueError) as error:
+                (marker.parent / "last-error").write_text(type(error).__name__ + " " + str(getattr(error, "code", "")))
+            time.sleep(5)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--inbox-hook"]:
+        event = json.load(sys.stdin)
+        if str(PROJECT) in event.get("workspacePaths", []):
+            attach_receiver(event.get("conversationId", ""))
+        print("{}")
+        sys.exit()
+    if sys.argv[1:] == ["--attach-inbox"]:
+        attached = attach_receiver(os.environ.get("ANTIGRAVITY_CONVERSATION_ID", ""))
+        print("已接通当前主会话" if attached else "请在本项目 agy 主会话的 run_command 中执行")
+        sys.exit(0 if attached else 1)
+    if len(sys.argv) == 4 and sys.argv[1] == "--receive":
+        receive(sys.argv[2], int(sys.argv[3]))
+        sys.exit()
     data = snapshot()
     if sys.argv[1:] == ["--check"]:
         print("sessions", len(data["sessions"]), "reports", [len(s["reports"]) for s in data["sessions"]])
     elif not sys.argv[1:]:
-        request = urllib.request.Request(
-            SITE + "/api/report", method="PUT", data=json.dumps(data, ensure_ascii=False).encode(),
-            headers={
-                "Content-Type": "application/json", "User-Agent": "sts-rl-2-report-publisher/1.0",
-                "Authorization": "Bearer " + KEY.read_text().strip(),
-            },
-        )
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+        with site_request("/api/report", "PUT", data) as response:
             if response.status != 204:
                 raise RuntimeError("Unexpected report update response")
     else:

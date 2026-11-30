@@ -63,3 +63,14 @@ class AgySessionReportsTest(unittest.TestCase):
             descriptor["workspaceUris"] = [reports.PROJECT.parent.as_uri()]
             (base / "subagents" / (child + ".json")).write_text(json.dumps(descriptor))
             self.assertEqual(reports.session_data(parent, states, {parent})["children"], [])
+
+    def test_inbox_requires_native_session_and_current_project_lock(self):
+        sid = "10000000-0000-0000-0000-000000000001"
+        with tempfile.TemporaryDirectory() as temp, patch.object(reports, "KEY", Path(temp) / "writer"):
+            reports.KEY.touch()
+            with patch.dict(reports.os.environ, {}, clear=True):
+                self.assertFalse(reports.attach_receiver(sid))
+            native = dict(ANTIGRAVITY_CONVERSATION_ID=sid, ANTIGRAVITY_LS_ADDRESS="localhost:1",
+                          ANTIGRAVITY_CSRF_TOKEN="fixture")
+            with patch.dict(reports.os.environ, native), patch.object(reports, "active_locks", return_value=[]):
+                self.assertFalse(reports.attach_receiver(sid))
