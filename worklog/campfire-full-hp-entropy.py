@@ -79,6 +79,67 @@ def verify():
               'zero sampling intervals',sum(r['smith_sample_interval']==0 for r in rows))
 
 
+def compare_exploration():
+    """Fixed logits. The PPO derivative conditions on drawing smith with unit advantage."""
+    import math
+    import torch
+
+    data = json.loads(receipt.read_bytes())
+    temperatures = (1, 2, 20, 30)
+    probabilities = {t: [] for t in temperatures}
+    conditional_gradients = {t: [] for t in temperatures}
+    mixture_probabilities, mixture_gradients, barrier_gradients = [], [], []
+    for row in data['models']['940']['rows']:
+        smith = row['legal'].index(data['smith'])
+        logits = torch.tensor(row['logp'], dtype=torch.double, requires_grad=True)
+        k = len(logits)
+
+        def unit_advantage_gradient(log_probability):
+            # At the sampling weights new/old = 1, inside the PPO clip interval.
+            ratio = (log_probability - log_probability.detach()).exp()
+            return float(torch.autograd.grad(ratio, logits, retain_graph=True)[0][smith])
+
+        for t in temperatures:
+            logp = (logits / t).log_softmax(0)[smith]
+            p = float(logp.detach().exp())
+            grad = unit_advantage_gradient(logp)
+            assert math.isclose(grad, (1-p)/t, rel_tol=1e-12)
+            probabilities[t].append(p)
+            conditional_gradients[t].append(grad)
+
+        lp = logits.log_softmax(0)
+        raw = float(lp[smith].detach().exp())
+        epsilon = .01
+        mixed = (1-epsilon)*lp[smith].exp() + epsilon/k
+        mu = float(mixed.detach())
+        grad = unit_advantage_gradient(mixed.log())
+        assert math.isclose(grad, (1-epsilon)*raw*(1-raw)/mu, rel_tol=1e-12)
+        mixture_probabilities.append(mu)
+        mixture_gradients.append(grad)
+
+        # One-sided variant of a log barrier, with the same target for each legal action.
+        threshold = math.log(.01/k)
+        strength = .001
+        bonus = -strength * torch.relu(threshold-lp).mean()
+        push = float(torch.autograd.grad(bonus, logits)[0][smith])
+        below = lp.detach() < threshold
+        expected = strength/k*(int(below[smith]) - int(below.sum())*raw)
+        assert math.isclose(push, expected, rel_tol=1e-12)
+        barrier_gradients.append(push)
+
+    for t in temperatures:
+        print(f'T={t} mean p={np.mean(probabilities[t]):.7g} median p={np.median(probabilities[t]):.7g} '
+              f'median conditional unit-advantage derivative={np.median(conditional_gradients[t]):.7g}')
+    print('1% uniform mixture: mean p and median unit-advantage derivative',
+          np.mean(mixture_probabilities),np.median(mixture_gradients))
+    print('barrier derivative min/max',min(barrier_gradients),max(barrier_gradients))
+    print('expected smith draws per 10,000 comparable opportunities, 5% at T=30',
+          10000*(.95*np.mean(probabilities[1]) + .05*np.mean(probabilities[30])))
+
+
 if __name__ == '__main__':
-    if len(sys.argv)>1:measure(Path(sys.argv[1]))
-    verify()
+    if sys.argv[1:]==['--compare-exploration']:
+        compare_exploration()
+    else:
+        if len(sys.argv)>1:measure(Path(sys.argv[1]))
+        verify()
