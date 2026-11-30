@@ -1,0 +1,154 @@
+{
+  "verified": {
+    "search_roots": 235,
+    "search_leaves": 112384,
+    "search_decisions": 1833510,
+    "search_game_actions": 2996311,
+    "search_transitions": 2057661
+  },
+  "per_action": {
+    "card": {
+      "buttons": 1565499,
+      "loops": 7674678,
+      "changed_rng": 126768,
+      "drew_cards": 158540
+    },
+    "potion": {
+      "buttons": 6530,
+      "loops": 22810,
+      "changed_rng": 1442,
+      "drew_cards": 764
+    },
+    "single_select": {
+      "buttons": 77770,
+      "loops": 435799,
+      "changed_rng": 18584,
+      "drew_cards": 17084
+    },
+    "multi_select": {
+      "buttons": 0,
+      "loops": 0,
+      "changed_rng": 0,
+      "drew_cards": 0
+    },
+    "end_turn": {
+      "buttons": 407088,
+      "loops": 7065037,
+      "changed_rng": 333111,
+      "drew_cards": 369122
+    },
+    "select_next": {
+      "buttons": 1361,
+      "loops": 0,
+      "changed_rng": 0,
+      "drew_cards": 0
+    },
+    "select_stop": {
+      "buttons": 774,
+      "loops": 1456,
+      "changed_rng": 0,
+      "drew_cards": 675
+    },
+    "select_source": {
+      "buttons": 937289,
+      "loops": 0,
+      "changed_rng": 0,
+      "drew_cards": 0
+    }
+  },
+  "optimistic_shared_prefix": {
+    "duplicate_transitions": 423086,
+    "duplicate_loops": 3318303
+  },
+  "until_rng_or_draw": {
+    "duplicate_transitions": 161487,
+    "duplicate_loops": 725064
+  },
+  "device": "48259 RTX 5090",
+  "sampler_code": "67bc76294a5c2e33960268ec4abb91f309a0d118",
+  "window": {
+    "rank": 2,
+    "checkpoint": 568,
+    "environments": 128,
+    "steps": 4,
+    "normal_budget": 256,
+    "boss_budget": 1024
+  },
+  "collection": {
+    "real_actions": 512,
+    "transitions": 374,
+    "search_roots": 235,
+    "search_leaves": 112384,
+    "search_game_actions": 2996311,
+    "search_decisions": 1833510,
+    "search_cutoff": 0,
+    "search_exit": 87965,
+    "search_transitions": 2057661,
+    "optimizer_updates": 0
+  },
+  "native_reference": {
+    "observations": {
+      "fields": 89,
+      "changed": {
+        "search_mean": {
+          "elements": 584,
+          "max_abs": 4.76837158203125e-07
+        }
+      }
+    },
+    "targets": {
+      "fields": 10,
+      "changed": {
+        "behavior": {
+          "elements": 992,
+          "max_abs": 0.0002048015594482422
+        },
+        "values": {
+          "elements": 362,
+          "max_abs": 1.4007091522216797e-06
+        },
+        "logp": {
+          "elements": 183,
+          "max_abs": 8.511543273925781e-05
+        }
+      }
+    },
+    "boundary_equal": true,
+    "episode_starts_equal": true
+  },
+  "first_button_and_student_history": {
+    "student_requests": 1833510,
+    "distinct_parents": 1417721,
+    "distinct_selected_children": 1498550,
+    "per_step_requests_parents_children": [
+      [
+        444653,
+        337020,
+        357063
+      ],
+      [
+        445661,
+        345116,
+        364972
+      ],
+      [
+        480385,
+        369613,
+        391422
+      ],
+      [
+        462811,
+        365972,
+        385093
+      ]
+    ],
+    "grouping": "Within each root, start with leaf modulo the observed root candidate count. At each depth retain the ordered public student buttons, using zero for a forced or absent selection. Ignore hidden state and forced button identity."
+  },
+  "sha256": {
+    "input_boundary": "88282761e20b9982d6f69ba673e5c0b062c2e2a8fb58f05ade470daf15086720",
+    "student_tape_uncompressed": "d248518f5de06d2e093dd6ee3c00d8efd3a5bfde2ec56dd1e63f9db720c9947a",
+    "work_trace_gzip": "68bb2eb50967509a3f74f219d3dbaa930c2b2e6d8c8562fd72439303e89ba4d9",
+    "instrument_module": "0b4e783b9d2584db07b0a857f673f5b903220fc5f483dbc7d326086ed640ba90",
+    "battle_module": "1aaf6b008ace29c6d4e7543fd192eccbd43f9595ac96fe05128adc78c2f7b307"
+  }
+}
