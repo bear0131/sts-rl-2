@@ -1191,6 +1191,13 @@ function plot(i,sets,spec=specs[i]){
             )
 
         row = combine([rank(0), rank(1)])
+        self.assertNotIn("search_allocation_by_rank", row)
+        mixed = [rank(1), rank(0)]
+        mixed[1]["stats"]["search_allocation"] = "paired-precision-v1"
+        self.assertEqual(combine(mixed)["search_allocation_by_rank"], ["paired-precision-v1", None])
+        mixed[0]["stats"]["search_allocation"] = "uniform"
+        self.assertEqual(combine(mixed)["search_allocation_by_rank"], ["paired-precision-v1", "uniform"])
+        self.assertEqual(mixed[1]["stats"]["search_allocation"], "paired-precision-v1")
         prefix = "upper/campfire_smith_when_"
         joint = [rank(0), rank(1)]
         joint[0]["stats"].update(camp_rest_n=9, camp_rest_smith_n=2,

@@ -76,7 +76,7 @@ STS_SAMPLER_FLAGS="--race-preset paired-precision" bash tools/run_native_trainin
   "$checkpoint" "$boundary" "$modules/live.cubin" "$modules/room.cubin" "$output" 2
 ```
 
-轮次回执的 `stats.search_allocation` 和更新后存档的 `native_search_allocation` 记录本轮采样用的算法。后续启动时用相同的采样参数即可续训。
+轮次回执的 `stats.search_allocation` 和更新后存档的 `native_search_allocation` 记录本轮采样用的算法。聚合后的 `search_allocation_by_rank` 按 rank 列出各机设置。后续启动时用相同的采样参数即可续训。若存档使用 Muon，优化器的 PyTorch 需要提供 `torch.optim.Muon`。CP568 验证环境的优化器使用 PyTorch 2.9.1+cu128，原生采样器链接 LibTorch 2.8.0+cu128。
 
 ## 比较同种子的完整游戏
 

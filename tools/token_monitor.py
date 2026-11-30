@@ -395,9 +395,12 @@ def combine(reports, loss_weights=None):
     ):
         raise ValueError("inconsistent distributed round")
     stats, losses, ep = Counter(), Counter(), Counter()
+    allocations = [None] * world
     recent, slots = [], []
     for r in reports:
-        stats.update(r["stats"])
+        counts = r["stats"].copy()
+        allocations[r["rank"]] = counts.pop("search_allocation", None)
+        stats.update(counts)
         losses.update(r["train"])
         ep.update(r["endings"])
         recent.extend(r["recent"])
@@ -419,6 +422,8 @@ def combine(reports, loss_weights=None):
         completed_full_games_global=sum(r["completed"] for r in reports),
         games_per_rollout_global=ep["count"] + stats["censored"],
     )
+    if any(allocations):
+        row["search_allocation_by_rank"] = allocations
     row.update(
         {
             "game/win_rate": ratio(wins, games),
