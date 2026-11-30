@@ -9,6 +9,21 @@ from prepare_rule_ablation import select
 
 
 class RuleAblationSelection(unittest.TestCase):
+    def test_end_turns_only_preserves_native_buttons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            keys = np.arange(160, dtype="<u8")
+            kinds = np.where(keys % 3, 4, 0).astype("<u8")
+            records = np.uint64(1 << 63) | (kinds << 29) | (keys % 5)
+            records[::11] = 0
+            records.tofile(path / "trace")
+            self.assertEqual(select(path / "trace", path / "cases", 32, turns_only=True), 32)
+            indexes, buttons, masks = np.fromfile(path / "cases", dtype="<u4").reshape(3, 32)
+            self.assertTrue(np.all(indexes[1:] > indexes[:-1]))
+            self.assertTrue(np.all((buttons >> 29) == 4))
+            np.testing.assert_array_equal(records[indexes].astype("<u4"), buttons)
+            self.assertFalse(np.any(masks))
+
     def test_same_transitions_and_matched_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
