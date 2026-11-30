@@ -148,6 +148,28 @@ def dashboard_html(html):
     html = html.replace("if(state){selection.clear();saveSelection();renderCurves()}",
                         "if(state){for(const run of displayRuns())selection.set(run.curveKey,run.active);"
                         "saveSelection();renderCurves()}")
+    # Every visible series uses the active training's last completed round as its right edge.
+    if "if(n)rows=rows.slice(-n);" in html:
+        html = html.replace("function datasets(runs=displayRuns()){", """function chartRound(run,row,relative){
+ const absolute=finite(row.rollout_round)?row.rollout_round:roundAt(run,row.global_timesteps);
+ return absolute-(relative?(run.branch_round||0):0);
+}
+function datasets(runs=displayRuns()){""")
+        html = html.replace("return runs.filter(isSelected).map(run=>{let rows=(run.rows||[]).map(r=>displayRow(r,run));", """const last=state.rows?.at(-1);
+ const end=n&&last?chartRound(state,last,relative):null;
+ const roundWindow=finite(end)?[Math.max(relative?0:1,end-n+1),end]:null;
+ return runs.filter(isSelected).map(run=>{
+  const x=row=>chartRound(run,row,relative);
+  let rows=run.rows||[];""")
+        html = html.replace("if(n)rows=rows.slice(-n);", """if(n)rows=rows.filter(row=>{
+   const at=x(row);
+   return roundWindow&&at>=roundWindow[0]&&at<=roundWindow[1];
+  });
+  rows=rows.map(row=>displayRow(row,run));""")
+        html = html.replace("x:r=>(finite(r.rollout_round)?r.rollout_round:roundAt(run,r.global_timesteps))"
+                            "-(relative?(run.branch_round||0):0),branch:", "x,roundWindow,branch:")
+        html = html.replace("const xmin=Math.min(...xs),xmax=Math.max(...xs),x=",
+                            "const [xmin,xmax]=sets[0]?.roundWindow??[Math.min(...xs),Math.max(...xs)],x=")
     # The raw metric picker uses the original rows for all visible runs, so a
     # metric first recorded after the current round can still be inspected.
     html = html.replace("let catalogRows=null;", "let catalogRows=null,catalogSelection='';")

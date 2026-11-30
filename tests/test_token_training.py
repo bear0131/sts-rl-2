@@ -1060,6 +1060,53 @@ function renderCurves(runs){renderRawMetric(sets);}
         self.assertIn("renderRawMetric(sets,runs);", updated)
         self.assertEqual(dashboard_html(updated), updated)
 
+    def test_recent_rounds_share_the_active_axis_window_even_if_only_history_is_selected(self):
+        import shutil
+        import subprocess
+
+        page = """const specs=[];
+let state=null;
+const finite=Number.isFinite, mode={axis:{value:'absolute'},range:{value:'60'}};
+const $=id=>mode[id], isSelected=run=>run.selected, displayRow=r=>r, roundAt=(run,step)=>step;
+function datasets(runs=displayRuns()){
+ const relative=$('axis').value==='relative', n=Number($('range').value);
+ return runs.filter(isSelected).map(run=>{let rows=(run.rows||[]).map(r=>displayRow(r,run));if(relative)rows=rows.filter(r=>r.global_timesteps>=run.branch_step);if(n)rows=rows.slice(-n);return {rows,color:run.color,x:r=>(finite(r.rollout_round)?r.rollout_round:roundAt(run,r.global_timesteps))-(relative?(run.branch_round||0):0),branch:0}});
+}
+function domain(sets,xs){const xmin=Math.min(...xs),xmax=Math.max(...xs),x=v=>v;return [xmin,xmax]}
+"""
+        updated = dashboard_html(page)
+        self.assertNotIn('rows.slice(-n)', updated)
+        self.assertEqual(dashboard_html(updated), updated)
+        if not shutil.which('node'):
+            self.skipTest('Node.js is required to evaluate the chart window')
+        checks = """
+const assert=require('node:assert/strict');
+const series=(end,branch)=>({selected:true,branch_step:branch,branch_round:branch,
+ rows:Array.from({length:end},(_,i)=>({rollout_round:i+1,global_timesteps:i+1}))});
+state=series(933,800);
+const old=series(1155,1000), runs=[old,state];
+function extent(set){return [set.x(set.rows[0]),set.x(set.rows.at(-1)),set.rows.length]}
+assert.deepEqual(datasets(runs).map(extent),[[874,933,60],[874,933,60]]);
+mode.range.value='30';
+assert.deepEqual(datasets(runs).map(extent),[[904,933,30],[904,933,30]]);
+state.selected=false;
+old.rows=old.rows.filter(r=>r.rollout_round!==933 && r.rollout_round!==915);
+assert.deepEqual(datasets(runs).map(extent),[[904,932,28]]);
+assert.deepEqual(domain(datasets(runs),[904,932]),[904,933]);
+mode.range.value='0';
+assert.deepEqual(datasets(runs).map(extent),[[1,1155,1153]]);
+assert.deepEqual(domain(datasets(runs),[1,1155]),[1,1155]);
+mode.range.value='60';mode.axis.value='relative';state.selected=true;
+assert.deepEqual(datasets(runs).map(extent),[[74,133,60],[74,133,60]]);
+delete state.rows.at(-1).rollout_round;
+assert.deepEqual(datasets(runs)[1].roundWindow,[74,133]);
+state.rows=[];
+assert.deepEqual(datasets(runs).map(s=>s.rows.length),[0,0]);
+"""
+        completed = subprocess.run(['node', '-'], input=updated + checks, text=True,
+                                   encoding='utf-8', capture_output=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_campfire_plot_shows_the_latest_counts_and_preserves_small_probabilities(self):
         page = """const specs=[];
 let state=null;
