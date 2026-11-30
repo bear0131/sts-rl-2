@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import json
+import logging
 from pathlib import Path
 import time
 import numpy as np
@@ -53,6 +54,8 @@ def _summarize_episodes(eps: list[dict]) -> dict[str, float | int]:
             "count": 0,
             "heart_wins": 0,
             "heart_win_rate": 0.0,
+            "act1_clears": 0,
+            "act2_clears": 0,
             "act3_clears": 0,
             "act3_clear_rate": 0.0,
             "act4_entries": 0,
@@ -71,6 +74,8 @@ def _summarize_episodes(eps: list[dict]) -> dict[str, float | int]:
         "count": n,
         "heart_wins": hw,
         "heart_win_rate": hw / n,
+        "act1_clears": sum(e["end_act"] >= 2 for e in eps),
+        "act2_clears": sum(e["end_act"] >= 3 for e in eps),
         "act3_clears": a3,
         "act3_clear_rate": a3 / n,
         "act4_entries": a4,
@@ -81,6 +86,21 @@ def _summarize_episodes(eps: list[dict]) -> dict[str, float | int]:
         "avg_steps": sum(e["steps"] for e in eps) / n,
         "truncated": tr,
     }
+
+
+def _publish_inventory(env, folder, name, rank, number, weight):
+    directory = folder / "inventories"
+    directory.mkdir(exist_ok=True)
+    path = directory / f"round-{number}.json"
+    tmp = path.with_suffix(".tmp")
+    try:
+        data = dict(schema_version=1, run_id=name, rank=rank, round=number, ascension=env.ascension,
+                    slots=env.num_envs, weight_sha256=weight, captured_at=time.time(), rows=env.inventory_rows())
+        tmp.write_text(json.dumps(data, separators=(",", ":"), allow_nan=False), encoding="utf8")
+        tmp.replace(path)
+        (directory / f"round-{number-3}.json").unlink(missing_ok=True)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _save_checkpoint(
@@ -344,6 +364,12 @@ def main() -> None:
             num_threads=cfg.num_threads,
             reward_config=_make_reward_cfg(cfg.reward),
         )
+        inventories = (run_dir / "monitor-inventories.enabled").is_file()
+        if inventories and not hasattr(env, "enable_inventory"):
+            logging.error("Inventory capture requires the matching sts_v2_native release")
+            inventories = False
+        if inventories:
+            env.enable_inventory()
         mcts = C.BatchedMctsEngine(_make_mcts_cfg(cfg.search))
         prefix_bank = RoomPrefixBank(cfg.num_envs, device)
 
@@ -386,6 +412,8 @@ def main() -> None:
                 )
                 mtmp.replace(mpath)
 
+            anchors = int(np.count_nonzero(batch.phases == C.PHASE_EXIT_ANCHOR))
+            batch.stats.update(game_actions=int(batch.phases.size) - anchors, exit_anchors=anchors)
             ep_sum = _summarize_episodes(batch.completed_episodes)
             wall_sec = time.perf_counter() - t_wall0
             global_steps_per_sec = float(cfg.num_envs * cfg.horizon * world) / max(1e-6, wall_sec)
@@ -427,6 +455,7 @@ def main() -> None:
                 "rank": rank,
                 "world": world,
                 "ascension": cfg.ascension,
+                "reward_settings": asdict(cfg.reward),
                 "obs_version": C.OBS_VERSION,
                 "weight_sha256": wsha,
                 "wall_sec": wall_sec,
@@ -458,6 +487,11 @@ def main() -> None:
                 "probes": probes,
             }
             (rdir / f"round-{round_idx}.json").write_text(json.dumps(report, indent=2))
+            if inventories:
+                try:
+                    _publish_inventory(env, rdir, args.run_id, rank, round_idx, wsha)
+                except OSError:
+                    logging.exception("Could not publish the training inventories for round %s", round_idx)
 
             if rank == 0:
                 br = report["behavior_global_rates"]

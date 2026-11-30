@@ -203,6 +203,15 @@ class Simulator:
 
     def handle(self, handler, method):
         path = handler.path.split("?", 1)[0]
+        if method == "GET" and path in ("/trajectories", "/trajectories.html", "/api/trajectories") and self.monitor.config.get("v2_comparison"):
+            from apps import training_monitor
+            if __package__:
+                from .v2_trajectories import handle as handle_inventory
+            else:
+                from v2_trajectories import handle as handle_inventory
+            template = Path(training_monitor.__file__).with_name("dashboard_static") / "trajectories.html"
+            if handle_inventory(handler, self.monitor.config, template):
+                return True
         if path not in STATIC and path not in ("/api/simulator", "/simulator/catalog.json"):
             return False
         status, content = 200, "application/json"

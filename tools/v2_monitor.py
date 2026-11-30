@@ -1,0 +1,260 @@
+"""Read V2 training receipts as a live comparison on the existing 8773 monitor."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import inspect
+import json
+import logging
+import math
+from pathlib import Path
+import shlex
+import subprocess
+import time
+
+if __package__:
+    from .token_trajectories import rank_ssh, write_json
+else:
+    from token_trajectories import rank_ssh, write_json
+
+
+def read_rank(directory, name, rank, after):
+    """Runs on the training host with only the Python standard library."""
+    import json
+    from pathlib import Path
+    import time
+
+    run = Path(directory) / name
+    folder = run / f"rank{rank}"
+    if not folder.is_dir():
+        raise FileNotFoundError(folder)
+    indices = sorted(int(p.stem.split("-")[1]) for p in folder.glob("round-*.json"))
+    latest = indices[-1] if indices else 0
+    reports = []
+    for n in range(after + 1, min(latest, after + 256) + 1):
+        path = folder / f"round-{n}.json"
+        try:
+            report = json.loads(path.read_bytes())
+        except (FileNotFoundError, json.JSONDecodeError):
+            if n == latest:
+                latest = n - 1
+                break  # A V2 receipt can be visible before its write completes.
+            raise
+        if (report["run_id"], report["rank"], report["round"]) != (name, rank, n):
+            raise ValueError(f"incorrect V2 receipt identity at round {n}")
+        reports.append(report)
+    pid = None
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"-m" not in args or args[args.index(b"-m") + 1:][:1] != [b"sts2.v2.train"]:
+            continue
+        if b"--run-id" in args and args[args.index(b"--run-id") + 1:][:1] == [name.encode()]:
+            pid = int(proc.name)
+            break
+    stamp = (folder / f"round-{latest}.json").stat().st_mtime if latest else None
+    saved = max((int(p.stem.split("-")[1]) for p in folder.glob("checkpoint-*.pt")), default=0)
+    inventories = sorted(int(p.stem.split("-")[1]) for p in (folder / "inventories").glob("round-*.json"))
+    return dict(rank=rank, alive=pid is not None, pid=pid, saved_round=saved, reported_round=latest,
+                log_mtime=stamp, age_seconds=time.time() - stamp if stamp else None,
+                inventory_rounds=inventories, reports=reports)
+
+
+RANK_READER = inspect.getsource(read_rank)
+
+
+def fetch_rank(config, ref, rank, after):
+    args = (ref["root"], ref["run_id"], rank, after)
+    script = (f"{shlex.quote(config['monitor_python'])} - <<'PY_V2'\n{RANK_READER}\n"
+              f"import json\nprint(json.dumps(read_rank(*{args!r})))\nPY_V2\n")
+    result = subprocess.run([*rank_ssh(config, rank), "bash -se"], input=script.encode(),
+                            capture_output=True, timeout=25)
+    if result.returncode:
+        raise OSError(result.stderr.decode("utf8", "replace")[-300:])
+    return json.loads(result.stdout)
+
+
+def act_counts(episode, rewards):
+    if "act1_clears" in episode and "act2_clears" in episode:
+        return episode["act1_clears"], episode["act2_clears"]
+    if not rewards:
+        return None
+    n = episode["count"]
+    if not n:
+        return 0, 0
+    # The terminal act supplies A1+A2. The reward residual supplies b1*A1+b2*A2.
+    # Refuse a rounded solution when the integer or the ordering is inconsistent.
+    entries = episode["act4_entries"]
+    crossed = n * (episode["avg_act"] - 1) - entries
+    residual = n * (episode["avg_reward"] - rewards["floor_reward"] * episode["avg_floor"]
+                    - rewards["key_bonus"] * episode["avg_keys"])
+    residual -= (rewards["act3_bonus"] * episode["act3_clears"]
+                 + rewards["act4_entry_bonus"] * entries + rewards["heart_bonus"] * episode["heart_wins"])
+    difference = rewards["act2_bonus"] - rewards["act1_bonus"]
+    if not difference:
+        return None
+    a2 = (residual - crossed * rewards["act1_bonus"]) / difference
+    first, second = round(crossed) - round(a2), round(a2)
+    if abs(crossed - round(crossed)) > 1e-5 or abs(a2 - second) > .002:
+        return None
+    return (first, second) if n >= first >= second >= episode["act3_clears"] else None
+
+
+def combine(reports, expected_steps, reward_history=()):
+    first = reports[0]
+    n, world, name = first["round"], first["world"], first["run_id"]
+    if sorted(r["rank"] for r in reports) != list(range(world)):
+        raise ValueError(f"incomplete V2 ranks at round {n}")
+    identity = ("run_id", "round", "world", "ascension", "weight_sha256")
+    for r in reports:
+        if any(r[k] != first[k] for k in identity):
+            raise ValueError(f"V2 receipt mismatch at round {n}")
+        if (r["train"]["updates"] != first["train"]["updates"] or
+                not math.isclose(r["wall_sec"] * r["global_steps_per_sec"], expected_steps, abs_tol=0.01)):
+            raise ValueError(f"V2 update or sampling budget mismatch at round {n}")
+    episodes = [r["episodes_local"] for r in reports]
+    counts = {k: sum(e[k] for e in episodes) for k in
+              ("count", "heart_wins", "act3_clears", "act4_entries", "truncated")}
+    for r in reports:
+        if any(r["episodes_global"][k] != counts[k] for k in ("count", "heart_wins", "act3_clears", "act4_entries")):
+            raise ValueError(f"V2 global and local episode counts disagree at round {n}")
+    games = counts["count"]
+
+    def mean_episode(key):
+        return sum(e[key] * e["count"] for e in episodes) / games if games else None
+
+    rollouts = [r["rollout"] for r in reports]
+
+    def total(key):
+        return sum(part[key] for part in rollouts)
+
+    wall = max(r["wall_sec"] for r in reports)
+    row = {
+        "rollout_round": n, "global_timesteps": n * expected_steps, "ascension": first["ascension"],
+        "training_source": name, "training_win_scope": "v2_heart_completed",
+        "training_games": games, "training_wins": counts["heart_wins"],
+        "training_win_rate": counts["heart_wins"] / games if games else None,
+        "game/floor_mean": mean_episode("avg_floor"), "v2/mean_keys": mean_episode("avg_keys"),
+        "v2/mean_return": mean_episode("avg_reward"), "v2/truncated": counts["truncated"],
+        "v2/act3_clears": counts["act3_clears"], "v2/act4_entries": counts["act4_entries"],
+        "v2/act3_clear_rate": counts["act3_clears"] / games if games else None,
+        "v2/act4_entry_rate": counts["act4_entries"] / games if games else None,
+        "v2/heart_win_rate": counts["heart_wins"] / games if games else None,
+        "iteration_wall_sec": wall, "v2/round_wall_sec": wall, "rollout_sec": max(p["rollout_sec"] for p in rollouts),
+        "v2/update_sec": max(r["train"]["update_sec"] for r in reports),
+        "sync_sec": max(r["train"]["sync_sec"] for r in reports),
+        "optimizer_steps": first["train"]["updates"], "v2/sampling_rows": expected_steps,
+        "v2/sampling_rows_per_sec": expected_steps / wall,
+        "v2/search_mid_leaves": total("mcts_mid_evals"), "v2/search_exit_leaves": total("mcts_exit_evals"),
+        "v2/searched_roots": total("searched_roots"), "v2/combat_multi_roots": total("combat_multi_roots"),
+        "v2/weight_sha256": first["weight_sha256"],
+    }
+    leader = next(r for r in reports if r["rank"] == 0)
+    rewards = next((s for s in reversed(reward_history) if s["first_round"] <= n), None)
+    acts = [act_counts(r["episodes_local"], r.get("reward_settings", rewards)) for r in reports]
+    if all(a is not None for a in acts):
+        for i in (1, 2):
+            count = sum(a[i - 1] for a in acts)
+            row[f"v2/act{i}_clears"] = count
+            row[f"v2/act{i}_clear_rate"] = count / games if games else None
+        row["v2/act_count_source"] = "receipts" if all("act1_clears" in e for e in episodes) else "reward_and_end_act"
+    for i in (1, 2, 3):
+        row[f"game/act_{i}_won_mean"] = row.get(f"v2/act{i}_clear_rate")
+    row["v2/mean_act"] = mean_episode("avg_act") if all("avg_act" in e for e in episodes) else None
+    row["v2/mean_episode_steps"] = mean_episode("avg_steps") if all("avg_steps" in e for e in episodes) else None
+    row.update({"v2/" + k: v for k, v in leader["probes"].items()})
+    for k, value in leader["train"].items():
+        row["v2/rank0_" + k] = value if isinstance(value, (int, float)) and math.isfinite(value) else None
+    for key in ("env_sec", "nn_sec", "mcts_sec", "mcts_cpp_sec", "mcts_gpu_sec"):
+        if all(key in p for p in rollouts):
+            row["v2/max_" + key] = max(p[key] for p in rollouts)
+    for key in ("voi_samples", "mcts_waves", "unique_prefixes"):
+        if all(key in p for p in rollouts):
+            row["v2/" + key] = total(key)
+    for key in ("game_actions", "exit_anchors"):
+        if all(key in p for p in rollouts):
+            row["v2/" + key] = total(key)
+    if all("peak_vram_gb" in r for r in reports):
+        row["v2/peak_vram_gb"] = max(r["peak_vram_gb"] for r in reports)
+    if all("budget_tier_counts" in p for p in rollouts):
+        counts_by_tier = [sum(v) for v in zip(*(p["budget_tier_counts"] for p in rollouts), strict=True)]
+        for tier, count in enumerate(counts_by_tier):
+            row[f"v2/tier{tier}_roots"] = count
+            row[f"v2/tier{tier}_rate"] = count / sum(counts_by_tier) if sum(counts_by_tier) else None
+    for kind in ("gold", "potion", "relic", "card", "camp_fullhp", "camp_both", "boss_relic"):
+        if not all(kind + "_opp" in r["behavior_local"] for r in reports):
+            continue
+        opp = sum(r["behavior_local"][kind + "_opp"] for r in reports)
+        action = {"card": "skipped", "boss_relic": "skipped", "camp_fullhp": "smith", "camp_both": "smith"}.get(kind, "taken")
+        taken = sum(r["behavior_local"][kind + "_" + action] for r in reports)
+        row[f"v2/{kind}_opportunities"] = opp
+        row[f"v2/{kind}_{action}"] = taken
+        row[f"v2/{kind}_{action}_rate"] = taken / opp if opp else None
+    if all("camp_recall_chosen" in r["behavior_local"] for r in reports):
+        row["v2/camp_recall_chosen"] = sum(r["behavior_local"]["camp_recall_chosen"] for r in reports)
+    return row
+
+
+def refresh(config, previous, reader=fetch_rank):
+    ref = config["v2_comparison"]
+    name = ref["run_id"]
+    if previous and previous["run_id"] != name:
+        raise ValueError("V2 comparison cache belongs to a different run")
+    rows = list(previous.get("rows", []))
+    after = rows[-1]["rollout_round"] if rows else 0
+    old_ranks = {r["rank"]: r for r in previous.get("ranks", [])}
+    ranks, batches = [], []
+    with ThreadPoolExecutor(len(config["ports"])) as pool:
+        futures = [pool.submit(reader, config, ref, i, after) for i in range(len(config["ports"]))]
+        for i, job in enumerate(futures):
+            try:
+                rank = job.result()
+                if rank["rank"] != i:
+                    raise ValueError("V2 machine rank mismatch")
+                batches.append(rank.pop("reports"))
+                ranks.append(dict(rank, connection_error=None))
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+                ranks.append(dict(old_ranks.get(i, {}), rank=i, connection_error=str(exc)))
+                batches.append([])
+    error = None
+    for group in zip(*batches):
+        if any(r["run_id"] != name or r["round"] != after + 1 for r in group):
+            error = f"nonconsecutive V2 receipts at round {after + 1}"
+            break
+        try:
+            row = combine(group, ref["iteration_steps"], ref.get("reward_history", ()))
+        except (ValueError, KeyError) as exc:
+            error = str(exc)
+            break
+        rows.append(row)
+        after += 1
+    return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=ref["iteration_steps"],
+                ascension=rows[-1]["ascension"] if rows else ref["ascension"],
+                rollout_mode="fixed_steps", branch_round=0, branch_step=0, updated_at=time.time(),
+                rows=rows, ranks=ranks, poll_error=error,
+                training_curve_scopes={"v2_heart_completed": "本轮全部结束局 · 击败心脏"})
+
+
+def watch_comparison(config, interval, stop):
+    path = Path(config["v2_comparison"]["state_file"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    inventory = config["v2_comparison"].get("inventory_file")
+    if inventory:
+        if __package__:
+            from .v2_trajectories import collect
+        else:
+            from v2_trajectories import collect
+        inventory = Path(inventory)
+        inventory.parent.mkdir(parents=True, exist_ok=True)
+        saved = json.loads(inventory.read_bytes()) if inventory.is_file() else {}
+    while not stop.is_set():
+        try:
+            previous = json.loads(path.read_bytes()) if path.is_file() else {}
+            current = refresh(config, previous)
+            write_json(path, current)
+            if inventory:
+                saved = collect(config, current, inventory, saved)
+        except Exception:
+            logging.exception("Could not refresh V2 training comparison")
+        stop.wait(interval)

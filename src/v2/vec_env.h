@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -265,6 +267,27 @@ struct EnvSlot {
     }
 };
 
+struct GameInventory {
+    std::uint64_t seed;
+    int act, floor, hp, maxHp, gold, actions, phase;
+    bool terminal = false, won = false, truncated = false;
+    double finishedAt = 0;
+    std::vector<std::pair<CardId, int>> cards;
+    std::vector<RelicId> relics;
+};
+
+inline GameInventory gameInventory(const EnvSlot &s) {
+    GameInventory row{s.gc.seed, s.gc.act, s.gc.floorNum,
+        s.inBattle ? s.bc.player.curHp : s.gc.curHp,
+        s.inBattle ? s.bc.player.maxHp : s.gc.maxHp,
+        s.inBattle ? static_cast<int>(s.bc.player.gold) : s.gc.gold, s.episodeSteps, s.phase()};
+    for (const auto &card : s.gc.deck.cards)
+        row.cards.emplace_back(card.id, card.getUpgraded());
+    for (const auto &relic : s.gc.relics.relics)
+        row.relics.push_back(relic.id);
+    return row;
+}
+
 class VecStsEnv {
 public:
     VecStsEnv(int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads, RewardConfig cfg = {})
@@ -280,6 +303,8 @@ public:
     }
 
     int numEnvs() const { return numEnvs_; }
+    void enableInventory() { lastInventories_.resize(numEnvs_); }
+    const std::optional<GameInventory> &lastInventory(int i) const { return lastInventories_.at(i); }
     int ascension() const { return ascension_; }
     const RewardConfig &config() const { return cfg_; }
     ThreadPool &pool() { return pool_; }
@@ -635,7 +660,7 @@ private:
         syncBattleEntry(idx, autoReset, outRew, outDone, compOut);
     }
 
-    EpisodeRecord makeEpisodeRecord(const EnvSlot &s, bool truncated) const {
+    EpisodeRecord makeEpisodeRecord(const EnvSlot &s, bool truncated) {
         EpisodeRecord r;
         r.seed = s.gc.seed;
         r.heart_win = (!truncated && cfg_.enable_act4 && s.gc.act == 4 &&
@@ -648,6 +673,15 @@ private:
         r.steps = s.episodeSteps;
         r.truncated = truncated ? 1 : 0;
         r.total_reward = s.episodeReward;
+        if (!lastInventories_.empty()) {
+            auto last = gameInventory(s);
+            last.terminal = true;
+            last.won = r.heart_win;
+            last.truncated = truncated;
+            last.finishedAt = std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            lastInventories_[&s - slots_.data()] = std::move(last);
+        }
         return r;
     }
 
@@ -656,6 +690,7 @@ private:
     RewardConfig cfg_;
     ThreadPool pool_;
     std::vector<EnvSlot> slots_;
+    std::vector<std::optional<GameInventory>> lastInventories_;
     std::vector<EpisodeRecord> completed_;
     BehaviorCounters beh_{};
 };

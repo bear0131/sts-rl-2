@@ -20,6 +20,30 @@ using namespace sts::v2;
 
 namespace {
 
+py::dict inventoryRow(const GameInventory &row, int slot) {
+    py::dict d;
+    py::list cards, relics;
+    for (const auto &[id, upgrade] : row.cards) cards.append(py::make_tuple(getCardStringId(id), upgrade));
+    for (const auto id : row.relics) relics.append(getRelicName(id));
+    d["deck"] = cards;
+    d["relics"] = relics;
+    d["slot"] = slot;
+    d["seed"] = std::to_string(row.seed);
+    d["act"] = row.act;
+    d["floor"] = row.floor;
+    d["hp"] = row.hp;
+    d["max_hp"] = row.maxHp;
+    d["gold"] = row.gold;
+    d["actions"] = row.actions;
+    d["terminal"] = row.terminal;
+    d["phase"] = row.terminal ? "game_over" : row.phase == kPhaseCombat ? "combat" :
+        row.phase == kPhaseExitAnchor ? "combat_reward" : "upper";
+    d["source"] = row.terminal ? "last_completed" : "live";
+    d["result"] = row.truncated ? "truncated" : row.won ? "won" : row.terminal ? "lost" : "running";
+    if (row.terminal) d["finished_at"] = row.finishedAt;
+    return d;
+}
+
 template <typename T>
 py::array_t<T> makeArr(std::vector<py::ssize_t> shape) {
     return py::array_t<T>(shape);
@@ -617,6 +641,16 @@ PYBIND11_MODULE(sts_v2_native, m) {
              py::arg("num_envs"), py::arg("ascension") = 20, py::arg("base_seed") = 1,
              py::arg("num_threads") = 8, py::arg("reward_config") = RewardConfig{})
         .def_property_readonly("num_envs", &VecStsEnv::numEnvs)
+        .def("enable_inventory", &VecStsEnv::enableInventory)
+        .def("inventory_rows", [](const VecStsEnv &env) {
+            py::list rows;
+            for (int i = 0; i < env.numEnvs(); ++i) {
+                rows.append(inventoryRow(gameInventory(env.slot(i)), i));
+                const auto &last = env.lastInventory(i);
+                if (last) rows.append(inventoryRow(*last, i));
+            }
+            return rows;
+        })
         .def_property_readonly("ascension", &VecStsEnv::ascension)
         .def("reset_slot", &VecStsEnv::resetSlot, py::arg("idx"), py::arg("seed") = 0)
         .def("get_phases_and_versions", [](const VecStsEnv &env) {

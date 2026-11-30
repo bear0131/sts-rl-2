@@ -709,9 +709,9 @@ def chart_snapshot(state, page, history_cache):
         fields = set(re.findall(r'''['"]([a-zA-Z0-9_.]+(?:/[a-zA-Z0-9_.]+)*)['"]''', page.read_text(encoding='utf-8')))
         fields.update(('rollout_round','global_timesteps','transitions_global','iteration_wall_sec','rollout_sec','backward_sec',
                        'sync_sec','checkpoint_sec','optimizer_steps','completed_full_games_global','games_per_rollout_global',
-                       'training_win_rate','training_win_scope','training_wins','training_games','training_source'))
+                    'training_win_rate','training_win_scope','training_wins','training_games','training_source','ascension'))
         history_cache['fields'] = fields
-    prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/')
+    prefixes = ('upper/policy_loss_epoch_', 'upper/value_loss_epoch_', 'upper/kl_epoch_', 'upper/campfire_', 'episode_rollout/', 'v2/')
     def project(rows):
         # Token PPO archives already contain the chart-ready per-round metrics.
         # Keep the same raw values and denominators available after a run ends.
@@ -753,6 +753,9 @@ def chart_snapshot(state, page, history_cache):
             info = {key: other[key] for key in ('run_id', 'label', 'iteration_steps', 'rollout_mode', 'updated_at')}
             info.update(branch_round=ref['branch_round'], branch_step=ref['branch_step'],
                         default_visible=True, original_mainline=True, rows=project(rows))
+            if ref.get('monitor_kind') == 'v2':
+                info.update({k: other[k] for k in ('monitor_kind', 'ranks', 'ascension', 'poll_error', 'training_curve_scopes')})
+                info.update(mainline=True, original_mainline=False, default_visible=False)
             entry = version, info
             history_cache[('live', name)] = entry
         result['comparisons'].append(entry[1])

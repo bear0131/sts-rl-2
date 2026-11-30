@@ -1,0 +1,237 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from tools.monitor_lineage import chart_snapshot
+from tools.v2_monitor import act_counts, combine, read_rank, refresh
+from tools.v2_trajectories import collect, fill_relic_images, handle
+
+
+def receipt(rank, number=1):
+    count = rank + 1
+    behavior = {}
+    for kind, action in [('gold', 'taken'), ('relic', 'taken'), ('potion', 'taken'),
+                         ('card', 'skipped'), ('camp_fullhp', 'smith')]:
+        behavior.update({kind + '_opp': count, kind + '_' + action: rank})
+    return dict(run_id='heart', round=number, rank=rank, world=4, ascension=20,
+                weight_sha256=str(number), wall_sec=2, global_steps_per_sec=128,
+                episodes_local=dict(count=count, heart_wins=int(rank == 3), act3_clears=1,
+                                    act4_entries=int(rank > 0), truncated=1, avg_floor=10 * rank,
+                                    avg_reward=.1 * rank, avg_keys=rank),
+                episodes_global=dict(count=10, heart_wins=1, act3_clears=4, act4_entries=3),
+                train=dict(updates=8, update_sec=.3, sync_sec=.1, ev_all=.5),
+                rollout=dict(rollout_sec=1.5, mcts_mid_evals=rank+2, mcts_exit_evals=1,
+                             searched_roots=2, combat_multi_roots=3),
+                probes={'probe_hp_plus10_mean': .01} if rank == 0 and number % 2 == 0 else {},
+                behavior_local=behavior)
+
+
+REF = dict(run_id='heart', ascension=20, iteration_steps=256, label='V2')
+CONFIG = dict(ports=[1, 2, 3, 4], v2_comparison=REF)
+
+
+class V2Monitor(unittest.TestCase):
+    def test_relic_art_falls_back_only_to_unique_canonical_filename(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('the local game artwork worker requires Pillow')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            jar = tmp / 'game.jar'
+            with ZipFile(jar, 'w') as archive:
+                for name, color in [('largeRelics/burningBlood', 'red'), ('relics/burningBlood', 'blue'),
+                                    ('largeRelics/PenNib', 'black'), ('largeRelics/pen_nib', 'white')]:
+                    buf = BytesIO()
+                    Image.new('RGBA', (32, 32), color).save(buf, 'PNG')
+                    archive.writestr('images/' + name + '.png', buf.getvalue())
+            relics = {key: {'image': None} for key in ['Burning Blood', 'Pen Nib', 'Unknown']}
+            fill_relic_images(jar, tmp, relics)
+            with Image.open(tmp / Path(relics['Burning Blood']['image']).name) as art:
+                self.assertEqual(art.getpixel((0, 0)), (255, 0, 0, 255))
+            self.assertIsNone(relics['Pen Nib']['image'])
+            self.assertIsNone(relics['Unknown']['image'])
+
+    def test_recover_early_act_counts_under_both_reward_schedules(self):
+        # Ten games: six reached act 2, three reached act 3, and one reached act 4.
+        for key, fourth in ((.02, 0), (.005, .045)):
+            settings = dict(floor_reward=.002, act1_bonus=.1, act2_bonus=.2, act3_bonus=.3,
+                            heart_bonus=1., key_bonus=key, act4_entry_bonus=fourth)
+            reward = (.002*201 + .1*6 + .2*3 + .3 + key*18 + fourth + 1) / 10
+            episode = dict(count=10, avg_act=2., avg_floor=20.1, act3_clears=1, act4_entries=1,
+                           avg_keys=1.8, avg_reward=reward, heart_wins=1)
+            self.assertEqual(act_counts(episode, settings), (6, 3))
+            self.assertIsNone(act_counts(dict(episode, avg_reward=reward+.001), settings))
+            self.assertEqual(act_counts(dict(episode, act1_clears=6, act2_clears=3), None), (6, 3))
+        self.assertIsNone(act_counts(episode, None))
+
+    def test_inventories_wait_for_matching_rank_and_weight(self):
+        state = refresh(CONFIG, {}, lambda config, ref, rank, after: dict(
+            rank=rank, inventory_rounds=[1], reports=[receipt(rank)]))
+        game = dict(slot=0, terminal=False, seed='9876543210123456789', deck=[['Bash', 1]], relics=['Pen Nib'])
+        def reader(cfg, rank, n):
+            return dict(schema_version=1, rank=rank, round=n, run_id='heart', weight_sha256=str(n), ascension=20,
+                        slots=1, rows=[game], captured_at=100 + rank)
+        def artwork(settings, rows, previous):
+            return dict(cards={'Bash': {'name': '痛击'}}, relics={'Pen Nib': {'name': '钢笔尖'}})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(CONFIG, trajectories={})
+            path = Path(tmp)/'inventories.json'
+            state['ranks'][0]['inventory_rounds'] = []
+            self.assertEqual(collect(cfg, state, path, {}, reader, artwork), {})
+            self.assertFalse(path.exists())
+            state['ranks'][0]['inventory_rounds'] = [1]
+            with self.assertRaisesRegex(ValueError, 'training receipt'):
+                collect(cfg, state, path, {}, lambda *a: dict(reader(*a), weight_sha256='wrong'), artwork)
+            snap = collect(cfg, state, path, {}, reader, artwork)
+            self.assertEqual([r['rank'] for r in snap['rows']], list(range(4)))
+            self.assertEqual(snap['rows'][0]['deck'], game['deck'])
+            self.assertEqual(snap['rows'][0]['relics'], game['relics'])
+            self.assertEqual(json.loads(path.read_bytes()), snap)
+            self.assertIs(collect(cfg, state, path, snap, reader, artwork), snap)
+
+    def test_trajectory_route_uses_selected_training_and_retains_legacy_api(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            page = tmp/'trajectories.html'
+            page.write_text("fetch('/api/trajectories',{cache:'no-store'})", encoding='utf8')
+            cfg = dict(run_id='old', v2_comparison=dict(REF, inventory_file=str(tmp/'new.json')))
+            req = Mock(path='/trajectories', wfile=BytesIO())
+            self.assertTrue(handle(req, cfg, page))
+            self.assertIn(b'/api/trajectories?run=heart', req.wfile.getvalue())
+            req = Mock(path='/api/trajectories?run=heart', wfile=BytesIO())
+            self.assertTrue(handle(req, cfg, page))
+            waiting = json.loads(req.wfile.getvalue())
+            self.assertEqual(waiting['run_id'], 'heart')
+            self.assertFalse(waiting['rows'])
+            self.assertIn('同轮快照', waiting['error'])
+            req = Mock(path='/api/trajectories?run=old')
+            self.assertFalse(handle(req, cfg, page))
+            self.assertEqual(req.path, '/api/trajectories')
+            req = Mock(path='/trajectories?run=unconfigured')
+            self.assertTrue(handle(req, cfg, page))
+            req.send_error.assert_called_once_with(404)
+
+    def test_round_weights_and_independent_units(self):
+        rows = [receipt(i) for i in range(4)]
+        merged = combine(rows, 256)
+        self.assertEqual((merged['training_wins'], merged['training_games']), (1, 10))
+        self.assertEqual(merged['game/floor_mean'], 20)
+        self.assertEqual(merged['v2/act4_entry_rate'], .3)
+        self.assertEqual(merged['v2/act3_clear_rate'], .4)
+        self.assertEqual(merged['v2/search_mid_leaves'], 14)
+        self.assertEqual(merged['v2/search_exit_leaves'], 4)
+        self.assertEqual(merged['optimizer_steps'], 8)
+        self.assertEqual(merged['v2/sampling_rows_per_sec'], 128)
+        self.assertNotIn('transitions_global', merged)
+        self.assertNotIn('v2/probe_hp_plus10_mean', merged)
+        self.assertEqual(merged['v2/card_skipped_rate'], .6)
+        for r in rows:
+            for key in r['episodes_local']:
+                r['episodes_local'][key] = 0
+            r['episodes_global'] = dict.fromkeys(r['episodes_global'], 0)
+            r['behavior_local'] = dict.fromkeys(r['behavior_local'], 0)
+        self.assertIsNone(combine(rows, 256)['training_win_rate'])
+        self.assertIsNone(combine(rows, 256)['v2/card_skipped_rate'])
+
+    def test_partial_rank_retries_and_resume_without_duplicates(self):
+        latest = [2, 2, 2, 1]
+        def reader(config, ref, rank, after):
+            if latest[rank] is None:
+                raise OSError('offline')
+            return dict(rank=rank, alive=True, reported_round=latest[rank], saved_round=1,
+                        reports=[receipt(rank, n) for n in range(after+1, latest[rank]+1)])
+        first = refresh(CONFIG, {}, reader)
+        self.assertEqual([r['rollout_round'] for r in first['rows']], [1])
+        latest[0] = None
+        offline = refresh(CONFIG, first, reader)
+        self.assertEqual(offline['rows'], first['rows'])
+        self.assertEqual(offline['ranks'][0]['connection_error'], 'offline')
+        self.assertEqual(offline['ranks'][0]['reported_round'], 2)
+        latest[:] = [2] * 4
+        caught_up = refresh(CONFIG, offline, reader)
+        self.assertEqual([r['rollout_round'] for r in caught_up['rows']], [1, 2])
+        self.assertEqual(caught_up['rows'][1]['v2/probe_hp_plus10_mean'], .01)
+        self.assertEqual(refresh(CONFIG, caught_up, reader)['rows'], caught_up['rows'])
+
+    def test_inconsistent_receipts_do_not_advance(self):
+        for key, wrong in [('weight_sha256', 'other'), ('ascension', 0), ('round', 4),
+                           ('run_id', 'other'), ('global_steps_per_sec', 1)]:
+            def reader(config, ref, rank, after):
+                report = receipt(rank)
+                if rank == 3:
+                    report[key] = wrong
+                return dict(rank=rank, reports=[report])
+            with self.subTest(key=key):
+                state = refresh(CONFIG, {}, reader)
+                self.assertTrue(state['poll_error'])
+                self.assertEqual(state['rows'], [])
+        reports = [receipt(i) for i in range(4)]
+        reports[0]['episodes_global']['heart_wins'] = 0
+        with self.assertRaisesRegex(ValueError, 'episode counts'):
+            combine(reports, 256)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            combine(reports[:3], 256)
+
+    def test_partially_written_last_receipt_is_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'heart' / 'rank0'
+            folder.mkdir(parents=True)
+            (folder/'round-1.json').write_text(json.dumps(receipt(0)), encoding='utf8')
+            (folder/'round-2.json').write_text('{', encoding='utf8')
+            result = read_rank(tmp, 'heart', 0, 0)
+            self.assertEqual(result['reported_round'], 1)
+            self.assertEqual([r['round'] for r in result['reports']], [1])
+            (folder/'round-2.json').write_text(json.dumps(receipt(0, 2)), encoding='utf8')
+            self.assertEqual(read_rank(tmp, 'heart', 0, 1)['reported_round'], 2)
+
+    def test_live_curve_refresh_preserves_watchdog_identity_and_ascension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'live.json'
+            page = Path(tmp)/'page.html'
+            page.write_text("'game/floor_mean'", encoding='utf8')
+            ref = dict(REF, state_file=str(path), monitor_kind='v2', branch_round=0, branch_step=0)
+            main = dict(run_id='old', ascension=20, rows=[], ranks=[], default_monitor_run='heart',
+                        comparisons=[dict(run_id='earlier', ascension=0, rows=[])], live_comparisons=[ref])
+            cache = {}
+            ranks = [dict(rank=i, alive=True) for i in range(4)]
+            rows = []
+            for n in (1, 2):
+                rows.append(combine([receipt(i, n) for i in range(4)], 256))
+                state = dict(REF, rows=rows, ranks=ranks, monitor_kind='v2', updated_at=n,
+                             rollout_mode='fixed_steps', poll_error=None, training_curve_scopes={})
+                path.write_text(json.dumps(state), encoding='utf8')
+                os.utime(path, (n, n))
+                result = chart_snapshot(main, page, cache)
+                self.assertEqual((result['run_id'], result['default_monitor_run']), ('old', 'heart'))
+                self.assertEqual([r['ascension'] for r in result['comparisons']], [0, 20])
+                other = result['comparisons'][-1]
+                self.assertEqual(other['ranks'], ranks)
+                self.assertEqual(other['rows'][-1]['rollout_round'], n)
+                self.assertEqual(other['rows'][-1]['game/floor_mean'], 20)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires node')
+    def test_ascension_labels_for_zero_unknown_and_mixed_runs(self):
+        script = (Path(__file__).resolve().parents[1]/'tools'/'v2_monitor_dashboard.js').read_text(encoding='utf8')
+        script = 'const specs=[];\n' + script + """
+const assert = require('node:assert/strict');
+const probe = specs.find(s => s[0].startsWith('V2 资源探针'));
+assert.equal(probe[1].length, 7);
+assert.equal(probe[1].length, probe[2].length);
+assert(probe[1].includes('v2/probe_hp250_vs_200_mean') && probe[1].includes('v2/probe_potion_slot_max_err'));
+assert.equal(new Set(v2MetricColors).size, 7);
+assert.equal(ascensionLabel({label:'A0 · 父训练', rows:[]}), 'A0 · 父训练');
+assert.equal(ascensionLabel({run_id:'旧档', rows:[{}]}), '进阶未记录 · 旧档');
+assert.equal(ascensionLabel({label:'训练', ascension:20, rows:[
+  {rollout_round:3, ascension:0}, {rollout_round:4, ascension:20}
+]}), 'A0（第 3 轮起） → A20（第 4 轮起） · 训练');
+"""
+        subprocess.run(['node'], input=script.encode('utf8'), check=True)

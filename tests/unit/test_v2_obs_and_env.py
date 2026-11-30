@@ -9,6 +9,29 @@ def _slot_arr(idx: int) -> np.ndarray:
 
 
 class TestV2ObsAndEnv(unittest.TestCase):
+    def test_inventory_keeps_real_terminal_deck_across_auto_reset(self):
+        cfg = C.RewardConfig()
+        cfg.max_episode_steps = 1
+        recording = C.VecStsEnv(2, 20, 921, 2, cfg)
+        control = C.VecStsEnv(2, 20, 921, 2, cfg)
+        recording.enable_inventory()
+        for env in (recording, control):
+            env.test_add_card(0, C.card_id_by_name("BASH"), 1, 0)
+            env.test_add_relic(0, C.relic_id_by_name("PEN_NIB"), 4)
+        before = recording.inventory_rows()[0]
+        self.assertIn(("Bash", 1), before["deck"])
+        self.assertIn("Pen Nib", before["relics"])
+        choices = control.encode_upper_batch(np.arange(2, dtype=np.int32))["legal_action_id"][:, 0].copy()
+        for observed, plain in zip(recording.step_all(choices, True), control.step_all(choices, True)):
+            np.testing.assert_array_equal(observed, plain)
+        self.assertEqual(recording.drain_completed(), control.drain_completed())
+        live, last, _, _ = recording.inventory_rows()
+        self.assertEqual((last["result"], last["slot"], last["seed"]), ("truncated", 0, before["seed"]))
+        self.assertEqual(last["relics"], before["relics"])
+        self.assertIn(("Bash", 1), last["deck"])
+        self.assertNotIn(("Bash", 1), live["deck"])
+        self.assertNotEqual(live["seed"], last["seed"])
+
     def test_obs1015_1_unclamped_hp_and_separate_tokens(self):
         env = C.VecStsEnv(4, ascension=20, base_seed=101, num_threads=2)
         # 40/80 vs 50/100 on overworld

@@ -19,6 +19,55 @@ def simulator_page(monitor):
     return module["Simulator"](monitor)
 
 
+def v2_dashboard_html(html):
+    """Install the run selector and level labels on the existing training page."""
+    if 'id="monitor-run"' in html or 'id="axis"' not in html:
+        return html
+    marker = '<label class="label">横轴'
+    changes = {
+        marker: '<label class="label" hidden>查看训练 <select id="monitor-run"></select></label> ' + marker,
+        'let state=null;': Path(__file__).with_name("v2_monitor_dashboard.js").read_text(encoding="utf8")
+            + '\nlet state=null;',
+        "state=await r.json();render()": "focusMonitor(await r.json())",
+        "renderCurves();renderBudget();}": "renderCurves();renderBudget();renderV2Summary();}",
+        "return {label:run.label||run.run_id,mainline:":
+            "return {label:run.label||run.run_id,monitorKind:run.monitor_kind,winGoal:run.training_win_goal,"
+            "scopes:run.training_curve_scopes,mainline:",
+        "function gameScope(run,i,j,row){":
+            "function gameScope(run,i,j,row){\n"
+            " if(run.monitorKind==='v2')return i===0?'击败心脏 · 本轮全部结束局':'本轮全部结束局';\n"
+            " const description=legacyGameScope(run,i,j,row);\n"
+            " return i===0&&run.winGoal?run.winGoal+' · '+description:description;\n}\n"
+            "function legacyGameScope(run,i,j,row){",
+        "return state.training_curve_scopes?.[scope]||run.gameScope;":
+            "return run.scopes?.[scope]||monitorPayload?.training_curve_scopes?.[scope]||run.gameScope;",
+        "state?.original_mainline||nativeOnly||":
+            "state?.original_mainline||state?.monitor_kind==='v2'||keys[0].startsWith('v2/')||nativeOnly||",
+        "panel.hidden=!state.original_mainline;":
+            "panel.hidden=!state.original_mainline&&state.monitor_kind!=='v2';",
+        "const seriesColor=(run,j)=>visible.length===1&&":
+            "const seriesColor=(run,j)=>visible.length===1&&run.monitorKind==='v2'&&keys.length>1?"
+            "v2MetricColors[j%v2MetricColors.length]:visible.length===1&&",
+        "return run.label+'\\n'+keys.map":
+            "return run.label+(run.label.includes(' → ')&&row?' · 本轮进阶 '+"
+            "(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')+'\\n'+keys.map",
+        "function rewardDetail(key,row){":
+            "function rewardDetail(key,row){\n"
+            " const count={'game/act_1_won_mean':'v2/act1_clears','game/act_2_won_mean':'v2/act2_clears',"
+            "'game/act_3_won_mean':'v2/act3_clears','v2/act3_clear_rate':'v2/act3_clears','v2/act4_entry_rate':'v2/act4_entries',"
+            "'v2/heart_win_rate':'training_wins'}[key];\n"
+            " if(count&&finite(row?.[count]))return '（'+fmt(row[count])+'/'+fmt(row.training_games)+'）';\n"
+            " const action=/^v2\\/(.+)_(taken|skipped|smith)_rate$/.exec(key);\n"
+            " if(action&&finite(row?.[key]))return '（'+fmt(row['v2/'+action[1]+'_'+action[2]])+'/ '+"
+            "fmt(row['v2/'+action[1]+'_opportunities'])+'）';",
+    }
+    for before, after in changes.items():
+        if html.count(before) != 1:
+            raise ValueError("unsupported training page fragment: " + before)
+        html = html.replace(before, after)
+    return html
+
+
 def dashboard_html(html):
     resources = ["加 1 点血", "加 10 金币", "移除首瓶已有药水", "清零首个非零跨战斗遗物计数"]
     specs = [
@@ -281,22 +330,28 @@ function campfireCounts(""")
 }
 function render(){if(!state)return;renderSmithEvents();""")
     specs = [spec for spec in specs if spec[1][0] not in html]
-    if not specs:
-        return html
-    return html.replace(
-        marker,
-        "specs.splice(2,0,\n"
-        + ",\n".join(json.dumps(s, ensure_ascii=False) for s in specs)
-        + ");\n"
-        + marker,
-    )
+    if specs:
+        html = html.replace(
+            marker,
+            "specs.splice(2,0,\n" + ",\n".join(json.dumps(s, ensure_ascii=False) for s in specs)
+            + ");\n" + marker,
+        )
+    return v2_dashboard_html(html)
 
 
 def initialise(state, config):
-    mainline_ids = {ref["run_id"] for ref in config.get("comparisons", ()) if ref.get("original_mainline")}
+    references = {ref["run_id"]: ref for ref in config.get("comparisons", ())}
+    mainline_ids = {name for name, ref in references.items() if ref.get("original_mainline")}
     for history in state.get("comparisons", ()):
         if history["run_id"] in mainline_ids:
             history.update(mainline=True, original_mainline=True)
+        level = references.get(history["run_id"], {}).get("ascension")
+        if level is not None:
+            history["ascension"] = level
+    if config.get("ascension") is not None:
+        state["ascension"] = config["ascension"]
+    if config.get("training_win_goal"):
+        state["training_win_goal"] = config["training_win_goal"]
     parent = config.get("token_parent")
     boundary = parent["round"] if parent else 0
     if parent and config.get("ascension", 0) != parent.get("ascension", 0):
@@ -316,8 +371,13 @@ def initialise(state, config):
             "legacy_last_400": "每轮合计最近 400 个自然终局，按当轮训练机器数均分名额"
         },
         original_rank_count=len(config["ports"]),
-        live_comparisons=[],
+        live_comparisons=list(config.get("live_comparisons", [])),
     )
+    v2 = config.get("v2_comparison")
+    if v2:
+        state["live_comparisons"].append(dict(run_id=v2["run_id"], state_file=v2["state_file"],
+                                              branch_round=0, branch_step=0, monitor_kind="v2"))
+        state["default_monitor_run"] = v2["run_id"]
     for row in state["rows"]:
         row["game/round_win_rate"] = ratio(
             row["game/round_completed_wins"], row["game/round_completed_games"]

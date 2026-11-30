@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import subprocess
+import threading
 import time
 import sys
 import tempfile
@@ -67,6 +68,35 @@ def recovery_state(state, config):
 
 def monitor_with_recovery(monitor_class, clean):
     class Monitor(monitor_class):
+        def curve_snapshot(self, compressed):
+            ref = self.config.get("v2_comparison")
+            if ref:
+                try:
+                    version = Path(ref["state_file"]).stat().st_mtime_ns
+                except FileNotFoundError:
+                    version = None
+                with self.lock:
+                    if version != getattr(self, "v2_chart_version", None):
+                        self.chart_response = None
+                        self.v2_chart_version = version
+            return super().curve_snapshot(compressed)
+
+        def watch(self, max_hours):
+            if not self.config.get("v2_comparison"):
+                return super().watch(max_hours)
+            if __package__:
+                from .v2_monitor import watch_comparison
+            else:
+                from v2_monitor import watch_comparison
+            stop = threading.Event()
+            worker = threading.Thread(target=watch_comparison, args=(self.config, self.interval, stop),
+                                      daemon=True, name="v2-monitor")
+            worker.start()
+            try:
+                super().watch(max_hours)
+            finally:
+                stop.set()
+
         def __init__(self, config, output, interval):
             self.recovery_file = output.with_suffix(".live.json")
             self.full_export_delayed = False
