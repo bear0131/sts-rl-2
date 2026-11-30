@@ -25,8 +25,15 @@ static_assert(std::is_same_v<decltype(Actions::MakeTempCardInDiscard(CardInstanc
 static_assert(std::is_same_v<decltype(Actions::GainBlock(1)), PendingInstruction>);
 #endif
 
-// Compare the canonical logical state once the queue has drained. Include the
-// ordered intermediate observations so an incorrectly commuted effect is seen.
+void snapshot(BattleContext &b) {
+    std::vector<unsigned long long> words(8192);
+    device_state::Archive<false> archive{words.data(), int(words.size())};
+    archive.field(b);
+    if (!archive.portable) throw std::runtime_error("nonportable battle boundary");
+    for (int i = 0; i < archive.at; ++i) std::cout << words[i] << ' ';
+    std::cout << '\n';
+}
+
 void drain(BattleContext &b) {
     while (!b.actionQueue.isEmpty()) {
         b.actionQueue.runFront(b);
@@ -34,12 +41,7 @@ void drain(BattleContext &b) {
                   << b.player.getStatus<PS::WEAK>() << ' ' << b.cardRandomRng.counter << ' '
                   << b.cards.drawPile.size() << ' ' << b.cards.discardPile.size() << '\n';
     }
-    std::vector<unsigned long long> words(8192);
-    device_state::Archive<false> archive{words.data(), int(words.size())};
-    archive.field(b);
-    if (!archive.portable) throw std::runtime_error("nonportable drained boundary");
-    for (int i = 0; i < archive.at; ++i) std::cout << words[i] << ' ';
-    std::cout << '\n';
+    snapshot(b);
 }
 
 #ifdef CHECK_RULE_VALUES
@@ -72,7 +74,7 @@ void checkAutoplayOperands() {
 // Run the complete interpreter in both binaries. Public state and RNG are
 // compared in their archive order after each completed boundary.
 void checkDecisionBoundaries() {
-    for (int scenario = 0; scenario < 7; ++scenario) {
+    for (int scenario = 0; scenario < 23; ++scenario) {
 #ifdef CHECK_RULE_VALUES
         alignas(BattleBranchData) std::byte data[sizeof(BattleBranchData)];
         alignas(BattleOrigin) std::byte origin[sizeof(BattleOrigin)];
@@ -131,16 +133,61 @@ void checkDecisionBoundaries() {
             b.executeActions();
             if (b.outcome != Outcome::PLAYER_LOSS)
                 throw std::runtime_error("combat turn limit was ignored");
-        } else {
+        } else if (scenario == 6) {
             b.monsters.monstersAlive = 0;
             monster.curHp = 0;
             monster.isDyingB = true;
             b.executeActions();
             if (b.outcome != Outcome::PLAYER_VICTORY)
                 throw std::runtime_error("last enemy death was ignored");
+        } else if (scenario < 15) {
+            const int variant = scenario - 7;
+            const CardId kind[] = {CardId::BASH, CardId::BITE, CardId::POMMEL_STRIKE, CardId::SHRUG_IT_OFF};
+            CardInstance card(kind[variant % 4]);
+            card.uniqueId = 10;
+            b.player.curHp = 24;
+            b.player.energy = 3;
+            b.cards.moveToHand(card);
+            b.cards.drawPile.push_back(CardInstance(CardId::DEFEND_RED));
+            if (variant == 4) b.cards.moveToHand(CardInstance(CardId::PAIN));
+            if (variant == 5) monster.curHp = 1;
+            if (variant == 6) monster.buff<MS::THORNS>(3);
+            if (variant == 7) b.player.buff<PS::AFTER_IMAGE>(1);
+            b.addToBotCard(CardQueueItem(card, 0, 3));
+            b.executeActions();
+            if (!b.player.cardsPlayedThisTurn) throw std::runtime_error("card program did not play");
+        } else {
+            const int variant = scenario - 15;
+            b.stopAfterEnemyTurn = true;
+            b.skipMonsterTurn = variant == 1;
+            monster.setMove(MMID::CULTIST_DARK_STRIKE);
+            CardInstance card(variant == 2 ? CardId::DAZED : CardId::DEFEND_RED);
+            card.uniqueId = 20;
+            card.retain = variant == 3;
+            b.cards.moveToHand(card);
+            if (variant == 4) b.player.setHasRelic<R::RUNIC_PYRAMID>(true);
+            if (variant == 5) b.player.buff<PS::REGEN>(2);
+            if (variant == 6) b.cards.moveToHand(CardInstance(CardId::BURN));
+            if (variant == 7) {
+                b.player.curHp = 1;
+                b.cards.moveToHand(CardInstance(CardId::BURN));
+            }
+            b.endTurn();
+            b.executeActions();
+            if (!b.postEnemyTurnBoundary && b.outcome == Outcome::UNDECIDED)
+                throw std::runtime_error("end-turn program did not settle");
         }
-        if (!b.actionQueue.isEmpty()) throw std::runtime_error("pending effects left at a settled boundary");
-        drain(b);
+        if (!b.actionQueue.isEmpty() && b.outcome == Outcome::UNDECIDED)
+            throw std::runtime_error("pending effects left at a settled boundary " + std::to_string(scenario));
+        if (b.actionQueue.isEmpty()) snapshot(b);
+        else {
+            // Terminal branches keep their unexecuted tail. The reference
+            // codec cannot serialize every pending callback. Record the stop,
+            // then exercise those callbacks solely for this differential test.
+            std::cout << int(b.outcome) << ' ' << b.loopCount << ' ' << b.actionQueue.size
+                      << ' ' << b.player.curHp << ' ' << b.cards.cardsInHand << '\n';
+            drain(b);
+        }
     }
 }
 

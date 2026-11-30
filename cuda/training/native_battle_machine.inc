@@ -9,6 +9,45 @@ void BattleInstruction::execute(BattleContext &battle) const {
     }
 }
 
+// Run the actions emitted by AbstractRoom::endTurn up to the first point
+// where an earlier callback can intervene. The normal path never builds the
+// clear/discard/end/start instruction chain in the branch's effect ring.
+void BattleContext::settleTurnEnd() {
+    player.applyEndOfTurnPowers(*this);
+    cards.resetAttributesAtEndOfTurn();
+    if (!actionQueue.isEmpty() || outcome != Outcome::UNDECIDED ||
+        inputState != InputState::EXECUTING_ACTIONS || monsters.monstersAlive < 0 ||
+        turn > 500 || loopCount > 999994) {
+        actionQueue.pushBack(emit_ClearCardQueue());
+        actionQueue.pushBack(emit_DiscardAtEndOfTurn());
+        actionQueue.pushBack(emit_UnnamedEndOfTurnAction());
+        return;
+    }
+    cardQueue.clear();
+    loopCount += 2; // ClearCardQueue and DiscardAtEndOfTurn.
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        const auto &c = cards.hand[i];
+        if (c.isEthereal() || c.hasSelfRetain() || c.retain) {
+            // Exhaust, discard, and restore can insert effects ahead of this
+            // continuation. Later callbacks can also append behind it.
+            actionQueue.pushBack(emit_UnnamedEndOfTurnAction());
+            discardAtEndOfTurn();
+            return;
+        }
+    }
+    if (!player.hasRelic<R::RUNIC_PYRAMID>() && !player.hasStatus<PS::EQUILIBRIUM>()) {
+        discardAtEndOfTurnHelper();
+        ++loopCount;
+    }
+    loopCount += 2; // UnnamedEndOfTurnAction and EndTurnAction.
+    turnHasEnded = true;
+    if (!skipMonsterTurn) {
+        ++loopCount;
+        monsterTurnIdx = 0;
+        monsters.applyPreTurnLogic(*this);
+    }
+}
+
 // Own a branch through its next observable choice, terminal result or explicit
 // post-enemy boundary. The game handlers may insert effects at either end,
 // interrupt for a card selection, or retain an effect after victory.
@@ -32,7 +71,7 @@ void BattleContext::resolveDecision() {
         }
         if (outcome != Outcome::UNDECIDED) return;
         if (!cardQueue.isEmpty()) {
-            playCardQueueItem(cardQueue.popFront());
+            playCardQueueItem(cardQueue.popFront(), true);
             continue;
         }
         if (monsters.areMonstersBasicallyDead()) {
@@ -54,7 +93,7 @@ void BattleContext::resolveDecision() {
         }
         if (endTurnQueued) {
             endTurnQueued = false;
-            onTurnEnding();
+            settleTurnEnd();
             continue;
         }
         if (!cards.cardsInHand && player.hasRelic<R::UNCEASING_TOP>()) {
