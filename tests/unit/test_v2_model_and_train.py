@@ -442,6 +442,19 @@ class TestV2ModelAndTrain(unittest.TestCase):
         # Step adap optimizers cleanly with mixed preserved + fresh adapter states!
         a_adam.step(); a_muon.step()
 
+        # Verify surgical scope="deck" adds ONLY teacher.deck_flt_adapter (0 params added to SearchNetV2!)
+        deck_cfg = _tiny_model_cfg()
+        deck_cfg.use_flt_adapters = True
+        deck_cfg.flt_adapter_scope = "deck"
+        deck_ag = AgentV2(deck_cfg)
+        inc_d = deck_ag.load_state_dict(base_ag.state_dict(), strict=False)
+        self.assertEqual(inc_d.unexpected_keys, [])
+        self.assertTrue(len(inc_d.missing_keys) > 0 and all("teacher.deck_flt_adapter" in k for k in inc_d.missing_keys))
+        self.assertEqual(
+            sum(p.numel() for p in deck_ag.student.parameters()),
+            sum(p.numel() for p in base_ag.student.parameters()),
+        )
+
     def test_student_value_mean_weight_distillation_cpu(self):
         cfg = TrainConfig(
             ascension=20,

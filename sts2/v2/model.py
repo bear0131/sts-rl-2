@@ -410,9 +410,15 @@ class TeacherV2(nn.Module):
 
         # Optional zero-init norm-matched FloatHighwayAdapters (Alpha Factor: Token Signal Attenuation Fix)
         self.use_flt_adapters = bool(cfg.use_flt_adapters)
-        if self.use_flt_adapters:
+        self.flt_adapter_scope = str(getattr(cfg, "flt_adapter_scope", "all"))
+        self.use_deck_flt_adapter = self.use_flt_adapters and self.flt_adapter_scope in ("all", "deck")
+        self.use_full_flt_adapters = self.use_flt_adapters and self.flt_adapter_scope == "all"
+        if self.use_deck_flt_adapter:
             h_a = min(128, max(64, d // 3))
-            self.deck_flt_adapter = FloatHighwayAdapter(C.DECK_FLT_DIM + 1, d, hidden=h_a, ent_dim=128, out_scale=10.0)
+            deck_scale = 3.0 if self.flt_adapter_scope == "deck" else 10.0
+            self.deck_flt_adapter = FloatHighwayAdapter(C.DECK_FLT_DIM + 1, d, hidden=h_a, ent_dim=128, out_scale=deck_scale)
+        if self.use_full_flt_adapters:
+            h_a = min(128, max(64, d // 3))
             self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, d, hidden=h_a, ent_dim=128, out_scale=10.0)
             self.enemy_flt_adapter = FloatHighwayAdapter(C.ENEMY_FLT_DIM, d, hidden=h_a, ent_dim=64 + 16, out_scale=10.0)
             self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, d, hidden=h_a, ent_dim=64, out_scale=10.0)
@@ -439,7 +445,7 @@ class TeacherV2(nn.Module):
             rf,
         ], dim=-1)
         run_tok = (self.run_proj(run_vec) + self._role(self.ROLE_RUN, dev)).unsqueeze(1)
-        if self.use_flt_adapters:
+        if self.use_full_flt_adapters:
             run_tok = run_tok + self.run_flt_adapter(rf).unsqueeze(1)
         run_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
@@ -447,7 +453,7 @@ class TeacherV2(nn.Module):
         deck_flt = obs["deck_flt"].float()
         deck_ce = self.card_emb(deck_id)
         deck_tok = self.deck_proj(torch.cat([deck_ce, deck_flt], dim=-1)) + self._role(self.ROLE_DECK, dev)
-        if self.use_flt_adapters:
+        if self.use_deck_flt_adapter:
             is_upg = (deck_flt[..., :1] > 0.01).float()
             deck_tok = deck_tok + self.deck_flt_adapter(torch.cat([is_upg, deck_flt], dim=-1), deck_ce)
         deck_valid = _idx_valid(obs["n_deck"].long(), deck_id.shape[1])
@@ -484,7 +490,7 @@ class TeacherV2(nn.Module):
         rc_flt = obs["rcounter_flt"].float()
         rc_re = self.relic_emb(rc_id)
         rc_tok = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
-        if self.use_flt_adapters:
+        if self.use_full_flt_adapters:
             rc_tok = rc_tok + self.rcounter_flt_adapter(rc_flt, rc_re)
         rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1])
 
@@ -573,7 +579,7 @@ class TeacherV2(nn.Module):
             flt,
         ], dim=-1))
         obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
-        if self.use_flt_adapters:
+        if self.use_full_flt_adapters:
             obj_tok = obj_tok + self.upper_obj_flt_adapter(flt, kind_e)
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
@@ -659,7 +665,7 @@ class TeacherV2(nn.Module):
         hand_flt = obs["hand_flt"].float()
         hand_ce = self.card_emb(hand_id)
         hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self._role(self.ROLE_HAND, dev)
-        if self.use_flt_adapters:
+        if self.use_full_flt_adapters:
             hand_tok = hand_tok + self.hand_flt_adapter(hand_flt, hand_ce)
         hand_valid = _idx_valid(obs["n_hand"].long(), hand_id.shape[1])
 
@@ -678,7 +684,7 @@ class TeacherV2(nn.Module):
         ], dim=-1)
         en_slots = torch.arange(E, device=dev).clamp(0, 4)
         enemy_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self._role(self.ROLE_ENEMY, dev)
-        if self.use_flt_adapters:
+        if self.use_full_flt_adapters:
             enemy_tok = enemy_tok + self.enemy_flt_adapter(en_flt, torch.cat([en_me, en_ie], dim=-1))
         enemy_valid = _idx_valid(obs["n_enemies"].long(), E)
 
@@ -954,7 +960,7 @@ class SearchNetV2(nn.Module):
         self.select_head = nn.Linear(ds, 1)
         self.inv_sqrt_d = 1.0 / math.sqrt(ds)
 
-        self.use_flt_adapters = bool(cfg.use_flt_adapters)
+        self.use_flt_adapters = bool(cfg.use_flt_adapters) and (str(getattr(cfg, "flt_adapter_scope", "all")) == "all")
         if self.use_flt_adapters:
             hs = min(64, max(32, ds // 2))
             self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, ds, hidden=hs, ent_dim=64, out_scale=6.0)

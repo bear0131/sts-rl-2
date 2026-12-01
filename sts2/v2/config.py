@@ -15,6 +15,7 @@ class ModelConfig:
     fusion_layers: int = 2
     use_map_dag: bool = True
     use_flt_adapters: bool = False  # Zero-init norm-matched FloatHighwayAdapters for mixed Emb+Float tokens
+    flt_adapter_scope: str = "all"  # "all" (Teacher 6 + SearchNet 3) or "deck" (Teacher deck_flt only, 0% MCTS cost)
 
     # HL-Gauss Distributional Critic
     value_bins: int = 64
