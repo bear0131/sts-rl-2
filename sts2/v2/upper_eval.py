@@ -767,6 +767,292 @@ def eval_counterfactual_rollouts(
     return out
 
 
+@torch.no_grad()
+def eval_micro_autopsy(
+    ckpt_path: Path,
+    *,
+    games: int = 128,
+    slots: int = 64,
+    ascension: int = 20,
+    seed: int = 20271201,
+    combat_mode: str = "no-search",
+    normal_worlds: int = 4,
+    normal_sims: int = 16,
+    boss_worlds: int = 8,
+    boss_sims: int = 20,
+    use_teacher_exit: bool = False,
+    robust_q_norm: bool = False,
+    num_threads: int = 16,
+    device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
+) -> dict[str, Any]:
+    """Whole-run Combat Micro-Discipline & Death Autopsy (Alpha Factor #4).
+
+    Measures real-trajectory operational pathologies on frozen seeds:
+      - Death with unused combat potions (`death_unused_pot_any_rate`, `2plus`, per-Act)
+      - Ending turn while holding playable cards (`end_turn_with_playable_card_rate`)
+      - Potion consumption per run (Normal / Elite / Boss)
+      - Chip damage & fight length (avg HP lost per fight, avg turns per fight by Act x Room)
+      - Terminal deck & resource profile by Death Act (deck size, Strikes/Defends, upgrade %,
+        relics, unspent gold, keys)
+    """
+    device = torch.device(device_str)
+    use_bf16 = device.type == "cuda"
+    agent, raw, mcfg = _load_agent(ckpt_path, device)
+    scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit, robust_q_norm=robust_q_norm)
+    cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
+    rc = _make_reward_cfg(raw)
+
+    strike_id = C.card_id_by_name("STRIKE_RED")
+    defend_id = C.card_id_by_name("DEFEND_RED")
+
+    B = min(slots, games)
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
+    for i in range(B):
+        env.reset_slot(i, seed + i)
+    next_seed = seed + B
+
+    mc = C.MctsConfig()
+    mc.vl_batch = scfg.vl_batch
+    mc.vl_penalty = scfg.vl_penalty
+    mc.robust_q_norm = robust_q_norm
+    mcts = C.BatchedMctsEngine(mc)
+    prefix_bank = RoomPrefixBank(B, device)
+    rng = np.random.default_rng(seed + 55119)
+
+    finished = np.zeros(B, dtype=bool)
+    # Per-slot rolling trackers (updated right before step, snapshotted on done/exit!)
+    slot_pots = np.zeros(B, dtype=np.int32)
+    slot_deck_size = np.zeros(B, dtype=np.int32)
+    slot_strikes = np.zeros(B, dtype=np.int32)
+    slot_defends = np.zeros(B, dtype=np.int32)
+    slot_upgraded = np.zeros(B, dtype=np.int32)
+    slot_relics = np.zeros(B, dtype=np.int32)
+    slot_gold = np.zeros(B, dtype=np.int32)
+    slot_keys = np.zeros((B, 3), dtype=np.int8)
+    slot_last_room = ["normal"] * B
+    slot_last_act = np.ones(B, dtype=np.int32)
+    slot_in_combat_ver = np.full(B, -1, dtype=np.int64)
+    slot_combat_start_hp = np.zeros(B, dtype=np.int32)
+    slot_combat_turns = np.zeros(B, dtype=np.int32)
+    slot_last_enemy_sig = [""] * B
+
+    # Global micro-discipline counters
+    end_turn_total = 0
+    end_turn_with_playable = 0
+    end_turn_by_act: dict[str, list[int]] = {"A1": [0, 0], "A2": [0, 0], "A3": [0, 0], "A4": [0, 0]}
+    pot_uses = {"normal": 0, "elite": 0, "boss": 0}
+    fight_hp_loss: dict[str, list[int]] = {}
+    fight_turns: dict[str, list[int]] = {}
+    death_profiles: list[dict[str, Any]] = []
+    completed: list[dict[str, Any]] = []
+    t0 = time.perf_counter()
+
+    while len(completed) < games:
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        actions = np.full(B, -1, dtype=np.int32)
+        active = ~finished
+
+        # Exit anchors -> record won-fight HP loss & turns!
+        e_ids = np.where(active & (phases == C.PHASE_EXIT_ANCHOR))[0].astype(np.int32)
+        if len(e_ids) > 0:
+            actions[e_ids] = 0
+            for sid in e_ids:
+                s = int(sid)
+                st = env.slot_info(s)
+                if slot_in_combat_ver[s] == int(versions[s]):
+                    key = f"A{slot_last_act[s]}_{slot_last_room[s]}"
+                    lost = max(0, int(slot_combat_start_hp[s]) - int(st["hp"]))
+                    fight_hp_loss.setdefault(key, []).append(lost)
+                    fight_turns.setdefault(key, []).append(int(slot_combat_turns[s]))
+                    slot_in_combat_ver[s] = -1
+
+        u_ids = np.where(active & (phases == C.PHASE_UPPER))[0].astype(np.int32)
+        if len(u_ids) > 0:
+            u_obs = env.encode_upper_batch(u_ids)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                u_out = agent.teacher.forward_upper(_to_device_dict(u_obs, device))
+            ch = u_out["logits"].argmax(dim=-1).cpu().numpy()
+            for k, sid in enumerate(u_ids):
+                s = int(sid)
+                actions[s] = int(u_obs["legal_action_id"][k, int(ch[k])])
+                st = env.slot_info(s)
+                slot_gold[s] = int(st["gold"])
+                slot_keys[s, 0] = 1 if st["red_key"] else 0
+                slot_keys[s, 1] = 1 if st["green_key"] else 0
+                slot_keys[s, 2] = 1 if st["blue_key"] else 0
+
+        c_ids = np.where(active & (phases == C.PHASE_COMBAT))[0].astype(np.int32)
+        if len(c_ids) > 0:
+            cb_obs = env.encode_combat_batch(c_ids)
+            chosen_aids = _combat_choose_actions(
+                env, agent, mcfg, mcts, prefix_bank, c_ids, versions,
+                combat_mode, normal_worlds, normal_sims, boss_worlds, boss_sims,
+                rng, cfg, device, use_bf16,
+            )
+            # Detect new combat entries to snapshot deck/relics/start HP once per combat
+            new_c = [int(sid) for sid in c_ids if slot_in_combat_ver[int(sid)] != int(versions[int(sid)])]
+            if new_c:
+                pref_np = env.encode_static_prefixes(np.array(new_c, dtype=np.int32))
+                for idx_p, s in enumerate(new_c):
+                    nd = int(pref_np["n_deck"][idx_p])
+                    dids = pref_np["deck_id"][idx_p, :nd]
+                    dflt = pref_np["deck_flt"][idx_p, :nd, 0]
+                    slot_deck_size[s] = nd
+                    slot_strikes[s] = int(np.sum(dids == strike_id))
+                    slot_defends[s] = int(np.sum(dids == defend_id))
+                    slot_upgraded[s] = int(np.sum(dflt > 0.01))
+                    slot_relics[s] = int(pref_np["n_relics"][idx_p])
+                    st = env.slot_info(s)
+                    slot_combat_start_hp[s] = int(st["hp"])
+                    slot_combat_turns[s] = 1
+                    slot_in_combat_ver[s] = int(versions[s])
+                    slot_last_act[s] = int(st["act"])
+                    slot_gold[s] = int(st["gold"])
+                    slot_keys[s, 0] = 1 if st["red_key"] else 0
+                    slot_keys[s, 1] = 1 if st["green_key"] else 0
+                    slot_keys[s, 2] = 1 if st["blue_key"] else 0
+
+            for k, sid in enumerate(c_ids):
+                s = int(sid)
+                aid = int(chosen_aids[k])
+                actions[s] = aid
+                is_boss = bool(cb_obs["player_flt"][k, 18] > 0.5)
+                is_elite = bool(cb_obs["player_flt"][k, 19] > 0.5)
+                rm = "boss" if is_boss else ("elite" if is_elite else "normal")
+                slot_last_room[s] = rm
+                # Occupied potions (>1 means real potion, not empty/placeholder)
+                pots_row = cb_obs["pot_phys_id"][k]
+                slot_pots[s] = int(np.sum(pots_row > 1))
+                # Living enemy signature
+                ne = int(cb_obs["n_enemies"][k])
+                e_ids_list = [int(cb_obs["enemy_int"][k, e_i, 0]) for e_i in range(ne)]
+                slot_last_enemy_sig[s] = ",".join(str(x) for x in sorted(e_ids_list))
+
+                nl = int(cb_obs["n_legal"][k])
+                la = cb_obs["legal_action_id"][k, :nl]
+                if aid == C.COMBAT_END_TURN:
+                    end_turn_total += 1
+                    slot_combat_turns[s] += 1
+                    has_playable = bool(np.any((la >= C.COMBAT_PLAY_UNTARGETED) & (la < C.COMBAT_POT_UNTARGETED)))
+                    akey = f"A{min(4, max(1, int(slot_last_act[s])))}"
+                    end_turn_by_act[akey][1] += 1
+                    if has_playable:
+                        end_turn_with_playable += 1
+                        end_turn_by_act[akey][0] += 1
+                elif C.COMBAT_POT_UNTARGETED <= aid < C.COMBAT_PICK_CARD:
+                    pot_uses[rm] += 1
+
+        # Snapshot pre-step stats for active slots so done slots preserve exact death telemetry
+        pre_pots = slot_pots.copy()
+        pre_deck = slot_deck_size.copy()
+        pre_str = slot_strikes.copy()
+        pre_def = slot_defends.copy()
+        pre_upg = slot_upgraded.copy()
+        pre_rel = slot_relics.copy()
+        pre_gold = slot_gold.copy()
+        pre_keys = slot_keys.copy()
+        pre_room = list(slot_last_room)
+        pre_enemy = list(slot_last_enemy_sig)
+
+        _, done, _, _, _ = env.step_all(actions, False)
+        recs = env.drain_completed()
+        done_slots = np.where(active & (done != 0))[0].tolist()
+        for idx_r, r in enumerate(recs):
+            if len(completed) < games:
+                completed.append(r)
+                if not r["heart_win"] and idx_r < len(done_slots):
+                    s = int(done_slots[idx_r])
+                    death_profiles.append({
+                        "end_act": int(r["end_act"]),
+                        "end_floor": int(r["end_floor"]),
+                        "room": pre_room[s],
+                        "enemy_sig": pre_enemy[s],
+                        "unused_pots": int(pre_pots[s]),
+                        "deck_size": int(pre_deck[s]),
+                        "strikes": int(pre_str[s]),
+                        "defends": int(pre_def[s]),
+                        "upgrade_ratio": float(pre_upg[s] / max(1, int(pre_deck[s]))),
+                        "relics": int(pre_rel[s]),
+                        "gold": int(pre_gold[s]),
+                        "keys": int(pre_keys[s].sum()),
+                        "red_key": int(pre_keys[s, 0]),
+                        "green_key": int(pre_keys[s, 1]),
+                        "blue_key": int(pre_keys[s, 2]),
+                    })
+
+        for i in done_slots:
+            slot_in_combat_ver[i] = -1
+            if next_seed < seed + games:
+                env.reset_slot(int(i), next_seed)
+                next_seed += 1
+            else:
+                finished[i] = True
+
+    wall = time.perf_counter() - t0
+    n_g = max(1, len(completed))
+    n_d = max(1, len(death_profiles))
+
+    def _agg_deaths(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        if not rows:
+            return {"count": 0}
+        return {
+            "count": len(rows),
+            "unused_pot_any_rate": float(np.mean([r["unused_pots"] >= 1 for r in rows])),
+            "unused_pot_2plus_rate": float(np.mean([r["unused_pots"] >= 2 for r in rows])),
+            "avg_unused_pots": float(np.mean([r["unused_pots"] for r in rows])),
+            "avg_deck_size": float(np.mean([r["deck_size"] for r in rows])),
+            "avg_strikes": float(np.mean([r["strikes"] for r in rows])),
+            "avg_defends": float(np.mean([r["defends"] for r in rows])),
+            "avg_upgrade_ratio": float(np.mean([r["upgrade_ratio"] for r in rows])),
+            "avg_relics": float(np.mean([r["relics"] for r in rows])),
+            "avg_unspent_gold": float(np.mean([r["gold"] for r in rows])),
+            "avg_keys": float(np.mean([r["keys"] for r in rows])),
+            "red_key_rate": float(np.mean([r["red_key"] for r in rows])),
+            "green_key_rate": float(np.mean([r["green_key"] for r in rows])),
+            "blue_key_rate": float(np.mean([r["blue_key"] for r in rows])),
+            "room_breakdown": {
+                rm: sum(1 for r in rows if r["room"] == rm) for rm in ("normal", "elite", "boss")
+            },
+        }
+
+    floors = np.array([r["end_floor"] for r in completed], dtype=np.float32)
+    acts = np.array([r["end_act"] for r in completed], dtype=np.int32)
+    return {
+        "checkpoint": str(ckpt_path),
+        "combat_mode": combat_mode,
+        "use_teacher_exit": use_teacher_exit,
+        "robust_q_norm": robust_q_norm,
+        "games": len(completed),
+        "wall_sec": wall,
+        "avg_floor": float(floors.mean()) if len(floors) else 0.0,
+        "act1_clears": int((acts >= 2).sum()),
+        "act2_clears": int((acts >= 3).sum()),
+        "act3_clears": int(sum(1 for r in completed if r["act3_clear"])),
+        "heart_wins": int(sum(1 for r in completed if r["heart_win"])),
+        "combat_micro": {
+            "end_turn_total": end_turn_total,
+            "end_turn_with_playable_card_rate": float(end_turn_with_playable / max(1, end_turn_total)),
+            "end_turn_playable_by_act": {
+                k: float(v[0] / max(1, v[1])) for k, v in end_turn_by_act.items() if v[1] > 0
+            },
+            "potion_uses_per_run": {
+                "total": float(sum(pot_uses.values()) / n_g),
+                **{k: float(v / n_g) for k, v in pot_uses.items()},
+            },
+            "won_fight_avg_hp_loss": {
+                k: {"n": len(v), "avg_hp_loss": float(np.mean(v)), "avg_turns": float(np.mean(fight_turns[k]))}
+                for k, v in sorted(fight_hp_loss.items())
+            },
+        },
+        "death_autopsy_all": _agg_deaths(death_profiles),
+        "death_autopsy_by_act": {
+            f"A{a}": _agg_deaths([r for r in death_profiles if r["end_act"] == a])
+            for a in (1, 2, 3, 4)
+            if any(r["end_act"] == a for r in death_profiles)
+        },
+    }
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Upper-level diagnostic & decomposition eval suite (sts2.v2)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -801,6 +1087,17 @@ def main() -> None:
     p_cf.add_argument("--num-threads", type=int, default=16)
     p_cf.add_argument("--output", type=Path, default=None)
 
+    p_ma = sub.add_parser("micro-autopsy", help="Combat micro-discipline & death-profile autopsy")
+    p_ma.add_argument("checkpoint", type=Path)
+    p_ma.add_argument("--games", type=int, default=128)
+    p_ma.add_argument("--slots", type=int, default=64)
+    p_ma.add_argument("--seed", type=int, default=20271201)
+    p_ma.add_argument("--combat-mode", choices=["no-search", "fixed-mcts"], default="no-search")
+    p_ma.add_argument("--use-teacher-exit", action="store_true")
+    p_ma.add_argument("--robust-q-norm", action="store_true")
+    p_ma.add_argument("--num-threads", type=int, default=16)
+    p_ma.add_argument("--output", type=Path, default=None)
+
     args = p.parse_args()
     if args.cmd == "cross-play":
         res = eval_cross_play(
@@ -816,6 +1113,15 @@ def main() -> None:
             args.checkpoint,
             games=args.games, slots=args.slots, seed=args.seed,
             combat_mode=args.combat_mode, sample_rate=args.sample_rate,
+            num_threads=args.num_threads,
+        )
+    elif args.cmd == "micro-autopsy":
+        res = eval_micro_autopsy(
+            args.checkpoint,
+            games=args.games, slots=args.slots, seed=args.seed,
+            combat_mode=args.combat_mode,
+            use_teacher_exit=args.use_teacher_exit,
+            robust_q_norm=args.robust_q_norm,
             num_threads=args.num_threads,
         )
     else:

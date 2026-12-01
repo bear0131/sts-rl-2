@@ -14,6 +14,7 @@ class ModelConfig:
     ffn_dim: int = 1024
     fusion_layers: int = 2
     use_map_dag: bool = True
+    use_flt_adapters: bool = False  # Zero-init norm-matched FloatHighwayAdapters for mixed Emb+Float tokens
 
     # HL-Gauss Distributional Critic
     value_bins: int = 64
@@ -55,6 +56,8 @@ class SearchConfig:
     max_tree_depth: int = 32
     vl_batch: int = 4
     vl_penalty: float = 0.15
+    robust_q_norm: bool = False             # Two-zone survival-aware Q normalization in MCTS
+    root_prior_mix: float = 0.0             # Optional uniform root-prior mixing for low-budget discovery
     use_teacher_exit_value: bool = False
     # Adaptive search budget controller (Wish 1)
     adaptive_start_round: int = 80

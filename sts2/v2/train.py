@@ -44,6 +44,8 @@ def _make_mcts_cfg(s: SearchConfig) -> C.MctsConfig:
     mc.max_tree_depth = s.max_tree_depth
     mc.vl_batch = s.vl_batch
     mc.vl_penalty = s.vl_penalty
+    mc.robust_q_norm = s.robust_q_norm
+    mc.root_prior_mix = s.root_prior_mix
     return mc
 
 
@@ -212,6 +214,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--student-heads", type=int, default=4)
     p.add_argument("--student-ffn", type=int, default=256)
     p.add_argument("--no-map-dag", action="store_true")
+    p.add_argument("--use-flt-adapters", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -223,6 +226,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--boss-worlds", type=int, default=8)
     p.add_argument("--boss-sims", type=int, default=20)
     p.add_argument("--vl-batch", type=int, default=4)
+    p.add_argument("--robust-q-norm", action="store_true")
+    p.add_argument("--root-prior-mix", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--no-search-prob", type=float, default=0.20)
     p.add_argument("--quick-search-prob", type=float, default=0.20)
@@ -248,6 +253,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--upper-policy-weight", type=float, default=1.5)
     p.add_argument("--prior-distill-weight", type=float, default=0.25)
+    p.add_argument("--student-value-teacher-mix", type=float, default=0.5)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
     p.add_argument("--outer-value-lambda", type=float, default=None)
@@ -290,6 +296,7 @@ def main() -> None:
         upper_policy_weight=args.upper_policy_weight,
         upper_lookahead_distill_weight=args.upper_lookahead_distill_weight,
         prior_distill_weight=args.prior_distill_weight,
+        student_value_teacher_mix=args.student_value_teacher_mix,
         entropy_start=args.entropy_start,
         entropy_end=args.entropy_end,
         log_floor_eps=args.log_floor_eps,
@@ -308,6 +315,7 @@ def main() -> None:
             n_heads=args.n_heads,
             ffn_dim=args.ffn_dim,
             use_map_dag=not args.no_map_dag,
+            use_flt_adapters=args.use_flt_adapters,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,
@@ -323,6 +331,8 @@ def main() -> None:
             boss_worlds=args.boss_worlds,
             boss_sims=args.boss_sims,
             vl_batch=args.vl_batch,
+            robust_q_norm=args.robust_q_norm,
+            root_prior_mix=args.root_prior_mix,
             use_teacher_exit_value=args.use_teacher_exit,
             no_search_prob=args.no_search_prob,
             quick_search_prob=args.quick_search_prob,
@@ -352,16 +362,30 @@ def main() -> None:
         ckpt_path = args.resume or _find_latest_checkpoint(run_dir, rank)
         if ckpt_path is not None and ckpt_path.exists():
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-            agent.load_state_dict(ckpt["agent"])
+            incompat = agent.load_state_dict(ckpt["agent"], strict=False)
+            if incompat.unexpected_keys:
+                raise RuntimeError(f"Unexpected checkpoint keys: {incompat.unexpected_keys}")
+            added_adapters = bool(incompat.missing_keys)
+            if added_adapters and not all("_flt_adapter" in k for k in incompat.missing_keys):
+                raise RuntimeError(f"Missing non-adapter checkpoint keys: {incompat.missing_keys}")
             if not args.weights_only:
-                adam.load_state_dict(ckpt["adam"])
-                muon.load_state_dict(ckpt["muon"])
+                if added_adapters:
+                    # Muon params are strictly unchanged (blocks/fusion_blocks); only AdamW gains new adapters!
+                    muon.load_state_dict(ckpt["muon"])
+                    print(
+                        f"[rank{rank}] warm-attached {len(incompat.missing_keys)} zero-init FloatHighwayAdapter tensors "
+                        "(preserved Muon momentum; fresh AdamW state)",
+                        flush=True,
+                    )
+                else:
+                    adam.load_state_dict(ckpt["adam"])
+                    muon.load_state_dict(ckpt["muon"])
                 if "rng_rollout" in ckpt:
                     rng_rollout.bit_generator.state = ckpt["rng_rollout"]
                 if "rng_update" in ckpt:
                     rng_update.bit_generator.state = ckpt["rng_update"]
                 start_round = int(ckpt["round"])
-            print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only})", flush=True)
+            print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only}, added_adapters={added_adapters})", flush=True)
         else:
             _sync_initial_weights(agent, exchange)
 

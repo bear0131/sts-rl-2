@@ -679,6 +679,68 @@ class TestV2ObsAndEnv(unittest.TestCase):
         self.assertEqual(st0["monster_hp"], st1["monster_hp"])
         self.assertEqual(st0["hand_ids"], st1["hand_ids"])
 
+    def test_robust_q_norm_prevents_lethal_compression(self):
+        # High-stakes Act 3 survival scenario: player at 10 HP facing Jaw Worm attacking for 12!
+        # - END_TURN dies immediately (V = 0.0, survived = 0.0).
+        # - DEFEND_RED (5 block -> takes 7 dmg -> survives at 3 HP, V = 0.915).
+        # - GHOSTLY_ARMOR (10 block, 1 cost -> takes 2 dmg -> survives at 8 HP, V = 0.940).
+        # Verify `robust_q_norm=True` both (a) focuses more PUCT visits on GHOSTLY_ARMOR vs DEFEND
+        # instead of squashing their Q-gap by the lethal Q=0.0 outlier, and (b) stretches f[1]
+        # cleanly across [-1, 0] for surviving actions while keeping lethal END_TURN strictly worse.
+        env = C.VecStsEnv(1, ascension=20, base_seed=808, num_threads=1)
+        jw = C.encounter_id_by_name("JAW_WORM")
+        defend = C.card_id_by_name("DEFEND_RED")
+        ghostly = C.card_id_by_name("GHOSTLY_ARMOR")
+        env.reset_slot(0, 808)
+        env.test_enter_battle(0, jw)
+        env.test_set_hp(0, 10, 75)
+        env.test_set_energy(0, 1)
+        env.test_set_hand(0, [(defend, 0, 0), (ghostly, 0, 0)])
+        cb = env.encode_combat_batch(_slot_arr(0))
+        nl = int(cb["n_legal"][0])
+        la = cb["legal_action_id"][0, :nl].tolist()
+        priors = np.full((1, nl), 1.0 / nl, dtype=np.float32)
+        rvals = np.array([0.92], dtype=np.float32)
+
+        def run_with(robust: bool):
+            mc = C.MctsConfig()
+            mc.vl_batch = 1
+            mc.max_tree_depth = 2
+            mc.robust_q_norm = robust
+            mc.root_prior_mix = 0.15
+            mcts = C.BatchedMctsEngine(mc)
+            mcts.begin_search(env, _slot_arr(0), priors, rvals,
+                              np.array([1], dtype=np.int32), np.array([24], dtype=np.int32), 777)
+            for _ in range(32):
+                n_mid, _, m_obs, n_ex, _, ex_obs = mcts.select_leaves(env)
+                if n_mid == 0 and n_ex == 0:
+                    break
+                # Act-3 scale value: 0.90 + 0.005 * cur_hp (surviving leaves 0.915 vs 0.940, lethal = 0.0!)
+                mv = (0.90 + 0.005 * (m_obs["hp_cur_flt"][:, 0] * 100.0)).astype(np.float32) if n_mid > 0 else np.zeros(0, np.float32)
+                ml = m_obs["legal_action_id"].shape[1] if n_mid > 0 else 1
+                mp = np.full((n_mid, ml), 1.0 / max(1, ml), dtype=np.float32) if n_mid > 0 else np.zeros((0, 1), np.float32)
+                ev = (0.90 + 0.005 * (ex_obs["hp_cur_flt"][:, 0] * 100.0)).astype(np.float32) if n_ex > 0 else np.zeros(0, np.float32)
+                mcts.backup_leaves(env, mv, mp, ev)
+            return mcts.extract_root_stats(env, nl)
+
+        f_std, q_std, n_std = run_with(False)
+        f_rob, q_rob, n_rob = run_with(True)
+        idx_end = la.index(C.COMBAT_END_TURN)
+        idx_def = la.index(C.COMBAT_PLAY_UNTARGETED + 0)
+        idx_gho = la.index(C.COMBAT_PLAY_UNTARGETED + 1)
+        # Confirm END_TURN is lethal (surv == 0) and GHOSTLY_ARMOR beats DEFEND
+        self.assertLess(float(f_rob[0, idx_end, 6]), 0.1)
+        self.assertGreater(float(q_rob[0, idx_gho]), float(q_rob[0, idx_def]))
+        # Standard Min-Max compresses DEFEND vs GHOSTLY gap due to lethal Q=0; robust_q_norm stretches it to 1.0!
+        gap_std = abs(float(f_std[0, idx_gho, 1] - f_std[0, idx_def, 1]))
+        gap_rob = abs(float(f_rob[0, idx_gho, 1] - f_rob[0, idx_def, 1]))
+        self.assertAlmostEqual(gap_rob, 1.0, places=4)
+        self.assertGreater(gap_rob, gap_std * 5.0)
+        # Two-zone PUCT allocates strictly more visit advantage to GHOSTLY_ARMOR over DEFEND
+        self.assertGreater(int(n_rob[0, idx_gho] - n_rob[0, idx_def]), int(n_std[0, idx_gho] - n_std[0, idx_def]))
+        # Lethal END_TURN stays strictly worse than surviving DEFEND in f[1]
+        self.assertLess(float(f_rob[0, idx_end, 1]), float(f_rob[0, idx_def, 1]))
+
 
 if __name__ == "__main__":
     unittest.main()

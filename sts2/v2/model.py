@@ -60,6 +60,47 @@ class FastRMSNorm(nn.Module):
         return F.rms_norm(x, self.normalized_shape, self.weight.to(dtype=x.dtype), self.eps).to(dtype=x.dtype)
 
 
+class FloatHighwayAdapter(nn.Module):
+    """Zero-initialized norm-matched residual highway for float features buried beside
+    high-norm N(0,1) entity embeddings (Alpha Factor: Token Signal Attenuation Fix).
+
+    - Output projection is zero-initialized -> EXACT 0.0 delta at step 0 when warm-resuming
+      legacy checkpoints (100% bit-for-bit identical forward pass!).
+    - Applies FastRMSNorm to optional entity embeddings and hidden activations so sparse or
+      small-amplitude floats (deck upgrade/bottle flags, enemy HP/intent/powers, hand
+      cost/damage/block/upgraded, relic counters, shop prices) flow into the ~22-norm token
+      stream at matched scale (`out_scale`) with learned per-entity interaction.
+    """
+
+    def __init__(
+        self,
+        flt_dim: int,
+        d_model: int,
+        hidden: int = 128,
+        ent_dim: int = 0,
+        out_scale: float = 10.0,
+    ):
+        super().__init__()
+        self.ent_dim = ent_dim
+        self.out_scale = float(out_scale)
+        self.flt_in = nn.Linear(flt_dim, hidden)
+        if ent_dim > 0:
+            self.ent_norm = FastRMSNorm(ent_dim)
+            self.ent_proj = nn.Linear(ent_dim, hidden)
+        self.hid_norm = FastRMSNorm(hidden)
+        self.out = nn.Linear(hidden, d_model)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, flt: torch.Tensor, ent: torch.Tensor | None = None) -> torch.Tensor:
+        h = self.flt_in(flt)
+        if self.ent_dim > 0 and ent is not None:
+            e_gate = F.silu(self.ent_proj(self.ent_norm(ent)))
+            h = h + 0.5 * (h * e_gate)
+        h = F.silu(self.hid_norm(h))
+        return self.out(h) * self.out_scale
+
+
 class ModernBlock(nn.Module):
     """Pre-RMSNorm Transformer block with QK-Norm, SwiGLU FFN, and Prefix KV caching."""
 
@@ -367,6 +408,17 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.budget_head[-1].weight)
         nn.init.zeros_(self.budget_head[-1].bias)
 
+        # Optional zero-init norm-matched FloatHighwayAdapters (Alpha Factor: Token Signal Attenuation Fix)
+        self.use_flt_adapters = bool(cfg.use_flt_adapters)
+        if self.use_flt_adapters:
+            h_a = min(128, max(64, d // 3))
+            self.deck_flt_adapter = FloatHighwayAdapter(C.DECK_FLT_DIM + 1, d, hidden=h_a, ent_dim=128, out_scale=10.0)
+            self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, d, hidden=h_a, ent_dim=128, out_scale=10.0)
+            self.enemy_flt_adapter = FloatHighwayAdapter(C.ENEMY_FLT_DIM, d, hidden=h_a, ent_dim=64 + 16, out_scale=10.0)
+            self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, d, hidden=h_a, ent_dim=64, out_scale=10.0)
+            self.upper_obj_flt_adapter = FloatHighwayAdapter(C.UPPER_OBJ_FLT_DIM, d, hidden=h_a, ent_dim=32, out_scale=10.0)
+            self.run_flt_adapter = FloatHighwayAdapter(C.RUN_FLT_DIM, d, hidden=h_a, ent_dim=0, out_scale=10.0)
+
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
         return self.role_emb.weight[idx].to(device=device)
 
@@ -387,11 +439,17 @@ class TeacherV2(nn.Module):
             rf,
         ], dim=-1)
         run_tok = (self.run_proj(run_vec) + self._role(self.ROLE_RUN, dev)).unsqueeze(1)
+        if self.use_flt_adapters:
+            run_tok = run_tok + self.run_flt_adapter(rf).unsqueeze(1)
         run_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
         deck_id = obs["deck_id"].long().clamp(0, C.CARD_VOCAB - 1)
         deck_flt = obs["deck_flt"].float()
-        deck_tok = self.deck_proj(torch.cat([self.card_emb(deck_id), deck_flt], dim=-1)) + self._role(self.ROLE_DECK, dev)
+        deck_ce = self.card_emb(deck_id)
+        deck_tok = self.deck_proj(torch.cat([deck_ce, deck_flt], dim=-1)) + self._role(self.ROLE_DECK, dev)
+        if self.use_flt_adapters:
+            is_upg = (deck_flt[..., :1] > 0.01).float()
+            deck_tok = deck_tok + self.deck_flt_adapter(torch.cat([is_upg, deck_flt], dim=-1), deck_ce)
         deck_valid = _idx_valid(obs["n_deck"].long(), deck_id.shape[1])
 
         relic_id = obs["relic_id"].long().clamp(0, C.RELIC_VOCAB - 1)
@@ -424,7 +482,10 @@ class TeacherV2(nn.Module):
         # OBS-1015.2: persistent relic counters (including 0-stack tokens!)
         rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
         rc_flt = obs["rcounter_flt"].float()
-        rc_tok = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
+        rc_re = self.relic_emb(rc_id)
+        rc_tok = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
+        if self.use_flt_adapters:
+            rc_tok = rc_tok + self.rcounter_flt_adapter(rc_flt, rc_re)
         rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1])
 
         # OBS-1015.6: slot-invariant sorted potion set!
@@ -505,12 +566,15 @@ class TeacherV2(nn.Module):
             + e1_pot * is_pot.unsqueeze(-1)
             + e1_misc * is_misc.unsqueeze(-1)
         )
+        kind_e = self.upper_kind_emb(kind)
         base = self.upper_obj_base(torch.cat([
-            self.upper_kind_emb(kind),
+            kind_e,
             self.upper_obj_ent2_misc(ent2.clamp(0, 63)),
             flt,
         ], dim=-1))
         obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
+        if self.use_flt_adapters:
+            obj_tok = obj_tok + self.upper_obj_flt_adapter(flt, kind_e)
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
 
@@ -592,21 +656,30 @@ class TeacherV2(nn.Module):
         p_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
         hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        hand_tok = self.hand_proj(torch.cat([self.card_emb(hand_id), obs["hand_flt"].float()], dim=-1)) + self._role(self.ROLE_HAND, dev)
+        hand_flt = obs["hand_flt"].float()
+        hand_ce = self.card_emb(hand_id)
+        hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self._role(self.ROLE_HAND, dev)
+        if self.use_flt_adapters:
+            hand_tok = hand_tok + self.hand_flt_adapter(hand_flt, hand_ce)
         hand_valid = _idx_valid(obs["n_hand"].long(), hand_id.shape[1])
 
         en_int = obs["enemy_int"].long()
         E = en_int.shape[1]
+        en_me = self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1))
+        en_ie = self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1))
+        en_flt = obs["enemy_flt"].float()
         en_vec = torch.cat([
-            self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1)),
+            en_me,
             self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
             self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
             self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
-            self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1)),
-            obs["enemy_flt"].float(),
+            en_ie,
+            en_flt,
         ], dim=-1)
         en_slots = torch.arange(E, device=dev).clamp(0, 4)
         enemy_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self._role(self.ROLE_ENEMY, dev)
+        if self.use_flt_adapters:
+            enemy_tok = enemy_tok + self.enemy_flt_adapter(en_flt, torch.cat([en_me, en_ie], dim=-1))
         enemy_valid = _idx_valid(obs["n_enemies"].long(), E)
 
         top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
@@ -881,6 +954,13 @@ class SearchNetV2(nn.Module):
         self.select_head = nn.Linear(ds, 1)
         self.inv_sqrt_d = 1.0 / math.sqrt(ds)
 
+        self.use_flt_adapters = bool(cfg.use_flt_adapters)
+        if self.use_flt_adapters:
+            hs = min(64, max(32, ds // 2))
+            self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, ds, hidden=hs, ent_dim=64, out_scale=6.0)
+            self.enemy_flt_adapter = FloatHighwayAdapter(C.ENEMY_FLT_DIM, ds, hidden=hs, ent_dim=32 + 8, out_scale=6.0)
+            self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, ds, hidden=hs, ent_dim=32, out_scale=6.0)
+
     def project_static_kv(self, prefix: PrefixCache) -> StudentPrefixCache:
         """Project Teacher's detached Static S hidden states once per combat room."""
         s_h = prefix.s_hidden.detach()
@@ -911,7 +991,11 @@ class SearchNetV2(nn.Module):
 
         rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
         rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
-        rc_e = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), obs["rcounter_flt"].float()], dim=-1))
+        rc_re = self.relic_emb(rc_id)
+        rc_flt = obs["rcounter_flt"].float()
+        rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
+        if self.use_flt_adapters:
+            rc_e = rc_e + self.rcounter_flt_adapter(rc_flt, rc_re)
         rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
         pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
@@ -954,7 +1038,11 @@ class SearchNetV2(nn.Module):
         # Additive summary over relic counters (permutation-invariant, includes 0-stack!)
         rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
         rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
-        rc_e = self.rcounter_proj(torch.cat([self.relic_emb(rc_id), obs["rcounter_flt"].float()], dim=-1))
+        rc_re = self.relic_emb(rc_id)
+        rc_flt = obs["rcounter_flt"].float()
+        rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
+        if self.use_flt_adapters:
+            rc_e = rc_e + self.rcounter_flt_adapter(rc_flt, rc_re)
         rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
         # Additive summary over sorted held potions (OBS-1015.6 invariant!)
@@ -979,20 +1067,29 @@ class SearchNetV2(nn.Module):
         # Dynamic entity tokens: hand, enemies, known_top, stasis, select
         hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
         H = hand_id.shape[1]
-        hand_tok = self.hand_proj(torch.cat([self.card_emb(hand_id), obs["hand_flt"].float()], dim=-1)) + self.role_emb.weight[9]
+        hand_ce = self.card_emb(hand_id)
+        hand_flt = obs["hand_flt"].float()
+        hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self.role_emb.weight[9]
+        if self.use_flt_adapters:
+            hand_tok = hand_tok + self.hand_flt_adapter(hand_flt, hand_ce)
         hand_valid = _idx_valid(obs["n_hand"].long(), H)
 
         en_int = obs["enemy_int"].long()
         E = en_int.shape[1]
+        en_me = self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1))
+        en_ie = self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1))
+        en_flt = obs["enemy_flt"].float()
         en_vec = torch.cat([
-            self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1)),
+            en_me,
             self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
             self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
             self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
-            self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1)),
-            obs["enemy_flt"].float(),
+            en_ie,
+            en_flt,
         ], dim=-1)
         en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(torch.arange(E, device=dev).clamp(0, 4)).unsqueeze(0) + self.role_emb.weight[10]
+        if self.use_flt_adapters:
+            en_tok = en_tok + self.enemy_flt_adapter(en_flt, torch.cat([en_me, en_ie], dim=-1))
         en_valid = _idx_valid(obs["n_enemies"].long(), E)
 
         top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)

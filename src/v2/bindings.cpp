@@ -634,7 +634,9 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_readwrite("max_forced_chain", &MctsConfig::max_forced_chain)
         .def_readwrite("max_tree_depth", &MctsConfig::max_tree_depth)
         .def_readwrite("vl_batch", &MctsConfig::vl_batch)
-        .def_readwrite("vl_penalty", &MctsConfig::vl_penalty);
+        .def_readwrite("vl_penalty", &MctsConfig::vl_penalty)
+        .def_readwrite("robust_q_norm", &MctsConfig::robust_q_norm)
+        .def_readwrite("root_prior_mix", &MctsConfig::root_prior_mix);
 
     py::class_<VecStsEnv>(m, "VecStsEnv")
         .def(py::init<int, int, std::uint64_t, int, RewardConfig>(),

@@ -335,6 +335,96 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 self.assertEqual(res["games"], 2)
                 self.assertTrue(np.isfinite(res["avg_reward"]))
 
+    def test_value_economics_probes_and_micro_autopsy_cpu(self):
+        from dataclasses import asdict
+        from sts2.v2.probes import run_value_economics_probes
+        from sts2.v2.upper_eval import eval_micro_autopsy
+
+        mcfg = _tiny_model_cfg()
+        agent = AgentV2(mcfg)
+        econ = run_value_economics_probes(agent, torch.device("cpu"), use_bf16=False, n_seeds=2)
+        self.assertIn("act2_hp_45_vs_35", econ["teacher_hp"])
+        self.assertIn("act2_bloat_plus3_strikes", econ["deck_economics"])
+        self.assertIn("act2_upgrade_3cards", econ["deck_economics"])
+        self.assertIn("act2_relic_vajra", econ["relic_economics"])
+        self.assertIn("act3_red_key_val", econ["key_economics"])
+        self.assertTrue(np.isfinite(econ["summary"]["student_exit_mae_vs_teacher"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "tiny.pt"
+            torch.save({"agent": agent.state_dict(), "config": asdict(TrainConfig(model=mcfg))}, p)
+            ma = eval_micro_autopsy(
+                p, games=2, slots=2, ascension=20, seed=123,
+                combat_mode="no-search", num_threads=2, device_str="cpu",
+            )
+            self.assertEqual(ma["games"], 2)
+            self.assertIn("end_turn_with_playable_card_rate", ma["combat_micro"])
+            self.assertIn("potion_uses_per_run", ma["combat_micro"])
+            self.assertIn("death_autopsy_all", ma)
+
+    def test_flt_adapters_zero_init_identity_and_muon_compat(self):
+        base_cfg = _tiny_model_cfg()
+        adap_cfg = _tiny_model_cfg()
+        adap_cfg.use_flt_adapters = True
+
+        torch.manual_seed(77)
+        base_ag = AgentV2(base_cfg)
+        adap_ag = AgentV2(adap_cfg)
+        incompat = adap_ag.load_state_dict(base_ag.state_dict(), strict=False)
+        self.assertEqual(incompat.unexpected_keys, [])
+        self.assertGreater(len(incompat.missing_keys), 0)
+        self.assertTrue(all("_flt_adapter" in k for k in incompat.missing_keys))
+
+        # Muon param groups MUST be strictly unchanged so hot-resume keeps 100% Muon momentum!
+        bm_t, bm_s, _, _ = base_ag.split_param_groups()
+        am_t, am_s, _, _ = adap_ag.split_param_groups()
+        self.assertEqual([p.shape for p in bm_t], [p.shape for p in am_t])
+        self.assertEqual([p.shape for p in bm_s], [p.shape for p in am_s])
+
+        def _to_t(d):
+            return {k: torch.from_numpy(v) for k, v in d.items()}
+
+        # Exact zero-init bit-for-bit forward identity across Upper, Combat, Exit, and SearchNet!
+        env = C.VecStsEnv(2, ascension=20, base_seed=303, num_threads=1)
+        shrug = C.card_id_by_name("SHRUG_IT_OFF")
+        env.test_add_card(0, shrug, 1)
+        env.test_add_card(1, shrug, 0)
+        sids = np.array([0, 1], dtype=np.int32)
+        u_obs = _to_t(env.encode_upper_batch(sids))
+        base_ag.eval(); adap_ag.eval()
+        with torch.no_grad():
+            ub = base_ag.teacher.forward_upper(u_obs)
+            ua = adap_ag.teacher.forward_upper(u_obs)
+            self.assertEqual(float((ub["logits"] - ua["logits"]).abs().max()), 0.0)
+            self.assertEqual(float((ub["value"] - ua["value"]).abs().max()), 0.0)
+
+        jw = C.encounter_id_by_name("JAW_WORM")
+        env.test_enter_battle(0, jw); env.test_enter_battle(1, jw)
+        p_obs = _to_t(env.encode_static_prefixes(sids))
+        c_obs = _to_t(env.encode_combat_batch(sids))
+        e_obs = _to_t(env.encode_exit_batch(sids))
+        with torch.no_grad():
+            pb = base_ag.teacher.encode_prefix(p_obs); pa = adap_ag.teacher.encode_prefix(p_obs)
+            cb = base_ag.teacher.forward_combat_prior(pb, c_obs)
+            ca = adap_ag.teacher.forward_combat_prior(pa, c_obs)
+            self.assertEqual(float((cb["prior_logits"] - ca["prior_logits"]).abs().max()), 0.0)
+            self.assertEqual(float((cb["value"] - ca["value"]).abs().max()), 0.0)
+            _, eb, _ = base_ag.teacher.forward_exit(pb, e_obs)
+            _, ea, _ = adap_ag.teacher.forward_exit(pa, e_obs)
+            self.assertEqual(float((eb - ea).abs().max()), 0.0)
+            sb = base_ag.student(base_ag.student.project_static_kv(pb), c_obs)
+            sa = adap_ag.student(adap_ag.student.project_static_kv(pa), c_obs)
+            self.assertEqual(float((sb["logits"] - sa["logits"]).abs().max()), 0.0)
+            self.assertEqual(float((sb["value"] - sa["value"]).abs().max()), 0.0)
+
+        # Verify deck_flt_adapter receives clean non-zero gradient on upgrade supervision!
+        adap_ag.train()
+        out_u = adap_ag.teacher.forward_upper(u_obs)
+        loss = (out_u["value"][0] - 0.5) ** 2 + (out_u["value"][1] - 0.2) ** 2
+        loss.backward()
+        self.assertIsNotNone(adap_ag.teacher.deck_flt_adapter.out.weight.grad)
+        self.assertGreater(float(adap_ag.teacher.deck_flt_adapter.out.weight.grad.norm()), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

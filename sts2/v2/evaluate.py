@@ -34,6 +34,8 @@ def evaluate_checkpoint(
     adaptive_t2: float = 0.43,  # P(search) threshold for Tier 2 (deep)
     temperature: float = 0.0,   # 0.0 = argmax greedy
     use_teacher_exit: bool = False,
+    robust_q_norm: bool = False,
+    root_prior_mix: float = 0.0,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict:
@@ -69,6 +71,8 @@ def evaluate_checkpoint(
     mc = C.MctsConfig()
     mc.vl_batch = scfg.vl_batch
     mc.vl_penalty = scfg.vl_penalty
+    mc.robust_q_norm = robust_q_norm
+    mc.root_prior_mix = root_prior_mix
     mcts = C.BatchedMctsEngine(mc)
     prefix_bank = RoomPrefixBank(B, device)
     rng = np.random.default_rng(seed + 99991)
@@ -263,6 +267,8 @@ def main() -> None:
     p.add_argument("--adaptive-t2", type=float, default=0.43)
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
+    p.add_argument("--robust-q-norm", action="store_true")
+    p.add_argument("--root-prior-mix", type=float, default=0.0)
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
@@ -285,6 +291,8 @@ def main() -> None:
             adaptive_t2=args.adaptive_t2,
             temperature=args.temperature,
             use_teacher_exit=args.use_teacher_exit,
+            robust_q_norm=args.robust_q_norm,
+            root_prior_mix=args.root_prior_mix,
             num_threads=args.num_threads,
         )
         results.append(res)
