@@ -151,6 +151,42 @@ def _save_checkpoint(
     return final_path
 
 
+def _load_adam_state_preserving_existing(
+    adam: torch.optim.AdamW,
+    old_sd: dict[str, Any],
+    device: torch.device,
+) -> int:
+    """Copy AdamW momentum/variance buffers for all pre-existing params when new trailing
+    FloatHighwayAdapter params are appended to each param group (strict shape check!).
+    """
+    old_groups = old_sd.get("param_groups", [])
+    old_state = old_sd.get("state", {})
+    if len(old_groups) != len(adam.param_groups):
+        raise RuntimeError(f"AdamW group count mismatch: {len(old_groups)} vs {len(adam.param_groups)}")
+    copied = 0
+    for new_g, old_g in zip(adam.param_groups, old_groups):
+        old_ids = old_g["params"]
+        new_params = new_g["params"]
+        if len(old_ids) > len(new_params):
+            raise RuntimeError(f"AdamW group shrank: old={len(old_ids)} > new={len(new_params)}")
+        for new_p, old_idx in zip(new_params[: len(old_ids)], old_ids):
+            st = old_state.get(old_idx)
+            if not st:
+                continue
+            exp_avg = st.get("exp_avg")
+            if exp_avg is None or tuple(exp_avg.shape) != tuple(new_p.shape):
+                raise RuntimeError(
+                    f"AdamW param shape mismatch at idx={old_idx}: "
+                    f"old={None if exp_avg is None else tuple(exp_avg.shape)} vs new={tuple(new_p.shape)}"
+                )
+            adam.state[new_p] = {
+                k: (v.to(device=device) if torch.is_tensor(v) else v)
+                for k, v in st.items()
+            }
+            copied += 1
+    return copied
+
+
 def _find_latest_checkpoint(run_dir: Path, rank: int) -> Path | None:
     rdir = run_dir / f"rank{rank}"
     if not rdir.exists():
@@ -254,6 +290,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--upper-policy-weight", type=float, default=1.5)
     p.add_argument("--prior-distill-weight", type=float, default=0.25)
     p.add_argument("--student-value-teacher-mix", type=float, default=0.5)
+    p.add_argument("--student-value-mean-weight", type=float, default=0.0)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
     p.add_argument("--outer-value-lambda", type=float, default=None)
@@ -297,6 +334,7 @@ def main() -> None:
         upper_lookahead_distill_weight=args.upper_lookahead_distill_weight,
         prior_distill_weight=args.prior_distill_weight,
         student_value_teacher_mix=args.student_value_teacher_mix,
+        student_value_mean_weight=args.student_value_mean_weight,
         entropy_start=args.entropy_start,
         entropy_end=args.entropy_end,
         log_floor_eps=args.log_floor_eps,
@@ -370,11 +408,12 @@ def main() -> None:
                 raise RuntimeError(f"Missing non-adapter checkpoint keys: {incompat.missing_keys}")
             if not args.weights_only:
                 if added_adapters:
-                    # Muon params are strictly unchanged (blocks/fusion_blocks); only AdamW gains new adapters!
+                    # Muon params are strictly unchanged; copy 100% of existing AdamW states too!
                     muon.load_state_dict(ckpt["muon"])
+                    n_adam_kept = _load_adam_state_preserving_existing(adam, ckpt["adam"], device)
                     print(
                         f"[rank{rank}] warm-attached {len(incompat.missing_keys)} zero-init FloatHighwayAdapter tensors "
-                        "(preserved Muon momentum; fresh AdamW state)",
+                        f"(preserved 100% Muon + {n_adam_kept} existing AdamW states!)",
                         flush=True,
                     )
                 else:

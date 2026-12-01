@@ -425,6 +425,49 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertIsNotNone(adap_ag.teacher.deck_flt_adapter.out.weight.grad)
         self.assertGreater(float(adap_ag.teacher.deck_flt_adapter.out.weight.grad.norm()), 1e-4)
 
+        # Verify partial AdamW + full Muon state preservation across hot-resume!
+        from sts2.v2.train import _load_adam_state_preserving_existing
+        base_cfg_t = TrainConfig(model=base_cfg, use_bf16=False)
+        adap_cfg_t = TrainConfig(model=adap_cfg, use_bf16=False)
+        b_adam, b_muon = build_optimizers(base_ag, base_cfg_t)
+        a_adam, a_muon = build_optimizers(adap_ag, adap_cfg_t)
+        # Step base optimizers once to populate AdamW & Muon momentum buffers
+        base_ag.train()
+        out_b = base_ag.teacher.forward_upper(u_obs)
+        out_b["value"].sum().backward()
+        b_adam.step(); b_muon.step()
+        a_muon.load_state_dict(b_muon.state_dict())
+        copied = _load_adam_state_preserving_existing(a_adam, b_adam.state_dict(), torch.device("cpu"))
+        self.assertGreater(copied, 10)
+        # Step adap optimizers cleanly with mixed preserved + fresh adapter states!
+        a_adam.step(); a_muon.step()
+
+    def test_student_value_mean_weight_distillation_cpu(self):
+        cfg = TrainConfig(
+            ascension=20,
+            num_envs=4,
+            horizon=16,
+            num_threads=2,
+            base_seed=99,
+            global_batch_size=32,
+            microbatch_size=16,
+            student_value_teacher_mix=0.85,
+            student_value_mean_weight=25.0,
+            use_bf16=False,
+            model=_tiny_model_cfg(),
+            search=SearchConfig(search_start_round=99),
+        )
+        device = torch.device("cpu")
+        agent = AgentV2(cfg.model).to(device)
+        adam, muon = build_optimizers(agent, cfg)
+        env = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=99, num_threads=2)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(cfg.num_envs, device)
+        batch = collect_rollout(env, mcts, agent, pb, cfg, 1, np.random.default_rng(1), device)
+        res = update_agent(agent, adam, muon, batch, cfg, 1, LocalExchange(), np.random.default_rng(2), device)
+        self.assertTrue(np.isfinite(res["student_value_loss"]))
+        self.assertTrue(np.isfinite(res["student_value_mae_vs_teacher"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -568,6 +568,10 @@ def update_agent(
                 stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v)
                 mix = cfg.student_value_teacher_mix
                 stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
+                if cfg.student_value_mean_weight > 0.0:
+                    stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                        s_out["value"], prior_out["value"].detach(), beta=0.01, reduction="none"
+                    )
 
                 total = (
                     (p_loss + v_loss - ent_coef * ent + fl_loss + prior_distill + prior_fl + stu_pol_loss + stu_val_loss).sum()
@@ -618,6 +622,10 @@ def update_agent(
                 s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v)
                 mix = cfg.student_value_teacher_mix
                 s_ex_loss = cfg.student_value_weight * (mix * s_ex_kl + (1.0 - mix) * s_ex_ce)
+                if cfg.student_value_mean_weight > 0.0:
+                    s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                        s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
+                    )
                 ((v_loss + s_ex_loss).sum() / denom).backward()
 
                 with torch.no_grad():

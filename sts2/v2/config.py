@@ -120,6 +120,7 @@ class TrainConfig:
     student_policy_weight: float = 1.0
     student_value_weight: float = 1.0
     student_value_teacher_mix: float = 0.5  # 0.5 Teacher dist KL + 0.5 GAE return CE
+    student_value_mean_weight: float = 0.0  # Direct Huber(E[V_s], E[V_t]) to beat KL 1/(2*sigma^2) flatness!
     budget_head_weight: float = 0.25
 
     # Optimizer (AdamW + Float32Muon)
