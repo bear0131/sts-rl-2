@@ -646,6 +646,7 @@ def collect_rollout(
                     )
                     la_tgt = np.zeros((B_u, max_leg_u), dtype=np.float16)
                     has_la = np.zeros(B_u, dtype=bool)
+                    la_mode = str(scfg.upper_lookahead_mode)
                     tau = max(1e-6, float(scfg.upper_lookahead_tau))
                     clip_c = max(0.0, float(scfg.upper_lookahead_clip))
                     for k, q1 in zip(la_sel, q_list):
@@ -653,13 +654,26 @@ def collect_rollout(
                         p_cur = probs_np[k, :nl]
                         p_cur = np.clip(p_cur, 1e-8, 1.0)
                         p_cur = p_cur / p_cur.sum()
-                        q_bar = float((p_cur * q1).sum())
-                        adv_1s = q1 - q_bar
-                        log_shift = np.clip(adv_1s / tau, -clip_c, clip_c)
-                        log_tgt = np.log(p_cur) + log_shift
-                        log_tgt -= float(log_tgt.max())
-                        tgt_p = np.exp(log_tgt)
-                        tgt_p = tgt_p / max(1e-12, float(tgt_p.sum()))
+                        if la_mode == "boltzmann":
+                            # Confidence-gated scale-aware Boltzmann blend: zero pull on tied noise,
+                            # unsticks collapsed 99%/1% optima universally across all K>=2 screens.
+                            spread = float(q1.max() - q1.min())
+                            gate = min(1.0, spread / tau)
+                            tau_s = max(tau, 0.25 * spread)
+                            z = np.clip((q1 - float(q1.max())) / tau_s, -30.0, 0.0)
+                            p_boltz = np.exp(z)
+                            p_boltz = p_boltz / max(1e-12, float(p_boltz.sum()))
+                            alpha = 0.5 * gate
+                            tgt_p = (1.0 - alpha) * p_cur + alpha * p_boltz
+                            tgt_p = tgt_p / max(1e-12, float(tgt_p.sum()))
+                        else:
+                            q_bar = float((p_cur * q1).sum())
+                            adv_1s = q1 - q_bar
+                            log_shift = np.clip(adv_1s / tau, -clip_c, clip_c)
+                            log_tgt = np.log(p_cur) + log_shift
+                            log_tgt -= float(log_tgt.max())
+                            tgt_p = np.exp(log_tgt)
+                            tgt_p = tgt_p / max(1e-12, float(tgt_p.sum()))
                         la_tgt[k, :nl] = tgt_p.astype(np.float16)
                         has_la[k] = True
 

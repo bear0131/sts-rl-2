@@ -242,6 +242,18 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertGreater(upd["n_upper_lookahead"], 0.0)
         self.assertTrue(np.isfinite(upd["upper_lookahead_kl"]))
 
+        # Also exercise confidence-gated Boltzmann mode cleanly
+        cfg.search.upper_lookahead_mode = "boltzmann"
+        cfg.search.upper_lookahead_tau = 0.0006
+        batch_b = collect_rollout(
+            env, mcts, agent, bank, cfg, 2, rng_r, dev,
+            scratch_env=scratch, cs_env=cs_env,
+        )
+        self.assertGreater(batch_b.stats["upper_lookahead_samples"], 0)
+        upd_b = update_agent(agent, adam, muon, batch_b, cfg, 2, ex, rng_u, dev)
+        self.assertGreater(upd_b["n_upper_lookahead"], 0.0)
+        self.assertTrue(np.isfinite(upd_b["upper_lookahead_kl"]))
+
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "ckpt.pt"
             from dataclasses import asdict

@@ -228,6 +228,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--quick-search-prob", type=float, default=0.20)
     p.add_argument("--adaptive-compute-cost", type=float, default=8e-6)
     p.add_argument("--upper-lookahead-prob", type=float, default=0.0)
+    p.add_argument("--upper-lookahead-mode", choices=["mirror", "boltzmann"], default="mirror")
     p.add_argument("--upper-lookahead-tau", type=float, default=0.003)
     p.add_argument("--upper-lookahead-clip", type=float, default=2.0)
     p.add_argument("--upper-lookahead-distill-weight", type=float, default=0.25)
@@ -327,6 +328,7 @@ def main() -> None:
             quick_search_prob=args.quick_search_prob,
             adaptive_compute_cost=args.adaptive_compute_cost,
             upper_lookahead_prob=args.upper_lookahead_prob,
+            upper_lookahead_mode=args.upper_lookahead_mode,
             upper_lookahead_tau=args.upper_lookahead_tau,
             upper_lookahead_clip=args.upper_lookahead_clip,
         ),

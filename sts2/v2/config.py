@@ -62,8 +62,9 @@ class SearchConfig:
     adaptive_compute_cost: float = 8e-6     # calibrated on R75 empirical VoI (~50% T0, 29% T1, 21% T2)
     # Universal leak-free 1-step Upper Lookahead Distillation (Wish 3, location-agnostic)
     upper_lookahead_prob: float = 0.0       # 0.0 = disabled; >0 runs identically on all K>=2 upper states
-    upper_lookahead_tau: float = 0.003      # KL-regularized Mirror Descent temperature (reward units)
-    upper_lookahead_clip: float = 2.0       # max log-odds shift per update (bounds critic exploitation)
+    upper_lookahead_mode: str = "mirror"    # "mirror" (prior-weighted) or "boltzmann" (confidence-gated scale-aware)
+    upper_lookahead_tau: float = 0.003      # temperature / confidence-gate scale (reward units)
+    upper_lookahead_clip: float = 2.0       # max log-odds shift per update (mirror mode)
     upper_lookahead_scratch: int = 256      # scratch slots for batched C++ expansion when enabled
     upper_lookahead_resolve_cs: bool = True # resolve 2-step CARD_SELECT children (Smith / Remove / Events)
 
