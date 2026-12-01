@@ -262,6 +262,12 @@
     "active_first_weight_sha256": "26896278caf661b773b59c61c4b603b2fdff3701a2baa263aaf9e553467492a1",
     "archived_first_weight_sha256": "49f634f3e3f9e88eaf9fce723d0b4e18fa789373515e2b0421af4e14a289a021",
     "archived_monitor_last_round": 430,
+    "archived_comparison": {
+      "run_id": "a20heart-v2-r1-pre-rollback-400",
+      "label": "agy V2 · 战士 · 心脏 · 回滚前 R401–R430",
+      "history_file": "v2-r400-aborted-curves.json",
+      "default_visible": true
+    },
     "browser_sample": {
       "round": 406,
       "ascension": 20,

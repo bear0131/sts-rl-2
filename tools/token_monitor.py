@@ -31,7 +31,8 @@ def v2_dashboard_html(html):
         "state=await r.json();render()": "focusMonitor(await r.json())",
         "renderCurves();renderBudget();}": "renderCurves();renderBudget();renderV2Summary();}",
         "return {label:run.label||run.run_id,mainline:":
-            "return {label:run.label||run.run_id,monitorKind:run.monitor_kind,winGoal:run.training_win_goal,"
+            "return {label:run.label||run.run_id,monitorKind:run.monitor_kind??"
+            "(run.rows.at(-1)?.training_win_scope==='v2_heart_completed'?'v2':undefined),winGoal:run.training_win_goal,"
             "scopes:run.training_curve_scopes,mainline:",
         "function gameScope(run,i,j,row){":
             "function gameScope(run,i,j,row){\n"
