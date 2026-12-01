@@ -986,11 +986,12 @@ class TestV2ModelAndTrain(unittest.TestCase):
 
         # 3) Campfire REST heal24 signal ratio vs upper_act_id_emb must jump >= 8x!
         def _rest_heal_ratio(teacher) -> float:
-            k_e = teacher.upper_kind_emb(torch.tensor([12]))
+            k_e = teacher.upper_kind_emb(torch.tensor([7]))
             m_e = teacher.upper_obj_ent2_misc(torch.tensor([0]))
-            f0 = torch.zeros(1, C.UPPER_OBJ_FLT_DIM)
+            fdim = C.UPPER_OBJ_FLT_DIM + (1 if teacher.clean_arch_init else 0)
+            f0 = torch.zeros(1, fdim)
             f1 = f0.clone()
-            f1[0, 2] = 0.24
+            f1[0, 0] = 0.24
             with torch.no_grad():
                 d = (teacher.upper_obj_base(torch.cat([k_e, m_e, f1], dim=-1)) - teacher.upper_obj_base(torch.cat([k_e, m_e, f0], dim=-1))).norm().item()
                 aid_n = teacher.upper_act_id_emb.weight[24].norm().item()
@@ -1012,10 +1013,14 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertEqual(len(adam.param_groups), 4)
         no_decay_ptrs = {id(p) for g in adam.param_groups if g["weight_decay"] == 0.0 for p in g["params"]}
         self.assertIn(id(a_clean.teacher.card_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.relic_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.neow_bonus_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.select_zone_emb.weight), no_decay_ptrs)
         self.assertIn(id(a_clean.teacher.role_emb.weight), no_decay_ptrs)
         self.assertIn(id(a_clean.teacher.value_token), no_decay_ptrs)
         self.assertIn(id(a_clean.teacher.final_norm.weight), no_decay_ptrs)
         self.assertIn(id(a_clean.student.card_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.student.select_zone_emb.weight), no_decay_ptrs)
         decay_ptrs = {id(p) for g in adam.param_groups if g["weight_decay"] > 0.0 for p in g["params"]}
         self.assertIn(id(a_clean.teacher.deck_proj.emb_proj.weight), decay_ptrs)
         self.assertIn(id(a_clean.teacher.deck_proj.flt_proj.weight), decay_ptrs)
@@ -1029,6 +1034,74 @@ class TestV2ModelAndTrain(unittest.TestCase):
         metrics = update_agent(a_clean, adam, muon, batch, cfg_clean, 0, LocalExchange(), np.random.default_rng(6), device)
         self.assertTrue(np.isfinite(metrics["policy_loss"]))
         self.assertTrue(np.isfinite(metrics["value_loss"]))
+
+    def test_clean_arch_audit_fixes_events_neow_upg_player_pot(self) -> None:
+        torch.manual_seed(77)
+        mcfg = ModelConfig(
+            d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
+            student_d=64, student_layers=4, student_heads=4, student_ffn=128,
+            upper_slot_invariant=True, bind_map_action_dag=True, bind_card_select_task=True,
+            clean_arch_init=True,
+        )
+        ag = AgentV2(mcfg)
+        t, s = ag.teacher, ag.student
+
+        def _uobs(kind: int, e1: int, e2: int, flt_vals: dict[int, float] | None = None) -> dict[str, torch.Tensor]:
+            flt = torch.zeros(1, 1, C.UPPER_OBJ_FLT_DIM)
+            for k, v in (flt_vals or {}).items():
+                flt[0, 0, k] = v
+            return {
+                "obj_kind": torch.tensor([[kind]], dtype=torch.long),
+                "obj_ent1": torch.tensor([[e1]], dtype=torch.long),
+                "obj_ent2": torch.tensor([[e2]], dtype=torch.long),
+                "obj_flt": flt,
+                "n_obj": torch.tensor([1], dtype=torch.long),
+                "run_int": torch.zeros(1, C.RUN_INT_DIM, dtype=torch.long),
+            }
+
+        # 1) Event::FALLING / NLOTH ent2 > 63 MUST stay distinct (no clamp(0, 63) collapse!)
+        with torch.no_grad():
+            o_card_a, _ = t._build_upper_objects(_uobs(8, 12, 120, {3: 1.0}))
+            o_card_b, _ = t._build_upper_objects(_uobs(8, 12, 260, {3: 1.0}))
+            self.assertGreater(float((o_card_a - o_card_b).norm().item()), 0.05)
+
+            o_rel_a, _ = t._build_upper_objects(_uobs(8, 25, 100, {3: 2.0}))
+            o_rel_b, _ = t._build_upper_objects(_uobs(8, 25, 170, {3: 2.0}))
+            self.assertGreater(float((o_rel_a - o_rel_b).norm().item()), 0.05)
+
+            # 2) CardReward upgraded (flt[1]=0.2) gets explicit is_upgraded SNR (>0.25 of token norm)
+            o_r0, _ = t._build_upper_objects(_uobs(5, 80, 0, {1: 0.0}))
+            o_r1, _ = t._build_upper_objects(_uobs(5, 80, 0, {1: 0.2}))
+            self.assertGreater(float((o_r1 - o_r0).norm().item() / o_r0.norm().item()), 0.25)
+
+        # 3) NEOW (kind==9) must actively route gradients into neow_bonus_emb AND neow_drawback_emb!
+        ag.zero_grad()
+        o_neow, _ = t._build_upper_objects(_uobs(9, 5, 3))
+        o_neow.pow(2).sum().backward()
+        self.assertIsNotNone(t.neow_bonus_emb.weight.grad)
+        self.assertGreater(float(t.neow_bonus_emb.weight.grad[5].abs().sum().item()), 0.0)
+        self.assertIsNotNone(t.neow_drawback_emb.weight.grad)
+        self.assertGreater(float(t.neow_drawback_emb.weight.grad[3].abs().sum().item()), 0.0)
+
+        # 4) Combat select_task & select_zone SNR in BOTH Teacher and 4-layer SearchNet!
+        with torch.no_grad():
+            pf = torch.zeros(1, C.PLAYER_FLT_DIM)
+            pt = torch.zeros(1, 3)
+            for mod, t_emb, z_emb, proj in [
+                (t, t.select_task_emb, t.select_zone_emb, t.player_proj),
+                (s, s.select_task_emb, s.select_zone_emb, s.player_proj),
+            ]:
+                p0 = proj(torch.cat([t_emb(torch.tensor([0])), z_emb(torch.tensor([0])), pf, pt], dim=-1))
+                p_task = proj(torch.cat([t_emb(torch.tensor([3])), z_emb(torch.tensor([0])), pf, pt], dim=-1))
+                p_zone = proj(torch.cat([t_emb(torch.tensor([0])), z_emb(torch.tensor([2])), pf, pt], dim=-1))
+                self.assertGreater(float((p_task - p0).norm().item() / p0.norm().clamp_min(1e-6).item()), 0.15)
+                self.assertGreater(float((p_zone - p0).norm().item() / p0.norm().clamp_min(1e-6).item()), 0.15)
+
+            # 5) SearchNet pot_act_enc potion_emb SNR must NOT be drowned by unit-RMS p_out!
+            p_out = torch.randn(1, 1, mcfg.student_d)
+            f_pot1 = s.pot_act_enc(torch.cat([s.potion_emb(torch.tensor([[2]])), p_out], dim=-1))
+            f_pot2 = s.pot_act_enc(torch.cat([s.potion_emb(torch.tensor([[10]])), p_out], dim=-1))
+            self.assertGreater(float((f_pot2 - f_pot1).norm().item() / f_pot1.norm().item()), 0.25)
 
 
 if __name__ == "__main__":

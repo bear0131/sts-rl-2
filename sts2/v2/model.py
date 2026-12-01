@@ -157,14 +157,19 @@ class MapDAGEncoderV2(nn.Module):
     upstream path context downward (row 0 -> 14) along actual map edges.
     """
 
-    def __init__(self, room_emb: nn.Embedding, d_model: int, d_hidden: int | None = None):
+    def __init__(self, room_emb: nn.Embedding, d_model: int, d_hidden: int | None = None, clean_arch_init: bool = False):
         super().__init__()
         self.room_emb = room_emb
         dh = d_hidden or max(64, d_model // 2)
         self.dh = dh
         # Non-edge features: x,y,cur,choice,reach (5) + burning, 4 buffs (5) = 10
+        node_first: nn.Module = (
+            SplitTokenProj(room_emb.embedding_dim, 10, dh)
+            if clean_arch_init
+            else nn.Linear(room_emb.embedding_dim + 10, dh)
+        )
         self.node_in = nn.Sequential(
-            nn.Linear(room_emb.embedding_dim + 10, dh),
+            node_first,
             FastRMSNorm(dh),
             nn.SiLU(),
             nn.Linear(dh, dh),
@@ -221,11 +226,15 @@ class MapDAGEncoderV2(nn.Module):
 def _pack_active_tokens(
     tokens: torch.Tensor,
     valid: torch.Tensor,
+    max_len: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pack valid tokens to the front of each batch row up to max valid count in batch."""
     B, T, D = tokens.shape
-    counts = valid.sum(dim=1)
-    max_len = max(1, int(counts.max().item()))
+    if max_len is None:
+        counts = valid.sum(dim=1)
+        max_len = max(1, int(counts.max().item()))
+    else:
+        max_len = max(1, min(T, int(max_len)))
     if max_len >= T:
         return tokens, valid
     # Stable sort puts True before False while preserving original order
@@ -394,7 +403,7 @@ class TeacherV2(nn.Module):
 
         self.use_map_dag = cfg.use_map_dag
         if self.use_map_dag:
-            self.map_dag = MapDAGEncoderV2(self.room_emb, d)
+            self.map_dag = MapDAGEncoderV2(self.room_emb, d, clean_arch_init=self.clean_arch_init)
         else:
             self.map_flat = nn.Linear(32 + C.MAP_FLT_DIM, d)
 
@@ -406,7 +415,11 @@ class TeacherV2(nn.Module):
         self.potion_res_proj = nn.Linear(64, d)  # NO slot position -> OBS-1015.6 invariant!
 
         # Combat Board B encoders
-        self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 32 + 3, d)  # +select_task_emb + pile_totals
+        if self.clean_arch_init:
+            self.select_zone_emb = nn.Embedding(8, 16)
+            self.player_proj = SplitTokenProj(32 + 16, C.PLAYER_FLT_DIM + 3, d)
+        else:
+            self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 32 + 3, d)  # +select_task_emb + pile_totals
         self.hand_proj = SplitTokenProj(128, C.HAND_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.HAND_FLT_DIM, d)
         self.enemy_slot_emb = nn.Embedding(5, d)
         en_emb_dim = 64 + 48 * 3 + 16
@@ -430,7 +443,18 @@ class TeacherV2(nn.Module):
         self.upper_obj_ent1_pot = nn.Linear(64, d, bias=False)
         self.upper_obj_ent1_misc = nn.Embedding(64, d)
         self.upper_obj_ent2_misc = nn.Embedding(64, 32)
-        self.upper_obj_base = SplitTokenProj(32 + 32, C.UPPER_OBJ_FLT_DIM, d) if self.clean_arch_init else nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
+        if self.clean_arch_init:
+            # Semantic event/neow & event-sacrifice (FALLING/NLOTH/WE_MEET_AGAIN/NOTE_FOR_YOURSELF) routing!
+            self.upper_obj_ent1_event = nn.Linear(48, d, bias=False)
+            self.upper_obj_neow_bonus = nn.Linear(32, d, bias=False)
+            self.upper_obj_neow_drawback = nn.Linear(16, d, bias=False)
+            self.upper_obj_ent2_card = nn.Linear(128, d, bias=False)
+            self.upper_obj_ent2_relic = nn.Linear(64, d, bias=False)
+            self.upper_obj_ent2_pot = nn.Linear(64, d, bias=False)
+            # +1 explicit card-upgrade boolean for CARD_REWARD / SHOP_CARD / CARD_SELECT / card-event options
+            self.upper_obj_base = SplitTokenProj(32 + 32, C.UPPER_OBJ_FLT_DIM + 1, d)
+        else:
+            self.upper_obj_base = nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
         self.upper_slot_invariant = bool(getattr(cfg, "upper_slot_invariant", False))
         self.register_buffer("_upper_canon_aid", _build_upper_canon_aid(C.NUM_UPPER_ACTIONS), persistent=False)
@@ -544,12 +568,17 @@ class TeacherV2(nn.Module):
                     self.upper_obj_ent1_card,
                     self.upper_obj_ent1_relic,
                     self.upper_obj_ent1_pot,
+                    self.upper_obj_ent1_event,
+                    self.upper_obj_neow_bonus,
+                    self.upper_obj_neow_drawback,
+                    self.upper_obj_ent2_card,
+                    self.upper_obj_ent2_relic,
+                    self.upper_obj_ent2_pot,
                 ),
                 pure_flt_projs=(
                     self.hp_cur_proj,
                     self.hp_max_proj,
                     self.res_proj,
-                    self.player_proj,
                 ),
             )
             if self.use_map_dag and isinstance(self.map_dag.node_in[0], nn.Linear) and self.map_dag.node_in[0].bias is not None:
@@ -562,6 +591,7 @@ class TeacherV2(nn.Module):
         self,
         obs: dict[str, torch.Tensor],
         return_map_grid: bool = False,
+        map_max_len: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ri = obs["run_int"].long()
         rf = obs["run_flt"].float()
@@ -603,7 +633,7 @@ class TeacherV2(nn.Module):
         else:
             map_tok_full = self.map_flat(torch.cat([self.room_emb(map_room), map_flt], dim=-1)) + self._role(self.ROLE_MAP, dev)
         map_valid_full = map_room > 0
-        map_tok, map_valid = _pack_active_tokens(map_tok_full, map_valid_full)
+        map_tok, map_valid = _pack_active_tokens(map_tok_full, map_valid_full, max_len=map_max_len)
 
         s_tok = torch.cat([run_tok, deck_tok, relic_tok, map_tok], dim=1)
         s_valid = torch.cat([run_valid, deck_valid, relic_valid, map_valid], dim=1)
@@ -639,9 +669,13 @@ class TeacherV2(nn.Module):
         r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
         return r_tok, r_valid
 
-    def encode_prefix(self, prefix_obs: dict[str, torch.Tensor]) -> PrefixCache:
+    def encode_prefix(
+        self,
+        prefix_obs: dict[str, torch.Tensor],
+        map_max_len: int | None = None,
+    ) -> PrefixCache:
         """Encode Static Prefix S once per combat room and cache K/V across all layers."""
-        x, s_valid = self._build_static_tokens(prefix_obs)
+        x, s_valid = self._build_static_tokens(prefix_obs, map_max_len=map_max_len)
         B, S, _ = x.shape
         # Bidirectional attention within S, masked by s_valid
         allow = s_valid[:, None, None, :].expand(B, 1, S, S)
@@ -695,25 +729,61 @@ class TeacherV2(nn.Module):
         is_card = (kind == 5) | (kind == 12) | (kind == 16)
         is_relic = (kind == 3) | (kind == 11) | (kind == 13)
         is_pot = (kind == 4) | (kind == 14) | (kind == 17)
-        is_misc = ~(is_card | is_relic | is_pot)
 
         e1_card = self.upper_obj_ent1_card(self.card_emb(ent1.clamp(0, C.CARD_VOCAB - 1)))
         e1_relic = self.upper_obj_ent1_relic(self.relic_emb(ent1.clamp(0, C.RELIC_VOCAB - 1)))
         e1_pot = self.upper_obj_ent1_pot(self.potion_emb(ent1.clamp(0, C.POTION_VOCAB - 1)))
         e1_misc = self.upper_obj_ent1_misc(ent1.clamp(0, 63))
 
-        e1 = (
-            e1_card * is_card.unsqueeze(-1)
-            + e1_relic * is_relic.unsqueeze(-1)
-            + e1_pot * is_pot.unsqueeze(-1)
-            + e1_misc * is_misc.unsqueeze(-1)
-        )
         kind_e = self.upper_kind_emb(kind)
-        base = self.upper_obj_base(torch.cat([
-            kind_e,
-            self.upper_obj_ent2_misc(ent2.clamp(0, 63)),
-            flt,
-        ], dim=-1))
+        if self.clean_arch_init:
+            is_event = kind == 8
+            is_neow = kind == 9
+            is_misc = ~(is_card | is_relic | is_pot | is_event | is_neow)
+            e1_event = self.upper_obj_ent1_event(self.event_emb(ent1.clamp(0, C.EVENT_VOCAB - 1)))
+            e1_neow = self.upper_obj_neow_bonus(self.neow_bonus_emb(ent1.clamp(0, C.NEOW_BONUS_VOCAB - 1)))
+            e1 = (
+                e1_card * is_card.unsqueeze(-1)
+                + e1_relic * is_relic.unsqueeze(-1)
+                + e1_pot * is_pot.unsqueeze(-1)
+                + e1_event * is_event.unsqueeze(-1)
+                + e1_neow * is_neow.unsqueeze(-1)
+                + e1_misc * is_misc.unsqueeze(-1)
+            )
+            # Route ent2 semantically for Event card/relic/potion options (FALLING, NLOTH,
+            # WE_MEET_AGAIN, NOTE_FOR_YOURSELF) & Neow drawbacks — avoiding ent2.clamp(0, 63)!
+            ev_tag = flt[..., 3]
+            is_ev_card = is_event & (ev_tag > 0.5) & (ev_tag < 1.5)
+            is_ev_relic = is_event & (ev_tag > 1.5) & (ev_tag < 2.5)
+            is_ev_pot = is_event & (ev_tag > 2.5)
+            is_ent2_semantic = is_neow | is_ev_card | is_ev_relic | is_ev_pot
+            e2_sem = (
+                self.upper_obj_neow_drawback(self.neow_drawback_emb(ent2.clamp(0, C.NEOW_DRAWBACK_VOCAB - 1))) * is_neow.unsqueeze(-1)
+                + self.upper_obj_ent2_card(self.card_emb(ent2.clamp(0, C.CARD_VOCAB - 1))) * is_ev_card.unsqueeze(-1)
+                + self.upper_obj_ent2_relic(self.relic_emb(ent2.clamp(0, C.RELIC_VOCAB - 1))) * is_ev_relic.unsqueeze(-1)
+                + self.upper_obj_ent2_pot(self.potion_emb(ent2.clamp(0, C.POTION_VOCAB - 1))) * is_ev_pot.unsqueeze(-1)
+            )
+            ent2_misc_idx = torch.where(is_ent2_semantic, torch.zeros_like(ent2), ent2.clamp(0, 63))
+            is_card_upg = ((is_card & (flt[..., 1] > 0.01)) | (is_ev_card & (flt[..., 4] > 0.01))).to(flt.dtype).unsqueeze(-1)
+            base = self.upper_obj_base(torch.cat([
+                kind_e,
+                self.upper_obj_ent2_misc(ent2_misc_idx),
+                flt,
+                is_card_upg,
+            ], dim=-1)) + e2_sem
+        else:
+            is_misc = ~(is_card | is_relic | is_pot)
+            e1 = (
+                e1_card * is_card.unsqueeze(-1)
+                + e1_relic * is_relic.unsqueeze(-1)
+                + e1_pot * is_pot.unsqueeze(-1)
+                + e1_misc * is_misc.unsqueeze(-1)
+            )
+            base = self.upper_obj_base(torch.cat([
+                kind_e,
+                self.upper_obj_ent2_misc(ent2.clamp(0, 63)),
+                flt,
+            ], dim=-1))
         obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
         if self.use_upper_obj_flt_adapter:
             obj_tok = obj_tok + self.upper_obj_flt_adapter(flt, kind_e)
@@ -728,13 +798,14 @@ class TeacherV2(nn.Module):
     def forward_upper(
         self,
         upper_obs: dict[str, torch.Tensor],
+        map_max_len: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Full forward for upper (overworld) screens."""
         map_tok_full: torch.Tensor | None = None
         if self.bind_map_action_dag:
-            s_tok, s_valid, map_tok_full = self._build_static_tokens(upper_obs, return_map_grid=True)
+            s_tok, s_valid, map_tok_full = self._build_static_tokens(upper_obs, return_map_grid=True, map_max_len=map_max_len)
         else:
-            s_tok, s_valid = self._build_static_tokens(upper_obs)
+            s_tok, s_valid = self._build_static_tokens(upper_obs, map_max_len=map_max_len)
         r_tok, r_valid = self._build_resource_tokens(upper_obs)
         o_tok, o_valid = self._build_upper_objects(upper_obs)
 
@@ -813,7 +884,16 @@ class TeacherV2(nn.Module):
         dev = obs["player_flt"].device
 
         task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
-        p_vec = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
+        if self.clean_arch_init:
+            zone_t = obs.get("select_zone")
+            if zone_t is None:
+                zone_idx = torch.zeros(B, dtype=torch.long, device=dev)
+            else:
+                zone_idx = zone_t.long().clamp(0, 7)
+            zone_e = self.select_zone_emb(zone_idx)
+            p_vec = torch.cat([task_e, zone_e, obs["player_flt"].float(), obs["pile_totals"].float()], dim=-1)
+        else:
+            p_vec = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
         p_tok = (self.player_proj(p_vec) + self._role(self.ROLE_PLAYER, dev)).unsqueeze(1)
         p_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
@@ -1059,7 +1139,11 @@ class SearchNetV2(nn.Module):
 
         # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
         self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
-        self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 16 + 3, ds)
+        if self.clean_arch_init:
+            self.select_zone_emb = nn.Embedding(8, 8)
+            self.player_proj = SplitTokenProj(16 + 8, C.PLAYER_FLT_DIM + 3, ds)
+        else:
+            self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 16 + 3, ds)
         self.hp_cur_proj = nn.Linear(3, ds)
         self.hp_max_proj = nn.Linear(3, ds)
         self.res_proj = nn.Linear(C.RES_FLT_DIM, ds)
@@ -1108,7 +1192,11 @@ class SearchNetV2(nn.Module):
         self.play_q = nn.Linear(ds, ds, bias=False)
         self.play_k = nn.Linear(ds, ds, bias=False)
 
-        self.pot_act_enc = nn.Linear(32 + ds, ds)
+        self.pot_act_enc: nn.Module = (
+            SplitTokenProj(32, ds, ds, flt_target_std=0.03)
+            if self.clean_arch_init
+            else nn.Linear(32 + ds, ds)
+        )
         self.pot_untargeted_head = nn.Linear(ds, 1)
         self.pot_src_head = nn.Linear(ds, 1)
         self.pot_tgt_head = nn.Linear(ds, 1)
@@ -1129,7 +1217,7 @@ class SearchNetV2(nn.Module):
             _apply_clean_embed_and_proj_init(
                 self,
                 pure_emb_projs=(self.potion_sum_proj,),
-                pure_flt_projs=(self.player_proj, self.hp_cur_proj, self.hp_max_proj, self.res_proj),
+                pure_flt_projs=(self.hp_cur_proj, self.hp_max_proj, self.res_proj),
             )
 
     def project_static_kv(self, prefix: PrefixCache) -> StudentPrefixCache:
@@ -1201,7 +1289,14 @@ class SearchNetV2(nn.Module):
 
         # Fixed 9 summary/global tokens: player, hp_cur, hp_max, res, rc_sum, pot_sum, 3 pile_sums
         task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
-        p_tok = (self.player_proj(torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)) + self.role_emb.weight[0]).unsqueeze(1)
+        if self.clean_arch_init:
+            zone_t = obs.get("select_zone")
+            zone_idx = torch.zeros(B, dtype=torch.long, device=dev) if zone_t is None else zone_t.long().clamp(0, 7)
+            zone_e = self.select_zone_emb(zone_idx)
+            p_in = torch.cat([task_e, zone_e, obs["player_flt"].float(), obs["pile_totals"].float()], dim=-1)
+        else:
+            p_in = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
+        p_tok = (self.player_proj(p_in) + self.role_emb.weight[0]).unsqueeze(1)
         hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
         hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
         res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
