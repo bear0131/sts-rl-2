@@ -806,6 +806,55 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertEqual(tc[1], 0)
         self.assertGreaterEqual(batch.stats["voi_samples"], 0)
 
+    def test_publish_inventory_archives_act4_and_wins_without_duplicates(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from sts2.v2.train import _publish_inventory
+
+        class _FakeEnv:
+            ascension = 20
+            num_envs = 3
+            def __init__(self, rows):
+                self._rows = rows
+            def inventory_rows(self):
+                return self._rows
+
+        win_row = {
+            "slot": 0, "seed": "79689741", "act": 4, "floor": 56, "hp": 21, "max_hp": 92,
+            "gold": 120, "actions": 616, "terminal": True, "phase": "game_over",
+            "source": "last_completed", "result": "won", "finished_at": 1001.5,
+            "deck": [["Perfected Strike", 1]], "relics": ["Burning Blood"],
+        }
+        a4_loss = {
+            "slot": 1, "seed": "20271228", "act": 4, "floor": 56, "hp": 0, "max_hp": 80,
+            "gold": 50, "actions": 580, "terminal": True, "phase": "game_over",
+            "source": "last_completed", "result": "lost", "finished_at": 1002.0,
+            "deck": [["Strike_R", 0]], "relics": ["Burning Blood"],
+        }
+        a2_loss = {
+            "slot": 2, "seed": "12345", "act": 2, "floor": 33, "hp": 0, "max_hp": 80,
+            "gold": 10, "actions": 250, "terminal": True, "phase": "game_over",
+            "source": "last_completed", "result": "lost", "finished_at": 1003.0,
+            "deck": [["Strike_R", 0]], "relics": ["Burning Blood"],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td)
+            # Round 10: win + a4_loss + a2_loss
+            _publish_inventory(_FakeEnv([win_row, a4_loss, a2_loss]), rdir, "run1", 0, 10, "sha10")
+            # Rounds 11..14: win_row lingers as last_completed; round-10.json gets rotated out!
+            for r in range(11, 15):
+                _publish_inventory(_FakeEnv([win_row, a2_loss]), rdir, "run1", 0, r, f"sha{r}")
+            inv_dir = rdir / "inventories"
+            self.assertFalse((inv_dir / "round-10.json").exists())
+            self.assertTrue((inv_dir / "round-14.json").exists())
+            lines = (inv_dir / "act4_archive.jsonl").read_text(encoding="utf8").splitlines()
+            self.assertEqual(len(lines), 2)
+            recs = [json.loads(x) for x in lines]
+            self.assertEqual([r["seed"] for r in recs], ["79689741", "20271228"])
+            self.assertEqual([r["result"] for r in recs], ["won", "lost"])
+            self.assertEqual([r["round"] for r in recs], [10, 10])
+
 
 if __name__ == "__main__":
     unittest.main()

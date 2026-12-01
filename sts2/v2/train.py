@@ -96,11 +96,43 @@ def _publish_inventory(env, folder, name, rank, number, weight):
     path = directory / f"round-{number}.json"
     tmp = path.with_suffix(".tmp")
     try:
+        captured_at = time.time()
+        rows = env.inventory_rows()
         data = dict(schema_version=1, run_id=name, rank=rank, round=number, ascension=env.ascension,
-                    slots=env.num_envs, weight_sha256=weight, captured_at=time.time(), rows=env.inventory_rows())
+                    slots=env.num_envs, weight_sha256=weight, captured_at=captured_at, rows=rows)
         tmp.write_text(json.dumps(data, separators=(",", ":"), allow_nan=False), encoding="utf8")
         tmp.replace(path)
         (directory / f"round-{number-3}.json").unlink(missing_ok=True)
+        notable = [
+            r for r in rows
+            if r.get("result") == "won" or (bool(r.get("terminal")) and int(r.get("act", 0)) >= 4)
+        ]
+        if notable:
+            archive = directory / "act4_archive.jsonl"
+            seen: set[tuple[str, object]] = set()
+            if archive.is_file():
+                for line in archive.read_text(encoding="utf8").splitlines():
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    seen.add((str(rec.get("seed", "")), rec.get("finished_at")))
+            fresh: list[str] = []
+            for r in notable:
+                key = (str(r.get("seed", "")), r.get("finished_at"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                rec = dict(
+                    schema_version=1, run_id=name, rank=rank, round=number,
+                    ascension=env.ascension, weight_sha256=weight, captured_at=captured_at, **r,
+                )
+                fresh.append(json.dumps(rec, separators=(",", ":"), allow_nan=False))
+            if fresh:
+                with archive.open("a", encoding="utf8") as fh:
+                    fh.write("\n".join(fresh) + "\n")
     finally:
         tmp.unlink(missing_ok=True)
 
