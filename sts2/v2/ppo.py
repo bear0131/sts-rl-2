@@ -197,11 +197,32 @@ def _collate_prefixes(
 
 def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, Float32Muon]:
     t_muon, s_muon, t_adam, s_adam = agent.split_param_groups()
-    adam = torch.optim.AdamW(
-        [
+    if bool(getattr(cfg.model, "clean_arch_init", False)):
+        no_decay_ids: set[int] = set()
+        for mod in agent.modules():
+            if isinstance(mod, (nn.Embedding, nn.LayerNorm)):
+                for p in mod.parameters(recurse=False):
+                    no_decay_ids.add(id(p))
+        for name, p in agent.named_parameters():
+            if p.ndim <= 1 or name.endswith(".bias") or name.endswith("value_token"):
+                no_decay_ids.add(id(p))
+        t_dec = [p for p in t_adam if id(p) not in no_decay_ids]
+        t_nod = [p for p in t_adam if id(p) in no_decay_ids]
+        s_dec = [p for p in s_adam if id(p) not in no_decay_ids]
+        s_nod = [p for p in s_adam if id(p) in no_decay_ids]
+        adam_groups = [
+            {"params": t_dec, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": cfg.weight_decay},
+            {"params": t_nod, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": 0.0},
+            {"params": s_dec, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": cfg.weight_decay},
+            {"params": s_nod, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": 0.0},
+        ]
+    else:
+        adam_groups = [
             {"params": t_adam, "lr": cfg.lr, "lr_mult": 1.0},
             {"params": s_adam, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult},
-        ],
+        ]
+    adam = torch.optim.AdamW(
+        adam_groups,
         betas=(0.9, 0.95),
         eps=cfg.adam_eps,
         weight_decay=cfg.weight_decay,

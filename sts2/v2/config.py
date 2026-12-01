@@ -19,6 +19,7 @@ class ModelConfig:
     upper_slot_invariant: bool = False  # Canonicalize permutation-invariant upper slot IDs (CARD_SELECT, RewardCard, BossRelic, Shop, etc.)
     bind_map_action_dag: bool = False   # Zero-init residual binding from MapDAGEncoderV2[nextY, col] directly into MAP action tokens
     bind_card_select_task: bool = False # Zero-init residual binding of selectScreenType directly onto CARD_SELECT (kind==16) objects/actions
+    clean_arch_init: bool = False       # V2-ARCH-INIT: 0.02 embeddings, SplitTokenProj (zero-bias matched float+emb + is_upgraded), no_decay for Emb/Norm/Bias
 
     # HL-Gauss Distributional Critic
     value_bins: int = 64

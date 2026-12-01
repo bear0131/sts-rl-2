@@ -290,6 +290,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--upper-slot-invariant", action="store_true")
     p.add_argument("--bind-map-action-dag", action="store_true")
     p.add_argument("--bind-card-select-task", action="store_true")
+    p.add_argument("--clean-arch-init", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -404,6 +405,7 @@ def main() -> None:
             upper_slot_invariant=args.upper_slot_invariant,
             bind_map_action_dag=args.bind_map_action_dag,
             bind_card_select_task=args.bind_card_select_task,
+            clean_arch_init=args.clean_arch_init,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,

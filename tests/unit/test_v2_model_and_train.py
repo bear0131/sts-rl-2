@@ -936,6 +936,86 @@ class TestV2ModelAndTrain(unittest.TestCase):
         torch.testing.assert_close(ex_ind.exit_grad, ex_leg.exit_grad * expected_scale, rtol=1e-4, atol=1e-6)
         torch.testing.assert_close(ex_ind.teacher_v_grad, ex_leg.teacher_v_grad, rtol=1e-5, atol=1e-6)
 
+    def test_clean_arch_init_scale_no_decay_and_rollout(self) -> None:
+        torch.manual_seed(42)
+        base_mcfg = ModelConfig(d_model=128, n_layers=2, n_heads=4, ffn_dim=256, student_d=64, student_layers=2, student_heads=2, student_ffn=128)
+        clean_mcfg = ModelConfig(
+            d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
+            student_d=64, student_layers=2, student_heads=2, student_ffn=128,
+            upper_slot_invariant=True, bind_map_action_dag=True, bind_card_select_task=True,
+            clean_arch_init=True,
+        )
+        a_base = AgentV2(base_mcfg)
+        a_clean = AgentV2(clean_mcfg)
+
+        # 1) Small-variance embeddings: ||role_emb|| and ||card_emb|| are O(0.2-0.3), not sqrt(d)~11.3
+        self.assertGreater(float(a_base.teacher.role_emb.weight.detach().norm(dim=-1).mean().item()), 8.0)
+        self.assertLess(float(a_clean.teacher.role_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
+        self.assertLess(float(a_clean.teacher.card_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
+
+        # 2) Deck upgrade signal ratio: flipping upgraded 0->1 (flt[0]=0.2) must be >= 10x stronger than legacy!
+        def _deck_upg_ratio(teacher) -> float:
+            cid = torch.tensor([[10]])
+            f0 = torch.zeros(1, 1, C.DECK_FLT_DIM)
+            f1 = f0.clone()
+            f1[0, 0, 0] = 0.2
+            with torch.no_grad():
+                ce = teacher.card_emb(cid)
+                t0 = teacher.deck_proj(torch.cat([ce, f0], dim=-1)) + teacher.role_emb.weight[2]
+                t1 = teacher.deck_proj(torch.cat([ce, f1], dim=-1)) + teacher.role_emb.weight[2]
+                return float((t1 - t0).norm().item() / t0.norm().item())
+
+        r_base = _deck_upg_ratio(a_base.teacher)
+        r_clean = _deck_upg_ratio(a_clean.teacher)
+        self.assertLess(r_base, 0.02)
+        self.assertGreater(r_clean, 0.30)
+
+        # 3) Campfire REST heal24 signal ratio vs upper_act_id_emb must jump >= 8x!
+        def _rest_heal_ratio(teacher) -> float:
+            k_e = teacher.upper_kind_emb(torch.tensor([12]))
+            m_e = teacher.upper_obj_ent2_misc(torch.tensor([0]))
+            f0 = torch.zeros(1, C.UPPER_OBJ_FLT_DIM)
+            f1 = f0.clone()
+            f1[0, 2] = 0.24
+            with torch.no_grad():
+                d = (teacher.upper_obj_base(torch.cat([k_e, m_e, f1], dim=-1)) - teacher.upper_obj_base(torch.cat([k_e, m_e, f0], dim=-1))).norm().item()
+                aid_n = teacher.upper_act_id_emb.weight[24].norm().item()
+                return float(d / aid_n)
+
+        h_base = _rest_heal_ratio(a_base.teacher)
+        h_clean = _rest_heal_ratio(a_clean.teacher)
+        self.assertLess(h_base, 0.03)
+        self.assertGreater(h_clean, h_base * 8.0)
+
+        # 4) Optimizer no_decay grouping: embeddings, norms, biases, value_token have weight_decay=0.0
+        cfg_clean = TrainConfig(
+            ascension=0, num_envs=4, horizon=32, num_threads=1,
+            global_batch_size=128, microbatch_size=32, ppo_epochs=1, use_bf16=False,
+            student_exit_independent_norm=True,
+            model=clean_mcfg, search=SearchConfig(search_start_round=999, adaptive_start_round=999),
+        )
+        adam, muon = build_optimizers(a_clean, cfg_clean)
+        self.assertEqual(len(adam.param_groups), 4)
+        no_decay_ptrs = {id(p) for g in adam.param_groups if g["weight_decay"] == 0.0 for p in g["params"]}
+        self.assertIn(id(a_clean.teacher.card_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.role_emb.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.value_token), no_decay_ptrs)
+        self.assertIn(id(a_clean.teacher.final_norm.weight), no_decay_ptrs)
+        self.assertIn(id(a_clean.student.card_emb.weight), no_decay_ptrs)
+        decay_ptrs = {id(p) for g in adam.param_groups if g["weight_decay"] > 0.0 for p in g["params"]}
+        self.assertIn(id(a_clean.teacher.deck_proj.emb_proj.weight), decay_ptrs)
+        self.assertIn(id(a_clean.teacher.deck_proj.flt_proj.weight), decay_ptrs)
+
+        # 5) End-to-end 1-round rollout + PPO update runs cleanly with finite losses
+        device = torch.device("cpu")
+        env = C.VecStsEnv(4, ascension=0, base_seed=2026, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(4, device)
+        batch = collect_rollout(env, mcts, a_clean, pb, cfg_clean, round_idx=0, device=device, rng=np.random.default_rng(5))
+        metrics = update_agent(a_clean, adam, muon, batch, cfg_clean, 0, LocalExchange(), np.random.default_rng(6), device)
+        self.assertTrue(np.isfinite(metrics["policy_loss"]))
+        self.assertTrue(np.isfinite(metrics["value_loss"]))
+
 
 if __name__ == "__main__":
     unittest.main()

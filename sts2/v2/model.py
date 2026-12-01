@@ -240,6 +240,60 @@ def _idx_valid(counts: torch.Tensor, max_len: int) -> torch.Tensor:
     return ar < counts.unsqueeze(1)
 
 
+class SplitTokenProj(nn.Module):
+    """Drop-in replacement for nn.Linear(d_emb + d_flt, d_out) with matched-scale zero-bias
+    discrete-embedding and continuous/boolean-float branches (plus optional explicit is_upgraded).
+    """
+
+    def __init__(
+        self,
+        d_emb: int,
+        d_flt: int,
+        d_out: int,
+        *,
+        upg_idx: int | None = None,
+        flt_target_std: float = 0.06,
+    ):
+        super().__init__()
+        self.d_emb = d_emb
+        self.d_flt = d_flt
+        self.upg_idx = upg_idx
+        self.emb_proj = nn.Linear(d_emb, d_out, bias=False)
+        d_flt_eff = d_flt + (1 if upg_idx is not None else 0)
+        self.flt_proj = nn.Linear(d_flt_eff, d_out, bias=False)
+        nn.init.normal_(self.emb_proj.weight, mean=0.0, std=1.0 / math.sqrt(max(1, d_emb)))
+        nn.init.normal_(self.flt_proj.weight, mean=0.0, std=flt_target_std / math.sqrt(max(1, d_flt_eff)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        emb, flt = x.split([self.d_emb, self.d_flt], dim=-1)
+        if self.upg_idx is not None:
+            is_upg = (flt[..., self.upg_idx : self.upg_idx + 1] > 0.01).to(flt.dtype)
+            flt = torch.cat([flt, is_upg], dim=-1)
+        return self.emb_proj(emb) + self.flt_proj(flt)
+
+
+def _apply_clean_embed_and_proj_init(
+    module: nn.Module,
+    pure_emb_projs: tuple[nn.Linear, ...],
+    pure_flt_projs: tuple[nn.Linear, ...],
+    *,
+    embed_std: float = 0.02,
+    flt_target_std: float = 0.06,
+) -> None:
+    """Apply V2-ARCH-INIT small-variance embeddings and zero-bias matched-scale projections."""
+    for mod in module.modules():
+        if isinstance(mod, nn.Embedding):
+            nn.init.normal_(mod.weight, mean=0.0, std=embed_std)
+    for lin in pure_emb_projs:
+        nn.init.normal_(lin.weight, mean=0.0, std=1.0 / math.sqrt(max(1, lin.in_features)))
+        if lin.bias is not None:
+            nn.init.zeros_(lin.bias)
+    for lin in pure_flt_projs:
+        nn.init.normal_(lin.weight, mean=0.0, std=flt_target_std / math.sqrt(max(1, lin.in_features)))
+        if lin.bias is not None:
+            nn.init.zeros_(lin.bias)
+
+
 def _make_safe_mask(allow: torch.Tensor) -> torch.Tensor:
     """Guarantee every query row attends to at least key 0 (prevents all-False NaN in SDPA)."""
     # allow: [B, 1, Q, K] bool
@@ -322,14 +376,20 @@ class TeacherV2(nn.Module):
         self.role_emb = nn.Embedding(self.NUM_ROLES, d)
 
         # Static S encoders
+        self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
         self.phase_emb = nn.Embedding(4, 16)
         self.char_emb = nn.Embedding(6, 16)
         self.screen_emb = nn.Embedding(12, 24)
         self.rstage_emb = nn.Embedding(8, 16)
         self.seltype_emb = nn.Embedding(12, 16)
-        run_in = 16 + 16 + 48 + 24 + 48 + 16 + 16 + C.RUN_FLT_DIM
-        self.run_proj = nn.Linear(run_in, d)
-        self.deck_proj = nn.Linear(128 + C.DECK_FLT_DIM, d)
+        run_emb_dim = 16 + 16 + 48 + 24 + 48 + 16 + 16
+        run_in = run_emb_dim + C.RUN_FLT_DIM
+        if self.clean_arch_init:
+            self.run_proj = SplitTokenProj(run_emb_dim, C.RUN_FLT_DIM, d)
+            self.deck_proj = SplitTokenProj(128, C.DECK_FLT_DIM, d, upg_idx=0)
+        else:
+            self.run_proj = nn.Linear(run_in, d)
+            self.deck_proj = nn.Linear(128 + C.DECK_FLT_DIM, d)
         self.relic_proj = nn.Linear(64, d)
 
         self.use_map_dag = cfg.use_map_dag
@@ -342,20 +402,21 @@ class TeacherV2(nn.Module):
         self.hp_cur_proj = nn.Linear(3, d)
         self.hp_max_proj = nn.Linear(3, d)
         self.res_proj = nn.Linear(C.RES_FLT_DIM, d)
-        self.rcounter_proj = nn.Linear(64 + C.RCOUNTER_FLT_DIM, d)
+        self.rcounter_proj = SplitTokenProj(64, C.RCOUNTER_FLT_DIM, d) if self.clean_arch_init else nn.Linear(64 + C.RCOUNTER_FLT_DIM, d)
         self.potion_res_proj = nn.Linear(64, d)  # NO slot position -> OBS-1015.6 invariant!
 
         # Combat Board B encoders
         self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 32 + 3, d)  # +select_task_emb + pile_totals
-        self.hand_proj = nn.Linear(128 + C.HAND_FLT_DIM, d)
+        self.hand_proj = SplitTokenProj(128, C.HAND_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.HAND_FLT_DIM, d)
         self.enemy_slot_emb = nn.Embedding(5, d)
-        self.enemy_proj = nn.Linear(64 + 48 * 3 + 16 + C.ENEMY_FLT_DIM, d)
+        en_emb_dim = 64 + 48 * 3 + 16
+        self.enemy_proj = SplitTokenProj(en_emb_dim, C.ENEMY_FLT_DIM, d) if self.clean_arch_init else nn.Linear(en_emb_dim + C.ENEMY_FLT_DIM, d)
         self.known_top_pos_emb = nn.Embedding(8, d)  # Exact order of known draw pile top!
-        self.known_top_proj = nn.Linear(128 + C.KNOWN_TOP_FLT_DIM, d)
-        self.stasis_proj = nn.Linear(128 + C.STASIS_FLT_DIM, d)
+        self.known_top_proj = SplitTokenProj(128, C.KNOWN_TOP_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.KNOWN_TOP_FLT_DIM, d)
+        self.stasis_proj = SplitTokenProj(128, C.STASIS_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.STASIS_FLT_DIM, d)
         self.pile_zone_emb = nn.Embedding(3, 16)
-        self.pile_proj = nn.Linear(128 + 16 + C.PILE_FLT_DIM, d)
-        self.select_proj = nn.Linear(128 + C.SELECT_FLT_DIM, d)
+        self.pile_proj = SplitTokenProj(128 + 16, C.PILE_FLT_DIM, d, upg_idx=1) if self.clean_arch_init else nn.Linear(128 + 16 + C.PILE_FLT_DIM, d)
+        self.select_proj = SplitTokenProj(128, C.SELECT_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.SELECT_FLT_DIM, d)
 
         # Combat Action A_raw encoders
         self.combat_verb_emb = nn.Embedding(8, d)
@@ -369,7 +430,7 @@ class TeacherV2(nn.Module):
         self.upper_obj_ent1_pot = nn.Linear(64, d, bias=False)
         self.upper_obj_ent1_misc = nn.Embedding(64, d)
         self.upper_obj_ent2_misc = nn.Embedding(64, 32)
-        self.upper_obj_base = nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
+        self.upper_obj_base = SplitTokenProj(32 + 32, C.UPPER_OBJ_FLT_DIM, d) if self.clean_arch_init else nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
         self.upper_slot_invariant = bool(getattr(cfg, "upper_slot_invariant", False))
         self.register_buffer("_upper_canon_aid", _build_upper_canon_aid(C.NUM_UPPER_ACTIONS), persistent=False)
@@ -457,18 +518,42 @@ class TeacherV2(nn.Module):
             self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, d, hidden=h_a, ent_dim=64, out_scale=10.0)
             self.run_flt_adapter = FloatHighwayAdapter(C.RUN_FLT_DIM, d, hidden=h_a, ent_dim=0, out_scale=10.0)
 
-        # Optional zero-init direct Map-DAG node -> MAP action binding (appended at end of t_adam for warm-attach!)
+        # Optional direct Map-DAG node -> MAP action binding (zero-init for warm-attach; 0.02-matched from scratch under clean_arch_init!)
         self.bind_map_action_dag = bool(getattr(cfg, "bind_map_action_dag", False))
         if self.bind_map_action_dag:
             self.map_act_norm = FastRMSNorm(d)
             self.map_act_proj = nn.Linear(d, d, bias=False)
-            nn.init.zeros_(self.map_act_proj.weight)
+            if self.clean_arch_init:
+                nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=0.02 / math.sqrt(d))
+            else:
+                nn.init.zeros_(self.map_act_proj.weight)
 
-        # Optional zero-init direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
+        # Optional direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
         self.bind_card_select_task = bool(getattr(cfg, "bind_card_select_task", False))
         if self.bind_card_select_task:
             self.card_sel_task_emb = nn.Embedding(12, d)
             nn.init.zeros_(self.card_sel_task_emb.weight)
+
+        if self.clean_arch_init:
+            _apply_clean_embed_and_proj_init(
+                self,
+                pure_emb_projs=(
+                    self.relic_proj,
+                    self.potion_res_proj,
+                    self.pot_act_proj,
+                    self.upper_obj_ent1_card,
+                    self.upper_obj_ent1_relic,
+                    self.upper_obj_ent1_pot,
+                ),
+                pure_flt_projs=(
+                    self.hp_cur_proj,
+                    self.hp_max_proj,
+                    self.res_proj,
+                    self.player_proj,
+                ),
+            )
+            if self.use_map_dag and isinstance(self.map_dag.node_in[0], nn.Linear) and self.map_dag.node_in[0].bias is not None:
+                nn.init.zeros_(self.map_dag.node_in[0].bias)
 
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
         return self.role_emb.weight[idx].to(device=device)
@@ -635,7 +720,8 @@ class TeacherV2(nn.Module):
         if self.bind_card_select_task:
             seltype = obs["run_int"][:, 6].long().clamp(0, 11)
             is_cs = (kind == 16).to(obj_tok.dtype).unsqueeze(-1)
-            obj_tok = obj_tok + (8.0 * self.card_sel_task_emb(seltype)).unsqueeze(1) * is_cs
+            cs_scale = 1.0 if self.clean_arch_init else 8.0
+            obj_tok = obj_tok + (cs_scale * self.card_sel_task_emb(seltype)).unsqueeze(1) * is_cs
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
 
@@ -972,20 +1058,22 @@ class SearchNetV2(nn.Module):
         self.role_emb = nn.Embedding(14, ds)
 
         # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
+        self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
         self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 16 + 3, ds)
         self.hp_cur_proj = nn.Linear(3, ds)
         self.hp_max_proj = nn.Linear(3, ds)
         self.res_proj = nn.Linear(C.RES_FLT_DIM, ds)
-        self.rcounter_proj = nn.Linear(32 + C.RCOUNTER_FLT_DIM, ds)
+        self.rcounter_proj = SplitTokenProj(32, C.RCOUNTER_FLT_DIM, ds) if self.clean_arch_init else nn.Linear(32 + C.RCOUNTER_FLT_DIM, ds)
         self.potion_sum_proj = nn.Linear(32, ds)
-        self.pile_entry_proj = nn.Linear(64 + C.PILE_FLT_DIM, ds)
-        self.hand_proj = nn.Linear(64 + C.HAND_FLT_DIM, ds)
+        self.pile_entry_proj = SplitTokenProj(64, C.PILE_FLT_DIM, ds, upg_idx=1) if self.clean_arch_init else nn.Linear(64 + C.PILE_FLT_DIM, ds)
+        self.hand_proj = SplitTokenProj(64, C.HAND_FLT_DIM, ds, upg_idx=0) if self.clean_arch_init else nn.Linear(64 + C.HAND_FLT_DIM, ds)
         self.enemy_slot_emb = nn.Embedding(5, ds)
-        self.enemy_proj = nn.Linear(32 + 24 * 3 + 8 + C.ENEMY_FLT_DIM, ds)
+        s_en_emb = 32 + 24 * 3 + 8
+        self.enemy_proj = SplitTokenProj(s_en_emb, C.ENEMY_FLT_DIM, ds) if self.clean_arch_init else nn.Linear(s_en_emb + C.ENEMY_FLT_DIM, ds)
         self.known_top_pos_emb = nn.Embedding(8, ds)
-        self.known_top_proj = nn.Linear(64 + C.KNOWN_TOP_FLT_DIM, ds)
-        self.stasis_proj = nn.Linear(64 + C.STASIS_FLT_DIM, ds)
-        self.select_proj = nn.Linear(64 + C.SELECT_FLT_DIM, ds)
+        self.known_top_proj = SplitTokenProj(64, C.KNOWN_TOP_FLT_DIM, ds, upg_idx=0) if self.clean_arch_init else nn.Linear(64 + C.KNOWN_TOP_FLT_DIM, ds)
+        self.stasis_proj = SplitTokenProj(64, C.STASIS_FLT_DIM, ds, upg_idx=0) if self.clean_arch_init else nn.Linear(64 + C.STASIS_FLT_DIM, ds)
+        self.select_proj = SplitTokenProj(64, C.SELECT_FLT_DIM, ds, upg_idx=0) if self.clean_arch_init else nn.Linear(64 + C.SELECT_FLT_DIM, ds)
 
         self.blocks = nn.ModuleList([
             ModernBlock(ds, cfg.student_heads, cfg.student_ffn) for _ in range(self.n_layers)
@@ -1036,6 +1124,13 @@ class SearchNetV2(nn.Module):
             self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, ds, hidden=hs, ent_dim=64, out_scale=6.0)
             self.enemy_flt_adapter = FloatHighwayAdapter(C.ENEMY_FLT_DIM, ds, hidden=hs, ent_dim=32 + 8, out_scale=6.0)
             self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, ds, hidden=hs, ent_dim=32, out_scale=6.0)
+
+        if self.clean_arch_init:
+            _apply_clean_embed_and_proj_init(
+                self,
+                pure_emb_projs=(self.potion_sum_proj,),
+                pure_flt_projs=(self.player_proj, self.hp_cur_proj, self.hp_max_proj, self.res_proj),
+            )
 
     def project_static_kv(self, prefix: PrefixCache) -> StudentPrefixCache:
         """Project Teacher's detached Static S hidden states once per combat room."""
