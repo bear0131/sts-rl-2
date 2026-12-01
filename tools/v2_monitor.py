@@ -65,10 +65,10 @@ def read_rank(directory, name, rank, after, proc_root="/proc"):
             break
     stamp = (folder / f"round-{latest}.json").stat().st_mtime if latest else None
     saved = max((int(p.stem.split("-")[1]) for p in folder.glob("checkpoint-*.pt")), default=0)
-    inventories = sorted(int(p.stem.split("-")[1]) for p in (folder / "inventories").glob("round-*.json"))
+    inventories = {int(p.stem.split("-")[1]) for p in (folder / "inventories").glob("round-*.json")}
     return dict(rank=rank, alive=pid is not None, pid=pid, saved_round=saved, reported_round=latest,
                 log_mtime=stamp, age_seconds=time.time() - stamp if stamp else None,
-                inventory_rounds=inventories, reports=reports)
+                inventory_rounds=[n for n in indices if n <= latest and n in inventories], reports=reports)
 
 
 RANK_READER = inspect.getsource(read_rank)
@@ -250,6 +250,27 @@ def refresh(config, previous, reader=fetch_rank):
                 rollout_mode="fixed_steps", branch_round=0, branch_step=0, updated_at=time.time(),
                 rows=rows, ranks=ranks, poll_error=error,
                 training_curve_scopes={"v2_heart_completed": "本轮全部结束局 · 击败心脏"})
+
+
+def replay_from_checkpoint(config, previous, number, reader=fetch_rank):
+    """Rebuild a same-run rollback from the four receipts at the shared checkpoint."""
+    old_rows = previous["rows"]
+    index = next((i for i, row in enumerate(old_rows) if row["rollout_round"] == number), None)
+    if index is None:
+        raise ValueError(f"round {number} is absent from the cached V2 curve")
+    # Some ranks were migrated and no longer have the early receipts. Read the
+    # shared round again, retaining its predecessors from the original curve.
+    current = refresh(config, dict(run_id=previous["run_id"], rows=old_rows[:index]), reader)
+    if current["poll_error"]:
+        raise ValueError(current["poll_error"])
+    rows = current["rows"]
+    if len(rows) <= index:
+        raise ValueError(f"missing V2 rank receipts for the shared checkpoint at round {number}")
+    for key in ("rollout_round", "ascension", "v2/weight_sha256"):
+        if rows[index][key] != old_rows[index][key]:
+            raise ValueError(f"V2 checkpoint mismatch at round {number}: {key}")
+    rows[index] = old_rows[index]
+    return current
 
 
 def watch_comparison(config, interval, stop):

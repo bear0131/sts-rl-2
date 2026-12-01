@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from tools.monitor_lineage import chart_snapshot
-from tools.v2_monitor import act_counts, combine, read_rank, refresh
+from tools.v2_monitor import act_counts, combine, read_rank, refresh, replay_from_checkpoint
 from tools.v2_trajectories import collect, fill_relic_images, handle
 
 
@@ -251,17 +251,47 @@ class V2Monitor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             combine(reports[:3], 256)
 
+    def test_rollback_keeps_shared_history_and_replaces_the_same_run_tail(self):
+        def original(config, ref, rank, after):
+            return dict(rank=rank, reports=[receipt(rank, n) for n in range(after+1, 6)])
+
+        old = refresh(CONFIG, {}, original)
+
+        def restarted(config, ref, rank, after):
+            self.assertEqual(after, 1)
+            return dict(rank=rank, reports=[receipt(rank, 2), dict(receipt(rank, 3), weight_sha256='new-3')])
+
+        current = replay_from_checkpoint(CONFIG, old, 2, restarted)
+        self.assertEqual(current['rows'][:2], old['rows'][:2])
+        self.assertEqual([r['v2/weight_sha256'] for r in current['rows']], ['1', '2', 'new-3'])
+        self.assertEqual([r['v2/weight_sha256'] for r in old['rows']], ['1', '2', '3', '4', '5'])
+
+        def different_parent(config, ref, rank, after):
+            return dict(rank=rank, reports=[dict(receipt(rank, 2), weight_sha256='other-parent')])
+
+        with self.assertRaisesRegex(ValueError, 'checkpoint mismatch'):
+            replay_from_checkpoint(CONFIG, old, 2, different_parent)
+        with self.assertRaisesRegex(ValueError, 'missing V2 rank receipts'):
+            replay_from_checkpoint(CONFIG, old, 2, lambda *args: dict(rank=args[2], reports=[]))
+
     def test_partially_written_last_receipt_is_retried(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'heart' / 'rank0'
             folder.mkdir(parents=True)
             (folder/'round-1.json').write_text(json.dumps(receipt(0)), encoding='utf8')
             (folder/'round-2.json').write_text('{', encoding='utf8')
+            inventories = folder/'inventories'
+            inventories.mkdir()
+            for n in (1, 2, 5):  # Round 5 belongs to the abandoned continuation.
+                (inventories/f'round-{n}.json').touch()
             result = read_rank(tmp, 'heart', 0, 0)
             self.assertEqual(result['reported_round'], 1)
             self.assertEqual([r['round'] for r in result['reports']], [1])
+            self.assertEqual(result['inventory_rounds'], [1])
             (folder/'round-2.json').write_text(json.dumps(receipt(0, 2)), encoding='utf8')
-            self.assertEqual(read_rank(tmp, 'heart', 0, 1)['reported_round'], 2)
+            result = read_rank(tmp, 'heart', 0, 1)
+            self.assertEqual(result['reported_round'], 2)
+            self.assertEqual(result['inventory_rounds'], [1, 2])
 
     def test_live_curve_refresh_preserves_watchdog_identity_and_ascension(self):
         with tempfile.TemporaryDirectory() as tmp:
