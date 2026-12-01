@@ -15,7 +15,7 @@ class ModelConfig:
     fusion_layers: int = 2
     use_map_dag: bool = True
     use_flt_adapters: bool = False  # Zero-init norm-matched FloatHighwayAdapters for mixed Emb+Float tokens
-    flt_adapter_scope: str = "all"  # "all" (Teacher 6 + SearchNet 3) or "deck" (Teacher deck_flt only, 0% MCTS cost)
+    flt_adapter_scope: str = "all"  # "all" (Teacher 6 + SearchNet 3), "deck" (deck_flt only), or "upper_deck" (deck_flt + upper_obj_flt, 0% MCTS cost)
     upper_slot_invariant: bool = False  # Canonicalize permutation-invariant upper slot IDs (CARD_SELECT, RewardCard, BossRelic, Shop, etc.)
 
     # HL-Gauss Distributional Critic

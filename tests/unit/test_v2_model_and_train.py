@@ -455,6 +455,28 @@ class TestV2ModelAndTrain(unittest.TestCase):
             sum(p.numel() for p in base_ag.student.parameters()),
         )
 
+        # Verify scope="upper_deck" adds ONLY deck_flt_adapter + upper_obj_flt_adapter (0 params added to SearchNetV2!)
+        ud_cfg = _tiny_model_cfg()
+        ud_cfg.use_flt_adapters = True
+        ud_cfg.flt_adapter_scope = "upper_deck"
+        ud_ag = AgentV2(ud_cfg)
+        inc_ud = ud_ag.load_state_dict(base_ag.state_dict(), strict=False)
+        self.assertEqual(inc_ud.unexpected_keys, [])
+        self.assertTrue(
+            len(inc_ud.missing_keys) > 0
+            and all(("teacher.deck_flt_adapter" in k or "teacher.upper_obj_flt_adapter" in k) for k in inc_ud.missing_keys)
+        )
+        self.assertEqual(
+            sum(p.numel() for p in ud_ag.student.parameters()),
+            sum(p.numel() for p in base_ag.student.parameters()),
+        )
+        ud_ag.eval(); base_ag.eval()
+        with torch.no_grad():
+            o_ud = ud_ag.teacher.forward_upper(u_obs)
+            o_bs = base_ag.teacher.forward_upper(u_obs)
+            self.assertLess(float((o_ud["logits"] - o_bs["logits"]).abs().max()), 1e-6)
+            self.assertLess(float((o_ud["value"] - o_bs["value"]).abs().max()), 1e-6)
+
     def test_student_value_mean_weight_distillation_cpu(self):
         cfg = TrainConfig(
             ascension=20,

@@ -251,7 +251,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--student-ffn", type=int, default=256)
     p.add_argument("--no-map-dag", action="store_true")
     p.add_argument("--use-flt-adapters", action="store_true")
-    p.add_argument("--flt-adapter-scope", choices=["all", "deck"], default="all")
+    p.add_argument("--flt-adapter-scope", choices=["all", "deck", "upper_deck"], default="all")
     p.add_argument("--upper-slot-invariant", action="store_true")
 
     # Search

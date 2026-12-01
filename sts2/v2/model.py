@@ -439,18 +439,22 @@ class TeacherV2(nn.Module):
         # Optional zero-init norm-matched FloatHighwayAdapters (Alpha Factor: Token Signal Attenuation Fix)
         self.use_flt_adapters = bool(cfg.use_flt_adapters)
         self.flt_adapter_scope = str(getattr(cfg, "flt_adapter_scope", "all"))
-        self.use_deck_flt_adapter = self.use_flt_adapters and self.flt_adapter_scope in ("all", "deck")
+        self.use_deck_flt_adapter = self.use_flt_adapters and self.flt_adapter_scope in ("all", "deck", "upper_deck")
+        self.use_upper_obj_flt_adapter = self.use_flt_adapters and self.flt_adapter_scope in ("all", "upper_deck")
         self.use_full_flt_adapters = self.use_flt_adapters and self.flt_adapter_scope == "all"
         if self.use_deck_flt_adapter:
             h_a = min(128, max(64, d // 3))
-            deck_scale = 3.0 if self.flt_adapter_scope == "deck" else 10.0
+            deck_scale = 3.0 if self.flt_adapter_scope == "deck" else (8.0 if self.flt_adapter_scope == "upper_deck" else 10.0)
             self.deck_flt_adapter = FloatHighwayAdapter(C.DECK_FLT_DIM + 1, d, hidden=h_a, ent_dim=128, out_scale=deck_scale)
+        if self.use_upper_obj_flt_adapter:
+            h_a = min(128, max(64, d // 3))
+            uobj_scale = 8.0 if self.flt_adapter_scope == "upper_deck" else 10.0
+            self.upper_obj_flt_adapter = FloatHighwayAdapter(C.UPPER_OBJ_FLT_DIM, d, hidden=h_a, ent_dim=32, out_scale=uobj_scale)
         if self.use_full_flt_adapters:
             h_a = min(128, max(64, d // 3))
             self.hand_flt_adapter = FloatHighwayAdapter(C.HAND_FLT_DIM, d, hidden=h_a, ent_dim=128, out_scale=10.0)
             self.enemy_flt_adapter = FloatHighwayAdapter(C.ENEMY_FLT_DIM, d, hidden=h_a, ent_dim=64 + 16, out_scale=10.0)
             self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, d, hidden=h_a, ent_dim=64, out_scale=10.0)
-            self.upper_obj_flt_adapter = FloatHighwayAdapter(C.UPPER_OBJ_FLT_DIM, d, hidden=h_a, ent_dim=32, out_scale=10.0)
             self.run_flt_adapter = FloatHighwayAdapter(C.RUN_FLT_DIM, d, hidden=h_a, ent_dim=0, out_scale=10.0)
 
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
@@ -607,7 +611,7 @@ class TeacherV2(nn.Module):
             flt,
         ], dim=-1))
         obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
-        if self.use_full_flt_adapters:
+        if self.use_upper_obj_flt_adapter:
             obj_tok = obj_tok + self.upper_obj_flt_adapter(flt, kind_e)
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
