@@ -1103,6 +1103,123 @@ class TestV2ModelAndTrain(unittest.TestCase):
             f_pot2 = s.pot_act_enc(torch.cat([s.potion_emb(torch.tensor([[10]])), p_out], dim=-1))
             self.assertGreater(float((f_pot2 - f_pot1).norm().item() / f_pot1.norm().item()), 0.25)
 
+    def test_mcts_two_group_overlap_exact_equivalence(self) -> None:
+        from sts2.v2.rollout import run_batched_mcts
+
+        torch.manual_seed(314)
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(vl_batch=4, search_start_round=0)
+        cfg = TrainConfig(num_envs=16, horizon=16, num_threads=2, use_bf16=False, model=mcfg, search=scfg)
+        device = torch.device("cpu")
+        agent = AgentV2(mcfg).to(device).eval()
+
+        env = C.VecStsEnv(16, ascension=20, base_seed=202612, num_threads=2)
+        rng = np.random.default_rng(9)
+        for _ in range(20):
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(16, dtype=np.int32)
+            for p, fn in ((C.PHASE_UPPER, env.encode_upper_batch), (C.PHASE_COMBAT, env.encode_combat_batch)):
+                ids = np.where(ph == p)[0].astype(np.int32)
+                if len(ids):
+                    ob = fn(ids)
+                    for k, sid in enumerate(ids):
+                        acts[sid] = int(ob["legal_action_id"][k, rng.integers(0, max(1, int(ob["n_legal"][k])))])
+            env.step_all(acts, True)
+
+        ph, ver, _, _, _ = env.get_phases_and_versions()
+        cids = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+        self.assertGreaterEqual(len(cids), 4)
+        pb = RoomPrefixBank(16, device)
+        pb.sync_slots(env, agent, cids, ver, False)
+        cb_obs = env.encode_combat_batch(cids)
+        cb_t = {k: torch.from_numpy(v) for k, v in cb_obs.items()}
+        with torch.no_grad():
+            prior_out = agent.teacher.forward_combat_prior(pb.gather_teacher(cids), cb_t)
+            # Break exact ties between identical duplicate cards (e.g. Strike #1 vs Strike #2)
+            # so 1e-7 BLAS batch-size rounding cannot flip an exact argmax tie.
+            K_leg = prior_out["prior_logits"].shape[1]
+            tie_break = torch.linspace(0.0, 0.02, K_leg, device=device).unsqueeze(0)
+            prior_out["prior_logits"] = prior_out["prior_logits"] + tie_break * prior_out["legal_mask"].float()
+
+        worlds = np.full(len(cids), 6, dtype=np.int32)  # >= 24 trees -> activates 2-group overlap!
+        sims = np.full(len(cids), 12, dtype=np.int32)
+        mc = C.MctsConfig()
+        mc.vl_batch = 4
+        mcts_seq = C.BatchedMctsEngine(mc)
+        mcts_ov = C.BatchedMctsEngine(mc)
+
+        f0, q0, n0, sf0, sn0, c0 = run_batched_mcts(
+            env, mcts_seq, agent, pb, cids, prior_out, worlds, sims,
+            seed_nonce=987654321, cfg=cfg, device=device, snapshot_sims=8, overlap=False,
+        )
+        f1, q1, n1, sf1, sn1, c1 = run_batched_mcts(
+            env, mcts_ov, agent, pb, cids, prior_out, worlds, sims,
+            seed_nonce=987654321, cfg=cfg, device=device, snapshot_sims=8, overlap=True,
+        )
+        self.assertGreaterEqual(c0["mcts_trees"], 16)
+        self.assertEqual(c0["mcts_waves"], c1["mcts_waves"])
+        self.assertEqual(c0["mcts_mid_evals"], c1["mcts_mid_evals"])
+        self.assertEqual(c0["mcts_exit_evals"], c1["mcts_exit_evals"])
+        np.testing.assert_array_equal(n0, n1)
+        np.testing.assert_array_equal(sn0, sn1)
+        np.testing.assert_allclose(q0, q1, atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(f0, f1, atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(sf0, sf1, atol=1e-5, rtol=1e-5)
+
+    def test_ppo_prefix_grouping_and_state_dict_invariance(self) -> None:
+        torch.manual_seed(2026)
+        mcfg = ModelConfig(
+            d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+            student_d=48, student_layers=3, student_heads=4, student_ffn=96,
+            clean_arch_init=True, upper_slot_invariant=True,
+            bind_map_action_dag=True, bind_card_select_task=True,
+        )
+        scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
+        cfg_mb = TrainConfig(
+            ascension=0, num_envs=8, horizon=32, num_threads=1,
+            global_batch_size=256, microbatch_size=32, ppo_epochs=1, use_bf16=False,
+            model=mcfg, search=scfg,
+        )
+        cfg_full = TrainConfig(
+            ascension=0, num_envs=8, horizon=32, num_threads=1,
+            global_batch_size=256, microbatch_size=256, ppo_epochs=1, use_bf16=False,
+            model=mcfg, search=scfg,
+        )
+        device = torch.device("cpu")
+        a0 = AgentV2(mcfg).to(device)
+        # Verify non-persistent caches never pollute state_dict
+        self.assertFalse(any("_arange" in k or "_compiled" in k for k in a0.state_dict()))
+
+        env = C.VecStsEnv(8, ascension=0, base_seed=5151, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(8, device)
+        batch = collect_rollout(env, mcts, a0, pb, cfg_mb, round_idx=0, device=device, rng=np.random.default_rng(3))
+
+        class _GradSnap(LocalExchange):
+            def __init__(self):
+                super().__init__()
+                self.g: torch.Tensor | None = None
+            def gradients(self, ag: AgentV2) -> None:
+                self.g = torch.cat([
+                    (p.grad.detach().clone() if p.grad is not None else torch.zeros_like(p)).flatten()
+                    for p in ag.parameters() if p.requires_grad
+                ])
+
+        a1 = AgentV2(mcfg).to(device)
+        a1.load_state_dict(a0.state_dict())
+        ad1, mu1 = build_optimizers(a1, cfg_mb)
+        ex1 = _GradSnap()
+        update_agent(a1, ad1, mu1, batch, cfg_mb, 1, ex1, np.random.default_rng(17), device)
+
+        a2 = AgentV2(mcfg).to(device)
+        a2.load_state_dict(a0.state_dict())
+        ad2, mu2 = build_optimizers(a2, cfg_full)
+        ex2 = _GradSnap()
+        update_agent(a2, ad2, mu2, batch, cfg_full, 1, ex2, np.random.default_rng(17), device)
+
+        assert ex1.g is not None and ex2.g is not None
+        torch.testing.assert_close(ex1.g, ex2.g, rtol=1e-4, atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

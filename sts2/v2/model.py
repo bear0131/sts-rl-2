@@ -311,6 +311,13 @@ def _make_safe_mask(allow: torch.Tensor) -> torch.Tensor:
     return allow
 
 
+def _make_safe_key_mask(key_valid: torch.Tensor) -> torch.Tensor:
+    """Broadcastable [B, 1, 1, K] safe key mask (avoids Q-fold expand+clone in query-invariant attention)."""
+    safe = key_valid.clone()
+    safe[:, 0] = True
+    return safe[:, None, None, :]
+
+
 def _build_upper_canon_aid(num_actions: int = C.NUM_UPPER_ACTIONS) -> torch.Tensor:
     """Map permutation-invariant upper slot action IDs to a single canonical action-type ID.
 
@@ -676,10 +683,8 @@ class TeacherV2(nn.Module):
     ) -> PrefixCache:
         """Encode Static Prefix S once per combat room and cache K/V across all layers."""
         x, s_valid = self._build_static_tokens(prefix_obs, map_max_len=map_max_len)
-        B, S, _ = x.shape
-        # Bidirectional attention within S, masked by s_valid
-        allow = s_valid[:, None, None, :].expand(B, 1, S, S)
-        allow = _make_safe_mask(allow)
+        # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
+        allow = _make_safe_key_mask(s_valid)
 
         k_layers: list[torch.Tensor] = []
         v_layers: list[torch.Tensor] = []
@@ -857,9 +862,22 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & all_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        for blk in self.blocks:
-            x = blk(x, attn_mask=allow)
-        x = self.final_norm(x)
+        comp_ub = None if (self.training or B < 2) else self.__dict__.get("_compiled_upper_blocks")
+        if comp_ub is not None:
+            warmed = self.__dict__.get("_compiled_warmed")
+            if warmed is not None and "_compiled_upper_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 2)
+                _dynamo.mark_dynamic(allow, 3)
+                warmed.add("_compiled_upper_blocks")
+            x = comp_ub(x, allow)
+        else:
+            for blk in self.blocks:
+                x = blk(x, attn_mask=allow)
+            x = self.final_norm(x)
 
         h_act = x[:, S + R + O : S + R + O + K]
         h_val = x[:, -1]
@@ -1023,9 +1041,28 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & key_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        for i, blk in enumerate(self.blocks):
-            x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
-        x = self.final_norm(x)
+        comp_cb = None if (self.training or B < 2) else self.__dict__.get("_compiled_combat_blocks")
+        if comp_cb is not None:
+            warmed = self.__dict__.get("_compiled_warmed")
+            if warmed is not None and "_compiled_combat_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 2)
+                _dynamo.mark_dynamic(allow, 3)
+                for t in prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                for t in prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                warmed.add("_compiled_combat_blocks")
+            x = comp_cb(x, allow, *prefix.k_layers, *prefix.v_layers)
+        else:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+            x = self.final_norm(x)
 
         root_summary = x[:, 0]  # player token
         action_hidden = x[:, NB + NR : NB + NR + K]
@@ -1064,11 +1101,22 @@ class TeacherV2(nn.Module):
         s_emb = self.search_feat_proj(search_feats.to(dtype=action_hidden.dtype))
         seq = torch.cat([root_summary.unsqueeze(1), action_hidden + s_emb], dim=1)  # [B, 1+K, D]
         valid = torch.cat([torch.ones((B, 1), dtype=torch.bool, device=dev), legal_mask], dim=1)
-        allow = valid[:, None, None, :].expand(B, 1, 1 + K, 1 + K)
-        allow = _make_safe_mask(allow)
+        allow = _make_safe_key_mask(valid)
 
-        for blk in self.fusion_blocks:
-            seq = blk(seq, attn_mask=allow)
+        comp_fb = None if (self.training or B < 2) else self.__dict__.get("_compiled_fusion_blocks")
+        if comp_fb is not None:
+            warmed = self.__dict__.get("_compiled_warmed")
+            if warmed is not None and "_compiled_fusion_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(seq, 0)
+                _dynamo.mark_dynamic(seq, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 3)
+                warmed.add("_compiled_fusion_blocks")
+            seq = comp_fb(seq, allow)
+        else:
+            for blk in self.fusion_blocks:
+                seq = blk(seq, attn_mask=allow)
         delta = self.fusion_head(seq[:, 1:]).squeeze(-1).float()
         post_logits = prior_logits + any_seen * delta
         return post_logits.masked_fill(~legal_mask, -1e9)
@@ -1104,6 +1152,42 @@ class TeacherV2(nn.Module):
             ], dim=-1)
             inp = torch.cat([root_summary.detach().float(), feats], dim=-1)
             return self.budget_head(inp)
+
+    def enable_compiled_inference(self) -> None:
+        """Attach inference-only torch.compile(dynamic=True) block runners for TeacherV2
+        (upper blocks, combat prior prefix-KV blocks, fusion blocks) outside state_dict.
+        """
+        import torch._dynamo as _dynamo
+
+        _dynamo.config.cache_size_limit = max(32, int(_dynamo.config.cache_size_limit))
+        comp_opts = {"shape_padding": False}
+        n = len(self.blocks)
+
+        def _upper_blocks(x: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
+            for blk in self.blocks:
+                x = blk(x, attn_mask=allow)
+            return self.final_norm(x)
+
+        def _combat_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x)
+
+        def _fusion_blocks(seq: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
+            for blk in self.fusion_blocks:
+                seq = blk(seq, attn_mask=allow)
+            return seq
+
+        self.__dict__["_compiled_upper_blocks"] = torch.compile(_upper_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_combat_blocks"] = torch.compile(_combat_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_fusion_blocks"] = torch.compile(_fusion_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_warmed"] = set()
+
+    def disable_compiled_inference(self) -> None:
+        self.__dict__.pop("_compiled_upper_blocks", None)
+        self.__dict__.pop("_compiled_combat_blocks", None)
+        self.__dict__.pop("_compiled_fusion_blocks", None)
+        self.__dict__.pop("_compiled_warmed", None)
 
 
 class SearchNetV2(nn.Module):
@@ -1219,6 +1303,120 @@ class SearchNetV2(nn.Module):
                 pure_emb_projs=(self.potion_sum_proj,),
                 pure_flt_projs=(self.hp_cur_proj, self.hp_max_proj, self.res_proj),
             )
+        # Non-persistent arange cache (zero state_dict footprint!)
+        self.register_buffer("_arange", torch.arange(256, dtype=torch.long), persistent=False)
+
+    def _fast_idx_valid(self, counts: torch.Tensor, max_len: int) -> torch.Tensor:
+        if max_len <= self._arange.shape[0]:
+            ar = self._arange[:max_len].unsqueeze(0)
+        else:
+            ar = torch.arange(max_len, device=counts.device).unsqueeze(0)
+        return ar < counts.unsqueeze(1)
+
+    def enable_compiled_inference(self) -> None:
+        """Attach full-graph torch.compile(dynamic=True) inference runners for SearchNetV2
+        (mid has_sel=False, mid has_sel=True, and exit) strictly outside nn.Module state_dict
+        so checkpoints, optimizers, and weights_sha256 stay 100% invariant.
+        """
+        import torch._dynamo as _dynamo
+
+        _dynamo.config.cache_size_limit = max(32, int(_dynamo.config.cache_size_limit))
+        n = self.n_layers
+        # Disable pad_mm shape_padding guards (which otherwise recompile at B<123, B*H<15, etc.!)
+        comp_opts = {"shape_padding": False}
+
+        def _mid_nosel(s_valid: torch.Tensor, obs: dict[str, torch.Tensor], *kv_flat: torch.Tensor):
+            sp = StudentPrefixCache(k_layers=list(kv_flat[:n]), v_layers=list(kv_flat[n:]), s_valid=s_valid)
+            o = self.forward(sp, obs, has_sel=False)
+            return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
+
+        def _mid_sel(s_valid: torch.Tensor, obs: dict[str, torch.Tensor], *kv_flat: torch.Tensor):
+            sp = StudentPrefixCache(k_layers=list(kv_flat[:n]), v_layers=list(kv_flat[n:]), s_valid=s_valid)
+            o = self.forward(sp, obs, has_sel=True)
+            return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
+
+        def _exit_val(s_valid: torch.Tensor, obs: dict[str, torch.Tensor], *kv_flat: torch.Tensor):
+            sp = StudentPrefixCache(k_layers=list(kv_flat[:n]), v_layers=list(kv_flat[n:]), s_valid=s_valid)
+            _, v_mean = self.forward_exit(sp, obs)
+            return v_mean
+
+        self.__dict__["_compiled_mid_nosel"] = torch.compile(_mid_nosel, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_mid_sel"] = torch.compile(_mid_sel, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_exit_val"] = torch.compile(_exit_val, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_warmed"] = set()
+
+    def disable_compiled_inference(self) -> None:
+        self.__dict__.pop("_compiled_mid_nosel", None)
+        self.__dict__.pop("_compiled_mid_sel", None)
+        self.__dict__.pop("_compiled_exit_val", None)
+        self.__dict__.pop("_compiled_warmed", None)
+
+    @staticmethod
+    def _mark_dynamic_obs(
+        s_valid: torch.Tensor,
+        obs: dict[str, torch.Tensor],
+        k_layers: list[torch.Tensor],
+        v_layers: list[torch.Tensor],
+    ) -> None:
+        import torch._dynamo as _dynamo
+
+        _dynamo.mark_dynamic(s_valid, 0)
+        _dynamo.mark_dynamic(s_valid, 1)
+        for t in k_layers:
+            _dynamo.mark_dynamic(t, 0)
+            _dynamo.mark_dynamic(t, 2)
+        for t in v_layers:
+            _dynamo.mark_dynamic(t, 0)
+            _dynamo.mark_dynamic(t, 2)
+        _var_d1 = (
+            "rcounter_id", "rcounter_flt", "potion_set_id",
+            "hand_id", "hand_flt", "enemy_int", "enemy_flt",
+            "known_top_id", "known_top_flt", "stasis_id", "stasis_flt",
+            "pile_zone", "pile_card_id", "pile_flt",
+            "select_id", "select_flt",
+            "legal_action_id", "legal_verb", "legal_src", "legal_tgt",
+        )
+        for k, t in obs.items():
+            _dynamo.mark_dynamic(t, 0)
+            if k in _var_d1 and t.ndim >= 2:
+                _dynamo.mark_dynamic(t, 1)
+
+    def infer_mid_probs(
+        self,
+        student_prefix: StudentPrefixCache,
+        obs: dict[str, torch.Tensor],
+        has_sel: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B = obs["player_flt"].shape[0]
+        if not self.training and B >= 2:
+            key = "_compiled_mid_sel" if has_sel else "_compiled_mid_nosel"
+            fn = self.__dict__.get(key)
+            if fn is not None:
+                warmed = self.__dict__.get("_compiled_warmed")
+                if warmed is not None and key not in warmed:
+                    self._mark_dynamic_obs(student_prefix.s_valid, obs, student_prefix.k_layers, student_prefix.v_layers)
+                    warmed.add(key)
+                return fn(student_prefix.s_valid, obs, *student_prefix.k_layers, *student_prefix.v_layers)
+        o = self.forward(student_prefix, obs, has_sel=has_sel)
+        return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
+
+    def infer_exit_value(
+        self,
+        student_prefix: StudentPrefixCache,
+        obs: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        B = obs["hp_cur_flt"].shape[0]
+        if not self.training and B >= 2:
+            key = "_compiled_exit_val"
+            fn = self.__dict__.get(key)
+            if fn is not None:
+                warmed = self.__dict__.get("_compiled_warmed")
+                if warmed is not None and key not in warmed:
+                    self._mark_dynamic_obs(student_prefix.s_valid, obs, student_prefix.k_layers, student_prefix.v_layers)
+                    warmed.add(key)
+                return fn(student_prefix.s_valid, obs, *student_prefix.k_layers, *student_prefix.v_layers)
+        _, v_mean = self.forward_exit(student_prefix, obs)
+        return v_mean
 
     def project_static_kv(self, prefix: PrefixCache) -> StudentPrefixCache:
         """Project Teacher's detached Static S hidden states once per combat room."""
@@ -1249,7 +1447,7 @@ class SearchNetV2(nn.Module):
         res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
 
         rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
-        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+        rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
         rc_re = self.relic_emb(rc_id)
         rc_flt = obs["rcounter_flt"].float()
         rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
@@ -1258,16 +1456,15 @@ class SearchNetV2(nn.Module):
         rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
         pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
-        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+        pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
         pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
         pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
 
         x = torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1)  # [B, 5, ds]
         Q = 5
-        S = student_prefix.s_valid.shape[1]
         dyn_valid = torch.ones((B, Q), dtype=torch.bool, device=dev)
         key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
-        allow = _make_safe_mask(key_valid[:, None, None, :].expand(B, 1, Q, S + Q))
+        allow = _make_safe_key_mask(key_valid)
 
         for i, blk in enumerate(self.blocks):
             x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
@@ -1303,7 +1500,7 @@ class SearchNetV2(nn.Module):
 
         # Additive summary over relic counters (permutation-invariant, includes 0-stack!)
         rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
-        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+        rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
         rc_re = self.relic_emb(rc_id)
         rc_flt = obs["rcounter_flt"].float()
         rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
@@ -1313,21 +1510,19 @@ class SearchNetV2(nn.Module):
 
         # Additive summary over sorted held potions (OBS-1015.6 invariant!)
         pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
-        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+        pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
         pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
         pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
 
-        # Additive 3-zone pile summaries (hidden draw, discard, exhaust)
+        # Vectorized additive 3-zone pile summaries (hidden draw, discard, exhaust) via single bmm
         pe_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
         pe_z = obs["pile_zone"].long().clamp(0, 2)
-        pe_valid = _idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
+        pe_valid = self._fast_idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
         pe_emb = self.pile_entry_proj(torch.cat([self.card_emb(pe_id), obs["pile_flt"].float()], dim=-1))
-        pile_sums = []
-        for z in range(3):
-            z_mask = (pe_valid & (pe_z == z)).unsqueeze(-1)
-            pile_sums.append(((pe_emb * z_mask).sum(dim=1) + self.role_emb.weight[6 + z]).unsqueeze(1))
+        z_oh = F.one_hot(pe_z, 3).to(dtype=pe_emb.dtype) * pe_valid.unsqueeze(-1).to(dtype=pe_emb.dtype)
+        pile_sum3 = torch.bmm(z_oh.transpose(1, 2), pe_emb) + self.role_emb.weight[6:9].unsqueeze(0)
 
-        fixed_tok = torch.cat([p_tok, hc_tok, hm_tok, res_tok, rc_sum, pot_sum] + pile_sums, dim=1)  # [B, 9, ds]
+        fixed_tok = torch.cat([p_tok, hc_tok, hm_tok, res_tok, rc_sum, pot_sum, pile_sum3], dim=1)  # [B, 9, ds]
         fixed_valid = torch.ones((B, 9), dtype=torch.bool, device=dev)
 
         # Dynamic entity tokens: hand, enemies, known_top, stasis, select
@@ -1338,7 +1533,7 @@ class SearchNetV2(nn.Module):
         hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self.role_emb.weight[9]
         if self.use_flt_adapters:
             hand_tok = hand_tok + self.hand_flt_adapter(hand_flt, hand_ce)
-        hand_valid = _idx_valid(obs["n_hand"].long(), H)
+        hand_valid = self._fast_idx_valid(obs["n_hand"].long(), H)
 
         en_int = obs["enemy_int"].long()
         E = en_int.shape[1]
@@ -1353,24 +1548,26 @@ class SearchNetV2(nn.Module):
             en_ie,
             en_flt,
         ], dim=-1)
-        en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(torch.arange(E, device=dev).clamp(0, 4)).unsqueeze(0) + self.role_emb.weight[10]
+        en_slots = self._arange[:E].clamp(0, 4)
+        en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self.role_emb.weight[10]
         if self.use_flt_adapters:
             en_tok = en_tok + self.enemy_flt_adapter(en_flt, torch.cat([en_me, en_ie], dim=-1))
-        en_valid = _idx_valid(obs["n_enemies"].long(), E)
+        en_valid = self._fast_idx_valid(obs["n_enemies"].long(), E)
 
         top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
         KT = top_id.shape[1]
+        top_pos = self._arange[:KT].clamp(0, 7)
         top_tok = (
             self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
-            + self.known_top_pos_emb(torch.arange(KT, device=dev).clamp(0, 7)).unsqueeze(0)
+            + self.known_top_pos_emb(top_pos).unsqueeze(0)
             + self.role_emb.weight[11]
         )
-        top_valid = _idx_valid(obs["n_known_top"].long(), KT)
+        top_valid = self._fast_idx_valid(obs["n_known_top"].long(), KT)
 
         st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
         ST = st_id.shape[1]
         st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self.role_emb.weight[12]
-        st_valid = _idx_valid(obs["n_stasis"].long(), ST)
+        st_valid = self._fast_idx_valid(obs["n_stasis"].long(), ST)
 
         # Only append select tokens if any row in the batch is in CARD_SELECT!
         if has_sel is None:
@@ -1379,7 +1576,7 @@ class SearchNetV2(nn.Module):
             sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
             SL = sel_id.shape[1]
             sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self.role_emb.weight[13]
-            sel_valid = _idx_valid(obs["n_select"].long(), SL)
+            sel_valid = self._fast_idx_valid(obs["n_select"].long(), SL)
             x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok, sel_tok], dim=1)
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid, sel_valid], dim=1)
         else:
@@ -1387,11 +1584,8 @@ class SearchNetV2(nn.Module):
             x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1)
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid], dim=1)
 
-        Q = x.shape[1]
-        S = student_prefix.s_valid.shape[1]
         key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
-        allow = key_valid[:, None, None, :].expand(B, 1, Q, S + Q)
-        allow = _make_safe_mask(allow)
+        allow = _make_safe_key_mask(key_valid)
 
         for i, blk in enumerate(self.blocks):
             x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
@@ -1407,42 +1601,48 @@ class SearchNetV2(nn.Module):
         v_logits = self.value_head.forward_logits(torch.cat([p_out, res_out], dim=-1))
         v_mean, _ = self.value_head.expectation_and_std(v_logits)
 
-        # Factorized atomic action policy head
+        # Factorized atomic action policy head (pre-projected on H/E/5 slots before gathering [B, K] scalars!)
         verb = obs["legal_verb"].long().clamp(0, 7)
         src = obs["legal_src"].long()
         tgt = obs["legal_tgt"].long()
         K = verb.shape[1]
-        a_valid = _idx_valid(obs["n_legal"].long(), K)
+        a_valid = self._fast_idx_valid(obs["n_legal"].long(), K)
 
         end_sc = self.end_head(p_out).float()          # [B, 1]
         conf_sc = self.confirm_head(p_out).float()     # [B, 1]
 
         h_idx = src.clamp(0, max(0, H - 1))
-        h_g = h_out.gather(1, h_idx.unsqueeze(-1).expand(B, K, ds))
         e_idx = tgt.clamp(0, max(0, E - 1))
-        e_g = e_out.gather(1, e_idx.unsqueeze(-1).expand(B, K, ds))
 
-        play_u = self.play_untargeted_head(h_g).squeeze(-1).float()
+        play_u_h = self.play_untargeted_head(h_out).squeeze(-1).float()   # [B, H]
+        play_src_h = self.play_src_head(h_out).squeeze(-1).float()        # [B, H]
+        play_tgt_e = self.play_tgt_head(e_out).squeeze(-1).float()        # [B, E]
+        play_bilin = torch.bmm(self.play_q(h_out).float(), self.play_k(e_out).float().transpose(1, 2)) * self.inv_sqrt_d  # [B, H, E]
+        play_u = play_u_h.gather(1, h_idx)
         play_t = (
-            self.play_src_head(h_g).squeeze(-1).float()
-            + self.play_tgt_head(e_g).squeeze(-1).float()
-            + (self.play_q(h_g).float() * self.play_k(e_g).float()).sum(dim=-1) * self.inv_sqrt_d
+            play_src_h.gather(1, h_idx)
+            + play_tgt_e.gather(1, e_idx)
+            + play_bilin.reshape(B, H * E).gather(1, h_idx * E + e_idx)
         )
 
-        p_slot = src.clamp(0, 4)
-        p_id = obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
-        p_feat = self.pot_act_enc(torch.cat([self.potion_emb(p_id), p_out.unsqueeze(1).expand(B, K, ds)], dim=-1))
-        pot_u = self.pot_untargeted_head(p_feat).squeeze(-1).float()
+        pot_ids = obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1)  # [B, P_slots]
+        P_slots = pot_ids.shape[1]
+        p_slot = src.clamp(0, max(0, P_slots - 1))
+        p_feat_s = self.pot_act_enc(torch.cat([self.potion_emb(pot_ids), p_out.unsqueeze(1).expand(B, P_slots, ds)], dim=-1))
+        pot_u_s = self.pot_untargeted_head(p_feat_s).squeeze(-1).float()  # [B, P_slots]
+        pot_src_s = self.pot_src_head(p_feat_s).squeeze(-1).float()       # [B, P_slots]
+        pot_tgt_e = self.pot_tgt_head(e_out).squeeze(-1).float()          # [B, E]
+        pot_bilin = torch.bmm(self.pot_q(p_feat_s).float(), self.pot_k(e_out).float().transpose(1, 2)) * self.inv_sqrt_d  # [B, P_slots, E]
+        pot_u = pot_u_s.gather(1, p_slot)
         pot_t = (
-            self.pot_src_head(p_feat).squeeze(-1).float()
-            + self.pot_tgt_head(e_g).squeeze(-1).float()
-            + (self.pot_q(p_feat).float() * self.pot_k(e_g).float()).sum(dim=-1) * self.inv_sqrt_d
+            pot_src_s.gather(1, p_slot)
+            + pot_tgt_e.gather(1, e_idx)
+            + pot_bilin.reshape(B, P_slots * E).gather(1, p_slot * E + e_idx)
         )
 
         if has_sel and sel_out is not None and SL > 0:
             s_idx = src.clamp(0, SL - 1)
-            s_g = sel_out.gather(1, s_idx.unsqueeze(-1).expand(B, K, ds))
-            sel_sc = self.select_head(s_g).squeeze(-1).float()
+            sel_sc = self.select_head(sel_out).squeeze(-1).float().gather(1, s_idx)
         else:
             sel_sc = torch.zeros((B, K), dtype=torch.float32, device=dev)
 

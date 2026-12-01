@@ -115,8 +115,8 @@ py::dict packStaticPrefixBatch(const std::vector<StaticPrefixObs> &items) {
 }
 
 template <typename Getter>
-py::dict packResourcesBatch(int B, Getter &&getRes) {
-    int maxRC = 1, maxPot = 1;
+py::dict packResourcesBatch(int B, Getter &&getRes, ThreadPool *pool = nullptr) {
+    int maxRC = 2, maxPot = 2;
     for (int i = 0; i < B; ++i) {
         const ResourcesObs &r = getRes(i);
         maxRC = std::max(maxRC, static_cast<int>(r.n_rcounters));
@@ -141,11 +141,7 @@ py::dict packResourcesBatch(int B, Getter &&getRes) {
     auto *np = n_pot.mutable_data();
     auto *pid = pot_id.mutable_data();
 
-    std::memset(rcid, 0, static_cast<std::size_t>(B) * maxRC * sizeof(std::int16_t));
-    std::memset(rcf, 0, static_cast<std::size_t>(B) * maxRC * kRCounterFltDim * sizeof(float));
-    std::memset(pid, 0, static_cast<std::size_t>(B) * maxPot * sizeof(std::int16_t));
-
-    for (int i = 0; i < B; ++i) {
+    auto fillRow = [&](int i) {
         const ResourcesObs &r = getRes(i);
         std::memcpy(hc + i * 3, r.hp_cur_flt, 3 * sizeof(float));
         std::memcpy(hm + i * 3, r.hp_max_flt, 3 * sizeof(float));
@@ -156,10 +152,25 @@ py::dict packResourcesBatch(int B, Getter &&getRes) {
             std::memcpy(rcf + (i * maxRC) * kRCounterFltDim, r.rcounter_flt,
                         r.n_rcounters * kRCounterFltDim * sizeof(float));
         }
+        if (r.n_rcounters < maxRC) {
+            const int rem = maxRC - r.n_rcounters;
+            std::memset(rcid + i * maxRC + r.n_rcounters, 0, rem * sizeof(std::int16_t));
+            std::memset(rcf + (i * maxRC + r.n_rcounters) * kRCounterFltDim, 0, rem * kRCounterFltDim * sizeof(float));
+        }
         np[i] = r.n_potions;
         if (r.n_potions > 0) {
             std::memcpy(pid + i * maxPot, r.potion_set_id, r.n_potions * sizeof(std::int16_t));
         }
+        if (r.n_potions < maxPot) {
+            std::memset(pid + i * maxPot + r.n_potions, 0, (maxPot - r.n_potions) * sizeof(std::int16_t));
+        }
+    };
+
+    if (pool != nullptr && B >= 64) {
+        py::gil_scoped_release rel;
+        pool->parallelFor(B, [&](int i, int) { fillRow(i); });
+    } else {
+        for (int i = 0; i < B; ++i) fillRow(i);
     }
 
     py::dict d;
@@ -174,9 +185,9 @@ py::dict packResourcesBatch(int B, Getter &&getRes) {
     return d;
 }
 
-py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int count) {
+py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int count, ThreadPool *pool = nullptr) {
     const int B = count;
-    int maxHand = 1, maxEn = 1, maxTop = 1, maxStasis = 1, maxPile = 1, maxSel = 1, maxLeg = 1;
+    int maxHand = 2, maxEn = 2, maxTop = 2, maxStasis = 2, maxPile = 2, maxSel = 2, maxLeg = 2;
     for (int i = 0; i < B; ++i) {
         const auto &it = items[i];
         maxHand = std::max(maxHand, static_cast<int>(it.n_hand));
@@ -188,7 +199,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
         maxLeg = std::max(maxLeg, static_cast<int>(it.n_legal));
     }
 
-    py::dict d = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; });
+    py::dict d = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; }, pool);
 
     auto player_flt = makeArr<float>({B, kPlayerFltDim});
     auto n_hand = makeArr<std::int32_t>({B});
@@ -220,75 +231,133 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     auto legal_src = makeArr<std::int8_t>({B, maxLeg});
     auto legal_tgt = makeArr<std::int8_t>({B, maxLeg});
 
-    auto zero = [](auto &arr) {
-        std::memset(arr.mutable_data(), 0, arr.nbytes());
-    };
-    zero(hand_id); zero(hand_flt);
-    zero(enemy_int); zero(enemy_flt);
-    zero(known_top_id); zero(known_top_flt);
-    zero(stasis_id); zero(stasis_flt);
-    zero(pile_zone); zero(pile_card_id); zero(pile_flt);
-    zero(select_id); zero(select_flt);
-    zero(legal_action_id); zero(legal_verb); zero(legal_src); zero(legal_tgt);
+    auto *pFlt = player_flt.mutable_data();
+    auto *pNH = n_hand.mutable_data();
+    auto *pHid = hand_id.mutable_data();
+    auto *pHFlt = hand_flt.mutable_data();
+    auto *pNE = n_enemies.mutable_data();
+    auto *pEInt = enemy_int.mutable_data();
+    auto *pEFlt = enemy_flt.mutable_data();
+    auto *pNT = n_known_top.mutable_data();
+    auto *pTid = known_top_id.mutable_data();
+    auto *pTFlt = known_top_flt.mutable_data();
+    auto *pNS = n_stasis.mutable_data();
+    auto *pStid = stasis_id.mutable_data();
+    auto *pStFlt = stasis_flt.mutable_data();
+    auto *pNP = n_pile.mutable_data();
+    auto *pPZ = pile_zone.mutable_data();
+    auto *pPCid = pile_card_id.mutable_data();
+    auto *pPFlt = pile_flt.mutable_data();
+    auto *pPTot = pile_totals.mutable_data();
+    auto *pSTask = select_task.mutable_data();
+    auto *pSZone = select_zone.mutable_data();
+    auto *pNSel = n_select.mutable_data();
+    auto *pSelId = select_id.mutable_data();
+    auto *pSelFlt = select_flt.mutable_data();
+    auto *pPotP = pot_phys.mutable_data();
+    auto *pNL = n_legal.mutable_data();
+    auto *pLAid = legal_action_id.mutable_data();
+    auto *pLVerb = legal_verb.mutable_data();
+    auto *pLSrc = legal_src.mutable_data();
+    auto *pLTgt = legal_tgt.mutable_data();
 
-    for (int i = 0; i < B; ++i) {
+    auto fillRow = [&](int i) {
         const auto &it = items[i];
-        std::memcpy(player_flt.mutable_data() + i * kPlayerFltDim, it.player_flt, kPlayerFltDim * sizeof(float));
-        n_hand.mutable_data()[i] = it.n_hand;
+        std::memcpy(pFlt + i * kPlayerFltDim, it.player_flt, kPlayerFltDim * sizeof(float));
+
+        pNH[i] = it.n_hand;
         if (it.n_hand > 0) {
-            std::memcpy(hand_id.mutable_data() + i * maxHand, it.hand_id, it.n_hand * sizeof(std::int16_t));
-            std::memcpy(hand_flt.mutable_data() + (i * maxHand) * kHandFltDim, it.hand_flt,
-                        it.n_hand * kHandFltDim * sizeof(float));
+            std::memcpy(pHid + i * maxHand, it.hand_id, it.n_hand * sizeof(std::int16_t));
+            std::memcpy(pHFlt + (i * maxHand) * kHandFltDim, it.hand_flt, it.n_hand * kHandFltDim * sizeof(float));
         }
-        n_enemies.mutable_data()[i] = it.n_enemies;
+        if (it.n_hand < maxHand) {
+            const int rem = maxHand - it.n_hand;
+            std::memset(pHid + i * maxHand + it.n_hand, 0, rem * sizeof(std::int16_t));
+            std::memset(pHFlt + (i * maxHand + it.n_hand) * kHandFltDim, 0, rem * kHandFltDim * sizeof(float));
+        }
+
+        pNE[i] = it.n_enemies;
         if (it.n_enemies > 0) {
-            std::memcpy(enemy_int.mutable_data() + (i * maxEn) * kEnemyIntDim, it.enemy_int,
-                        it.n_enemies * kEnemyIntDim * sizeof(std::int16_t));
-            std::memcpy(enemy_flt.mutable_data() + (i * maxEn) * kEnemyFltDim, it.enemy_flt,
-                        it.n_enemies * kEnemyFltDim * sizeof(float));
+            std::memcpy(pEInt + (i * maxEn) * kEnemyIntDim, it.enemy_int, it.n_enemies * kEnemyIntDim * sizeof(std::int16_t));
+            std::memcpy(pEFlt + (i * maxEn) * kEnemyFltDim, it.enemy_flt, it.n_enemies * kEnemyFltDim * sizeof(float));
         }
-        n_known_top.mutable_data()[i] = it.n_known_top;
+        if (it.n_enemies < maxEn) {
+            const int rem = maxEn - it.n_enemies;
+            std::memset(pEInt + (i * maxEn + it.n_enemies) * kEnemyIntDim, 0, rem * kEnemyIntDim * sizeof(std::int16_t));
+            std::memset(pEFlt + (i * maxEn + it.n_enemies) * kEnemyFltDim, 0, rem * kEnemyFltDim * sizeof(float));
+        }
+
+        pNT[i] = it.n_known_top;
         if (it.n_known_top > 0) {
-            std::memcpy(known_top_id.mutable_data() + i * maxTop, it.known_top_id,
-                        it.n_known_top * sizeof(std::int16_t));
-            std::memcpy(known_top_flt.mutable_data() + (i * maxTop) * kKnownTopFltDim, it.known_top_flt,
-                        it.n_known_top * kKnownTopFltDim * sizeof(float));
+            std::memcpy(pTid + i * maxTop, it.known_top_id, it.n_known_top * sizeof(std::int16_t));
+            std::memcpy(pTFlt + (i * maxTop) * kKnownTopFltDim, it.known_top_flt, it.n_known_top * kKnownTopFltDim * sizeof(float));
         }
-        n_stasis.mutable_data()[i] = it.n_stasis;
+        if (it.n_known_top < maxTop) {
+            const int rem = maxTop - it.n_known_top;
+            std::memset(pTid + i * maxTop + it.n_known_top, 0, rem * sizeof(std::int16_t));
+            std::memset(pTFlt + (i * maxTop + it.n_known_top) * kKnownTopFltDim, 0, rem * kKnownTopFltDim * sizeof(float));
+        }
+
+        pNS[i] = it.n_stasis;
         if (it.n_stasis > 0) {
-            std::memcpy(stasis_id.mutable_data() + i * maxStasis, it.stasis_id,
-                        it.n_stasis * sizeof(std::int16_t));
-            std::memcpy(stasis_flt.mutable_data() + (i * maxStasis) * kStasisFltDim, it.stasis_flt,
-                        it.n_stasis * kStasisFltDim * sizeof(float));
+            std::memcpy(pStid + i * maxStasis, it.stasis_id, it.n_stasis * sizeof(std::int16_t));
+            std::memcpy(pStFlt + (i * maxStasis) * kStasisFltDim, it.stasis_flt, it.n_stasis * kStasisFltDim * sizeof(float));
         }
-        n_pile.mutable_data()[i] = it.n_pile_entries;
+        if (it.n_stasis < maxStasis) {
+            const int rem = maxStasis - it.n_stasis;
+            std::memset(pStid + i * maxStasis + it.n_stasis, 0, rem * sizeof(std::int16_t));
+            std::memset(pStFlt + (i * maxStasis + it.n_stasis) * kStasisFltDim, 0, rem * kStasisFltDim * sizeof(float));
+        }
+
+        pNP[i] = it.n_pile_entries;
         if (it.n_pile_entries > 0) {
-            std::memcpy(pile_zone.mutable_data() + i * maxPile, it.pile_zone, it.n_pile_entries);
-            std::memcpy(pile_card_id.mutable_data() + i * maxPile, it.pile_card_id,
-                        it.n_pile_entries * sizeof(std::int16_t));
-            std::memcpy(pile_flt.mutable_data() + (i * maxPile) * kPileFltDim, it.pile_flt,
-                        it.n_pile_entries * kPileFltDim * sizeof(float));
+            std::memcpy(pPZ + i * maxPile, it.pile_zone, it.n_pile_entries);
+            std::memcpy(pPCid + i * maxPile, it.pile_card_id, it.n_pile_entries * sizeof(std::int16_t));
+            std::memcpy(pPFlt + (i * maxPile) * kPileFltDim, it.pile_flt, it.n_pile_entries * kPileFltDim * sizeof(float));
         }
-        std::memcpy(pile_totals.mutable_data() + i * 3, it.pile_totals, 3 * sizeof(float));
-        select_task.mutable_data()[i] = it.select_task;
-        select_zone.mutable_data()[i] = it.select_zone;
-        n_select.mutable_data()[i] = it.n_select;
+        if (it.n_pile_entries < maxPile) {
+            const int rem = maxPile - it.n_pile_entries;
+            std::memset(pPZ + i * maxPile + it.n_pile_entries, 0, rem);
+            std::memset(pPCid + i * maxPile + it.n_pile_entries, 0, rem * sizeof(std::int16_t));
+            std::memset(pPFlt + (i * maxPile + it.n_pile_entries) * kPileFltDim, 0, rem * kPileFltDim * sizeof(float));
+        }
+
+        std::memcpy(pPTot + i * 3, it.pile_totals, 3 * sizeof(float));
+        pSTask[i] = it.select_task;
+        pSZone[i] = it.select_zone;
+        pNSel[i] = it.n_select;
         if (it.n_select > 0) {
-            std::memcpy(select_id.mutable_data() + i * maxSel, it.select_id,
-                        it.n_select * sizeof(std::int16_t));
-            std::memcpy(select_flt.mutable_data() + (i * maxSel) * kSelectFltDim, it.select_flt,
-                        it.n_select * kSelectFltDim * sizeof(float));
+            std::memcpy(pSelId + i * maxSel, it.select_id, it.n_select * sizeof(std::int16_t));
+            std::memcpy(pSelFlt + (i * maxSel) * kSelectFltDim, it.select_flt, it.n_select * kSelectFltDim * sizeof(float));
         }
-        std::memcpy(pot_phys.mutable_data() + i * kMaxPotions, it.pot_phys_id,
-                    kMaxPotions * sizeof(std::int16_t));
-        n_legal.mutable_data()[i] = it.n_legal;
+        if (it.n_select < maxSel) {
+            const int rem = maxSel - it.n_select;
+            std::memset(pSelId + i * maxSel + it.n_select, 0, rem * sizeof(std::int16_t));
+            std::memset(pSelFlt + (i * maxSel + it.n_select) * kSelectFltDim, 0, rem * kSelectFltDim * sizeof(float));
+        }
+
+        std::memcpy(pPotP + i * kMaxPotions, it.pot_phys_id, kMaxPotions * sizeof(std::int16_t));
+        pNL[i] = it.n_legal;
         if (it.n_legal > 0) {
-            std::memcpy(legal_action_id.mutable_data() + i * maxLeg, it.legal_action_id,
-                        it.n_legal * sizeof(std::int16_t));
-            std::memcpy(legal_verb.mutable_data() + i * maxLeg, it.legal_verb, it.n_legal);
-            std::memcpy(legal_src.mutable_data() + i * maxLeg, it.legal_src, it.n_legal);
-            std::memcpy(legal_tgt.mutable_data() + i * maxLeg, it.legal_tgt, it.n_legal);
+            std::memcpy(pLAid + i * maxLeg, it.legal_action_id, it.n_legal * sizeof(std::int16_t));
+            std::memcpy(pLVerb + i * maxLeg, it.legal_verb, it.n_legal);
+            std::memcpy(pLSrc + i * maxLeg, it.legal_src, it.n_legal);
+            std::memcpy(pLTgt + i * maxLeg, it.legal_tgt, it.n_legal);
         }
+        if (it.n_legal < maxLeg) {
+            const int rem = maxLeg - it.n_legal;
+            std::memset(pLAid + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
+            std::memset(pLVerb + i * maxLeg + it.n_legal, 0, rem);
+            std::memset(pLSrc + i * maxLeg + it.n_legal, 0, rem);
+            std::memset(pLTgt + i * maxLeg + it.n_legal, 0, rem);
+        }
+    };
+
+    if (pool != nullptr && B >= 64) {
+        py::gil_scoped_release rel;
+        pool->parallelFor(B, [&](int i, int) { fillRow(i); });
+    } else {
+        for (int i = 0; i < B; ++i) fillRow(i);
     }
 
     d["player_flt"] = player_flt;
@@ -323,17 +392,17 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     return d;
 }
 
-py::dict packUpperBatch(const std::vector<UpperObs> &items) {
+py::dict packUpperBatch(const std::vector<UpperObs> &items, ThreadPool *pool = nullptr) {
     const int B = static_cast<int>(items.size());
     std::vector<StaticPrefixObs> prefixes(B);
-    int maxObj = 1, maxLeg = 1;
+    int maxObj = 2, maxLeg = 2;
     for (int i = 0; i < B; ++i) {
         prefixes[i] = items[i].prefix;
         maxObj = std::max(maxObj, static_cast<int>(items[i].n_obj));
         maxLeg = std::max(maxLeg, static_cast<int>(items[i].n_legal));
     }
     py::dict d = packStaticPrefixBatch(prefixes);
-    py::dict r = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; });
+    py::dict r = packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return items[i].res; }, pool);
     for (auto kv : r) d[kv.first] = kv.second;
 
     auto n_obj = makeArr<std::int32_t>({B});
@@ -346,30 +415,52 @@ py::dict packUpperBatch(const std::vector<UpperObs> &items) {
     auto legal_aid = makeArr<std::int16_t>({B, maxLeg});
     auto legal_oidx = makeArr<std::int16_t>({B, maxLeg});
 
-    std::memset(obj_kind.mutable_data(), 0, obj_kind.nbytes());
-    std::memset(obj_ent1.mutable_data(), 0, obj_ent1.nbytes());
-    std::memset(obj_ent2.mutable_data(), 0, obj_ent2.nbytes());
-    std::memset(obj_flt.mutable_data(), 0, obj_flt.nbytes());
-    std::memset(obj_aid.mutable_data(), -1, obj_aid.nbytes());
-    std::memset(legal_aid.mutable_data(), 0, legal_aid.nbytes());
-    std::memset(legal_oidx.mutable_data(), 0, legal_oidx.nbytes());
+    auto *pNObj = n_obj.mutable_data();
+    auto *pOKind = obj_kind.mutable_data();
+    auto *pOE1 = obj_ent1.mutable_data();
+    auto *pOE2 = obj_ent2.mutable_data();
+    auto *pOFlt = obj_flt.mutable_data();
+    auto *pOAid = obj_aid.mutable_data();
+    auto *pNLeg = n_legal.mutable_data();
+    auto *pLAid = legal_aid.mutable_data();
+    auto *pLOidx = legal_oidx.mutable_data();
 
-    for (int i = 0; i < B; ++i) {
+    auto fillRow = [&](int i) {
         const auto &it = items[i];
-        n_obj.mutable_data()[i] = it.n_obj;
+        pNObj[i] = it.n_obj;
         if (it.n_obj > 0) {
-            std::memcpy(obj_kind.mutable_data() + i * maxObj, it.obj_kind, it.n_obj * sizeof(std::int16_t));
-            std::memcpy(obj_ent1.mutable_data() + i * maxObj, it.obj_ent1, it.n_obj * sizeof(std::int16_t));
-            std::memcpy(obj_ent2.mutable_data() + i * maxObj, it.obj_ent2, it.n_obj * sizeof(std::int16_t));
-            std::memcpy(obj_flt.mutable_data() + (i * maxObj) * kUpperObjFltDim, it.obj_flt,
+            std::memcpy(pOKind + i * maxObj, it.obj_kind, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(pOE1 + i * maxObj, it.obj_ent1, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(pOE2 + i * maxObj, it.obj_ent2, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(pOFlt + (i * maxObj) * kUpperObjFltDim, it.obj_flt,
                         it.n_obj * kUpperObjFltDim * sizeof(float));
-            std::memcpy(obj_aid.mutable_data() + i * maxObj, it.obj_action_id, it.n_obj * sizeof(std::int16_t));
+            std::memcpy(pOAid + i * maxObj, it.obj_action_id, it.n_obj * sizeof(std::int16_t));
         }
-        n_legal.mutable_data()[i] = it.n_legal;
+        if (it.n_obj < maxObj) {
+            const int rem = maxObj - it.n_obj;
+            std::memset(pOKind + i * maxObj + it.n_obj, 0, rem * sizeof(std::int16_t));
+            std::memset(pOE1 + i * maxObj + it.n_obj, 0, rem * sizeof(std::int16_t));
+            std::memset(pOE2 + i * maxObj + it.n_obj, 0, rem * sizeof(std::int16_t));
+            std::memset(pOFlt + (i * maxObj + it.n_obj) * kUpperObjFltDim, 0, rem * kUpperObjFltDim * sizeof(float));
+            std::memset(pOAid + i * maxObj + it.n_obj, -1, rem * sizeof(std::int16_t));
+        }
+        pNLeg[i] = it.n_legal;
         if (it.n_legal > 0) {
-            std::memcpy(legal_aid.mutable_data() + i * maxLeg, it.legal_action_id, it.n_legal * sizeof(std::int16_t));
-            std::memcpy(legal_oidx.mutable_data() + i * maxLeg, it.legal_obj_idx, it.n_legal * sizeof(std::int16_t));
+            std::memcpy(pLAid + i * maxLeg, it.legal_action_id, it.n_legal * sizeof(std::int16_t));
+            std::memcpy(pLOidx + i * maxLeg, it.legal_obj_idx, it.n_legal * sizeof(std::int16_t));
         }
+        if (it.n_legal < maxLeg) {
+            const int rem = maxLeg - it.n_legal;
+            std::memset(pLAid + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
+            std::memset(pLOidx + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
+        }
+    };
+
+    if (pool != nullptr && B >= 32) {
+        py::gil_scoped_release rel;
+        pool->parallelFor(B, [&](int i, int) { fillRow(i); });
+    } else {
+        for (int i = 0; i < B; ++i) fillRow(i);
     }
 
     d["n_obj"] = n_obj;
@@ -437,25 +528,29 @@ public:
     }
 
     py::tuple selectLeaves(VecStsEnv &env) {
+        return selectLeavesRange(env, 0, engine_.totalTrees());
+    }
+
+    py::tuple selectLeavesRange(VecStsEnv &env, int tBegin, int tEnd) {
         int nMid = 0, nExit = 0;
         {
             py::gil_scoped_release rel;
-            engine_.selectLeaves(env, midObsBuf_.data(), midSlotBuf_.data(), nMid,
-                                 exitObsBuf_.data(), exitSlotBuf_.data(), nExit);
+            engine_.selectLeavesRange(env, tBegin, tEnd, midObsBuf_.data(), midSlotBuf_.data(), nMid,
+                                      exitObsBuf_.data(), exitSlotBuf_.data(), nExit);
         }
 
         py::object midDict = py::none();
         auto midSlots = makeArr<std::int32_t>({nMid});
         if (nMid > 0) {
             std::memcpy(midSlots.mutable_data(), midSlotBuf_.data(), nMid * sizeof(std::int32_t));
-            midDict = packCombatBoardBatch(midObsBuf_, nMid);
+            midDict = packCombatBoardBatch(midObsBuf_, nMid, &env.pool());
         }
 
         py::object exitDict = py::none();
         auto exitSlots = makeArr<std::int32_t>({nExit});
         if (nExit > 0) {
             std::memcpy(exitSlots.mutable_data(), exitSlotBuf_.data(), nExit * sizeof(std::int32_t));
-            exitDict = packResourcesBatch(nExit, [&](int i) -> const ResourcesObs & { return exitObsBuf_[i]; });
+            exitDict = packResourcesBatch(nExit, [&](int i) -> const ResourcesObs & { return exitObsBuf_[i]; }, &env.pool());
         }
         return py::make_tuple(nMid, midSlots, midDict, nExit, exitSlots, exitDict);
     }
@@ -466,22 +561,83 @@ public:
         py::array_t<float, py::array::c_style | py::array::forcecast> midPriors,
         py::array_t<float, py::array::c_style | py::array::forcecast> exitValues
     ) {
+        backupLeavesRange(env, 0, engine_.totalTrees(), midValues, midPriors, exitValues);
+    }
+
+    void backupLeavesRange(
+        VecStsEnv &env,
+        int tBegin,
+        int tEnd,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midValues,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midPriors,
+        py::array_t<float, py::array::c_style | py::array::forcecast> exitValues
+    ) {
         const int nMid = static_cast<int>(midValues.size());
         const int nExit = static_cast<int>(exitValues.size());
+        const int cols = (nMid > 0 && midPriors.ndim() == 2) ? static_cast<int>(midPriors.shape(1)) : 0;
+        const float *pIn = (nMid > 0 && cols > 0) ? midPriors.data() : nullptr;
+        const float *mv = nMid > 0 ? midValues.data() : nullptr;
+        const float *ev = nExit > 0 ? exitValues.data() : nullptr;
+        py::gil_scoped_release rel;
         paddedMidPriors_.assign(static_cast<std::size_t>(nMid) * kMaxCombatLegal, 0.0f);
-        if (nMid > 0 && midPriors.ndim() == 2) {
-            const int cols = static_cast<int>(midPriors.shape(1));
+        if (pIn != nullptr) {
             const int copyCols = std::min(cols, kMaxCombatLegal);
-            const float *pIn = midPriors.data();
             for (int i = 0; i < nMid; ++i) {
                 std::memcpy(paddedMidPriors_.data() + i * kMaxCombatLegal, pIn + i * cols,
                             copyCols * sizeof(float));
             }
         }
-        const float *mv = nMid > 0 ? midValues.data() : nullptr;
-        const float *ev = nExit > 0 ? exitValues.data() : nullptr;
-        py::gil_scoped_release rel;
-        engine_.backupLeaves(env, mv, paddedMidPriors_.data(), nMid, ev, nExit);
+        engine_.backupLeavesRange(env, tBegin, tEnd, mv, paddedMidPriors_.data(), nMid, ev, nExit);
+    }
+
+    py::tuple backupAndSelectLeavesRange(
+        VecStsEnv &env,
+        int backupBegin,
+        int backupEnd,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midValues,
+        py::array_t<float, py::array::c_style | py::array::forcecast> midPriors,
+        py::array_t<float, py::array::c_style | py::array::forcecast> exitValues,
+        int selectBegin,
+        int selectEnd
+    ) {
+        const int nMidIn = static_cast<int>(midValues.size());
+        const int nExitIn = static_cast<int>(exitValues.size());
+        const int cols = (nMidIn > 0 && midPriors.ndim() == 2) ? static_cast<int>(midPriors.shape(1)) : 0;
+        const float *pIn = (nMidIn > 0 && cols > 0) ? midPriors.data() : nullptr;
+        const float *mv = nMidIn > 0 ? midValues.data() : nullptr;
+        const float *ev = nExitIn > 0 ? exitValues.data() : nullptr;
+        int nMid = 0, nExit = 0;
+        {
+            py::gil_scoped_release rel;
+            if (backupEnd > backupBegin) {
+                paddedMidPriors_.assign(static_cast<std::size_t>(nMidIn) * kMaxCombatLegal, 0.0f);
+                if (pIn != nullptr) {
+                    const int copyCols = std::min(cols, kMaxCombatLegal);
+                    for (int i = 0; i < nMidIn; ++i) {
+                        std::memcpy(paddedMidPriors_.data() + i * kMaxCombatLegal, pIn + i * cols,
+                                    copyCols * sizeof(float));
+                    }
+                }
+                engine_.backupLeavesRange(env, backupBegin, backupEnd, mv, paddedMidPriors_.data(), nMidIn, ev, nExitIn);
+            }
+            if (selectEnd > selectBegin) {
+                engine_.selectLeavesRange(env, selectBegin, selectEnd, midObsBuf_.data(), midSlotBuf_.data(), nMid,
+                                          exitObsBuf_.data(), exitSlotBuf_.data(), nExit);
+            }
+        }
+        py::object midDict = py::none();
+        auto midSlots = makeArr<std::int32_t>({nMid});
+        if (nMid > 0) {
+            std::memcpy(midSlots.mutable_data(), midSlotBuf_.data(), nMid * sizeof(std::int32_t));
+            midDict = packCombatBoardBatch(midObsBuf_, nMid, &env.pool());
+        }
+        py::object exitDict = py::none();
+        auto exitSlots = makeArr<std::int32_t>({nExit});
+        if (nExit > 0) {
+            std::memcpy(exitSlots.mutable_data(), exitSlotBuf_.data(), nExit * sizeof(std::int32_t));
+            exitDict = packResourcesBatch(nExit, [&](int i) -> const ResourcesObs & { return exitObsBuf_[i]; }, &env.pool());
+        }
+        return py::make_tuple(nMid, midSlots, midDict, nExit, exitSlots, exitDict);
     }
 
     py::tuple extractRootStats(VecStsEnv &env, int maxLegalCols) {
@@ -721,7 +877,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 py::gil_scoped_release rel;
                 env.encodeUpperBatch(sPtr, B, buf.data());
             }
-            return packUpperBatch(buf);
+            return packUpperBatch(buf, &env.pool());
         })
         .def("encode_combat_batch", [](VecStsEnv &env,
                                        py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
@@ -732,7 +888,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 py::gil_scoped_release rel;
                 env.encodeCombatBatch(sPtr, B, buf.data());
             }
-            return packCombatBoardBatch(buf, B);
+            return packCombatBoardBatch(buf, B, &env.pool());
         })
         .def("encode_exit_batch", [](VecStsEnv &env,
                                      py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds) {
@@ -743,7 +899,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 py::gil_scoped_release rel;
                 env.encodeExitBatch(sPtr, B, buf.data());
             }
-            return packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return buf[i]; });
+            return packResourcesBatch(B, [&](int i) -> const ResourcesObs & { return buf[i]; }, &env.pool());
         })
         .def("drain_completed", [](VecStsEnv &env) {
             auto recs = env.drainCompleted();
@@ -1147,7 +1303,10 @@ PYBIND11_MODULE(sts_v2_native, m) {
              py::arg("env"), py::arg("slot_ids"), py::arg("root_priors"), py::arg("root_values"),
              py::arg("worlds_per_root"), py::arg("sims_per_world"), py::arg("seed_nonce"))
         .def("select_leaves", &PyMctsWrapper::selectLeaves)
+        .def("select_leaves_range", &PyMctsWrapper::selectLeavesRange)
         .def("backup_leaves", &PyMctsWrapper::backupLeaves)
+        .def("backup_leaves_range", &PyMctsWrapper::backupLeavesRange)
+        .def("backup_and_select_leaves_range", &PyMctsWrapper::backupAndSelectLeavesRange)
         .def("extract_root_stats", &PyMctsWrapper::extractRootStats,
              py::arg("env"), py::arg("max_legal_cols") = kMaxCombatLegal)
         .def_property_readonly("total_trees", &PyMctsWrapper::totalTrees);

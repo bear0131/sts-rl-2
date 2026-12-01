@@ -144,6 +144,7 @@ class TrainConfig:
     adam_eps: float = 1e-5
     max_grad_norm: float = 1.0
     use_bf16: bool = True
+    compile_student: bool = False  # Inference-only torch.compile(dynamic=True) on SearchNetV2 blocks+norm
 
     # Checkpointing & probes
     keep_last: int = 4

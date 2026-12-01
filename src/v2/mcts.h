@@ -394,17 +394,50 @@ public:
         std::int32_t *exitSlotsOut,
         int &nExitOut
     ) {
+        selectLeavesRange(
+            env, 0, static_cast<int>(trees_.size()),
+            midObsOut, midSlotsOut, nMidOut,
+            exitObsOut, exitSlotsOut, nExitOut
+        );
+    }
+
+    // Range-scoped version for 2-group CPU/GPU double-buffered overlap (`[tBegin, tEnd)`).
+    // Bit-for-bit identical per tree to unsplit `selectLeaves`!
+    void selectLeavesRange(
+        VecStsEnv &env,
+        int tBegin,
+        int tEnd,
+        CombatBoardObs *midObsOut,
+        std::int32_t *midSlotsOut,
+        int &nMidOut,
+        ResourcesObs *exitObsOut,
+        std::int32_t *exitSlotsOut,
+        int &nExitOut
+    ) {
         const int T = static_cast<int>(trees_.size());
+        tBegin = std::clamp(tBegin, 0, T);
+        tEnd = std::clamp(tEnd, tBegin, T);
+        const int count = tEnd - tBegin;
+        if (count <= 0) {
+            nMidOut = 0;
+            nExitOut = 0;
+            return;
+        }
         const int nt = env.pool().numThreads();
         const int maxPerTree = std::max(1, cfg_.vl_batch);
 
-        // Thread-local staging lists to avoid mutex contention
-        struct MidItem { int treeIdx; int nodeIdx; int slotId; CombatBoardObs obs; };
-        struct ExitItem { int treeIdx; int nodeIdx; int slotId; ResourcesObs obs; };
-        std::vector<std::vector<MidItem>> tMid(nt);
-        std::vector<std::vector<ExitItem>> tExit(nt);
+        // Persistent thread-local staging lists (reuses capacity across waves -> zero malloc/free!)
+        if (static_cast<int>(tMid_.size()) != nt) {
+            tMid_.resize(nt);
+            tExit_.resize(nt);
+        }
+        for (int tid = 0; tid < nt; ++tid) {
+            tMid_[tid].clear();
+            tExit_[tid].clear();
+        }
 
-        env.pool().parallelFor(T, [&](int t, int tid) {
+        env.pool().parallelFor(count, [&](int dt, int tid) {
+            const int t = tBegin + dt;
             auto &tr = trees_[t];
             tr.pendingMid.clear();
             tr.pendingExit.clear();
@@ -539,7 +572,7 @@ public:
                         item.nodeIdx = childIdx;
                         item.slotId = tr.slotId;
                         encodeCombatResources(gc, tr.nodes[childIdx].bc, true, item.obs);
-                        tExit[tid].push_back(std::move(item));
+                        tExit_[tid].push_back(std::move(item));
                         break;
                     }
 
@@ -571,31 +604,38 @@ public:
                     item.nodeIdx = childIdx;
                     item.slotId = tr.slotId;
                     item.obs = obs;
-                    tMid[tid].push_back(std::move(item));
+                    tMid_[tid].push_back(std::move(item));
                     break;
                 }
                 if (collided) break;
             }
         });
 
-        int mIdx = 0;
-        int eIdx = 0;
+        // Parallel scatter into contiguous output buffers (each tid owns disjoint treeIdx & output slice!)
+        std::vector<int> mOff(nt + 1, 0);
+        std::vector<int> eOff(nt + 1, 0);
         for (int tid = 0; tid < nt; ++tid) {
-            for (auto &it : tMid[tid]) {
+            mOff[tid + 1] = mOff[tid] + static_cast<int>(tMid_[tid].size());
+            eOff[tid + 1] = eOff[tid] + static_cast<int>(tExit_[tid].size());
+        }
+        nMidOut = mOff[nt];
+        nExitOut = eOff[nt];
+        env.pool().parallelFor(nt, [&](int tid, int) {
+            int mIdx = mOff[tid];
+            for (const auto &it : tMid_[tid]) {
                 midObsOut[mIdx] = it.obs;
                 midSlotsOut[mIdx] = it.slotId;
                 trees_[it.treeIdx].pendingMid.push_back({it.nodeIdx, mIdx});
                 ++mIdx;
             }
-            for (auto &it : tExit[tid]) {
+            int eIdx = eOff[tid];
+            for (const auto &it : tExit_[tid]) {
                 exitObsOut[eIdx] = it.obs;
                 exitSlotsOut[eIdx] = it.slotId;
                 trees_[it.treeIdx].pendingExit.push_back({it.nodeIdx, eIdx});
                 ++eIdx;
             }
-        }
-        nMidOut = mIdx;
-        nExitOut = eIdx;
+        });
     }
 
     // Back up GPU-evaluated intermediate leaves (`midValues[nMid]`, `midPriors[nMid, kMaxCombatLegal]`)
@@ -609,10 +649,28 @@ public:
         const float *exitValues,
         int nExit
     ) {
+        backupLeavesRange(env, 0, static_cast<int>(trees_.size()), midValues, midPriors, nMid, exitValues, nExit);
+    }
+
+    void backupLeavesRange(
+        VecStsEnv &env,
+        int tBegin,
+        int tEnd,
+        const float *midValues,
+        const float *midPriors,
+        int nMid,
+        const float *exitValues,
+        int nExit
+    ) {
         (void)nMid;
         (void)nExit;
         const int T = static_cast<int>(trees_.size());
-        env.pool().parallelFor(T, [&](int t, int) {
+        tBegin = std::clamp(tBegin, 0, T);
+        tEnd = std::clamp(tEnd, tBegin, T);
+        const int count = tEnd - tBegin;
+        if (count <= 0) return;
+        env.pool().parallelFor(count, [&](int dt, int) {
+            const int t = tBegin + dt;
             auto &tr = trees_[t];
             if (tr.pendingMid.empty() && tr.pendingExit.empty()) return;
 
@@ -807,6 +865,9 @@ private:
         }
     }
 
+    struct MidItem { int treeIdx; int nodeIdx; int slotId; CombatBoardObs obs; };
+    struct ExitItem { int treeIdx; int nodeIdx; int slotId; ResourcesObs obs; };
+
     MctsConfig cfg_{};
     int nRoots_ = 0;
     std::vector<std::int32_t> rootSlotIds_;
@@ -814,6 +875,8 @@ private:
     std::vector<int> rootNLegal_;
     std::vector<int> rootTreeStart_;
     std::vector<MctsTree> trees_;
+    std::vector<std::vector<MidItem>> tMid_;
+    std::vector<std::vector<ExitItem>> tExit_;
 };
 
 }  // namespace sts::v2

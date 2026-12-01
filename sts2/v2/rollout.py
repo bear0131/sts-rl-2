@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import time
 import numpy as np
@@ -13,8 +14,22 @@ from .config import TrainConfig
 from .model import AgentV2, PrefixCache, StudentPrefixCache
 
 
+_MCTS_BG_POOL: ThreadPoolExecutor | None = None
+
+
+def _get_mcts_bg_pool() -> ThreadPoolExecutor:
+    global _MCTS_BG_POOL
+    if _MCTS_BG_POOL is None:
+        _MCTS_BG_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mcts_cpp")
+    return _MCTS_BG_POOL
+
+
 def _to_device_dict(d: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    return {k: torch.from_numpy(v).to(device=device, non_blocking=True) for k, v in d.items()}
+    return {k: torch.from_numpy(v).to(device=device) for k, v in d.items()}
+
+
+def _map_max_len_np(obs: dict[str, np.ndarray]) -> int:
+    return max(1, int((obs["map_room"] > 0).sum(axis=1).max()))
 
 
 class RoomPrefixBank:
@@ -32,12 +47,13 @@ class RoomPrefixBank:
         self.slot_s_len = np.ones(num_envs, dtype=np.int32)
 
         # Dynamically sized GPU caches (allocated on first encode_prefix)
+        # Stacked [N, 2*L, H, s_cap, hd] so gather_student/gather_teacher run 1 CUDA kernel instead of 2*L!
         self.s_cap = 0
+        self.t_layers = 0
+        self.s_layers = 0
         self.t_hidden: torch.Tensor | None = None
-        self.t_k: list[torch.Tensor] | None = None
-        self.t_v: list[torch.Tensor] | None = None
-        self.s_k: list[torch.Tensor] | None = None
-        self.s_v: list[torch.Tensor] | None = None
+        self.t_kv: torch.Tensor | None = None
+        self.s_kv: torch.Tensor | None = None
         self.s_valid: torch.Tensor | None = None
 
         # Compact CPU storage of unique StaticPrefixObs per rollout round (for PPO backward!)
@@ -56,7 +72,10 @@ class RoomPrefixBank:
         N = self.num_envs
         dev = self.device
         dtype = t_cache.s_hidden.dtype
-        sdtype = s_cache.k_layers[0].dtype
+        Lt = len(t_cache.k_layers)
+        Ls = len(s_cache.k_layers)
+        self.t_layers = Lt
+        self.s_layers = Ls
 
         def grow_3d(old: torch.Tensor | None, D: int, dt: torch.dtype) -> torch.Tensor:
             buf = torch.zeros((N, cap, D), dtype=dt, device=dev)
@@ -64,10 +83,10 @@ class RoomPrefixBank:
                 buf[:, : self.s_cap] = old
             return buf
 
-        def grow_4d(old: torch.Tensor | None, H: int, hd: int, dt: torch.dtype) -> torch.Tensor:
-            buf = torch.zeros((N, H, cap, hd), dtype=dt, device=dev)
+        def grow_5d(old: torch.Tensor | None, n_kv: int, H: int, hd: int, dt: torch.dtype) -> torch.Tensor:
+            buf = torch.zeros((N, n_kv, H, cap, hd), dtype=dt, device=dev)
             if old is not None:
-                buf[:, :, : self.s_cap] = old
+                buf[:, :, :, : self.s_cap] = old
             return buf
 
         def grow_mask(old: torch.Tensor | None) -> torch.Tensor:
@@ -76,23 +95,11 @@ class RoomPrefixBank:
                 buf[:, : self.s_cap] = old
             return buf
 
+        tk0 = t_cache.k_layers[0]
+        sk0 = s_cache.k_layers[0]
         self.t_hidden = grow_3d(self.t_hidden, t_cache.s_hidden.shape[2], dtype)
-        self.t_k = [
-            grow_4d(None if self.t_k is None else self.t_k[i], k.shape[1], k.shape[3], k.dtype)
-            for i, k in enumerate(t_cache.k_layers)
-        ]
-        self.t_v = [
-            grow_4d(None if self.t_v is None else self.t_v[i], v.shape[1], v.shape[3], v.dtype)
-            for i, v in enumerate(t_cache.v_layers)
-        ]
-        self.s_k = [
-            grow_4d(None if self.s_k is None else self.s_k[i], k.shape[1], k.shape[3], k.dtype)
-            for i, k in enumerate(s_cache.k_layers)
-        ]
-        self.s_v = [
-            grow_4d(None if self.s_v is None else self.s_v[i], v.shape[1], v.shape[3], v.dtype)
-            for i, v in enumerate(s_cache.v_layers)
-        ]
+        self.t_kv = grow_5d(self.t_kv, 2 * Lt, tk0.shape[1], tk0.shape[3], tk0.dtype)
+        self.s_kv = grow_5d(self.s_kv, 2 * Ls, sk0.shape[1], sk0.shape[3], sk0.dtype)
         self.s_valid = grow_mask(self.s_valid)
         self.s_cap = cap
 
@@ -118,29 +125,26 @@ class RoomPrefixBank:
                 self.prefix_ref[sid] = len(self.round_prefixes)
                 self.round_prefixes.append(row_dict)
 
+            p_map_max = _map_max_len_np(pref_np)
             pref_t = _to_device_dict(pref_np, self.device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16 and self.device.type == "cuda"):
-                t_cache = agent.teacher.encode_prefix(pref_t)
+                t_cache = agent.teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                 s_cache = agent.student.project_static_kv(t_cache)
 
             S = t_cache.s_hidden.shape[1]
             self._ensure_capacity(S, t_cache, s_cache)
             idx_t = torch.from_numpy(stale_slots).to(device=self.device, dtype=torch.long)
 
-            assert self.t_hidden is not None and self.t_k is not None and self.t_v is not None
-            assert self.s_k is not None and self.s_v is not None and self.s_valid is not None
+            assert self.t_hidden is not None and self.t_kv is not None
+            assert self.s_kv is not None and self.s_valid is not None
             self.t_hidden[idx_t] = 0
             self.t_hidden[idx_t, :S] = t_cache.s_hidden.to(dtype=self.t_hidden.dtype)
-            for i in range(len(self.t_k)):
-                self.t_k[i][idx_t] = 0
-                self.t_k[i][idx_t, :, :S] = t_cache.k_layers[i].to(dtype=self.t_k[i].dtype)
-                self.t_v[i][idx_t] = 0
-                self.t_v[i][idx_t, :, :S] = t_cache.v_layers[i].to(dtype=self.t_v[i].dtype)
-            for i in range(len(self.s_k)):
-                self.s_k[i][idx_t] = 0
-                self.s_k[i][idx_t, :, :S] = s_cache.k_layers[i].to(dtype=self.s_k[i].dtype)
-                self.s_v[i][idx_t] = 0
-                self.s_v[i][idx_t, :, :S] = s_cache.v_layers[i].to(dtype=self.s_v[i].dtype)
+            t_stack = torch.stack(t_cache.k_layers + t_cache.v_layers, dim=1).to(dtype=self.t_kv.dtype)
+            self.t_kv[idx_t] = 0
+            self.t_kv[idx_t, :, :, :S] = t_stack
+            s_stack = torch.stack(s_cache.k_layers + s_cache.v_layers, dim=1).to(dtype=self.s_kv.dtype)
+            self.s_kv[idx_t] = 0
+            self.s_kv[idx_t, :, :, :S] = s_stack
             self.s_valid[idx_t] = False
             self.s_valid[idx_t, :S] = t_cache.s_valid
             self.versions[stale_slots] = cur_versions[stale_slots]
@@ -150,24 +154,27 @@ class RoomPrefixBank:
 
     def gather_teacher(self, slot_ids: np.ndarray) -> PrefixCache:
         idx_t = torch.from_numpy(slot_ids).to(device=self.device, dtype=torch.long)
-        assert self.s_valid is not None and self.t_hidden is not None
-        assert self.t_k is not None and self.t_v is not None
+        assert self.s_valid is not None and self.t_hidden is not None and self.t_kv is not None
         s_len = max(1, int(self.slot_s_len[slot_ids].max()))
+        Lt = self.t_layers
+        kv_sel = self.t_kv[:, :, :, :s_len].index_select(0, idx_t)
         return PrefixCache(
-            s_hidden=self.t_hidden.index_select(0, idx_t)[:, :s_len],
-            k_layers=[k.index_select(0, idx_t)[:, :, :s_len] for k in self.t_k],
-            v_layers=[v.index_select(0, idx_t)[:, :, :s_len] for v in self.t_v],
-            s_valid=self.s_valid.index_select(0, idx_t)[:, :s_len],
+            s_hidden=self.t_hidden[:, :s_len].index_select(0, idx_t),
+            k_layers=[kv_sel[:, i] for i in range(Lt)],
+            v_layers=[kv_sel[:, Lt + i] for i in range(Lt)],
+            s_valid=self.s_valid[:, :s_len].index_select(0, idx_t),
         )
 
     def gather_student(self, slot_ids: np.ndarray) -> StudentPrefixCache:
         idx_t = torch.from_numpy(slot_ids).to(device=self.device, dtype=torch.long)
-        assert self.s_valid is not None and self.s_k is not None and self.s_v is not None
+        assert self.s_valid is not None and self.s_kv is not None
         s_len = max(1, int(self.slot_s_len[slot_ids].max()))
+        Ls = self.s_layers
+        kv_sel = self.s_kv[:, :, :, :s_len].index_select(0, idx_t)
         return StudentPrefixCache(
-            k_layers=[k.index_select(0, idx_t)[:, :, :s_len] for k in self.s_k],
-            v_layers=[v.index_select(0, idx_t)[:, :, :s_len] for v in self.s_v],
-            s_valid=self.s_valid.index_select(0, idx_t)[:, :s_len],
+            k_layers=[kv_sel[:, i] for i in range(Ls)],
+            v_layers=[kv_sel[:, Ls + i] for i in range(Ls)],
+            s_valid=self.s_valid[:, :s_len].index_select(0, idx_t),
         )
 
 
@@ -426,8 +433,14 @@ def run_batched_mcts(
     cfg: TrainConfig,
     device: torch.device,
     snapshot_sims: int | None = None,
+    overlap: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, dict[str, float | int]]:
-    """Run multi-world virtual-loss wave PUCT MCTS using Static-KV SearchNetV2."""
+    """Run multi-world virtual-loss wave PUCT MCTS using Static-KV SearchNetV2.
+
+    When `overlap=True` and `total_trees >= 16` on CUDA, splits trees into two independent
+    halves `[0, T//2)` and `[T//2, T)` and double-buffers C++ backup+select on the 16-thread
+    CPU pool against GPU SearchNet evaluation — 100% bit-exact with single-group execution.
+    """
     B_c = len(combat_ids)
     max_leg = prior_out["prior_logits"].shape[1]
     use_bf16 = cfg.use_bf16 and device.type == "cuda"
@@ -456,28 +469,25 @@ def run_batched_mcts(
     snap_feats: np.ndarray | None = None
     snap_n: np.ndarray | None = None
 
-    for wave in range(max_iters):
-        t0 = time.perf_counter()
-        n_mid, mid_slots, mid_obs, n_ex, ex_slots, ex_obs = mcts.select_leaves(env)
-        t_cpp += time.perf_counter() - t0
-        if n_mid == 0 and n_ex == 0:
-            break
-        total_waves += 1
-        total_mid += n_mid
-        total_exit += n_ex
+    _empty_v = np.empty(0, dtype=np.float32)
+    _empty_p = np.empty((0, 1), dtype=np.float32)
 
-        t0 = time.perf_counter()
+    def _eval_gpu(n_mid: int, mid_slots, mid_obs, n_ex: int, ex_slots, ex_obs):
+        nonlocal t_gpu
+        if n_mid == 0 and n_ex == 0:
+            return _empty_v, _empty_p, _empty_v
+        tg0 = time.perf_counter()
         if n_mid > 0:
             s_pref = prefix_bank.gather_student(mid_slots)
             has_sel = bool(mid_obs["n_select"].any())
             m_t = _to_device_dict(mid_obs, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                s_out = agent.student(s_pref, m_t, has_sel=has_sel)
-            mid_vals = s_out["value"].cpu().numpy().astype(np.float32, copy=False)
-            mid_probs = (F.softmax(s_out["logits"], dim=-1) * s_out["legal_mask"].float()).cpu().numpy().astype(np.float32, copy=False)
+                mid_vals_t, mid_probs_t = agent.student.infer_mid_probs(s_pref, m_t, has_sel=has_sel)
+            mid_vals = mid_vals_t.cpu().numpy().astype(np.float32, copy=False)
+            mid_probs = mid_probs_t.cpu().numpy().astype(np.float32, copy=False)
         else:
-            mid_vals = np.empty(0, dtype=np.float32)
-            mid_probs = np.empty((0, 1), dtype=np.float32)
+            mid_vals = _empty_v
+            mid_probs = _empty_p
 
         if n_ex > 0:
             e_t = _to_device_dict(ex_obs, device)
@@ -488,23 +498,142 @@ def run_batched_mcts(
             else:
                 s_ex_pref = prefix_bank.gather_student(ex_slots)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, ex_vals_t = agent.student.forward_exit(s_ex_pref, e_t)
+                    ex_vals_t = agent.student.infer_exit_value(s_ex_pref, e_t)
             ex_vals = ex_vals_t.cpu().numpy().astype(np.float32, copy=False)
         else:
-            ex_vals = np.empty(0, dtype=np.float32)
-        t_gpu += time.perf_counter() - t0
+            ex_vals = _empty_v
+        t_gpu += time.perf_counter() - tg0
+        return mid_vals, mid_probs, ex_vals
 
-        t0 = time.perf_counter()
-        mcts.backup_leaves(env, mid_vals, mid_probs, ex_vals)
-        if snap_wave is not None and (wave + 1) == snap_wave:
-            snap_feats, _, snap_n = mcts.extract_root_stats(env, max_leg)
-        t_cpp += time.perf_counter() - t0
+    T = int(mcts.total_trees)
+    use_overlap = (
+        overlap
+        and T >= 16
+        and max_iters >= 2
+        and hasattr(mcts, "backup_and_select_leaves_range")
+    )
+
+    if use_overlap:
+        mid_t = T // 2
+        pool = _get_mcts_bg_pool()
+        done0 = False
+        done1 = False
+
+        def _bootstrap_wave():
+            nonlocal t_cpp, done0, done1
+            tc0 = time.perf_counter()
+            l0 = (0, None, None, 0, None, None) if done0 else mcts.select_leaves_range(env, 0, mid_t)
+            t_cpp += time.perf_counter() - tc0
+            if l0[0] == 0 and l0[3] == 0:
+                done0 = True
+            fut1 = None if done1 else pool.submit(mcts.select_leaves_range, env, mid_t, T)
+            r0 = _eval_gpu(*l0)
+            if fut1 is not None:
+                tc0 = time.perf_counter()
+                l1 = fut1.result()
+                t_cpp += time.perf_counter() - tc0
+                if l1[0] == 0 and l1[3] == 0:
+                    done1 = True
+            else:
+                l1 = (0, None, None, 0, None, None)
+            return l0, r0, l1
+
+        l0, r0, l1 = _bootstrap_wave()
+        for wave in range(max_iters):
+            n_m = l0[0] + l1[0]
+            n_e = l0[3] + l1[3]
+            if n_m == 0 and n_e == 0:
+                break
+            total_waves += 1
+            total_mid += n_m
+            total_exit += n_e
+
+            is_snap = (snap_wave is not None and (wave + 1) == snap_wave)
+            is_last = (wave + 1 >= max_iters)
+
+            if is_snap or is_last:
+                fut_b0 = (
+                    pool.submit(mcts.backup_leaves_range, env, 0, mid_t, r0[0], r0[1], r0[2])
+                    if (l0[0] > 0 or l0[3] > 0)
+                    else None
+                )
+                r1 = _eval_gpu(*l1)
+                tc0 = time.perf_counter()
+                if fut_b0 is not None:
+                    fut_b0.result()
+                if l1[0] > 0 or l1[3] > 0:
+                    mcts.backup_leaves_range(env, mid_t, T, r1[0], r1[1], r1[2])
+                if is_snap:
+                    snap_feats, _, snap_n = mcts.extract_root_stats(env, max_leg)
+                t_cpp += time.perf_counter() - tc0
+                if is_last:
+                    break
+                l0, r0, l1 = _bootstrap_wave()
+            else:
+                b0_begin, b0_end = (0, mid_t) if (l0[0] > 0 or l0[3] > 0) else (0, 0)
+                s0_begin, s0_end = (0, 0) if done0 else (0, mid_t)
+                fut_0 = (
+                    pool.submit(
+                        mcts.backup_and_select_leaves_range,
+                        env, b0_begin, b0_end, r0[0], r0[1], r0[2], s0_begin, s0_end,
+                    )
+                    if (b0_end > b0_begin or s0_end > s0_begin)
+                    else None
+                )
+                r1 = _eval_gpu(*l1)
+                if fut_0 is not None:
+                    tc0 = time.perf_counter()
+                    next_l0 = fut_0.result()
+                    t_cpp += time.perf_counter() - tc0
+                    if next_l0[0] == 0 and next_l0[3] == 0:
+                        done0 = True
+                else:
+                    next_l0 = (0, None, None, 0, None, None)
+
+                b1_begin, b1_end = (mid_t, T) if (l1[0] > 0 or l1[3] > 0) else (0, 0)
+                s1_begin, s1_end = (0, 0) if done1 else (mid_t, T)
+                fut_1 = (
+                    pool.submit(
+                        mcts.backup_and_select_leaves_range,
+                        env, b1_begin, b1_end, r1[0], r1[1], r1[2], s1_begin, s1_end,
+                    )
+                    if (b1_end > b1_begin or s1_end > s1_begin)
+                    else None
+                )
+                r0 = _eval_gpu(*next_l0)
+                if fut_1 is not None:
+                    tc0 = time.perf_counter()
+                    l1 = fut_1.result()
+                    t_cpp += time.perf_counter() - tc0
+                    if l1[0] == 0 and l1[3] == 0:
+                        done1 = True
+                else:
+                    l1 = (0, None, None, 0, None, None)
+                l0 = next_l0
+    else:
+        for wave in range(max_iters):
+            t0 = time.perf_counter()
+            n_mid, mid_slots, mid_obs, n_ex, ex_slots, ex_obs = mcts.select_leaves(env)
+            t_cpp += time.perf_counter() - t0
+            if n_mid == 0 and n_ex == 0:
+                break
+            total_waves += 1
+            total_mid += n_mid
+            total_exit += n_ex
+
+            mid_vals, mid_probs, ex_vals = _eval_gpu(n_mid, mid_slots, mid_obs, n_ex, ex_slots, ex_obs)
+
+            t0 = time.perf_counter()
+            mcts.backup_leaves(env, mid_vals, mid_probs, ex_vals)
+            if snap_wave is not None and (wave + 1) == snap_wave:
+                snap_feats, _, snap_n = mcts.extract_root_stats(env, max_leg)
+            t_cpp += time.perf_counter() - t0
 
     t0 = time.perf_counter()
     feats, q_arr, n_arr = mcts.extract_root_stats(env, max_leg)
     t_cpp += time.perf_counter() - t0
     counts: dict[str, float | int] = {
-        "mcts_trees": int(mcts.total_trees),
+        "mcts_trees": T,
         "mcts_waves": total_waves,
         "mcts_mid_evals": total_mid,
         "mcts_exit_evals": total_exit,
@@ -527,6 +656,7 @@ def collect_rollout(
     *,
     scratch_env: C.VecStsEnv | None = None,
     cs_env: C.VecStsEnv | None = None,
+    mcts_overlap: bool = False,
 ) -> RolloutBatch:
     """Collect `horizon * num_envs` transitions with Static-KV caching & intermediate-state MCTS."""
     agent.eval()
@@ -590,9 +720,10 @@ def collect_rollout(
             t_env += time.perf_counter() - t0
 
             t0 = time.perf_counter()
+            u_map_max = _map_max_len_np(u_obs_np)
             u_t = _to_device_dict(u_obs_np, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                u_out = agent.teacher.forward_upper(u_t)
+                u_out = agent.teacher.forward_upper(u_t, map_max_len=u_map_max)
             logits = u_out["logits"]
             logp_all = F.log_softmax(logits, dim=-1)
             probs = logp_all.exp() * u_out["legal_mask"].float()
@@ -828,6 +959,7 @@ def collect_rollout(
                         combat_ids, prior_out, worlds, sims,
                         seed_nonce=int(rng.integers(1, 2**62)),
                         cfg=cfg, device=device, snapshot_sims=snap_sims,
+                        overlap=mcts_overlap,
                     )
                     t_mcts += time.perf_counter() - t0
                     search_feats_np = feats_np
@@ -927,9 +1059,10 @@ def collect_rollout(
     phases, versions, _, _, _ = env.get_phases_and_versions()
     u_ids = np.where(phases == C.PHASE_UPPER)[0].astype(np.int32)
     if len(u_ids) > 0:
-        u_t = _to_device_dict(env.encode_upper_batch(u_ids), device)
+        u_obs_tail = env.encode_upper_batch(u_ids)
+        u_t = _to_device_dict(u_obs_tail, device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            tail_values[u_ids] = agent.teacher.forward_upper(u_t)["value"].cpu().numpy()
+            tail_values[u_ids] = agent.teacher.forward_upper(u_t, map_max_len=_map_max_len_np(u_obs_tail))["value"].cpu().numpy()
     e_ids = np.where(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
     if len(e_ids) > 0:
         prefix_bank.sync_slots(env, agent, e_ids, versions, use_bf16)

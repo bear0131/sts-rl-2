@@ -342,6 +342,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--outer-value-lambda", type=float, default=None)
     p.add_argument("--skip-trivial-upper-lambda", action="store_true")
     p.add_argument("--no-bf16", action="store_true")
+    p.add_argument("--compile-rollout", "--compile-student", dest="compile_student", action="store_true",
+                   help="Compile SearchNetV2 & TeacherV2 inference paths for faster rollout (zero state_dict change)")
     p.add_argument("--keep-last", type=int, default=4)
     p.add_argument("--milestone-every", type=int, default=50)
     p.add_argument("--probe-every", type=int, default=5)
@@ -354,6 +356,7 @@ def main() -> None:
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
 
     run_dir = args.output / args.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -392,6 +395,7 @@ def main() -> None:
         warmup_rounds=args.warmup_rounds,
         decay_rounds=args.decay_rounds,
         use_bf16=not args.no_bf16,
+        compile_student=args.compile_student,
         keep_last=args.keep_last,
         milestone_every=args.milestone_every,
         probe_every_rounds=args.probe_every,
@@ -494,6 +498,11 @@ def main() -> None:
             f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]}",
             flush=True,
         )
+
+        if cfg.compile_student and device.type == "cuda":
+            agent.student.enable_compiled_inference()
+            agent.teacher.enable_compiled_inference()
+            print(f"[rank{rank}] enabled zero-recompile torch.compile(dynamic=True) on SearchNetV2 & TeacherV2 inference", flush=True)
 
         env = C.VecStsEnv(
             cfg.num_envs,
