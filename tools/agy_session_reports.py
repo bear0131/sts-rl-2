@@ -28,20 +28,20 @@ SENSITIVE = re.compile(
 )
 
 
-def active_terminals():
+def active_locks():
     # lsof associates the cwd and open presence locks in one process snapshot.
     result = subprocess.run(
         ["/usr/sbin/lsof", "-nP", "-a", "-u", str(os.getuid()), "-c", "/^agy$/", "-F", "pfn"],
         capture_output=True, text=True, timeout=15,
     )
     if result.returncode == 1 and not result.stdout and not result.stderr:
-        return {}
+        return []
     result.check_returncode()
     processes = []
     for line in result.stdout.splitlines():
         kind, value = line[:1], line[1:]
         if kind == "p":
-            process = {"locks": set(), "cwd": None, "tty": None}
+            process = {"locks": set(), "cwd": None}
             processes.append(process)
             fd = ""
         elif kind == "f":
@@ -50,22 +50,14 @@ def active_terminals():
             path = Path(value)
             if fd == "cwd":
                 process["cwd"] = path
-            elif fd == "0" and re.fullmatch(r"/dev/tty[\w]+", value):
-                process["tty"] = value
             elif path.parent == AGY / "presence" and re.fullmatch(
                 r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.lock", path.name
             ):
                 process["locks"].add(path.stem)
-    sessions = collections.defaultdict(set)
-    for p in processes:
-        if p["cwd"] and (p["cwd"] == PROJECT or PROJECT in p["cwd"].parents):
-            for sid in p["locks"]:
-                sessions[sid].add(p["tty"])
-    return sessions
-
-
-def active_locks():
-    return sorted(active_terminals())
+    return sorted({
+        sid for p in processes if p["cwd"] and (p["cwd"] == PROJECT or PROJECT in p["cwd"].parents)
+        for sid in p["locks"]
+    })
 
 
 @functools.lru_cache(maxsize=1)
@@ -88,70 +80,8 @@ def public_text(body, limit):
     return body if len(body) <= limit else body[:limit] + "\n…（节选）"
 
 
-TERMINAL_HISTORY = """
-on run argv
-    if application "Terminal" is not running then return ""
-    with timeout of 5 seconds
-        tell application "Terminal"
-            repeat with w in windows
-                repeat with i from 1 to (count of tabs of w)
-                    if tty of tab i of w is (item 1 of argv) then return history of tab i of w
-                end repeat
-            end repeat
-        end tell
-    end timeout
-    return ""
-end run
-"""
-
-
-def display_text(text):
-    # Ignore Markdown styling, indentation and TUI line wrapping; retain signs and digits.
-    return re.sub(r"[\s`*|]+", "", text)
-
-
-def terminal_history(tty):
-    try:
-        result = subprocess.run(["/usr/bin/osascript", "-e", TERMINAL_HISTORY, tty],
-                                capture_output=True, text=True, timeout=8)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return display_text(result.stdout) if result.returncode == 0 else ""
-
-
-def shown_in_terminal(body, history):
-    if not history:
-        return False
-    # Terminal shows a Markdown link's label, while the saved report retains its URL.
-    text = re.sub(r"\[([^\]\n]+)\]\([^()\n]*\)", r"\1", body)
-    flat = display_text(text)
-    if flat and flat in history:
-        return True
-    # List markers, table borders and paragraph margins may separate visible lines.
-    lines = [display_text(line) for line in text.splitlines()]
-    lines = [line for line in lines if line and not re.fullmatch(r"[-:]+", line)]
-    if len(lines) < 2:
-        return False
-    anchor = max(lines, key=len)
-    if len(anchor) < 12:
-        return False
-    at = history.rfind(anchor)
-    if at < 0:
-        return False
-    span = sum(map(len, lines)) + 64 * len(lines)
-    start, stop = max(0, at - span), min(len(history), at + span)
-    for line in lines:
-        found = history.find(line, start, stop)
-        if found < 0:
-            return False
-        start = found + len(line)
-    return True
-
-
-def visible_reports(path, history=None):
-    if history == "":
-        return []
-    reports = []
+def visible_reports(path):
+    reports = collections.deque(maxlen=60)
     try:
         with path.open("rb") as stream:
             # Bound resource use on long sessions; discard any partial first line.
@@ -159,7 +89,7 @@ def visible_reports(path, history=None):
             if size > 8_000_000:
                 stream.seek(size - 8_000_000)
                 stream.readline()
-            for line in reversed(stream.readlines()):
+            for line in stream:
                 try:
                     event = json.loads(line)
                 except (UnicodeError, ValueError):
@@ -171,14 +101,10 @@ def visible_reports(path, history=None):
                 body = event.get("content")
                 if not isinstance(body, str) or not body.strip():
                     continue
-                if history is not None and not shown_in_terminal(body, history):
-                    continue
                 reports.append({"time": event["created_at"], "text": public_text(body, 6000)})
-                if len(reports) == 60:
-                    break
     except FileNotFoundError:
         pass
-    return reports
+    return list(reversed(reports))
 
 
 def load_json(path):
@@ -254,10 +180,10 @@ def child_states():
     return {}
 
 
-def session_data(sid, states, seen, history=None):
+def session_data(sid, states, seen):
     base = AGY / "brain" / sid / ".system_generated"
     node = {"id": hashlib.sha256(sid.encode()).hexdigest()[:12],
-            "reports": visible_reports(base / "logs/transcript.jsonl", history), "children": []}
+            "reports": visible_reports(base / "logs/transcript.jsonl"), "children": []}
     children = {}
     for p in sorted((base / "subagents").glob("*.json")):
         meta = load_json(p)
@@ -293,17 +219,11 @@ def session_data(sid, states, seen, history=None):
 
 
 def snapshot():
-    live = active_terminals()
+    live = active_locks()
     states = child_states() if live else {}
     sessions = []
-    for sid in sorted(live):
-        ttys = live[sid]
-        history = None
-        if ttys != {None}:
-            history = terminal_history(next(iter(ttys))) if len(ttys) == 1 else ""
-        session = session_data(sid, states, {sid}, history)
-        session["reportSource"] = ("会话记录" if history is None else
-                                   "已核对终端滚屏" if history else "终端滚屏暂不可读")
+    for sid in live:
+        session = session_data(sid, states, {sid})
         session["messages"] = human_messages(AGY / "brain" / sid / ".system_generated", sid)
         sessions.append(session)
         marker = KEY.parent / "inbox" / session["id"] / "connected"

@@ -100,23 +100,14 @@ class AgySessionReportsTest(unittest.TestCase):
             ("local", "owner text"), ("local", "此条报告含有疑似凭据信息，已隐藏。"), ("classmate", "classmate text")
         ])
 
-    def test_same_conversation_interleaved_runs_only_show_terminal_reports(self):
+    def test_same_conversation_includes_visible_reports_from_both_runs(self):
         base = dict(source="MODEL", type="PLANNER_RESPONSE", status="DONE")
         inputs = [(3263, "20:29:52", "已正常上卡运行"), (3176, "20:29:58", "另一条执行说锁忙"),
                   (3265, "20:30:01", "150 秒后回来查 `CAMP`"), (3178, "20:30:12", "stdout 有缓冲")]
         events = [dict(base, step_index=i, created_at=t, content=body) for i, t, body in inputs]
-        history = reports.display_text("已正常上卡运行\nScheduled timer\n150 秒后\n 回来查 CAMP\n")
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp) / "transcript.jsonl"
             p.write_text("\n".join(json.dumps(e) for e in events))
-            self.assertEqual([r["time"] for r in reports.visible_reports(p, history)], ["20:30:01", "20:29:52"])
-            self.assertEqual(reports.visible_reports(p, ""), [])
-            self.assertEqual(len(reports.visible_reports(p)), 4)
-
-    def test_terminal_mapping_uses_the_agy_process_owning_each_lock(self):
-        sid = "10000000-0000-0000-0000-000000000001"
-        def proc(pid, cwd, tty):
-            return f"p{pid}\nfcwd\nn{cwd}\nf0\nn{tty}\nf9\nn{reports.AGY}/presence/{sid}.lock\n"
-        output = proc(1, reports.PROJECT, "/dev/ttys004") + proc(2, reports.PROJECT.parent, "/dev/ttys003")
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output, stderr="")):
-            self.assertEqual(reports.active_terminals(), {sid: {"/dev/ttys004"}})
+            self.assertEqual(reports.visible_reports(p), [
+                {"time": t, "text": body} for _, t, body in reversed(inputs)
+            ])
