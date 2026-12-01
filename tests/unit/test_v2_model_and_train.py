@@ -600,6 +600,23 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 o_dist = inv_ag.teacher.forward_upper(_make_obs(kind_id, aid_base, dup))
                 self.assertGreater(float((o_dist["logits"][0, 0] - o_dist["logits"][0, 1]).abs()), 1e-3)
 
+    def test_evaluate_checkpoint_upper_lookahead(self) -> None:
+        from dataclasses import asdict
+
+        cfg = TrainConfig(model=_tiny_model_cfg(), use_bf16=False)
+        ag = AgentV2(cfg.model)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_p = Path(td) / "tiny.pt"
+            torch.save({"round": 1, "agent": ag.state_dict(), "config": asdict(cfg)}, ckpt_p)
+            res = evaluate_checkpoint(
+                ckpt_p, games=2, slots=2, seed=4242, mode="no-search",
+                upper_lookahead=True, upper_lookahead_blend=0.5,
+                num_threads=2, device_str="cpu",
+            )
+            self.assertEqual(res["games"], 2)
+            self.assertTrue(res["upper_lookahead"])
+            self.assertGreater(res["upper_lookahead_calls"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

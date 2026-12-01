@@ -14,7 +14,7 @@ import sts_v2_native as C
 from .config import ModelConfig, RewardSettings, SearchConfig, TrainConfig
 from .model import AgentV2
 from .probes import run_resource_value_probes
-from .rollout import RoomPrefixBank, _to_device_dict, run_batched_mcts
+from .rollout import RoomPrefixBank, _to_device_dict, run_batched_mcts, score_upper_lookahead_batch
 
 
 @torch.no_grad()
@@ -36,6 +36,8 @@ def evaluate_checkpoint(
     use_teacher_exit: bool = False,
     robust_q_norm: bool = False,
     root_prior_mix: float = 0.0,
+    upper_lookahead: bool = False,
+    upper_lookahead_blend: float = 0.5,
     override_upper_slot_invariant: bool | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
@@ -67,6 +69,8 @@ def evaluate_checkpoint(
 
     B = min(slots, games)
     env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
+    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
+    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_game_seed = seed + B
@@ -87,6 +91,8 @@ def evaluate_checkpoint(
     tot_combat_roots = 0
     tot_mid_evals = 0
     tot_exit_evals = 0
+    upper_la_calls = 0
+    upper_la_changed = 0
     tier_counts = [0, 0, 0]
     t0 = time.perf_counter()
 
@@ -104,14 +110,45 @@ def evaluate_checkpoint(
             u_t = _to_device_dict(u_obs, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 u_out = agent.teacher.forward_upper(u_t)
-            logits = u_out["logits"]
+            logits = u_out["logits"].float()
             if temperature <= 1e-6:
                 choice = logits.argmax(dim=-1).cpu().numpy()
             else:
                 probs = F.softmax(logits / temperature, dim=-1) * u_out["legal_mask"].float()
                 choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1).cpu().numpy()
+            la_k_list: list[int] = []
+            la_src: list[int] = []
+            la_legs: list[list[int]] = []
+            la_nonces: list[int] = []
             for k, sid in enumerate(u_ids):
-                actions[sid] = int(u_obs["legal_action_id"][k, int(choice[k])])
+                nl = int(u_obs["n_legal"][k])
+                la = u_obs["legal_action_id"][k, :nl].tolist()
+                actions[sid] = int(la[int(choice[k])])
+                if upper_lookahead and 2 <= nl <= 24:
+                    la_k_list.append(k)
+                    la_src.append(int(sid))
+                    la_legs.append(la)
+                    la_nonces.append(int(rng.integers(1, 2**62)))
+            if la_k_list:
+                assert scratch_env is not None and cs_env is not None
+                q_list = score_upper_lookahead_batch(
+                    env, scratch_env, cs_env, agent,
+                    la_src, la_legs, la_nonces, device, use_bf16,
+                )
+                for k, la, q1 in zip(la_k_list, la_legs, q_list):
+                    sid = int(u_ids[k])
+                    pi_idx = int(choice[k])
+                    upper_la_calls += 1
+                    if upper_lookahead_blend >= 0.999:
+                        best_idx = int(np.argmax(q1))
+                    else:
+                        nl = len(la)
+                        lp = F.log_softmax(logits[k, :nl], dim=-1).cpu().numpy()
+                        q_norm = (q1 - q1.mean()) / (q1.std() + 1e-6)
+                        best_idx = int(np.argmax(upper_lookahead_blend * q_norm + (1.0 - upper_lookahead_blend) * lp))
+                    if best_idx != pi_idx:
+                        upper_la_changed += 1
+                    actions[sid] = int(la[best_idx])
 
         # Combat
         c_ids = np.where(active & (phases == C.PHASE_COMBAT))[0].astype(np.int32)
@@ -248,6 +285,10 @@ def evaluate_checkpoint(
         "combat_roots": tot_combat_roots,
         "avg_evals_per_root": (tot_mid_evals + tot_exit_evals) / max(1, tot_combat_roots),
         "budget_tier_counts": tier_counts,
+        "upper_lookahead": upper_lookahead,
+        "upper_lookahead_blend": upper_lookahead_blend if upper_lookahead else 0.0,
+        "upper_lookahead_calls": upper_la_calls,
+        "upper_lookahead_changed": upper_la_changed,
         "behavior_rates": beh_rates,
         "behavior": beh,
         "probes": probes,
@@ -272,6 +313,8 @@ def main() -> None:
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--robust-q-norm", action="store_true")
     p.add_argument("--root-prior-mix", type=float, default=0.0)
+    p.add_argument("--upper-lookahead", action="store_true")
+    p.add_argument("--upper-lookahead-blend", type=float, default=0.5)
     p.add_argument("--override-upper-slot-invariant", action="store_true")
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
@@ -297,6 +340,8 @@ def main() -> None:
             use_teacher_exit=args.use_teacher_exit,
             robust_q_norm=args.robust_q_norm,
             root_prior_mix=args.root_prior_mix,
+            upper_lookahead=args.upper_lookahead,
+            upper_lookahead_blend=args.upper_lookahead_blend,
             override_upper_slot_invariant=True if args.override_upper_slot_invariant else None,
             num_threads=args.num_threads,
         )
