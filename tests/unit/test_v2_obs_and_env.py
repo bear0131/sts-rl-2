@@ -741,6 +741,87 @@ class TestV2ObsAndEnv(unittest.TestCase):
         # Lethal END_TURN stays strictly worse than surviving DEFEND in f[1]
         self.assertLess(float(f_rob[0, idx_end, 1]), float(f_rob[0, idx_def, 1]))
 
+    def test_env_replay_state_bit_for_bit_resume(self):
+        """get_replay_state() / load_replay_state() must restore all in-flight envs bit-for-bit
+        across upper, combat, exit-anchor, and multi-episode auto-reset transitions, and support
+        chained save/reload without drift.
+        """
+        N = 16
+        env1 = C.VecStsEnv(N, ascension=20, base_seed=777123, num_threads=4)
+        rng = np.random.default_rng(9991)
+
+        def _pick_actions(env):
+            phases, _, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(N, dtype=np.int32)
+            u_ids = np.where(phases == C.PHASE_UPPER)[0].astype(np.int32)
+            c_ids = np.where(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+            if len(u_ids):
+                uo = env.encode_upper_batch(u_ids)
+                for k, s in enumerate(u_ids):
+                    nl = int(uo["n_legal"][k])
+                    acts[s] = int(uo["legal_action_id"][k, int(rng.integers(0, nl))])
+            if len(c_ids):
+                co = env.encode_combat_batch(c_ids)
+                for k, s in enumerate(c_ids):
+                    nl = int(co["n_legal"][k])
+                    acts[s] = int(co["legal_action_id"][k, int(rng.integers(0, nl))])
+            return acts
+
+        # Advance 180 steps so slots spread across upper, combat, exit anchors, and auto-resets
+        for _ in range(180):
+            env1.step_all(_pick_actions(env1), True)
+
+        state = env1.get_replay_state()
+        self.assertEqual(state["format"], "sts2-v2-env-replay-v1")
+        self.assertEqual(state["num_envs"], N)
+        self.assertGreater(len(state["action_history"]), 0)
+
+        # Load into a brand-new VecStsEnv initialized with a completely different base_seed
+        env2 = C.VecStsEnv(N, ascension=20, base_seed=111111, num_threads=4)
+        env2.load_replay_state(state)
+
+        # 1. Immediate bit-for-bit state & observation match across all 16 slots
+        ph1, _, r1, a1, f1 = env1.get_phases_and_versions()
+        ph2, _, r2, a2, f2 = env2.get_phases_and_versions()
+        np.testing.assert_array_equal(ph1, ph2)
+        np.testing.assert_array_equal(r1, r2)
+        np.testing.assert_array_equal(a1, a2)
+        np.testing.assert_array_equal(f1, f2)
+        for i in range(N):
+            info1 = env1.slot_info(i)
+            info2 = env2.slot_info(i)
+            for k in info1:
+                if k == "prefix_version":
+                    continue
+                self.assertEqual(info1[k], info2[k], msg=f"slot {i} field {k}")
+
+        u_ids = np.where(ph1 == C.PHASE_UPPER)[0].astype(np.int32)
+        c_ids = np.where(ph1 == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(u_ids):
+            uo1, uo2 = env1.encode_upper_batch(u_ids), env2.encode_upper_batch(u_ids)
+            for k in uo1:
+                np.testing.assert_array_equal(uo1[k], uo2[k], err_msg=f"upper {k}")
+        if len(c_ids):
+            co1, co2 = env1.encode_combat_batch(c_ids), env2.encode_combat_batch(c_ids)
+            for k in co1:
+                np.testing.assert_array_equal(co1[k], co2[k], err_msg=f"combat {k}")
+
+        # 2. Step BOTH envs identically for 60 more steps (including subsequent auto-resets via nextSeed!)
+        for _ in range(60):
+            acts = _pick_actions(env1)
+            rew1, dn1, tr1, p1, _ = env1.step_all(acts, True)
+            rew2, dn2, tr2, p2, _ = env2.step_all(acts, True)
+            np.testing.assert_array_equal(rew1, rew2)
+            np.testing.assert_array_equal(dn1, dn2)
+            np.testing.assert_array_equal(tr1, tr2)
+            np.testing.assert_array_equal(p1, p2)
+
+        # 3. Chained save -> reload matches bit-for-bit too!
+        state2 = env2.get_replay_state()
+        np.testing.assert_array_equal(state2["episode_seeds"], env1.get_replay_state()["episode_seeds"])
+        np.testing.assert_array_equal(state2["next_seeds"], env1.get_replay_state()["next_seeds"])
+        np.testing.assert_array_equal(state2["action_history"], env1.get_replay_state()["action_history"])
+
 
 if __name__ == "__main__":
     unittest.main()

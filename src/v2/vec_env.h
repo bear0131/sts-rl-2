@@ -247,7 +247,9 @@ struct EnvSlot {
     bool inBattle = false;
     bool atExitAnchor = false;
     std::uint64_t prefixVersion = 1;
+    std::uint64_t episodeStartSeed = 1;
     std::uint64_t nextSeed = 1;
+    std::vector<std::int32_t> actionHistory;
     int episodeSteps = 0;
     float episodeReward = 0.0f;
     int clearedAct3 = 0;
@@ -314,6 +316,8 @@ public:
     void resetSlot(int idx, std::uint64_t overrideSeed = 0) {
         auto &s = slots_[idx];
         const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
+        s.episodeStartSeed = seed;
+        s.actionHistory.clear();
         s.gc = GameContext(CharacterClass::IRONCLAD, seed, ascension_);
         s.bc = BattleContext{};
         s.cursor = {};
@@ -566,6 +570,40 @@ public:
         });
     }
 
+    // Deterministic parallel replay restore for all numEnvs_ slots (preserves exact in-flight
+    // GameContext, BattleContext, RewardCursor, RNG streams, and nextSeed across resume).
+    void loadReplayState(
+        const std::uint64_t *episodeSeeds,
+        const std::uint64_t *nextSeeds,
+        const std::int32_t *offsets,
+        const std::int32_t *actions,
+        int totalActions
+    ) {
+        completed_.clear();
+        beh_ = {};
+        pool_.parallelFor(numEnvs_, [&](int i, int) {
+            const int beg = offsets[i];
+            const int end = offsets[i + 1];
+            if (beg < 0 || end < beg || end > totalActions) {
+                throw std::invalid_argument("invalid replay action offsets");
+            }
+            resetSlot(i, episodeSeeds[i]);
+            std::vector<EpisodeRecord> dummyComp;
+            BehaviorCounters dummyBeh{};
+            for (int k = beg; k < end; ++k) {
+                float rew = 0.0f;
+                bool done = false;
+                bool trunc = false;
+                stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh);
+                if (done || trunc) {
+                    throw std::runtime_error("in-flight replay episode terminated unexpectedly");
+                }
+            }
+            slots_[i].nextSeed = nextSeeds[i];
+            ++slots_[i].prefixVersion;
+        });
+    }
+
 private:
     void syncBattleEntry(
         int idx,
@@ -701,6 +739,7 @@ private:
         outRew = 0.0f;
         outDone = false;
         outTrunc = false;
+        s.actionHistory.push_back(actionId);
 
         if (s.atExitAnchor) {
             // Settle completed combat into GameContext

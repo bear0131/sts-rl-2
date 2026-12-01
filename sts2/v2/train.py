@@ -116,6 +116,7 @@ def _save_checkpoint(
     rng_rollout: np.random.Generator,
     rng_update: np.random.Generator,
     keep_last: int,
+    env_replay: dict[str, Any] | None = None,
 ) -> Path:
     rdir = run_dir / f"rank{rank}"
     rdir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +135,8 @@ def _save_checkpoint(
         "rng_rollout": rng_rollout.bit_generator.state,
         "rng_update": rng_update.bit_generator.state,
     }
+    if env_replay is not None:
+        payload["env_replay"] = env_replay
     torch.save(payload, tmp_path)
     tmp_path.replace(final_path)
 
@@ -400,6 +403,7 @@ def main() -> None:
         rng_rollout = np.random.default_rng(cfg.base_seed + rank * 104729 + 17)
         rng_update = np.random.default_rng(cfg.base_seed + rank * 104729 + 99)
         start_round = 0
+        loaded_env_replay: dict[str, Any] | None = None
 
         ckpt_path = args.resume or _find_latest_checkpoint(run_dir, rank)
         if ckpt_path is not None and ckpt_path.exists():
@@ -427,6 +431,8 @@ def main() -> None:
                     rng_rollout.bit_generator.state = ckpt["rng_rollout"]
                 if "rng_update" in ckpt:
                     rng_update.bit_generator.state = ckpt["rng_update"]
+                if "env_replay" in ckpt:
+                    loaded_env_replay = ckpt["env_replay"]
                 start_round = int(ckpt["round"])
             print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only}, added_adapters={added_adapters})", flush=True)
         else:
@@ -447,6 +453,18 @@ def main() -> None:
             num_threads=cfg.num_threads,
             reward_config=_make_reward_cfg(cfg.reward),
         )
+        if (
+            loaded_env_replay is not None
+            and hasattr(env, "load_replay_state")
+            and int(loaded_env_replay.get("num_envs", -1)) == cfg.num_envs
+            and int(loaded_env_replay.get("ascension", -1)) == cfg.ascension
+        ):
+            env.load_replay_state(loaded_env_replay)
+            mean_hist = float(len(loaded_env_replay["action_history"])) / max(1, cfg.num_envs)
+            print(
+                f"[rank{rank}] restored {cfg.num_envs} in-flight env states from checkpoint (mean_actions={mean_hist:.1f})",
+                flush=True,
+            )
         inventories = (run_dir / "monitor-inventories.enabled").is_file()
         if inventories and not hasattr(env, "enable_inventory"):
             logging.error("Inventory capture requires the matching sts_v2_native release")
@@ -498,7 +516,11 @@ def main() -> None:
             if rank == 0 and cfg.probe_every_rounds > 0 and (round_idx % cfg.probe_every_rounds == 0 or step_r == 1):
                 probes = run_resource_value_probes(agent, device, use_bf16=cfg.use_bf16, n_seeds=32)
 
-            _save_checkpoint(run_dir, rank, round_idx, agent, adam, muon, cfg, rng_rollout, rng_update, cfg.keep_last)
+            env_replay = env.get_replay_state() if hasattr(env, "get_replay_state") else None
+            _save_checkpoint(
+                run_dir, rank, round_idx, agent, adam, muon, cfg,
+                rng_rollout, rng_update, cfg.keep_last, env_replay=env_replay,
+            )
             if rank == 0 and cfg.milestone_every > 0 and (round_idx % cfg.milestone_every == 0):
                 mpath = rdir / f"milestone-{round_idx}.pt"
                 mtmp = rdir / f"milestone-{round_idx}.pt.tmp"

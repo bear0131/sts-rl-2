@@ -1031,6 +1031,69 @@ PYBIND11_MODULE(sts_v2_native, m) {
             }
             return py::make_tuple(rewards, dones, truncs, phases, screens);
         })
+        .def("get_replay_state", [](const VecStsEnv &env) {
+            const int N = env.numEnvs();
+            auto epSeeds = makeArr<std::uint64_t>({N});
+            auto nxtSeeds = makeArr<std::uint64_t>({N});
+            auto offsets = makeArr<std::int32_t>({N + 1});
+            auto *epPtr = epSeeds.mutable_data();
+            auto *nxPtr = nxtSeeds.mutable_data();
+            auto *offPtr = offsets.mutable_data();
+            std::int32_t tot = 0;
+            offPtr[0] = 0;
+            for (int i = 0; i < N; ++i) {
+                const auto &s = env.slot(i);
+                epPtr[i] = s.episodeStartSeed;
+                nxPtr[i] = s.nextSeed;
+                tot += static_cast<std::int32_t>(s.actionHistory.size());
+                offPtr[i + 1] = tot;
+            }
+            auto acts = makeArr<std::int32_t>({tot});
+            auto *aPtr = acts.mutable_data();
+            std::int32_t pos = 0;
+            for (int i = 0; i < N; ++i) {
+                const auto &h = env.slot(i).actionHistory;
+                if (!h.empty()) {
+                    std::memcpy(aPtr + pos, h.data(), h.size() * sizeof(std::int32_t));
+                    pos += static_cast<std::int32_t>(h.size());
+                }
+            }
+            py::dict d;
+            d["format"] = "sts2-v2-env-replay-v1";
+            d["num_envs"] = N;
+            d["ascension"] = env.ascension();
+            d["episode_seeds"] = epSeeds;
+            d["next_seeds"] = nxtSeeds;
+            d["action_offsets"] = offsets;
+            d["action_history"] = acts;
+            return d;
+        })
+        .def("load_replay_state", [](VecStsEnv &env, const py::dict &d) {
+            const int N = py::cast<int>(d["num_envs"]);
+            const int asc = py::cast<int>(d["ascension"]);
+            if (N != env.numEnvs()) {
+                throw std::invalid_argument("replay num_envs mismatch");
+            }
+            if (asc != env.ascension()) {
+                throw std::invalid_argument("replay ascension mismatch");
+            }
+            auto epSeeds = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(d["episode_seeds"]);
+            auto nxtSeeds = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(d["next_seeds"]);
+            auto offsets = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["action_offsets"]);
+            auto acts = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["action_history"]);
+            if (epSeeds.size() != N || nxtSeeds.size() != N || offsets.size() != N + 1) {
+                throw std::invalid_argument("replay array shape mismatch");
+            }
+            const auto *epPtr = epSeeds.data();
+            const auto *nxPtr = nxtSeeds.data();
+            const auto *offPtr = offsets.data();
+            const auto *aPtr = acts.data();
+            const int tot = static_cast<int>(acts.size());
+            {
+                py::gil_scoped_release rel;
+                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot);
+            }
+        })
         .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {
             auto &s = env.slot(idx);
             std::vector<std::int32_t> acts(env.numEnvs(), 0);
