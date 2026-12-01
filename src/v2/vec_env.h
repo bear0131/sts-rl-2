@@ -249,7 +249,6 @@ struct EnvSlot {
     std::uint64_t prefixVersion = 1;
     std::uint64_t episodeStartSeed = 1;
     std::uint64_t nextSeed = 1;
-    std::vector<std::int32_t> actionHistory;
     int episodeSteps = 0;
     float episodeReward = 0.0f;
     int clearedAct3 = 0;
@@ -272,14 +271,16 @@ struct EnvSlot {
 struct GameInventory {
     std::uint64_t seed;
     int act, floor, hp, maxHp, gold, actions, phase;
+    int slot = -1;
     bool terminal = false, won = false, truncated = false;
     double finishedAt = 0;
     std::vector<std::pair<CardId, int>> cards;
     std::vector<RelicId> relics;
+    std::vector<std::int32_t> actionHistory;
 };
 
 inline GameInventory gameInventory(const EnvSlot &s) {
-    GameInventory row{s.gc.seed, s.gc.act, s.gc.floorNum,
+    GameInventory row{s.episodeStartSeed ? s.episodeStartSeed : s.gc.seed, s.gc.act, s.gc.floorNum,
         s.inBattle ? s.bc.player.curHp : s.gc.curHp,
         s.inBattle ? s.bc.player.maxHp : s.gc.maxHp,
         s.inBattle ? static_cast<int>(s.bc.player.gold) : s.gc.gold, s.episodeSteps, s.phase()};
@@ -297,7 +298,8 @@ public:
           ascension_(ascension),
           cfg_(cfg),
           pool_(numThreads),
-          slots_(numEnvs) {
+          slots_(numEnvs),
+          slotActionHistory_(numEnvs) {
         for (int i = 0; i < numEnvs_; ++i) {
             slots_[i].nextSeed = baseSeed + static_cast<std::uint64_t>(i) * 1000003ULL + 1ULL;
             resetSlot(i);
@@ -307,6 +309,12 @@ public:
     int numEnvs() const { return numEnvs_; }
     void enableInventory() { lastInventories_.resize(numEnvs_); }
     const std::optional<GameInventory> &lastInventory(int i) const { return lastInventories_.at(i); }
+    const std::vector<std::int32_t> &actionHistory(int i) const { return slotActionHistory_.at(i); }
+    std::vector<GameInventory> drainNotableInventories() {
+        std::vector<GameInventory> res;
+        res.swap(notableCompleted_);
+        return res;
+    }
     int ascension() const { return ascension_; }
     const RewardConfig &config() const { return cfg_; }
     ThreadPool &pool() { return pool_; }
@@ -317,7 +325,7 @@ public:
         auto &s = slots_[idx];
         const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
         s.episodeStartSeed = seed;
-        s.actionHistory.clear();
+        slotActionHistory_[idx].clear();
         s.gc = GameContext(CharacterClass::IRONCLAD, seed, ascension_);
         s.bc = BattleContext{};
         s.cursor = {};
@@ -333,7 +341,7 @@ public:
         float dummyRew = 0.0f;
         bool dummyDone = false;
         std::vector<EpisodeRecord> dummyComp;
-        syncBattleEntry(idx, false, dummyRew, dummyDone, dummyComp);
+        syncBattleEntry(idx, false, dummyRew, dummyDone, dummyComp, nullptr);
     }
 
     // Step all `numEnvs_` slots in parallel.
@@ -349,6 +357,7 @@ public:
     ) {
         const int nt = pool_.numThreads();
         std::vector<std::vector<EpisodeRecord>> threadCompleted(nt);
+        std::vector<std::vector<GameInventory>> threadNotable(nt);
         std::vector<BehaviorCounters> threadBeh(nt);
 
         pool_.parallelFor(numEnvs_, [&](int i, int tid) {
@@ -357,7 +366,8 @@ public:
             bool trunc = false;
             if (actions[i] >= 0) {
                 stepSlotInternal(i, actions[i], autoReset, rew, done, trunc,
-                                 threadCompleted[tid], threadBeh[tid]);
+                                 threadCompleted[tid], threadBeh[tid],
+                                 &threadNotable[tid], true);
             }
             outRewards[i] = rew;
             outDones[i] = done ? 1 : 0;
@@ -368,6 +378,10 @@ public:
 
         for (int t = 0; t < nt; ++t) {
             completed_.insert(completed_.end(), threadCompleted[t].begin(), threadCompleted[t].end());
+            notableCompleted_.insert(
+                notableCompleted_.end(),
+                std::make_move_iterator(threadNotable[t].begin()),
+                std::make_move_iterator(threadNotable[t].end()));
             beh_.camp_both_opp += threadBeh[t].camp_both_opp;
             beh_.camp_both_smith += threadBeh[t].camp_both_smith;
             beh_.camp_fullhp_opp += threadBeh[t].camp_fullhp_opp;
@@ -452,7 +466,7 @@ public:
     ) {
         std::vector<EpisodeRecord> tmpComp;
         BehaviorCounters tmpBeh{};
-        stepSlotInternal(idx, actionId, false, outRew, outDone, outTrunc, tmpComp, tmpBeh);
+        stepSlotInternal(idx, actionId, false, outRew, outDone, outTrunc, tmpComp, tmpBeh, nullptr, false);
         outPhase = slots_[idx].phase();
     }
 
@@ -594,7 +608,7 @@ public:
                 float rew = 0.0f;
                 bool done = false;
                 bool trunc = false;
-                stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh);
+                stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
                 if (done || trunc) {
                     throw std::runtime_error("in-flight replay episode terminated unexpectedly");
                 }
@@ -610,7 +624,8 @@ private:
         bool autoReset,
         float &outRew,
         bool &outDone,
-        std::vector<EpisodeRecord> &compOut
+        std::vector<EpisodeRecord> &compOut,
+        std::vector<GameInventory> *notableOut
     ) {
         auto &s = slots_[idx];
         if (s.gc.outcome == GameOutcome::UNDECIDED && s.gc.screenState == ScreenState::BATTLE && !s.inBattle) {
@@ -634,7 +649,7 @@ private:
                 s.atExitAnchor = false;
                 outRew = 0.0f;
                 outDone = true;
-                compOut.push_back(makeEpisodeRecord(s, false));
+                compOut.push_back(makeEpisodeRecord(idx, s, false, notableOut));
                 if (autoReset) resetSlot(idx);
             } else {
                 s.atExitAnchor = false;
@@ -733,13 +748,17 @@ private:
         bool &outDone,
         bool &outTrunc,
         std::vector<EpisodeRecord> &compOut,
-        BehaviorCounters &behOut
+        BehaviorCounters &behOut,
+        std::vector<GameInventory> *notableOut,
+        bool recordHistory
     ) {
         auto &s = slots_[idx];
         outRew = 0.0f;
         outDone = false;
         outTrunc = false;
-        s.actionHistory.push_back(actionId);
+        if (recordHistory) {
+            slotActionHistory_[idx].push_back(actionId);
+        }
 
         if (s.atExitAnchor) {
             // Settle completed combat into GameContext
@@ -764,18 +783,18 @@ private:
 
             if (naturalEnd) {
                 outDone = true;
-                compOut.push_back(makeEpisodeRecord(s, false));
+                compOut.push_back(makeEpisodeRecord(idx, s, false, notableOut));
                 if (autoReset) resetSlot(idx);
                 return;
             }
             if (s.episodeSteps >= cfg_.max_episode_steps) {
                 outTrunc = true;
-                compOut.push_back(makeEpisodeRecord(s, true));
+                compOut.push_back(makeEpisodeRecord(idx, s, true, notableOut));
                 if (autoReset) resetSlot(idx);
                 return;
             }
             // Note: on A20 Act 3 Boss 1 -> Boss 2, screenState is immediately BATTLE!
-            syncBattleEntry(idx, autoReset, outRew, outDone, compOut);
+            syncBattleEntry(idx, autoReset, outRew, outDone, compOut, notableOut);
             return;
         }
 
@@ -789,7 +808,7 @@ private:
                 s.atExitAnchor = false;
                 outRew = 0.0f;
                 outDone = true;
-                compOut.push_back(makeEpisodeRecord(s, false));
+                compOut.push_back(makeEpisodeRecord(idx, s, false, notableOut));
                 if (autoReset) resetSlot(idx);
                 return;
             }
@@ -800,7 +819,7 @@ private:
             }
             if (s.episodeSteps >= cfg_.max_episode_steps) {
                 outTrunc = true;
-                compOut.push_back(makeEpisodeRecord(s, true));
+                compOut.push_back(makeEpisodeRecord(idx, s, true, notableOut));
                 if (autoReset) resetSlot(idx);
                 return;
             }
@@ -827,22 +846,27 @@ private:
 
         if (naturalEnd) {
             outDone = true;
-            compOut.push_back(makeEpisodeRecord(s, false));
+            compOut.push_back(makeEpisodeRecord(idx, s, false, notableOut));
             if (autoReset) resetSlot(idx);
             return;
         }
         if (s.episodeSteps >= cfg_.max_episode_steps) {
             outTrunc = true;
-            compOut.push_back(makeEpisodeRecord(s, true));
+            compOut.push_back(makeEpisodeRecord(idx, s, true, notableOut));
             if (autoReset) resetSlot(idx);
             return;
         }
-        syncBattleEntry(idx, autoReset, outRew, outDone, compOut);
+        syncBattleEntry(idx, autoReset, outRew, outDone, compOut, notableOut);
     }
 
-    EpisodeRecord makeEpisodeRecord(const EnvSlot &s, bool truncated) {
+    EpisodeRecord makeEpisodeRecord(
+        int idx,
+        const EnvSlot &s,
+        bool truncated,
+        std::vector<GameInventory> *notableOut
+    ) {
         EpisodeRecord r;
-        r.seed = s.gc.seed;
+        r.seed = s.episodeStartSeed ? s.episodeStartSeed : s.gc.seed;
         r.heart_win = (!truncated && cfg_.enable_act4 && s.gc.act == 4 &&
                        s.gc.outcome == GameOutcome::PLAYER_VICTORY) ? 1 : 0;
         r.act3_clear = s.clearedAct3;
@@ -855,12 +879,19 @@ private:
         r.total_reward = s.episodeReward;
         if (!lastInventories_.empty()) {
             auto last = gameInventory(s);
+            last.slot = idx;
             last.terminal = true;
             last.won = r.heart_win;
             last.truncated = truncated;
             last.finishedAt = std::chrono::duration<double>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            lastInventories_[&s - slots_.data()] = std::move(last);
+            if (last.won || last.act >= 4) {
+                last.actionHistory = slotActionHistory_[idx];
+                if (notableOut != nullptr) {
+                    notableOut->push_back(last);
+                }
+            }
+            lastInventories_[idx] = std::move(last);
         }
         return r;
     }
@@ -870,7 +901,9 @@ private:
     RewardConfig cfg_;
     ThreadPool pool_;
     std::vector<EnvSlot> slots_;
+    std::vector<std::vector<std::int32_t>> slotActionHistory_;
     std::vector<std::optional<GameInventory>> lastInventories_;
+    std::vector<GameInventory> notableCompleted_;
     std::vector<EpisodeRecord> completed_;
     BehaviorCounters beh_{};
 };

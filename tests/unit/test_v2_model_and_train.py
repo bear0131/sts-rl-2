@@ -815,16 +815,28 @@ class TestV2ModelAndTrain(unittest.TestCase):
         class _FakeEnv:
             ascension = 20
             num_envs = 3
-            def __init__(self, rows):
+            def __init__(self, rows, notable=None):
                 self._rows = rows
+                self._notable = list(notable or [])
             def inventory_rows(self):
                 return self._rows
+            def drain_notable_inventories(self):
+                out, self._notable = self._notable, []
+                return out
 
         win_row = {
             "slot": 0, "seed": "79689741", "act": 4, "floor": 56, "hp": 21, "max_hp": 92,
             "gold": 120, "actions": 616, "terminal": True, "phase": "game_over",
             "source": "last_completed", "result": "won", "finished_at": 1001.5,
             "deck": [["Perfected Strike", 1]], "relics": ["Burning Blood"],
+            "action_history": [40, 0, 17, 63],
+        }
+        overwritten_win = {
+            "slot": 2, "seed": "2079689847", "act": 4, "floor": 56, "hp": 14, "max_hp": 94,
+            "gold": 88, "actions": 765, "terminal": True, "phase": "game_over",
+            "source": "last_completed", "result": "won", "finished_at": 1001.8,
+            "deck": [["Perfected Strike", 1]], "relics": ["Runic Dome"],
+            "action_history": [41, 2, 10, 0],
         }
         a4_loss = {
             "slot": 1, "seed": "20271228", "act": 4, "floor": 56, "hp": 0, "max_hp": 80,
@@ -840,8 +852,8 @@ class TestV2ModelAndTrain(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as td:
             rdir = Path(td)
-            # Round 10: win + a4_loss + a2_loss
-            _publish_inventory(_FakeEnv([win_row, a4_loss, a2_loss]), rdir, "run1", 0, 10, "sha10")
+            # Round 10: win + a4_loss + a2_loss, plus overwritten_win preserved via drain_notable_inventories!
+            _publish_inventory(_FakeEnv([win_row, a4_loss, a2_loss], notable=[overwritten_win, win_row]), rdir, "run1", 0, 10, "sha10")
             # Rounds 11..14: win_row lingers as last_completed; round-10.json gets rotated out!
             for r in range(11, 15):
                 _publish_inventory(_FakeEnv([win_row, a2_loss]), rdir, "run1", 0, r, f"sha{r}")
@@ -849,11 +861,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertFalse((inv_dir / "round-10.json").exists())
             self.assertTrue((inv_dir / "round-14.json").exists())
             lines = (inv_dir / "act4_archive.jsonl").read_text(encoding="utf8").splitlines()
-            self.assertEqual(len(lines), 2)
+            self.assertEqual(len(lines), 3)
             recs = [json.loads(x) for x in lines]
-            self.assertEqual([r["seed"] for r in recs], ["79689741", "20271228"])
-            self.assertEqual([r["result"] for r in recs], ["won", "lost"])
-            self.assertEqual([r["round"] for r in recs], [10, 10])
+            self.assertEqual([r["seed"] for r in recs], ["2079689847", "79689741", "20271228"])
+            self.assertEqual([r["result"] for r in recs], ["won", "won", "lost"])
+            self.assertEqual(recs[0]["action_history"], [41, 2, 10, 0])
+            self.assertEqual(recs[1]["action_history"], [40, 0, 17, 63])
+            self.assertEqual([r["round"] for r in recs], [10, 10, 10])
 
     def test_student_exit_independent_norm_scales_gradient_by_exit_count(self) -> None:
         torch.manual_seed(123)

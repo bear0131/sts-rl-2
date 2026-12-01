@@ -41,6 +41,7 @@ py::dict inventoryRow(const GameInventory &row, int slot) {
     d["source"] = row.terminal ? "last_completed" : "live";
     d["result"] = row.truncated ? "truncated" : row.won ? "won" : row.terminal ? "lost" : "running";
     if (row.terminal) d["finished_at"] = row.finishedAt;
+    if (!row.actionHistory.empty()) d["action_history"] = row.actionHistory;
     return d;
 }
 
@@ -653,6 +654,13 @@ PYBIND11_MODULE(sts_v2_native, m) {
             }
             return rows;
         })
+        .def("drain_notable_inventories", [](VecStsEnv &env) {
+            py::list rows;
+            for (const auto &row : env.drainNotableInventories()) {
+                rows.append(inventoryRow(row, row.slot));
+            }
+            return rows;
+        })
         .def_property_readonly("ascension", &VecStsEnv::ascension)
         .def("reset_slot", &VecStsEnv::resetSlot, py::arg("idx"), py::arg("seed") = 0)
         .def("get_phases_and_versions", [](const VecStsEnv &env) {
@@ -1045,14 +1053,14 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 const auto &s = env.slot(i);
                 epPtr[i] = s.episodeStartSeed;
                 nxPtr[i] = s.nextSeed;
-                tot += static_cast<std::int32_t>(s.actionHistory.size());
+                tot += static_cast<std::int32_t>(env.actionHistory(i).size());
                 offPtr[i + 1] = tot;
             }
             auto acts = makeArr<std::int32_t>({tot});
             auto *aPtr = acts.mutable_data();
             std::int32_t pos = 0;
             for (int i = 0; i < N; ++i) {
-                const auto &h = env.slot(i).actionHistory;
+                const auto &h = env.actionHistory(i);
                 if (!h.empty()) {
                     std::memcpy(aPtr + pos, h.data(), h.size() * sizeof(std::int32_t));
                     pos += static_cast<std::int32_t>(h.size());

@@ -822,6 +822,52 @@ class TestV2ObsAndEnv(unittest.TestCase):
         np.testing.assert_array_equal(state2["next_seeds"], env1.get_replay_state()["next_seeds"])
         np.testing.assert_array_equal(state2["action_history"], env1.get_replay_state()["action_history"])
 
+    def test_notable_act4_inventory_captures_action_history_and_survives_overwrite(self):
+        cfg = C.RewardConfig()
+        cfg.max_episode_steps = 3
+        env = C.VecStsEnv(2, ascension=20, base_seed=5555, num_threads=2, reward_config=cfg)
+        env.enable_inventory()
+        # Slot 0: advance to Act 4 so its terminal snapshot is notable and captures action_history;
+        # Slot 1: stays in Act 1 so its terminal snapshot omits action_history.
+        env.test_transition_act(0, 4)
+        seed0 = int(env.slot_info(0)["seed"])
+        taken0 = []
+        for _ in range(3):
+            u = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+            acts = np.array([int(u["legal_action_id"][0, 0]), int(u["legal_action_id"][1, 0])], dtype=np.int32)
+            taken0.append(int(acts[0]))
+            env.step_all(acts, True)
+
+        # Immediately force another Act 1 truncation in slot 0 to overwrite lastInventories_[0]!
+        for _ in range(3):
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(2, dtype=np.int32)
+            for i in range(2):
+                if ph[i] == C.PHASE_UPPER:
+                    acts[i] = int(env.encode_upper_batch(_slot_arr(i))["legal_action_id"][0, 0])
+                elif ph[i] == C.PHASE_COMBAT:
+                    acts[i] = int(env.encode_combat_batch(_slot_arr(i))["legal_action_id"][0, 0])
+            env.step_all(acts, True)
+
+        # Normal Act 1 last_completed rows must NOT bloat JSON with action_history
+        rows = env.inventory_rows()
+        last_rows = [r for r in rows if r["source"] == "last_completed"]
+        self.assertEqual(len(last_rows), 2)
+        for r in last_rows:
+            self.assertEqual(r["act"], 1)
+            self.assertNotIn("action_history", r)
+
+        # Notable queue must STILL retain the earlier Act 4 run with exact seed + action_history!
+        notable = env.drain_notable_inventories()
+        self.assertEqual(len(notable), 1)
+        rec = notable[0]
+        self.assertEqual(rec["slot"], 0)
+        self.assertEqual(rec["seed"], str(seed0))
+        self.assertEqual(rec["act"], 4)
+        self.assertEqual(rec["action_history"], taken0)
+        # Draining again is empty
+        self.assertEqual(env.drain_notable_inventories(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

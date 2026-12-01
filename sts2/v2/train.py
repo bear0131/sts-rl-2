@@ -98,12 +98,13 @@ def _publish_inventory(env, folder, name, rank, number, weight):
     try:
         captured_at = time.time()
         rows = env.inventory_rows()
+        extra_notable = env.drain_notable_inventories() if hasattr(env, "drain_notable_inventories") else []
         data = dict(schema_version=1, run_id=name, rank=rank, round=number, ascension=env.ascension,
                     slots=env.num_envs, weight_sha256=weight, captured_at=captured_at, rows=rows)
         tmp.write_text(json.dumps(data, separators=(",", ":"), allow_nan=False), encoding="utf8")
         tmp.replace(path)
         (directory / f"round-{number-3}.json").unlink(missing_ok=True)
-        notable = [
+        notable = list(extra_notable) + [
             r for r in rows
             if r.get("result") == "won" or (bool(r.get("terminal")) and int(r.get("act", 0)) >= 4)
         ]
