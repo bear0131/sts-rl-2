@@ -464,6 +464,12 @@ class TeacherV2(nn.Module):
             self.map_act_proj = nn.Linear(d, d, bias=False)
             nn.init.zeros_(self.map_act_proj.weight)
 
+        # Optional zero-init direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
+        self.bind_card_select_task = bool(getattr(cfg, "bind_card_select_task", False))
+        if self.bind_card_select_task:
+            self.card_sel_task_emb = nn.Embedding(12, d)
+            nn.init.zeros_(self.card_sel_task_emb.weight)
+
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
         return self.role_emb.weight[idx].to(device=device)
 
@@ -626,6 +632,10 @@ class TeacherV2(nn.Module):
         obj_tok = base + e1 + self._role(self.ROLE_UPPER_OBJ, dev)
         if self.use_upper_obj_flt_adapter:
             obj_tok = obj_tok + self.upper_obj_flt_adapter(flt, kind_e)
+        if self.bind_card_select_task:
+            seltype = obs["run_int"][:, 6].long().clamp(0, 11)
+            is_cs = (kind == 16).to(obj_tok.dtype).unsqueeze(-1)
+            obj_tok = obj_tok + (8.0 * self.card_sel_task_emb(seltype)).unsqueeze(1) * is_cs
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
 

@@ -257,6 +257,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--flt-adapter-scope", choices=["all", "deck", "upper_deck"], default="all")
     p.add_argument("--upper-slot-invariant", action="store_true")
     p.add_argument("--bind-map-action-dag", action="store_true")
+    p.add_argument("--bind-card-select-task", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -363,6 +364,7 @@ def main() -> None:
             flt_adapter_scope=args.flt_adapter_scope,
             upper_slot_invariant=args.upper_slot_invariant,
             bind_map_action_dag=args.bind_map_action_dag,
+            bind_card_select_task=args.bind_card_select_task,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,
@@ -414,7 +416,7 @@ def main() -> None:
             if incompat.unexpected_keys:
                 raise RuntimeError(f"Unexpected checkpoint keys: {incompat.unexpected_keys}")
             added_adapters = bool(incompat.missing_keys)
-            if added_adapters and not all(("_flt_adapter" in k or "map_act_" in k) for k in incompat.missing_keys):
+            if added_adapters and not all(("_flt_adapter" in k or "map_act_" in k or "card_sel_task_" in k) for k in incompat.missing_keys):
                 raise RuntimeError(f"Missing non-adapter checkpoint keys: {incompat.missing_keys}")
             if not args.weights_only:
                 if added_adapters:

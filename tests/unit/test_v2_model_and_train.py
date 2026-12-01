@@ -675,6 +675,90 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertIsNotNone(bind_ag.teacher.map_act_proj.weight.grad)
         self.assertGreater(float(bind_ag.teacher.map_act_proj.weight.grad.abs().sum()), 0.0)
 
+    def test_bind_card_select_task_zero_init_equivariance_and_warm_attach(self) -> None:
+        from sts2.v2.train import _load_adam_state_preserving_existing
+
+        torch.manual_seed(222)
+        base_mcfg = _tiny_model_cfg()
+        base_mcfg.upper_slot_invariant = True
+        bind_mcfg = _tiny_model_cfg()
+        bind_mcfg.upper_slot_invariant = True
+        bind_mcfg.bind_card_select_task = True
+
+        base_ag = AgentV2(base_mcfg)
+        bind_ag = AgentV2(bind_mcfg)
+        incompat = bind_ag.load_state_dict(base_ag.state_dict(), strict=False)
+        self.assertEqual(incompat.unexpected_keys, [])
+        self.assertEqual(incompat.missing_keys, ["teacher.card_sel_task_emb.weight"])
+
+        env = C.VecStsEnv(1, ascension=20, base_seed=9201, num_threads=1)
+        env.reset_slot(0, 9201)
+        u_base = env.encode_upper_batch(np.array([0], dtype=np.int32))
+
+        def _make_cs_obs(seltype: int, items: list[tuple[int, float]]) -> dict[str, torch.Tensor]:
+            obs = {k: np.array(v, copy=True) for k, v in u_base.items()}
+            obs["run_int"][0, 6] = seltype
+            cap = max(8, len(items))
+            obs["obj_kind"] = np.zeros((1, cap), dtype=obs["obj_kind"].dtype)
+            obs["obj_ent1"] = np.zeros((1, cap), dtype=obs["obj_ent1"].dtype)
+            obs["obj_ent2"] = np.zeros((1, cap), dtype=obs["obj_ent2"].dtype)
+            obs["obj_flt"] = np.zeros((1, cap, obs["obj_flt"].shape[-1]), dtype=obs["obj_flt"].dtype)
+            obs["legal_action_id"] = np.zeros((1, cap), dtype=obs["legal_action_id"].dtype)
+            obs["legal_obj_idx"] = np.zeros((1, cap), dtype=obs["legal_obj_idx"].dtype)
+            for i, (cid, upg) in enumerate(items):
+                obs["obj_kind"][0, i] = 16
+                obs["obj_ent1"][0, i] = cid
+                obs["obj_flt"][0, i, 1] = upg
+                obs["legal_action_id"][0, i] = C.UPPER_GRID_PICK + i
+                obs["legal_obj_idx"][0, i] = i
+            obs["n_obj"][0] = len(items)
+            obs["n_legal"][0] = len(items)
+            return {k: torch.from_numpy(v) for k, v in obs.items()}
+
+        items = [(1, 0.0), (2, 0.0), (50, 0.2), (1, 0.0)]
+        obs_rm = _make_cs_obs(4, items)  # REMOVE
+        obs_up = _make_cs_obs(2, items)  # UPGRADE
+
+        # 1. Exact zero-init identity before training
+        with torch.no_grad():
+            ob = base_ag.teacher.forward_upper(obs_rm)
+            on = bind_ag.teacher.forward_upper(obs_rm)
+            self.assertLess(float((ob["logits"] - on["logits"]).abs().max()), 1e-6)
+            self.assertLess(float((ob["value"] - on["value"]).abs().max()), 1e-6)
+
+        # 2. Warm-attach preserves 100% Muon + 100% existing AdamW optimizer states
+        cfg_base = TrainConfig(model=base_mcfg, use_bf16=False)
+        cfg_bind = TrainConfig(model=bind_mcfg, use_bf16=False)
+        adam_b, muon_b = build_optimizers(base_ag, cfg_base)
+        base_ag.teacher.forward_upper(obs_rm)["logits"].sum().backward()
+        adam_b.step()
+        muon_b.step()
+        adam_n, muon_n = build_optimizers(bind_ag, cfg_bind)
+        muon_n.load_state_dict(muon_b.state_dict())
+        n_copied = _load_adam_state_preserving_existing(adam_n, adam_b.state_dict(), torch.device("cpu"))
+        self.assertGreater(n_copied, 0)
+
+        # 3. Direct gradient flows into card_sel_task_emb[4] (and NOT into unused indices)
+        bind_ag.zero_grad()
+        bind_ag.teacher.forward_upper(obs_rm)["logits"][0, 0].backward()
+        g = bind_ag.teacher.card_sel_task_emb.weight.grad
+        self.assertIsNotNone(g)
+        self.assertGreater(float(g[4].abs().sum()), 0.0)
+        self.assertEqual(float(g[2].abs().sum()), 0.0)
+
+        # 4. Non-zero task embedding strictly preserves permutation equivariance while separating subtasks
+        with torch.no_grad():
+            o_rm_zero = bind_ag.teacher.forward_upper(obs_rm)
+            bind_ag.teacher.card_sel_task_emb.weight.normal_(0.0, 0.5)
+            o_rm = bind_ag.teacher.forward_upper(obs_rm)
+            o_up = bind_ag.teacher.forward_upper(obs_up)
+            self.assertGreater(float((o_rm["logits"] - o_rm_zero["logits"]).abs().max()), 1e-3)
+            self.assertGreater(float((o_rm["logits"] - o_up["logits"]).abs().max()), 1e-3)
+            perm = [2, 3, 0, 1]
+            o_perm = bind_ag.teacher.forward_upper(_make_cs_obs(4, [items[i] for i in perm]))
+            self.assertLess(float((o_perm["logits"][0, :4] - o_rm["logits"][0, perm]).abs().max()), 1e-5)
+            self.assertLess(float((o_perm["value"] - o_rm["value"]).abs().max()), 1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
