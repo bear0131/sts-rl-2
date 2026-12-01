@@ -40,7 +40,8 @@ PERF-1 已测得八次同步每轮每卡合计 7.65～11.37 秒。以实际整�
 
 | 待办 | 状态 / 时机 | 怎么验收 |
 |---|---|---|
-| V2-ARCH-INIT 前端嵌入降尺度 + 从头启用地图/选牌直连 | 待做，下一次从头训练前合入。`nn.Embedding` 从 `N(0,1)` 调至 `1/sqrt(d)` 避免 `||a_tok||≈40` 压制小残差与冻结哈希表；从头开启已实现的 `--bind-map-action-dag` 与 `--bind-card-select-task`。 | Row-0 地图选列 Actor==Critic 显著抬升（消除 60× 列 ID 压制）；`CARD_SELECT` 在 `REMOVE/UPGRADE/DUPLICATE/BONFIRE` 翻转时输出显著分化且保持排列等变；全量 V2 单测通过。 |
+| V2-ARCH-INIT 合理开训配方（小方差 Embedding + 分路浮点 + 极简动作直连 + 纯净 PPO） | 待实现，下一次从头训练前合入。三项联动：1) Embedding 降尺度（~`0.02`）、输入投影零 bias、`Embedding/Norm/Bias` 划入 `no_decay`；2) 离散嵌入与连续/布尔特征（含显式 `is_upgraded`）分路投影并 `RMSNorm` 等尺度融合；3) 从头启用极简信息直连（`--bind-map-action-dag` / `--bind-card-select-task` / `--upper-slot-invariant`，不做多余地图人工设计），且下次从头训默认关训练期 ULA（`--upper-lookahead-prob 0.0`）。 | 先跑 `V2-EXP-SCRATCH30` 30 轮从头开训 A/B 验证：`card_emb` 真实漂移并呈现语义聚类、`deck_tok` 单卡升级扰动占比显著提升、`CARD_SELECT` 跨任务分化、Row-0 地图 `Actor==Critic` 抬升；全量 V2 单测通过。 |
+| V2-STUDENT-PERF 扩容 `SearchNetV2` 与降 MCTS wave 提速 | 待做，下一次结构升级前基准验收。实测 5090 采样期 GPU 利用率仅 `23% / 149W`，叶节点翻倍（`2.14×`）`mcts_gpu_sec` 仅增 `+0.66s`（>90% 为按 wave 计次的 launch/搬运开销）。 | 基准比较 `SearchNetV2` 扩容（如 `d=192..256, L=2..3`）与 `num_envs 256→512, horizon 256→128`（wave 减半）+ 关训练 ULA（省 `11.2s/轮`）的端到端墙钟、显存与学生蒸馏 MAE。 |
 | V2-EXIT-GRAD 独立归一 `SearchNet.exit_value_head` 梯度 | 待做，下一次代码升级时合入。[ppo.py](sts2/v2/ppo.py#L629) 中 `g_exit` 仅占批内 `~3.85%` 却共享全批 `/ denom`，有效梯度比局中头小 `~18×`。 | 改为按退出样本计数独立归一并配独立权重；新增梯度量级回归单测；价值中枢快速上移时 `Exit student_mae` 与 `snr_hp10` 无滞后恶化。 |
 | V2-ARCHIVE-DEPLOY 四机同步 Act 4 自动归档与确定性预算开关 | `act4_archive.jsonl` 与 `--deterministic-rollout-budget` 已合入 `main`（`09c3893`、`5d3d926`），待下次重拉四机或新训部署（确定性预算先看 `V2-EXP-DETBUDGET` 结论）。 | 四机新起进程后，Act 4 / 心脏胜局自动去重写入 `inventories/act4_archive.jsonl`；37/37 V2 单测在 Linux 通过。 |
 
@@ -48,8 +49,10 @@ PERF-1 已测得八次同步每轮每卡合计 7.65～11.37 秒。以实际整�
 
 | 排队 | 状态 | 目标与验收 |
 |---|---|---|
-| V2-EXP-DETBUDGET `cont650_det_budget`（R651→670）对照定论 | 进行中（`C48259`，`R667/670`）。 | 与四机 `milestone-675.pt` 同 256 冻结种子四模式正面对照，并查清 `R661–667` `stu_v` 升至 `0.0064/0.0090` 与 `fullhp_smith` 波动的根因，决定是否在四机尾段启用。 |
-| V2-EXP-MILESTONES 四机主线 `R675 / 700 / 750 / 800` 里程碑验收 | 进行中（四机已过 R679，累计 5 次心脏击杀）。 | 每站跑满 256 冻结种子四模式 + 7 项旧探针 + Act 2 经济探针；`R700/R800` 择优补 512 冻结种子测稳定 A20 心脏冻结胜率。 |
-| V2-MRI-CAMP 满血营火 `REST / SMITH / RECALL` 三项拆解 | 排队中（`C48259` 空闲即跑，~1 min）。 | 在 `milestone-500..675.pt` 上区分红钥匙合法与否，统计满血营火三项选择率及 Actor/Critic `Q_1s` 差值，核实 `fullhp_smith` 波动是合理拿红钥匙还是满血空休息。 |
+| V2-EXP-DETBUDGET `cont650_det_budget`（R651→670）对照定论 | 进行中（`C48259`，`R667/670`）。 | 与四机 `milestone-675.pt` 同 256 冻结种子正面对照，核查 `t2=0.43` 漂移导致 57% 根落入 T2、`stu_v` 升至 `0.0064/0.0090` 与 `fullhp_smith` 下滑的原因，决定是否上四机。 |
+| V2-EXP-MILESTONES 四机主线 `R675 / 700 / 750 / 800` 里程碑验收 | 进行中（四机已过 R681，累计 5 次心脏击杀）。 | 每站跑满 256 冻结种子四模式 + 7 项旧探针 + Act 2 经济探针；`R700/R800` 择优补 512 冻结种子测稳定 A20 心脏冻结胜率。 |
+| V2-EXP-ISOBUDGET 等算力（`~25.6 ev/r`）搜索预算四路对照 | 排队中（`C48259` 空闲即跑，~5 min）。 | 在 `milestone-650.pt` 同 256 冻结种子上对齐 `~25.6 ev/r`，横向对比 `budget_head`、同频随机丢弃、纯先验熵/margin 简单阈值与 Boss/精英优先规则，严谨验证学习预算头是否真优于简单阈值。 |
+| V2-MRI-CAMP 满血营火三项拆解 + 升级位真实范数比 | 排队中（~1 min）。 | 在 `milestone-500..675.pt` 上区分红钥匙合法与否拆解 `REST / SMITH / RECALL` 真实占比与 `Q_1s` 差值，并实测训练后 `deck_proj[:, 128]` 对升级位的真实范数比。 |
 | V2-MRI-ACT34 Act 3 / Act 4 存活漏斗与致死尸检 | 排队中（~2 min）。 | 统计 `R675/R700` 冻结集进三幕后的逐怪/双 Boss/盾矛/心脏致死分布、卡组防御密度、留药死亡率与 `F50–56` 价值校准，对照已抢救的 5 局心脏胜局定位瓶颈。 |
+| V2-EXP-SCRATCH30 30 轮从头开训（纯净 PPO）Embedding/尺度 A/B | 排队中（~25 min，清完评测队列后跑）。 | 单卡对照旧 V2 与 `V2-ARCH-INIT` 从 R0→R30 的 `card_emb` 漂移/语义聚类、升级扰动比、选牌/选路分化度及 30 轮层数，为下一次正式从头训定型。 |
 | V2-MRI-SYNERGY 多卡协同探索壁垒（消耗/格挡流零暴露） | 中期调研（基于 R650 卡池经济学实证）。 | 严守无选牌打分表与无特化探索禁令，评估通用破局机制（如通用不确定性/群体多样性探索），并以打包反事实与冻结胜率验收。 |
