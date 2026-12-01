@@ -763,9 +763,17 @@ def collect_rollout(
                         torch.from_numpy(is_boss_np).to(device),
                         torch.from_numpy(is_elite_np).to(device),
                     )
-                    b_probs = F.softmax(b_logits, dim=-1)
-                    b_choice = torch.multinomial(b_probs, 1).squeeze(-1).cpu().numpy()
+                    b_probs = F.softmax(b_logits.float(), dim=-1)
                     tiers = cfg.model.budget_tiers
+                    if scfg.deterministic_rollout_budget:
+                        p_search = (1.0 - b_probs[:, 0]).cpu().numpy()
+                        b_choice = np.where(
+                            p_search >= scfg.adaptive_t2,
+                            len(tiers) - 1,
+                            np.where(p_search >= scfg.adaptive_t1, min(1, len(tiers) - 1), 0),
+                        )
+                    else:
+                        b_choice = torch.multinomial(b_probs, 1).squeeze(-1).cpu().numpy()
                     u_probe = rng.random(B_c)
                     for k in range(B_c):
                         if not multi_mask[k]:

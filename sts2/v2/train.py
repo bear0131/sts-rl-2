@@ -275,6 +275,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-search-prob", type=float, default=0.20)
     p.add_argument("--quick-search-prob", type=float, default=0.20)
     p.add_argument("--adaptive-compute-cost", type=float, default=8e-6)
+    p.add_argument("--deterministic-rollout-budget", action="store_true")
+    p.add_argument("--adaptive-t1", type=float, default=0.35)
+    p.add_argument("--adaptive-t2", type=float, default=0.43)
     p.add_argument("--upper-lookahead-prob", type=float, default=0.0)
     p.add_argument("--upper-lookahead-mode", choices=["mirror", "boltzmann"], default="mirror")
     p.add_argument("--upper-lookahead-tau", type=float, default=0.003)
@@ -386,6 +389,9 @@ def main() -> None:
             no_search_prob=args.no_search_prob,
             quick_search_prob=args.quick_search_prob,
             adaptive_compute_cost=args.adaptive_compute_cost,
+            deterministic_rollout_budget=args.deterministic_rollout_budget,
+            adaptive_t1=args.adaptive_t1,
+            adaptive_t2=args.adaptive_t2,
             upper_lookahead_prob=args.upper_lookahead_prob,
             upper_lookahead_mode=args.upper_lookahead_mode,
             upper_lookahead_tau=args.upper_lookahead_tau,

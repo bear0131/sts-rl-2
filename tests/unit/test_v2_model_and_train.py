@@ -759,6 +759,53 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertLess(float((o_perm["logits"][0, :4] - o_rm["logits"][0, perm]).abs().max()), 1e-5)
             self.assertLess(float((o_perm["value"] - o_rm["value"]).abs().max()), 1e-5)
 
+    def test_deterministic_rollout_budget_thresholds_and_probes(self) -> None:
+        torch.manual_seed(333)
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(
+            search_start_round=1,
+            adaptive_start_round=1,
+            adaptive_probe_prob=0.25,
+            deterministic_rollout_budget=True,
+            adaptive_t1=0.35,
+            adaptive_t2=0.43,
+            normal_worlds=2,
+            normal_sims=4,
+            boss_worlds=2,
+            boss_sims=4,
+            vl_batch=2,
+        )
+        cfg = TrainConfig(
+            num_envs=4,
+            horizon=24,
+            num_threads=2,
+            global_batch_size=32,
+            microbatch_size=16,
+            use_bf16=False,
+            model=mcfg,
+            search=scfg,
+        )
+        agent = AgentV2(mcfg)
+        # Force budget_head bias so P(search)=1-P(T0) is cleanly ~0.95 (>= 0.43 -> Tier 2!)
+        with torch.no_grad():
+            for p in agent.teacher.budget_head.parameters():
+                p.zero_()
+            agent.teacher.budget_head[-1].bias[:] = torch.tensor([-3.0, 0.0, 2.0])
+        env = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=777, num_threads=2)
+        mcts = C.BatchedMctsEngine()
+        prefix_bank = RoomPrefixBank(cfg.num_envs, torch.device("cpu"))
+        batch = collect_rollout(
+            env, mcts, agent, prefix_bank, cfg,
+            round_idx=2, device=torch.device("cpu"),
+            rng=np.random.default_rng(77),
+        )
+        tc = batch.stats["budget_tier_counts"]
+        # With P(search) ≈ 0.99 >> 0.43, deterministic mode must assign 100% of roots to Tier 2 (0 in T0/T1)!
+        self.assertGreater(tc[2], 0)
+        self.assertEqual(tc[0], 0)
+        self.assertEqual(tc[1], 0)
+        self.assertGreaterEqual(batch.stats["voi_samples"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
