@@ -855,6 +855,87 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertEqual([r["result"] for r in recs], ["won", "lost"])
             self.assertEqual([r["round"] for r in recs], [10, 10])
 
+    def test_student_exit_independent_norm_scales_gradient_by_exit_count(self) -> None:
+        torch.manual_seed(123)
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
+        cfg_base = TrainConfig(
+            ascension=0,
+            num_envs=8,
+            horizon=48,
+            num_threads=1,
+            global_batch_size=384,
+            microbatch_size=64,
+            ppo_epochs=1,
+            use_bf16=False,
+            student_value_weight=1.0,
+            student_exit_independent_norm=False,
+            student_exit_value_weight=0.5,
+            model=mcfg,
+            search=scfg,
+        )
+        device = torch.device("cpu")
+        env = C.VecStsEnv(cfg_base.num_envs, ascension=0, base_seed=7777, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        prefix_bank = RoomPrefixBank(cfg_base.num_envs, device)
+        agent0 = AgentV2(mcfg).to(device)
+        batch = collect_rollout(
+            env, mcts, agent0, prefix_bank, cfg_base, round_idx=0, device=device, rng=np.random.default_rng(7)
+        )
+        n_exit = sum(len(r["slots"]) for r in batch.exit_records)
+        n_total = cfg_base.num_envs * cfg_base.horizon
+        self.assertGreater(n_exit, 0, "Rollout must contain exit anchors to test exit gradient scaling")
+        self.assertLess(n_exit, n_total)
+
+        class _SnapExchange(LocalExchange):
+            def __init__(self):
+                super().__init__()
+                self.exit_grad: torch.Tensor | None = None
+                self.teacher_v_grad: torch.Tensor | None = None
+
+            def gradients(self, ag: AgentV2) -> None:
+                self.exit_grad = torch.cat(
+                    [p.grad.detach().clone().flatten() for p in ag.student.exit_value_head.parameters() if p.grad is not None]
+                )
+                self.teacher_v_grad = torch.cat(
+                    [p.grad.detach().clone().flatten() for p in ag.teacher.value_head.parameters() if p.grad is not None]
+                )
+
+        # Legacy (/ denom)
+        a_leg = AgentV2(mcfg).to(device)
+        a_leg.load_state_dict(agent0.state_dict())
+        adam_l, muon_l = build_optimizers(a_leg, cfg_base)
+        ex_leg = _SnapExchange()
+        update_agent(a_leg, adam_l, muon_l, batch, cfg_base, 0, ex_leg, np.random.default_rng(11), device)
+
+        # Independent exit norm (/ len(g_exit), weighted by student_exit_value_weight=0.5)
+        cfg_ind = TrainConfig(
+            ascension=0,
+            num_envs=8,
+            horizon=48,
+            num_threads=1,
+            global_batch_size=384,
+            microbatch_size=64,
+            ppo_epochs=1,
+            use_bf16=False,
+            student_value_weight=1.0,
+            student_exit_independent_norm=True,
+            student_exit_value_weight=0.5,
+            model=mcfg,
+            search=scfg,
+        )
+        a_ind = AgentV2(mcfg).to(device)
+        a_ind.load_state_dict(agent0.state_dict())
+        adam_i, muon_i = build_optimizers(a_ind, cfg_ind)
+        ex_ind = _SnapExchange()
+        update_agent(a_ind, adam_i, muon_i, batch, cfg_ind, 0, ex_ind, np.random.default_rng(11), device)
+
+        assert ex_leg.exit_grad is not None and ex_ind.exit_grad is not None
+        assert ex_leg.teacher_v_grad is not None and ex_ind.teacher_v_grad is not None
+        expected_scale = (cfg_ind.student_exit_value_weight / cfg_base.student_value_weight) * (n_total / n_exit)
+        torch.testing.assert_close(ex_ind.exit_grad, ex_leg.exit_grad * expected_scale, rtol=1e-4, atol=1e-6)
+        torch.testing.assert_close(ex_ind.teacher_v_grad, ex_leg.teacher_v_grad, rtol=1e-5, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

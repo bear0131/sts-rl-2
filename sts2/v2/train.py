@@ -333,6 +333,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--prior-distill-weight", type=float, default=0.25)
     p.add_argument("--student-value-teacher-mix", type=float, default=0.5)
     p.add_argument("--student-value-mean-weight", type=float, default=0.0)
+    p.add_argument("--student-exit-independent-norm", action="store_true")
+    p.add_argument("--student-exit-value-weight", type=float, default=0.5)
     p.add_argument("--combat-lambda", type=float, default=0.95)
     p.add_argument("--outer-lambda", type=float, default=0.95)
     p.add_argument("--outer-value-lambda", type=float, default=None)
@@ -377,6 +379,8 @@ def main() -> None:
         prior_distill_weight=args.prior_distill_weight,
         student_value_teacher_mix=args.student_value_teacher_mix,
         student_value_mean_weight=args.student_value_mean_weight,
+        student_exit_independent_norm=args.student_exit_independent_norm,
+        student_exit_value_weight=args.student_exit_value_weight,
         entropy_start=args.entropy_start,
         entropy_end=args.entropy_end,
         log_floor_eps=args.log_floor_eps,

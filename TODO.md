@@ -42,7 +42,7 @@ PERF-1 已测得八次同步每轮每卡合计 7.65～11.37 秒。以实际整�
 |---|---|---|
 | V2-ARCH-INIT 合理开训配方（小方差 Embedding + 分路浮点 + 极简动作直连 + 纯净 PPO） | 待实现，下一次从头训练前合入。三项联动：1) Embedding 降尺度（~`0.02`）、输入投影零 bias、`Embedding/Norm/Bias` 划入 `no_decay`；2) 离散嵌入与连续/布尔特征（含显式 `is_upgraded`）分路投影并 `RMSNorm` 等尺度融合；3) 从头启用极简信息直连（`--bind-map-action-dag` / `--bind-card-select-task` / `--upper-slot-invariant`，不做多余地图人工设计），且下次从头训默认关训练期 ULA（`--upper-lookahead-prob 0.0`）。 | 先跑 `V2-EXP-SCRATCH30` 30 轮从头开训 A/B 验证：`card_emb` 真实漂移并呈现语义聚类、`deck_tok` 单卡升级扰动占比显著提升、`CARD_SELECT` 跨任务分化、Row-0 地图 `Actor==Critic` 抬升；全量 V2 单测通过。 |
 | V2-STUDENT-PERF 扩容 `SearchNetV2` 与降 MCTS wave 提速 | 待做，下一次结构升级前基准验收。实测 5090 采样期 GPU 利用率仅 `23% / 149W`，叶节点翻倍（`2.14×`）`mcts_gpu_sec` 仅增 `+0.66s`（>90% 为按 wave 计次的 launch/搬运开销）。 | 基准比较 `SearchNetV2` 扩容（如 `d=192..256, L=2..3`）与 `num_envs 256→512, horizon 256→128`（wave 减半）+ 关训练 ULA（省 `11.2s/轮`）的端到端墙钟、显存与学生蒸馏 MAE。 |
-| V2-EXIT-GRAD 独立归一 `SearchNet.exit_value_head` 梯度 | 待做，下一次代码升级时合入。[ppo.py](sts2/v2/ppo.py#L629) 中 `g_exit` 仅占批内 `~3.85%` 却共享全批 `/ denom`，有效梯度比局中头小 `~18×`。 | 改为按退出样本计数独立归一并配独立权重；新增梯度量级回归单测；价值中枢快速上移时 `Exit student_mae` 与 `snr_hp10` 无滞后恶化。 |
+| V2-EXIT-GRAD 独立归一 `SearchNet.exit_value_head` 梯度 | 代码与单测已合入 `main`（默认关闭 `--student-exit-independent-norm` + `--student-exit-value-weight 0.5`，本地 38/38 单测通过），待下次升级或从头训练启用。 | 改为按退出样本计数独立归一并配独立权重（`test_student_exit_independent_norm_scales_gradient_by_exit_count` 已验精确倍率且 Teacher 价值梯度零扰动）；后续在价值中枢快移实验中复测 `Exit student_mae` 与 `snr_hp10`。 |
 | V2-ARCHIVE-DEPLOY 四机同步 Act 4 自动归档与确定性预算开关 | `act4_archive.jsonl` 与 `--deterministic-rollout-budget` 已合入 `main`（`09c3893`、`5d3d926`），待下次重拉四机或新训部署（确定性预算先看 `V2-EXP-DETBUDGET` 结论）。 | 四机新起进程后，Act 4 / 心脏胜局自动去重写入 `inventories/act4_archive.jsonl`；37/37 V2 单测在 Linux 通过。 |
 
 ## V2 实验与模型内科排队

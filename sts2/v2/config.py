@@ -126,6 +126,8 @@ class TrainConfig:
     prior_distill_weight: float = 0.25
     student_policy_weight: float = 1.0
     student_value_weight: float = 1.0
+    student_exit_independent_norm: bool = False  # True -> normalize SearchNet exit loss by len(g_exit) instead of full batch denom
+    student_exit_value_weight: float = 0.5       # Used when student_exit_independent_norm=True
     student_value_teacher_mix: float = 0.5  # 0.5 Teacher dist KL + 0.5 GAE return CE
     student_value_mean_weight: float = 0.0  # Direct Huber(E[V_s], E[V_t]) to beat KL 1/(2*sigma^2) flatness!
     budget_head_weight: float = 0.25

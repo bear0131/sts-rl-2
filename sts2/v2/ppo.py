@@ -621,12 +621,22 @@ def update_agent(
                 s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits)
                 s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v)
                 mix = cfg.student_value_teacher_mix
-                s_ex_loss = cfg.student_value_weight * (mix * s_ex_kl + (1.0 - mix) * s_ex_ce)
-                if cfg.student_value_mean_weight > 0.0:
-                    s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                        s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
-                    )
-                ((v_loss + s_ex_loss).sum() / denom).backward()
+                s_ex_base = mix * s_ex_kl + (1.0 - mix) * s_ex_ce
+                if cfg.student_exit_independent_norm:
+                    s_ex_loss = cfg.student_exit_value_weight * s_ex_base
+                    if cfg.student_value_mean_weight > 0.0:
+                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                            s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
+                        )
+                    exit_denom = float(max(1, len(g_exit)))
+                    (v_loss.sum() / denom + s_ex_loss.sum() / exit_denom).backward()
+                else:
+                    s_ex_loss = cfg.student_value_weight * s_ex_base
+                    if cfg.student_value_mean_weight > 0.0:
+                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                            s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
+                        )
+                    ((v_loss + s_ex_loss).sum() / denom).backward()
 
                 with torch.no_grad():
                     m["value_loss"] += float(v_loss.sum().item())
