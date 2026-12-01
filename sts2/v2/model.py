@@ -248,6 +248,32 @@ def _make_safe_mask(allow: torch.Tensor) -> torch.Tensor:
     return allow
 
 
+def _build_upper_canon_aid(num_actions: int = C.NUM_UPPER_ACTIONS) -> torch.Tensor:
+    """Map permutation-invariant upper slot action IDs to a single canonical action-type ID.
+
+    Eliminates arbitrary list-index symmetry breaking in CARD_SELECT (kUpperGridPick 69..164),
+    card rewards (17..21), boss relics (46..48), shop slots (49..61), sequential reward items
+    (7..16), and upper potion slots (64..68), while keeping semantically meaningful index ranges
+    (Map col 0..6, Campfire 24..29, Event 30..39, Neow 40..43, Chest 44..45) strictly distinct.
+    """
+    canon = torch.arange(num_actions, dtype=torch.long)
+    for start, end in (
+        (7, 9),    # kUpperRewardGold (7..8)
+        (9, 12),   # kUpperRewardRelic (9..11)
+        (12, 17),  # kUpperRewardPotion (12..16)
+        (17, 22),  # kUpperRewardCard (17..21)
+        (46, 49),  # kUpperBossRelic (46..48)
+        (49, 56),  # kUpperShopCard (49..55)
+        (56, 59),  # kUpperShopRelic (56..58)
+        (59, 62),  # kUpperShopPotion (59..61)
+        (64, 69),  # kUpperPotion (64..68)
+        (C.UPPER_GRID_PICK, num_actions),  # kUpperGridPick / CARD_SELECT (69..164)
+    ):
+        if start < num_actions:
+            canon[start : min(end, num_actions)] = start
+    return canon
+
+
 class TeacherV2(nn.Module):
     """Unified Whole-Game Ironclad A20+Heart Teacher with Static Prefix KV caching,
     HL-Gauss distributional value, decoupled Combat/Upper heads, Dual-Path Prior +
@@ -345,6 +371,8 @@ class TeacherV2(nn.Module):
         self.upper_obj_ent2_misc = nn.Embedding(64, 32)
         self.upper_obj_base = nn.Linear(32 + 32 + C.UPPER_OBJ_FLT_DIM, d)
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
+        self.upper_slot_invariant = bool(getattr(cfg, "upper_slot_invariant", False))
+        self.register_buffer("_upper_canon_aid", _build_upper_canon_aid(C.NUM_UPPER_ACTIONS), persistent=False)
 
         # Learned value readout token (isolated from action block A!)
         self.value_token = nn.Parameter(torch.randn(1, 1, d) * 0.02)
@@ -604,7 +632,8 @@ class TeacherV2(nn.Module):
         K = legal_aid.shape[1]
         a_valid = _idx_valid(upper_obs["n_legal"].long(), K)
         gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
-        a_tok = gathered_obj + self.upper_act_id_emb(legal_aid) + self._role(self.ROLE_ACTION, dev)
+        emb_aid = self._upper_canon_aid[legal_aid] if self.upper_slot_invariant else legal_aid
+        a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
 
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)

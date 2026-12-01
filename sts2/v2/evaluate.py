@@ -36,15 +36,18 @@ def evaluate_checkpoint(
     use_teacher_exit: bool = False,
     robust_q_norm: bool = False,
     root_prior_mix: float = 0.0,
+    override_upper_slot_invariant: bool | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict:
     device = torch.device(device_str)
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    m_raw = ckpt["config"]["model"]
-    m_raw = dict(m_raw)
+    m_raw = dict(ckpt["config"]["model"])
     if "budget_tiers" in m_raw:
         m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
+    m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
+    if override_upper_slot_invariant is not None:
+        m_raw["upper_slot_invariant"] = bool(override_upper_slot_invariant)
     mcfg = ModelConfig(**m_raw)
     scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit)
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=(device.type == "cuda"))
@@ -269,6 +272,7 @@ def main() -> None:
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--robust-q-norm", action="store_true")
     p.add_argument("--root-prior-mix", type=float, default=0.0)
+    p.add_argument("--override-upper-slot-invariant", action="store_true")
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
@@ -293,6 +297,7 @@ def main() -> None:
             use_teacher_exit=args.use_teacher_exit,
             robust_q_norm=args.robust_q_norm,
             root_prior_mix=args.root_prior_mix,
+            override_upper_slot_invariant=True if args.override_upper_slot_invariant else None,
             num_threads=args.num_threads,
         )
         results.append(res)

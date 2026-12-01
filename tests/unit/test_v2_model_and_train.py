@@ -481,6 +481,103 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertTrue(np.isfinite(res["student_value_loss"]))
         self.assertTrue(np.isfinite(res["student_value_mae_vs_teacher"]))
 
+    def test_upper_slot_invariant_permutation_equivariance(self):
+        """CARD_SELECT, RewardCard, BossRelic, and Shop slots must be strictly permutation-equivariant
+        when upper_slot_invariant=True, while semantically distinct actions stay distinct and
+        state_dict stays 100% checkpoint-compatible.
+        """
+        torch.manual_seed(42)
+        env = C.VecStsEnv(1, ascension=20, base_seed=42, num_threads=1)
+        u_base = env.encode_upper_batch(np.array([0], dtype=np.int32))
+
+        leg_cfg = _tiny_model_cfg()
+        leg_cfg.upper_slot_invariant = False
+        inv_cfg = _tiny_model_cfg()
+        inv_cfg.upper_slot_invariant = True
+
+        leg_ag = AgentV2(leg_cfg).eval()
+        inv_ag = AgentV2(inv_cfg).eval()
+        # Zero state_dict diff -> strict=True load succeeds both ways!
+        inv_ag.load_state_dict(leg_ag.state_dict(), strict=True)
+        leg_ag.load_state_dict(inv_ag.state_dict(), strict=True)
+
+        def _make_obs(kind_id: int, aid_base: int, items: list[tuple[int, float, float]], extra_info: bool = False):
+            obs = {k: np.array(v, copy=True) for k, v in u_base.items()}
+            cap = max(16, len(items) + 2)
+            obs["obj_kind"] = np.zeros((1, cap), dtype=obs["obj_kind"].dtype)
+            obs["obj_ent1"] = np.zeros((1, cap), dtype=obs["obj_ent1"].dtype)
+            obs["obj_ent2"] = np.zeros((1, cap), dtype=obs["obj_ent2"].dtype)
+            obs["obj_flt"] = np.zeros((1, cap, obs["obj_flt"].shape[-1]), dtype=obs["obj_flt"].dtype)
+            obs["legal_action_id"] = np.zeros((1, cap), dtype=obs["legal_action_id"].dtype)
+            obs["legal_obj_idx"] = np.zeros((1, cap), dtype=obs["legal_obj_idx"].dtype)
+            no = 0
+            if extra_info:
+                # Informational already-selected card object (no legal action)
+                obs["obj_kind"][0, no] = kind_id
+                obs["obj_ent1"][0, no] = 10
+                obs["obj_flt"][0, no, 7] = 1.0
+                no += 1
+            for i, (ent1, f0, f1) in enumerate(items):
+                obs["obj_kind"][0, no] = kind_id
+                obs["obj_ent1"][0, no] = ent1
+                obs["obj_flt"][0, no, 0] = f0
+                obs["obj_flt"][0, no, 1] = f1
+                obs["legal_action_id"][0, i] = aid_base + i
+                obs["legal_obj_idx"][0, i] = no
+                no += 1
+            obs["n_obj"][0] = no
+            obs["n_legal"][0] = len(items)
+            return {k: torch.from_numpy(v) for k, v in obs.items()}
+
+        rng = np.random.default_rng(12345)
+        # 1. CARD_SELECT: 5 identical Strikes + 4 identical Defends + Bash + upgraded Corruption
+        cs_items = (
+            [(1, 0.0, 0.0)] * 5
+            + [(2, 0.0, 0.0)] * 4
+            + [(3, 0.0, 0.0), (50, 0.0, 0.2)]
+        )
+        with torch.no_grad():
+            orig_t = _make_obs(16, C.UPPER_GRID_PICK, cs_items, extra_info=True)
+            out_leg = leg_ag.teacher.forward_upper(orig_t)
+            out_inv = inv_ag.teacher.forward_upper(orig_t)
+
+            # Legacy model breaks symmetry on identical Strikes; invariant model gives identical logits!
+            leg_strikes = out_leg["logits"][0, :5]
+            inv_strikes = out_inv["logits"][0, :5]
+            inv_defends = out_inv["logits"][0, 5:9]
+            self.assertGreater(float(leg_strikes.max() - leg_strikes.min()), 1e-3)
+            self.assertLess(float(inv_strikes.max() - inv_strikes.min()), 1e-5)
+            self.assertLess(float(inv_defends.max() - inv_defends.min()), 1e-5)
+
+            # 5 random permutations of CARD_SELECT candidates -> exact equivariance + invariant value
+            for _ in range(5):
+                perm = rng.permutation(len(cs_items))
+                perm_items = [cs_items[i] for i in perm]
+                out_p = inv_ag.teacher.forward_upper(_make_obs(16, C.UPPER_GRID_PICK, perm_items, extra_info=True))
+                expected_logits = out_inv["logits"][0, perm]
+                self.assertLess(float((out_p["logits"][0, : len(cs_items)] - expected_logits).abs().max()), 1e-5)
+                self.assertLess(float((out_p["value"] - out_inv["value"]).abs().max()), 1e-5)
+
+            # 2. RewardCard (17..21), BossRelic (46..48), ShopCard (49..55), ShopRelic (56..58), ShopPotion (59..61)
+            for kind_id, aid_base, items in (
+                (5, 17, [(12, 0.0, 0.0), (45, 0.0, 0.2), (88, 0.0, 0.0)]),
+                (11, 46, [(5, 0.0, 0.0), (19, 0.0, 0.0), (42, 0.0, 0.0)]),
+                (12, 49, [(11, 0.15, 0.0), (27, 0.30, 0.2), (61, 0.22, 0.0), (93, 0.40, 0.0)]),
+                (13, 56, [(7, 0.31, 0.0), (24, 0.50, 0.0), (38, 0.42, 0.0)]),
+                (14, 59, [(3, 0.10, 0.0), (14, 0.15, 0.0), (22, 0.20, 0.0)]),
+            ):
+                o0 = inv_ag.teacher.forward_upper(_make_obs(kind_id, aid_base, items))
+                perm = rng.permutation(len(items))
+                op = inv_ag.teacher.forward_upper(_make_obs(kind_id, aid_base, [items[i] for i in perm]))
+                self.assertLess(float((op["logits"][0, : len(items)] - o0["logits"][0, perm]).abs().max()), 1e-5)
+                self.assertLess(float((op["value"] - o0["value"]).abs().max()), 1e-5)
+
+            # 3. Semantically distinct ranges (Map col 0..6, Campfire 24..29, Event 30..39) MUST NOT collapse!
+            for kind_id, aid_base in ((1, 0), (7, 24), (8, 30), (9, 40)):
+                dup = [(1, 0.0, 0.0), (1, 0.0, 0.0)]
+                o_dist = inv_ag.teacher.forward_upper(_make_obs(kind_id, aid_base, dup))
+                self.assertGreater(float((o_dist["logits"][0, 0] - o_dist["logits"][0, 1]).abs()), 1e-3)
+
 
 if __name__ == "__main__":
     unittest.main()

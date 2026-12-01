@@ -55,6 +55,7 @@ def _load_agent(ckpt_path: Path, device: torch.device) -> tuple[AgentV2, dict[st
     m_raw = dict(ckpt["config"]["model"])
     if "budget_tiers" in m_raw:
         m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
+    m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
     mcfg = ModelConfig(**m_raw)
     agent = AgentV2(mcfg).to(device)
     agent.load_state_dict(ckpt["agent"])

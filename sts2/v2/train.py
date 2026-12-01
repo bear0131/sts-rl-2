@@ -252,6 +252,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-map-dag", action="store_true")
     p.add_argument("--use-flt-adapters", action="store_true")
     p.add_argument("--flt-adapter-scope", choices=["all", "deck"], default="all")
+    p.add_argument("--upper-slot-invariant", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -356,6 +357,7 @@ def main() -> None:
             use_map_dag=not args.no_map_dag,
             use_flt_adapters=args.use_flt_adapters,
             flt_adapter_scope=args.flt_adapter_scope,
+            upper_slot_invariant=args.upper_slot_invariant,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,
