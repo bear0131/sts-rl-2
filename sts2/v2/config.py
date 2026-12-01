@@ -17,6 +17,7 @@ class ModelConfig:
     use_flt_adapters: bool = False  # Zero-init norm-matched FloatHighwayAdapters for mixed Emb+Float tokens
     flt_adapter_scope: str = "all"  # "all" (Teacher 6 + SearchNet 3), "deck" (deck_flt only), or "upper_deck" (deck_flt + upper_obj_flt, 0% MCTS cost)
     upper_slot_invariant: bool = False  # Canonicalize permutation-invariant upper slot IDs (CARD_SELECT, RewardCard, BossRelic, Shop, etc.)
+    bind_map_action_dag: bool = False   # Zero-init residual binding from MapDAGEncoderV2[nextY, col] directly into MAP action tokens
 
     # HL-Gauss Distributional Critic
     value_bins: int = 64

@@ -617,6 +617,64 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertTrue(res["upper_lookahead"])
             self.assertGreater(res["upper_lookahead_calls"], 0)
 
+    def test_bind_map_action_dag_zero_init_identity_and_warm_attach(self) -> None:
+        from sts2.v2.train import _load_adam_state_preserving_existing
+
+        torch.manual_seed(111)
+        base_mcfg = _tiny_model_cfg()
+        bind_mcfg = _tiny_model_cfg()
+        bind_mcfg.bind_map_action_dag = True
+
+        base_ag = AgentV2(base_mcfg)
+        bind_ag = AgentV2(bind_mcfg)
+        incompat = bind_ag.load_state_dict(base_ag.state_dict(), strict=False)
+        self.assertEqual(incompat.unexpected_keys, [])
+        self.assertTrue(incompat.missing_keys and all("map_act_" in k for k in incompat.missing_keys))
+
+        # Capture a real MAP_SCREEN observation (Floor 0 starting columns)
+        env = C.VecStsEnv(2, ascension=20, base_seed=9101, num_threads=2)
+        env.reset_slot(0, 9101)
+        env.reset_slot(1, 9102)
+        # Step past Neow to reach Row-0 MAP_SCREEN
+        for _ in range(4):
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            u_obs = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+            if int(u_obs["obj_kind"][0, int(u_obs["legal_obj_idx"][0, 0])]) == 1:
+                break
+            acts = np.array([int(u_obs["legal_action_id"][i, 0]) for i in range(2)], dtype=np.int32)
+            env.step_all(acts, False)
+        u_obs = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+        self.assertEqual(int(u_obs["obj_kind"][0, int(u_obs["legal_obj_idx"][0, 0])]), 1)
+        u_t = _to_device_dict(u_obs, torch.device("cpu"))
+
+        # 1. Exact zero-init identity before training
+        with torch.no_grad():
+            o_base = base_ag.teacher.forward_upper(u_t)
+            o_bind = bind_ag.teacher.forward_upper(u_t)
+            self.assertLess(float((o_base["logits"] - o_bind["logits"]).abs().max()), 1e-6)
+            self.assertLess(float((o_base["value"] - o_bind["value"]).abs().max()), 1e-6)
+
+        # 2. Warm-attach preserves 100% Muon + 100% existing AdamW optimizer states
+        cfg_base = TrainConfig(model=base_mcfg, use_bf16=False)
+        cfg_bind = TrainConfig(model=bind_mcfg, use_bf16=False)
+        adam_b, muon_b = build_optimizers(base_ag, cfg_base)
+        # Take one dummy step so optimizer states are populated
+        loss = base_ag.teacher.forward_upper(u_t)["logits"].sum()
+        loss.backward()
+        adam_b.step()
+        muon_b.step()
+        adam_n, muon_n = build_optimizers(bind_ag, cfg_bind)
+        muon_n.load_state_dict(muon_b.state_dict())
+        n_copied = _load_adam_state_preserving_existing(adam_n, adam_b.state_dict(), torch.device("cpu"))
+        self.assertGreater(n_copied, 0)
+
+        # 3. Direct gradient flows into map_act_proj on MAP_SCREEN
+        bind_ag.zero_grad()
+        out_g = bind_ag.teacher.forward_upper(u_t)
+        out_g["logits"][0, 0].backward()
+        self.assertIsNotNone(bind_ag.teacher.map_act_proj.weight.grad)
+        self.assertGreater(float(bind_ag.teacher.map_act_proj.weight.grad.abs().sum()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

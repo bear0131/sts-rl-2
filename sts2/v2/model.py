@@ -457,10 +457,21 @@ class TeacherV2(nn.Module):
             self.rcounter_flt_adapter = FloatHighwayAdapter(C.RCOUNTER_FLT_DIM, d, hidden=h_a, ent_dim=64, out_scale=10.0)
             self.run_flt_adapter = FloatHighwayAdapter(C.RUN_FLT_DIM, d, hidden=h_a, ent_dim=0, out_scale=10.0)
 
+        # Optional zero-init direct Map-DAG node -> MAP action binding (appended at end of t_adam for warm-attach!)
+        self.bind_map_action_dag = bool(getattr(cfg, "bind_map_action_dag", False))
+        if self.bind_map_action_dag:
+            self.map_act_norm = FastRMSNorm(d)
+            self.map_act_proj = nn.Linear(d, d, bias=False)
+            nn.init.zeros_(self.map_act_proj.weight)
+
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
         return self.role_emb.weight[idx].to(device=device)
 
-    def _build_static_tokens(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _build_static_tokens(
+        self,
+        obs: dict[str, torch.Tensor],
+        return_map_grid: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ri = obs["run_int"].long()
         rf = obs["run_flt"].float()
         B = ri.shape[0]
@@ -505,6 +516,8 @@ class TeacherV2(nn.Module):
 
         s_tok = torch.cat([run_tok, deck_tok, relic_tok, map_tok], dim=1)
         s_valid = torch.cat([run_valid, deck_valid, relic_valid, map_valid], dim=1)
+        if return_map_grid:
+            return s_tok, s_valid, map_tok_full
         return s_tok, s_valid
 
     def _build_resource_tokens(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -621,7 +634,11 @@ class TeacherV2(nn.Module):
         upper_obs: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
         """Full forward for upper (overworld) screens."""
-        s_tok, s_valid = self._build_static_tokens(upper_obs)
+        map_tok_full: torch.Tensor | None = None
+        if self.bind_map_action_dag:
+            s_tok, s_valid, map_tok_full = self._build_static_tokens(upper_obs, return_map_grid=True)
+        else:
+            s_tok, s_valid = self._build_static_tokens(upper_obs)
         r_tok, r_valid = self._build_resource_tokens(upper_obs)
         o_tok, o_valid = self._build_upper_objects(upper_obs)
 
@@ -638,6 +655,16 @@ class TeacherV2(nn.Module):
         gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
         emb_aid = self._upper_canon_aid[legal_aid] if self.upper_slot_invariant else legal_aid
         a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
+        if self.bind_map_action_dag and map_tok_full is not None and O > 0:
+            g_kind = upper_obs["obj_kind"].long().gather(1, legal_oidx)
+            g_ent1 = upper_obs["obj_ent1"].long().gather(1, legal_oidx)
+            g_y_flt = upper_obs["obj_flt"][..., 1].float().gather(1, legal_oidx)
+            # kind==1 is MAP node, legal_aid in 0..6 is col, ent1==7 is Act Boss (outside 15x7 grid)
+            is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
+            map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
+            map_idx = map_y * 7 + legal_aid.clamp(0, 6)
+            node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
+            a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
 
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
