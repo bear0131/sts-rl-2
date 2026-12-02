@@ -788,6 +788,8 @@ def update_agent(
     m["sync_sec"] = 0.0
     teacher_grad_norms: list[torch.Tensor] = []
     student_grad_norms: list[torch.Tensor] = []
+    t_combat_params, t_rest_params = agent.teacher.split_combat_only_parameters()
+    s_all_params = [p for p in agent.student.parameters() if p.requires_grad]
 
     for _epoch in range(cfg.ppo_epochs):
         n_groups = max(1, (local_rows + local_group - 1) // local_group)
@@ -827,101 +829,6 @@ def update_agent(
             if len(g_exit) > 1:
                 g_exit.sort(key=exit_sort_key.__getitem__)
 
-            # ---- Upper microbatches (length-sorted + adaptive Act 3/4 cap + 1-slot CPU prefetch!) ----
-            def _prep_upper_chunk(chunk: list[int]):
-                idx_arr = np.asarray(chunk, dtype=np.intp)
-                B_loc = len(chunk)
-                obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
-                u_map_max_loc = max(1, int(flat_upper_map_lens[idx_arr].max()))
-                chosen_np = flat_upper_chosen[idx_arr]
-                old_lp_np = flat_upper_old_lp[idx_arr]
-                tgt_v_np = flat_upper_tgt[idx_arr]
-                adv_np = flat_upper_adv[idx_arr]
-                has_ula_np = None
-                ula_tgt_np = None
-                if flat_has_ula is not None and flat_ula_tgt is not None:
-                    hu = flat_has_ula[idx_arr]
-                    if hu.any():
-                        max_leg_u = obs_np["legal_action_id"].shape[1]
-                        has_ula_np = hu.astype(np.float32)
-                        ula_tgt_np = flat_ula_tgt[idx_arr, :max_leg_u].astype(np.float32)
-                return B_loc, u_map_max_loc, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np
-
-            upper_chunks = _chunk_upper_indices(g_upper, upper_seq_lens, mb_size)
-            use_up_prefetch = (device.type == "cuda" and len(upper_chunks) > 1)
-            up_pool = _get_ppo_prefetch_pool() if use_up_prefetch else None
-            up_fut = up_pool.submit(_prep_upper_chunk, upper_chunks[0]) if up_pool is not None else None
-
-            for u_i, chunk in enumerate(upper_chunks):
-                if up_fut is not None:
-                    prepped_u = up_fut.result()
-                    up_fut = (
-                        up_pool.submit(_prep_upper_chunk, upper_chunks[u_i + 1])
-                        if (up_pool is not None and u_i + 1 < len(upper_chunks))
-                        else None
-                    )
-                else:
-                    prepped_u = _prep_upper_chunk(chunk)
-
-                B, u_map_max, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np = prepped_u
-                obs_t = {k: _h2d(v, device) for k, v in obs_np.items()}
-                chosen = _h2d(chosen_np, device)
-                old_lp = _h2d(old_lp_np, device)
-                tgt_v = _h2d(tgt_v_np, device)
-                adv_t = _h2d(adv_np, device)
-
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    out = agent.teacher.forward_upper(obs_t, map_max_len=u_map_max)
-
-                logits = out["logits"]
-                lmask = out["legal_mask"]
-                logp_all = F.log_softmax(logits, dim=-1)
-                new_lp = logp_all.gather(1, chosen.unsqueeze(-1)).squeeze(-1)
-                multi = (lmask.sum(dim=-1) >= 2).float()
-
-                ratio = torch.exp((new_lp - old_lp).clamp(-20.0, 20.0))
-                surr1 = adv_t * ratio
-                surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
-                p_loss = -torch.minimum(surr1, surr2) * multi * cfg.upper_policy_weight
-
-                v_loss = agent.teacher.value_head.loss(out["value_logits"], tgt_v) * cfg.value_weight
-                ent = masked_entropy(logp_all, lmask) * multi
-                fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
-
-                # Optional universal 1-step Upper Lookahead KL distillation (Wish 3)
-                ula_loss = p_loss.new_zeros(B)
-                n_ula_t = None
-                kl_ula_sum_t = None
-                if has_ula_np is not None and ula_tgt_np is not None:
-                    has_ula_t = _h2d(has_ula_np, device) * multi
-                    ula_t = _h2d(ula_tgt_np, device) * lmask.float()
-                    ula_clamped = ula_t.clamp_min(1e-8) * lmask.float()
-                    ula_norm = ula_clamped / ula_clamped.sum(dim=-1, keepdim=True).clamp_min(1e-8)
-                    kl_ula = (ula_norm * (torch.log(ula_norm.clamp_min(1e-8)) - logp_all.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
-                    ula_loss = cfg.upper_lookahead_distill_weight * kl_ula * has_ula_t
-                    n_ula_t = has_ula_t.sum()
-                    kl_ula_sum_t = (kl_ula * has_ula_t).sum()
-
-                total = (p_loss + v_loss - ent_coef * ent + fl_loss + ula_loss).sum() / denom
-                total.backward()
-
-                with torch.no_grad():
-                    m_gpu["policy_loss"] += p_loss.sum()
-                    m_gpu["value_loss"] += v_loss.sum()
-                    ent_sum = ent.sum()
-                    m_gpu["entropy"] += ent_sum
-                    m_gpu["entropy_upper"] += ent_sum
-                    m_gpu["log_floor_loss"] += fl_loss.sum()
-                    if kl_ula_sum_t is not None and n_ula_t is not None:
-                        m_gpu["upper_lookahead_loss"] += kl_ula_sum_t
-                        m_gpu["n_upper_lookahead"] += n_ula_t
-                    m_gpu["approx_kl"] += ((old_lp - new_lp) * multi).sum()
-                    m_gpu["clip_frac"] += (((ratio - 1.0).abs() > cfg.clip_eps).float() * multi).sum()
-                    m_sum = multi.sum()
-                    m_gpu["n_policy_rows"] += m_sum
-                    m_gpu["n_upper_multi"] += m_sum
-                    m["n_total"] += float(B)
-
             overlap_grad_sync = (
                 exchange.world_size > 1
                 and hasattr(exchange, "start_gradients")
@@ -929,6 +836,106 @@ def update_agent(
             )
             deferred_stu_combat: list[tuple | None] = []
             deferred_stu_exit: list[tuple | None] = []
+
+            # ---- Upper microbatches helper (called before combat when serial, or overlapped with
+            #      combat-only Teacher WAN AllReduce when `overlap_grad_sync=True`!) ----
+            def _run_upper_chunks() -> None:
+                def _prep_upper_chunk(chunk: list[int]):
+                    idx_arr = np.asarray(chunk, dtype=np.intp)
+                    B_loc = len(chunk)
+                    obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
+                    u_map_max_loc = max(1, int(flat_upper_map_lens[idx_arr].max()))
+                    chosen_np = flat_upper_chosen[idx_arr]
+                    old_lp_np = flat_upper_old_lp[idx_arr]
+                    tgt_v_np = flat_upper_tgt[idx_arr]
+                    adv_np = flat_upper_adv[idx_arr]
+                    has_ula_np = None
+                    ula_tgt_np = None
+                    if flat_has_ula is not None and flat_ula_tgt is not None:
+                        hu = flat_has_ula[idx_arr]
+                        if hu.any():
+                            max_leg_u = obs_np["legal_action_id"].shape[1]
+                            has_ula_np = hu.astype(np.float32)
+                            ula_tgt_np = flat_ula_tgt[idx_arr, :max_leg_u].astype(np.float32)
+                    return B_loc, u_map_max_loc, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np
+
+                upper_chunks = _chunk_upper_indices(g_upper, upper_seq_lens, mb_size)
+                use_up_prefetch = (device.type == "cuda" and len(upper_chunks) > 1)
+                up_pool = _get_ppo_prefetch_pool() if use_up_prefetch else None
+                up_fut = up_pool.submit(_prep_upper_chunk, upper_chunks[0]) if up_pool is not None else None
+
+                for u_i, chunk in enumerate(upper_chunks):
+                    if up_fut is not None:
+                        prepped_u = up_fut.result()
+                        up_fut = (
+                            up_pool.submit(_prep_upper_chunk, upper_chunks[u_i + 1])
+                            if (up_pool is not None and u_i + 1 < len(upper_chunks))
+                            else None
+                        )
+                    else:
+                        prepped_u = _prep_upper_chunk(chunk)
+
+                    B, u_map_max, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np = prepped_u
+                    obs_t = {k: _h2d(v, device) for k, v in obs_np.items()}
+                    chosen = _h2d(chosen_np, device)
+                    old_lp = _h2d(old_lp_np, device)
+                    tgt_v = _h2d(tgt_v_np, device)
+                    adv_t = _h2d(adv_np, device)
+
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        out = agent.teacher.forward_upper(obs_t, map_max_len=u_map_max)
+
+                    logits = out["logits"]
+                    lmask = out["legal_mask"]
+                    logp_all = F.log_softmax(logits, dim=-1)
+                    new_lp = logp_all.gather(1, chosen.unsqueeze(-1)).squeeze(-1)
+                    multi = (lmask.sum(dim=-1) >= 2).float()
+
+                    ratio = torch.exp((new_lp - old_lp).clamp(-20.0, 20.0))
+                    surr1 = adv_t * ratio
+                    surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
+                    p_loss = -torch.minimum(surr1, surr2) * multi * cfg.upper_policy_weight
+
+                    v_loss = agent.teacher.value_head.loss(out["value_logits"], tgt_v) * cfg.value_weight
+                    ent = masked_entropy(logp_all, lmask) * multi
+                    fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
+
+                    # Optional universal 1-step Upper Lookahead KL distillation (Wish 3)
+                    ula_loss = p_loss.new_zeros(B)
+                    n_ula_t = None
+                    kl_ula_sum_t = None
+                    if has_ula_np is not None and ula_tgt_np is not None:
+                        has_ula_t = _h2d(has_ula_np, device) * multi
+                        ula_t = _h2d(ula_tgt_np, device) * lmask.float()
+                        ula_clamped = ula_t.clamp_min(1e-8) * lmask.float()
+                        ula_norm = ula_clamped / ula_clamped.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+                        kl_ula = (ula_norm * (torch.log(ula_norm.clamp_min(1e-8)) - logp_all.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
+                        ula_loss = cfg.upper_lookahead_distill_weight * kl_ula * has_ula_t
+                        n_ula_t = has_ula_t.sum()
+                        kl_ula_sum_t = (kl_ula * has_ula_t).sum()
+
+                    total = (p_loss + v_loss - ent_coef * ent + fl_loss + ula_loss).sum() / denom
+                    total.backward()
+
+                    with torch.no_grad():
+                        m_gpu["policy_loss"] += p_loss.sum()
+                        m_gpu["value_loss"] += v_loss.sum()
+                        ent_sum = ent.sum()
+                        m_gpu["entropy"] += ent_sum
+                        m_gpu["entropy_upper"] += ent_sum
+                        m_gpu["log_floor_loss"] += fl_loss.sum()
+                        if kl_ula_sum_t is not None and n_ula_t is not None:
+                            m_gpu["upper_lookahead_loss"] += kl_ula_sum_t
+                            m_gpu["n_upper_lookahead"] += n_ula_t
+                        m_gpu["approx_kl"] += ((old_lp - new_lp) * multi).sum()
+                        m_gpu["clip_frac"] += (((ratio - 1.0).abs() > cfg.clip_eps).float() * multi).sum()
+                        m_sum = multi.sum()
+                        m_gpu["n_policy_rows"] += m_sum
+                        m_gpu["n_upper_multi"] += m_sum
+                        m["n_total"] += float(B)
+
+            if not overlap_grad_sync:
+                _run_upper_chunks()
 
             def _run_student_combat_phase(
                 B_loc: int,
@@ -1180,6 +1187,15 @@ def update_agent(
                     )
                     del stu_pref_det
 
+            # Stage 1 pipelined WAN launch: combat-only Teacher params (~3.74M on d=384, ~23% of Teacher)
+            # are 100% final! Launch their AllReduce while GPU runs Upper + Exit Teacher backward!
+            t_combat_handle = None
+            if overlap_grad_sync:
+                t_sync = time.perf_counter()
+                t_combat_handle = exchange.start_gradients(t_combat_params)
+                m["sync_sec"] += time.perf_counter() - t_sync
+                _run_upper_chunks()
+
             # ---- Combat Exit Anchor microbatches ----
             for s0 in range(0, len(g_exit), mb_size):
                 chunk = g_exit[s0 : s0 + mb_size]
@@ -1231,12 +1247,11 @@ def update_agent(
 
             # Synchronize gradients across cluster ranks
             if overlap_grad_sync:
-                # Teacher gradients (16.7M params, ~89% of WAN payload) are 100% final!
-                # Start Teacher ring AllReduce on background thread while GPU runs detached Student backward
-                # directly on the already-resident GPU `obs_t` (~57 MB/group — zero duplicate CPU gather/H2D
-                # and zero GIL contention with the 8-stream WAN ring!).
+                # Stage 2 pipelined WAN launch: remaining Teacher params (~12.37M on d=384) are 100% final!
+                # Queue right behind Stage 1 on `_grad_pool` while GPU runs detached Student backward
+                # directly on the already-resident GPU `obs_t` (~57 MB/group — zero duplicate CPU gather/H2D!).
                 t_sync = time.perf_counter()
-                teacher_sync_handle = exchange.start_gradients(agent.teacher)
+                t_rest_handle = exchange.start_gradients(t_rest_params)
                 m["sync_sec"] += time.perf_counter() - t_sync
 
                 for sc_i in range(len(deferred_stu_combat)):
@@ -1257,19 +1272,27 @@ def update_agent(
                     _run_student_exit_phase(se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt)
                 deferred_stu_exit.clear()
 
-                # Wait for remaining Teacher WAN sync (if any), then sync tiny Student (2.0M params)
+                # Stage 3 pipelined WAN launch: queue Student (2.6M), join Teacher buckets, clip Teacher while Student syncs!
                 t_sync = time.perf_counter()
-                exchange.finish_gradients(teacher_sync_handle)
-                exchange.gradients(agent.student)
+                stu_handle = exchange.start_gradients(s_all_params)
+                exchange.finish_gradients(t_combat_handle)
+                exchange.finish_gradients(t_rest_handle)
                 m["sync_sec"] += time.perf_counter() - t_sync
+
+                teacher_grad_norms.append(nn.utils.clip_grad_norm_(agent.teacher.parameters(), cfg.max_grad_norm).detach())
+
+                t_sync = time.perf_counter()
+                exchange.finish_gradients(stu_handle)
+                m["sync_sec"] += time.perf_counter() - t_sync
+                student_grad_norms.append(nn.utils.clip_grad_norm_(agent.student.parameters(), cfg.max_grad_norm).detach())
             else:
                 t_sync = time.perf_counter()
                 exchange.gradients(agent)
                 m["sync_sec"] += time.perf_counter() - t_sync
 
-            # Separate gradient clipping for Teacher and SearchNet!
-            teacher_grad_norms.append(nn.utils.clip_grad_norm_(agent.teacher.parameters(), cfg.max_grad_norm).detach())
-            student_grad_norms.append(nn.utils.clip_grad_norm_(agent.student.parameters(), cfg.max_grad_norm).detach())
+                # Separate gradient clipping for Teacher and SearchNet!
+                teacher_grad_norms.append(nn.utils.clip_grad_norm_(agent.teacher.parameters(), cfg.max_grad_norm).detach())
+                student_grad_norms.append(nn.utils.clip_grad_norm_(agent.student.parameters(), cfg.max_grad_norm).detach())
 
             adam.step()
             muon.step()

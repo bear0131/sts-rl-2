@@ -1329,6 +1329,40 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_train_fusion_blocks", None)
         self.__dict__.pop("_compiled_train_warmed", None)
 
+    def split_combat_only_parameters(self) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
+        """Partition trainable parameters into `(combat_only, rest)` for pipelined grad-sync overlap.
+
+        `combat_only` parameters are exclusively consumed by `forward_combat_prior`,
+        `forward_combat_fusion`, and `forward_budget` (never by `forward_upper`, `encode_prefix`,
+        or `forward_exit`), so their gradients can enter background WAN AllReduce as soon as
+        combat microbatches finish while the GPU runs upper + exit backward concurrently.
+        """
+        combat_only_attrs = (
+            "monster_emb", "move_emb", "intent_emb", "select_task_emb", "select_zone_emb",
+            "player_proj", "hand_proj", "enemy_slot_emb", "enemy_proj",
+            "known_top_pos_emb", "known_top_proj", "stasis_proj",
+            "pile_zone_emb", "pile_proj", "select_proj",
+            "combat_verb_emb", "pot_act_proj", "pot_slot_act_emb",
+            "combat_prior_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head",
+            "hand_flt_adapter", "enemy_flt_adapter",
+        )
+        combat_ids: set[int] = set()
+        for attr in combat_only_attrs:
+            mod = getattr(self, attr, None)
+            if isinstance(mod, nn.Module):
+                for p in mod.parameters():
+                    combat_ids.add(id(p))
+        combat_params: list[nn.Parameter] = []
+        rest_params: list[nn.Parameter] = []
+        for p in self.parameters():
+            if not p.requires_grad:
+                continue
+            if id(p) in combat_ids:
+                combat_params.append(p)
+            else:
+                rest_params.append(p)
+        return combat_params, rest_params
+
 
 class SearchNetV2(nn.Module):
     """Fast Static-KV Dual-Head Combat Network (Policy + Live-Combat HL-Gauss Value)

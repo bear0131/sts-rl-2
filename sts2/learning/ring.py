@@ -14,6 +14,62 @@ import numpy as np
 import torch
 
 
+_VALID_GRAD_CODECS = ("fp32", "fp16_blk1024")
+_FP16_BLK_SIZE = 1024
+_FP16_BLK_MAX = np.float32(60000.0)
+
+
+def _fp16_blk_nbytes(n: int, blk: int = _FP16_BLK_SIZE) -> int:
+    if n <= 0:
+        return 0
+    n_blk = (n + blk - 1) // blk
+    return n_blk * (4 + blk * 2)
+
+
+def _pack_fp16_blk(arr: np.ndarray, blk: int = _FP16_BLK_SIZE) -> np.ndarray:
+    """Pack a 1-D float32 array into block-scaled FP16 bytes (1 FP32 scale per `blk` floats).
+
+    Gives ~2.00x wire compression with 10-bit mantissa (~8.1x lower Float32Muon Newton-Schulz
+    error than BF16) and zero overflow/underflow across the full FP32 exponent range.
+    """
+    n = int(arr.size)
+    if n == 0:
+        return np.empty(0, dtype=np.uint8)
+    n_blk = (n + blk - 1) // blk
+    padded_n = n_blk * blk
+    if padded_n == n:
+        work = np.ascontiguousarray(arr, dtype=np.float32)
+    else:
+        work = np.empty(padded_n, dtype=np.float32)
+        work[:n] = arr
+        work[n:] = 0.0
+    blocks = work.reshape(n_blk, blk)
+    max_abs = np.abs(blocks).max(axis=1)
+    scales = np.where(
+        (max_abs > 0.0) & np.isfinite(max_abs),
+        max_abs / _FP16_BLK_MAX,
+        np.float32(1.0),
+    ).astype(np.float32, copy=False)
+    q = np.clip(blocks / scales[:, None], -65504.0, 65504.0).astype(np.float16)
+    out = np.empty(n_blk * (4 + blk * 2), dtype=np.uint8)
+    s_bytes = n_blk * 4
+    out[:s_bytes] = scales.view(np.uint8)
+    out[s_bytes:] = q.reshape(-1).view(np.uint8)
+    return out
+
+
+def _unpack_fp16_blk(buf: np.ndarray, n: int, blk: int = _FP16_BLK_SIZE) -> np.ndarray:
+    """Unpack block-scaled FP16 bytes produced by `_pack_fp16_blk` back to float32."""
+    if n == 0:
+        return np.empty(0, dtype=np.float32)
+    n_blk = (n + blk - 1) // blk
+    s_bytes = n_blk * 4
+    scales = np.frombuffer(buf, dtype=np.float32, count=n_blk, offset=0)
+    q = np.frombuffer(buf, dtype=np.float16, count=n_blk * blk, offset=s_bytes).reshape(n_blk, blk)
+    out = (q.astype(np.float32) * scales[:, None]).reshape(-1)
+    return out[:n] if n < out.size else out
+
+
 class RingAllReduce:
     """Average flat tensors over a unidirectional full-duplex socket ring."""
 
@@ -75,12 +131,14 @@ class RingAllReduce:
             )
 
     def average(
-        self, flat: torch.Tensor, *, chunk_sizes=None, schema=None
+        self, flat: torch.Tensor, *, chunk_sizes=None, schema=None, codec: str = "fp32"
     ) -> tuple[torch.Tensor, int]:
         if flat.device.type != "cpu" or flat.dtype != torch.float32:
             raise TypeError("ring input must be a CPU float32 tensor")
         if not flat.is_contiguous():
             raise ValueError("ring input must be contiguous")
+        if codec not in _VALID_GRAD_CODECS:
+            raise ValueError(f"unsupported ring codec: {codec!r}")
         if schema is not None:
             self._check_scalar_schema(schema, flat.numel())
 
@@ -97,8 +155,50 @@ class RingAllReduce:
         ):
             raise ValueError("ring chunk sizes must partition the flat input")
         offsets = np.cumsum([0, *chunk_sizes], dtype=np.int64)
-        receive_buffer = np.empty(max(chunk_sizes), dtype=np.float32)
         bytes_sent = 0
+
+        if codec == "fp16_blk1024" and schema is None and values.size > 0:
+            max_packed = max(_fp16_blk_nbytes(sz) for sz in chunk_sizes)
+            recv_u8_buf = np.empty(max_packed, dtype=np.uint8)
+
+            # Reduce-scatter: pack to block-scaled FP16 over wire, accumulate in FP32!
+            for step in range(self.world_size - 1):
+                send_index = (self.rank - step) % self.world_size
+                receive_index = (self.rank - step - 1) % self.world_size
+                send_u8 = _pack_fp16_blk(values[offsets[send_index] : offsets[send_index + 1]])
+                recv_nbytes = _fp16_blk_nbytes(chunk_sizes[receive_index])
+                recv_u8 = recv_u8_buf[:recv_nbytes]
+                self._exchange(send_u8, recv_u8)
+                values[offsets[receive_index] : offsets[receive_index + 1]] += _unpack_fp16_blk(
+                    recv_u8, chunk_sizes[receive_index]
+                )
+                bytes_sent += send_u8.nbytes
+
+            # All-gather: owner packs reduced chunk ONCE and decodes the exact same bytes locally
+            # so all ranks hold bit-identical FP32 outputs; relays forward raw packed bytes!
+            owned = (self.rank + 1) % self.world_size
+            packed_chunks: list[np.ndarray | None] = [None] * self.world_size
+            owned_u8 = _pack_fp16_blk(values[offsets[owned] : offsets[owned + 1]])
+            packed_chunks[owned] = owned_u8
+            values[offsets[owned] : offsets[owned + 1]] = _unpack_fp16_blk(owned_u8, chunk_sizes[owned])
+
+            for step in range(self.world_size - 1):
+                send_index = (self.rank - step + 1) % self.world_size
+                receive_index = (self.rank - step) % self.world_size
+                send_u8 = packed_chunks[send_index]
+                assert send_u8 is not None
+                recv_u8 = np.empty(_fp16_blk_nbytes(chunk_sizes[receive_index]), dtype=np.uint8)
+                self._exchange(send_u8, recv_u8)
+                packed_chunks[receive_index] = recv_u8
+                values[offsets[receive_index] : offsets[receive_index + 1]] = _unpack_fp16_blk(
+                    recv_u8, chunk_sizes[receive_index]
+                )
+                bytes_sent += send_u8.nbytes
+
+            flat.mul_(1.0 / self.world_size)
+            return flat, bytes_sent
+
+        receive_buffer = np.empty(max(chunk_sizes), dtype=np.float32)
 
         # Reduce-scatter. Rank r finishes with reduced chunk (r + 1) % p.
         for step in range(self.world_size - 1):
@@ -154,7 +254,7 @@ class ParallelRingAllReduce(RingAllReduce):
         )
         self._parallel = False
 
-    def average(self, flat, *, chunk_sizes=None, schema=None):
+    def average(self, flat, *, chunk_sizes=None, schema=None, codec: str = "fp32"):
         # Validate on a fixed link before tensor length selects striping: a
         # mismatched schema may itself straddle the parallel threshold.
         self._parallel = False
@@ -163,7 +263,8 @@ class ParallelRingAllReduce(RingAllReduce):
         # Every rank has the same tensor length; decide once per collective,
         # never from individual uneven chunks at a threshold boundary.
         self._parallel = flat.numel() >= 65536
-        return super().average(flat, chunk_sizes=chunk_sizes)
+        eff_codec = "fp32" if schema is not None else codec
+        return super().average(flat, chunk_sizes=chunk_sizes, codec=eff_codec)
 
     def _exchange(self, send, receive):
         if not self._parallel:

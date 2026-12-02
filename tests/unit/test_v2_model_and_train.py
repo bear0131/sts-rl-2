@@ -1601,23 +1601,20 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 self.events: list[str] = []
 
             def start_gradients(self, core):
-                self.events.append("start_teacher")
-                # Snapshot teacher grads immediately (verifies teacher grads were finalized before student!)
+                raw = core.parameters() if isinstance(core, torch.nn.Module) else core
+                params = [p for p in raw if p.requires_grad]
+                self.events.append(f"start:{len(params)}")
+                # Snapshot bucket grads immediately (verifies each bucket was finalized before later phases!)
                 snap = [
                     (p, (p.grad.detach().clone() * 0.5) if p.grad is not None else torch.zeros_like(p))
-                    for p in core.parameters()
-                    if p.requires_grad
+                    for p in params
                 ]
                 return snap
 
             def finish_gradients(self, handle):
-                self.events.append("finish_teacher")
+                self.events.append(f"finish:{len(handle)}")
                 for p, g in handle:
                     p.grad = g
-
-            def gradients(self, core):
-                self.events.append("sync_student")
-                super().gradients(core)
 
         ag_ser = AgentV2(mcfg).to(device)
         ag_ser.load_state_dict(ag0.state_dict())
@@ -1630,13 +1627,144 @@ class TestV2ModelAndTrain(unittest.TestCase):
         ex_ov = _OverlapExchange()
         out_ov = update_agent(ag_ov, adam_o, muon_o, batch, cfg, 0, ex_ov, np.random.default_rng(13), device)
 
+        t_cb, t_rest = ag_ov.teacher.split_combat_only_parameters()
+        s_all = [p for p in ag_ov.student.parameters() if p.requires_grad]
         self.assertGreater(len(ex_ov.events), 0)
-        self.assertEqual(ex_ov.events[:3], ["start_teacher", "finish_teacher", "sync_student"])
+        self.assertEqual(
+            ex_ov.events[:6],
+            [
+                f"start:{len(t_cb)}",
+                f"start:{len(t_rest)}",
+                f"start:{len(s_all)}",
+                f"finish:{len(t_cb)}",
+                f"finish:{len(t_rest)}",
+                f"finish:{len(s_all)}",
+            ],
+        )
         for k in ("policy_loss", "value_loss", "student_policy_kl", "student_value_loss", "student_exit_vmae_vs_teacher"):
             self.assertAlmostEqual(out_ser[k], out_ov[k], places=5, msg=f"mismatch in {k}")
         for (n1, p1), (n2, p2) in zip(ag_ser.named_parameters(), ag_ov.named_parameters()):
             self.assertEqual(n1, n2)
             torch.testing.assert_close(p1, p2, rtol=1e-5, atol=1e-6, msg=f"param mismatch in {n1}")
+
+    def test_teacher_combat_only_parameter_partition_zero_upper_exit_grad(self) -> None:
+        torch.manual_seed(707)
+        device = torch.device("cpu")
+        for use_flt in (False, True):
+            mcfg = _tiny_model_cfg()
+            mcfg.clean_arch_init = True
+            mcfg.bind_map_action_dag = True
+            mcfg.bind_card_select_task = True
+            mcfg.use_flt_adapters = use_flt
+            ag = AgentV2(mcfg).to(device).train()
+            t_cb, t_rest = ag.teacher.split_combat_only_parameters()
+            all_t = [p for p in ag.teacher.parameters() if p.requires_grad]
+            self.assertEqual(len(t_cb) + len(t_rest), len(all_t))
+            self.assertEqual(len({id(p) for p in t_cb} & {id(p) for p in t_rest}), 0)
+            self.assertGreater(sum(p.numel() for p in t_cb), 0)
+
+            env = C.VecStsEnv(8, ascension=20, base_seed=3030, num_threads=1)
+            for _ in range(15):
+                ph, _, _, _, _ = env.get_phases_and_versions()
+                acts = np.zeros(8, dtype=np.int32)
+                u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
+                c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+                if len(u):
+                    acts[u] = env.encode_upper_batch(u)["legal_action_id"][:, 0]
+                if len(c):
+                    acts[c] = env.encode_combat_batch(c)["legal_action_id"][:, 0]
+                env.step_all(acts, True)
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
+            c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+            loss = torch.zeros((), device=device)
+            if len(u):
+                uo = ag.teacher.forward_upper({k: torch.from_numpy(v) for k, v in env.encode_upper_batch(u).items()})
+                loss = loss + uo["logits"].sum() + uo["value_logits"].sum()
+            if len(c):
+                pr = ag.teacher.encode_prefix({k: torch.from_numpy(v) for k, v in env.encode_static_prefixes(c).items()})
+                ex_l, ex_v, _ = ag.teacher.forward_exit(pr, {k: torch.from_numpy(v) for k, v in env.encode_exit_batch(c).items()})
+                loss = loss + ex_l.sum() + ex_v.sum()
+            loss.backward()
+            cb_ids = {id(p) for p in t_cb}
+            touched = [n for n, p in ag.teacher.named_parameters() if id(p) in cb_ids and p.grad is not None]
+            self.assertEqual(touched, [], f"upper/exit unexpectedly touched combat_only params: {touched}")
+
+    def test_ring_allreduce_fp16_blk1024_bit_exact_across_4_ranks(self) -> None:
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from sts2.learning.ring import ParallelRingAllReduce, RingAllReduce, _pack_fp16_blk, _unpack_fp16_blk
+
+        # Edge cases for block-scaled FP16 codec
+        for n in (0, 1, 7, 1024, 2500):
+            rng = np.random.default_rng(n + 11)
+            arr = rng.standard_normal(n).astype(np.float32)
+            if n >= 10:
+                arr[:3] = 0.0
+                arr[3] = 1e-22
+                arr[4] = -1e18
+            rt = _unpack_fp16_blk(_pack_fp16_blk(arr), n)
+            self.assertEqual(rt.shape, arr.shape)
+            self.assertTrue(np.all(np.isfinite(rt)))
+            if n >= 10:
+                self.assertEqual(float(rt[0]), 0.0)
+            elif n > 0:
+                self.assertTrue(np.allclose(rt, arr, rtol=2e-3, atol=1e-6))
+        z = np.zeros(1025, dtype=np.float32)
+        self.assertTrue(np.array_equal(_unpack_fp16_blk(_pack_fp16_blk(z), z.size), z))
+
+        # Real 4-rank x 2-link loopback ParallelRingAllReduce!
+        W = 4
+        n_links = 2
+        rank_links: list[list[RingAllReduce]] = [[] for _ in range(W)]
+        for _ in range(n_links):
+            pairs = [socket.socketpair() for _ in range(W)]
+            for r in range(W):
+                outgoing = pairs[r][0]
+                incoming = pairs[(r - 1) % W][1]
+                rank_links[r].append(
+                    RingAllReduce(rank=r, world_size=W, outgoing=outgoing, incoming=incoming, timeout=10.0)
+                )
+        rings = [ParallelRingAllReduce(rank_links[r]) for r in range(W)]
+        try:
+            N = 131075  # > 65536 (exercises parallel striping) and non-multiple of 1024 & 4!
+            inputs = []
+            for r in range(W):
+                g = torch.Generator().manual_seed(900 + r)
+                v = torch.randn(N, generator=g, dtype=torch.float32)
+                v[:1024] *= 1e-18      # tiny-scale block (must not underflow!)
+                v[1024:2048] *= 1e12   # huge-scale block (must not overflow!)
+                v[2048:3072] = 0.0     # exact zero block
+                inputs.append(v)
+
+            with ThreadPoolExecutor(max_workers=W) as pool:
+                futs_fp32 = [pool.submit(rings[r].average, inputs[r].clone(), codec="fp32") for r in range(W)]
+                res_fp32 = [f.result() for f in futs_fp32]
+                futs_q = [pool.submit(rings[r].average, inputs[r].clone(), codec="fp16_blk1024") for r in range(W)]
+                res_q = [f.result() for f in futs_q]
+                # Scalar schema collective stays exact FP32 even if codec is passed
+                s_in = [torch.tensor([float(r + 1), float(r * 10)], dtype=torch.float32) for r in range(W)]
+                futs_sc = [pool.submit(rings[r].average, s_in[r], schema=["a", "b"], codec="fp16_blk1024") for r in range(W)]
+                res_sc = [f.result()[0] for f in futs_sc]
+
+            for r in range(1, W):
+                self.assertTrue(torch.equal(res_q[0][0], res_q[r][0]), f"rank{r} fp16_blk1024 output not bit-exact with rank0")
+                torch.testing.assert_close(res_sc[r], torch.tensor([2.5, 15.0]))
+            self.assertLess(res_q[0][1], res_fp32[0][1] * 0.52)
+            # Check relative error across normal, tiny, huge, and zero blocks!
+            ref = res_fp32[0][0]
+            got = res_q[0][0]
+            self.assertTrue(torch.isfinite(got).all())
+            rel_normal = (got[3072:] - ref[3072:]).norm() / ref[3072:].norm()
+            rel_tiny = (got[:1024] - ref[:1024]).norm() / ref[:1024].norm()
+            rel_huge = (got[1024:2048] - ref[1024:2048]).norm() / ref[1024:2048].norm()
+            self.assertLess(float(rel_normal), 5e-4)
+            self.assertLess(float(rel_tiny), 5e-4)
+            self.assertLess(float(rel_huge), 5e-4)
+            self.assertEqual(float(got[2048:3072].abs().max()), 0.0)
+        finally:
+            for ring in rings:
+                ring.close()
 
 
 if __name__ == "__main__":

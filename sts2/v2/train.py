@@ -503,7 +503,8 @@ def main() -> None:
         s_params = sum(p.numel() for p in agent.student.parameters())
         print(
             f"[rank{rank}/{world}] run={args.run_id} A{cfg.ascension} act4={cfg.reward.enable_act4} "
-            f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]}",
+            f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]} "
+            f"grad_codec={getattr(exchange, 'grad_codec', 'local')}",
             flush=True,
         )
 

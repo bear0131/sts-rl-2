@@ -36,6 +36,9 @@ class Cluster:
         args = json.loads(path.read_text())
         self.rank = int(args["rank"])
         self.world_size = int(args.get("world_size", 4))
+        self.grad_codec = str(args.get("grad_codec", "fp32"))
+        if self.grad_codec not in ("fp32", "fp16_blk1024"):
+            raise ValueError(f"unsupported grad_codec: {self.grad_codec!r}")
         if self.world_size < 2 or self.rank not in range(self.world_size):
             raise ValueError("invalid rank")
         peer = args["next"]
@@ -91,13 +94,17 @@ class Cluster:
         return dict(zip(names, result.tolist(), strict=True))
 
     def start_gradients(self, core):
-        """Launch ring AllReduce of `core` gradients on a background thread.
+        """Launch ring AllReduce of `core` (nn.Module or iterable of Parameters) on a background thread.
 
         Copies the flat gradient vector from GPU -> CPU synchronously so the caller
-        may safely overlap unrelated GPU work (e.g. detached SearchNet backward)
-        with the WAN ring transfer, then call `finish_gradients(handle)`.
+        may safely overlap unrelated GPU work with the WAN ring transfer, then call
+        `finish_gradients(handle)`. Multiple `start_gradients` calls execute strictly FIFO
+        on the single `_grad_pool` worker thread with zero socket interleaving.
         """
-        params = [p for p in core.parameters() if p.requires_grad]
+        raw_params = core.parameters() if isinstance(core, torch.nn.Module) else core
+        params = [p for p in raw_params if p.requires_grad]
+        if not params:
+            return ([], torch.device("cpu"), None)
         vector = torch.cat(
             [
                 (p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1)
@@ -105,11 +112,15 @@ class Cluster:
             ]
         )
         cpu_vec = vector.cpu().contiguous()
-        fut = self._grad_pool.submit(self.ring.average, cpu_vec)
+        fut = self._grad_pool.submit(
+            self.ring.average, cpu_vec, codec=getattr(self, "grad_codec", "fp32")
+        )
         return (params, vector.device, fut)
 
     def finish_gradients(self, handle) -> None:
         params, dev, fut = handle
+        if fut is None:
+            return
         reduced, _ = fut.result()
         reduced = reduced.to(dev)
         offset = 0
