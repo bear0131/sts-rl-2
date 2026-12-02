@@ -278,7 +278,8 @@ def receive(sid, lock_fd):
     target = hashlib.sha256(sid.encode()).hexdigest()[:12]
     path = "/api/inbox/" + target
     marker = KEY.parent / "inbox" / target / "connected"
-    agentapi = AGY / "bin/agentapi"
+    # The generated agentapi shim can retain a deleted .old path after an agy update.
+    agy_cli = Path.home() / ".local/lib/antigravity-cli/agy"
     revision = Path(__file__).stat().st_mtime_ns
     try:
         while sid in active_locks():
@@ -295,7 +296,7 @@ def receive(sid, lock_fd):
                         pass
                     # Claim first. An ambiguous response cannot cause a second delivery.
                     try:
-                        result = subprocess.run([str(agentapi), "send-message", "--title=同学留言", sid,
+                        result = subprocess.run([str(agy_cli), "agentapi", "send-message", "--title=同学留言", sid,
                                                  PEER_PREFIX + item["text"]],
                                                 capture_output=True, timeout=12)
                         change["state"] = "sent" if result.returncode == 0 else "failed"
