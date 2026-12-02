@@ -1,6 +1,8 @@
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -12,6 +14,7 @@ from sts2.v2.hl_gauss import HLGaussHead
 from sts2.v2.model import AgentV2
 from sts2.v2.ppo import (
     LocalExchange,
+    _normalize_advantages_distributed,
     build_optimizers,
     compute_dual_gae,
     universal_log_floor_loss,
@@ -334,6 +337,63 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 )
                 self.assertEqual(res["games"], 2)
                 self.assertTrue(np.isfinite(res["avg_reward"]))
+
+    def test_policy_sampling_replays_from_rollout_state_and_frozen_seed(self):
+        from dataclasses import asdict
+
+        cfg = TrainConfig(num_envs=4, horizon=36, num_threads=1, model=_tiny_model_cfg(),
+                          search=SearchConfig(search_start_round=999), use_bf16=False)
+        agent = AgentV2(cfg.model)
+        dev = torch.device("cpu")
+        rng = np.random.default_rng(731)
+        env = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=93, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        bank = RoomPrefixBank(cfg.num_envs, dev)
+        collect_rollout(env, mcts, agent, bank, cfg, 1, rng, dev)
+        env_state, rng_state = env.get_replay_state(), rng.bit_generator.state
+        multinomial = torch.multinomial
+
+        def sample(probs, *args, **kwargs):
+            # Padded actions are exactly zero. A positive lower bound here would
+            # also break the old-log-prob contract on very unlikely legal actions.
+            self.assertFalse(torch.any(probs == 1e-12))
+            return multinomial(probs, *args, **kwargs)
+
+        with patch("torch.multinomial", side_effect=sample):
+            a = collect_rollout(env, mcts, agent, bank, cfg, 2, rng, dev)
+            restored = C.VecStsEnv(cfg.num_envs, ascension=20, base_seed=13, num_threads=1)
+            restored.load_replay_state(env_state)
+            rng.bit_generator.state = rng_state
+            torch.manual_seed(19)
+            b = collect_rollout(restored, mcts, agent, RoomPrefixBank(cfg.num_envs, dev), cfg, 2, rng, dev)
+        np.testing.assert_array_equal(a.chosen_idx, b.chosen_idx)
+        np.testing.assert_array_equal(a.rewards, b.rewards)
+        for rec in a.upper_records + a.combat_records:
+            self.assertTrue(np.all(rec["chosen_idx"] < rec["obs"]["n_legal"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frozen.pt"
+            torch.save({"round": 2, "config": asdict(cfg), "agent": agent.state_dict()}, path)
+            args = dict(games=4, slots=2, seed=101, mode="no-search", temperature=1.0,
+                        num_threads=1, device_str="cpu")
+            first = evaluate_checkpoint(path, **args)
+            torch.manual_seed(194)
+            replay = evaluate_checkpoint(path, **args)
+        self.assertGreater(first["exit_anchors"], 0)
+        self.assertEqual(first["simulator_transitions"], first["total_actions"] + first["exit_anchors"])
+        for key in ("total_actions", "exit_anchors", "behavior", "avg_floor", "avg_reward"):
+            self.assertEqual(first[key], replay[key])
+
+    def test_global_advantage_normalization_counts_samples_across_sparse_ranks(self):
+        class SparseRanks(LocalExchange):
+            world_size = 4
+            def scalars(self, values):
+                return dict(values, u_n=0.5, u_sum=1.0, u_sq=2.5)
+
+        adv = np.array([[1.0, 3.0]], dtype=np.float32)
+        phases = np.full(adv.shape, C.PHASE_UPPER)
+        norm = _normalize_advantages_distributed(adv, phases, SparseRanks())
+        np.testing.assert_allclose(norm, [[-1.0, 1.0]], atol=2e-6)
 
     def test_value_economics_probes_and_micro_autopsy_cpu(self):
         from dataclasses import asdict
@@ -949,6 +1009,23 @@ class TestV2ModelAndTrain(unittest.TestCase):
         expected_scale = (cfg_ind.student_exit_value_weight / cfg_base.student_value_weight) * (n_total / n_exit)
         torch.testing.assert_close(ex_ind.exit_grad, ex_leg.exit_grad * expected_scale, rtol=1e-4, atol=1e-6)
         torch.testing.assert_close(ex_ind.teacher_v_grad, ex_leg.teacher_v_grad, rtol=1e-5, atol=1e-6)
+
+        # Only rank zero saw exit anchors. Its contribution after ring averaging
+        # must equal the single-rank gradient over exactly those same anchors.
+        class SparseExitExchange(_SnapExchange):
+            world_size = 4
+            def scalars(self, values):
+                if "0" in values:
+                    return {k: n / self.world_size for k, n in values.items()}
+                return super().scalars(values)
+
+        cfg_ring = replace(cfg_ind, global_batch_size=cfg_ind.global_batch_size * 4)
+        ring_agent = AgentV2(mcfg)
+        ring_agent.load_state_dict(agent0.state_dict())
+        adam_r, muon_r = build_optimizers(ring_agent, cfg_ring)
+        ring = SparseExitExchange()
+        update_agent(ring_agent, adam_r, muon_r, batch, cfg_ring, 0, ring, np.random.default_rng(11), device)
+        torch.testing.assert_close(ring.exit_grad / ring.world_size, ex_ind.exit_grad)
 
     def test_clean_arch_init_scale_no_decay_and_rollout(self) -> None:
         torch.manual_seed(42)

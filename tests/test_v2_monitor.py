@@ -113,6 +113,12 @@ class V2Monitor(unittest.TestCase):
             self.assertEqual(waiting['run_id'], 'heart')
             self.assertFalse(waiting['rows'])
             self.assertIn('同轮快照', waiting['error'])
+            archived_path = tmp/'r1.json'
+            archived_path.write_text(json.dumps(dict(run_id='r1', captured_at=100, rows=[{'deck': ['Bash']}])))
+            cfg['live_comparisons'] = [dict(run_id='r1', monitor_kind='v2', inventory_file=str(archived_path))]
+            req = Mock(path='/api/trajectories?run=r1', wfile=BytesIO())
+            self.assertTrue(handle(req, cfg, page))
+            self.assertEqual(json.loads(req.wfile.getvalue())['rows'][0]['deck'], ['Bash'])
             req = Mock(path='/api/trajectories?run=old')
             self.assertFalse(handle(req, cfg, page))
             self.assertEqual(req.path, '/api/trajectories')

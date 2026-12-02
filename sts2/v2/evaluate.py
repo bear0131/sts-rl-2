@@ -83,11 +83,13 @@ def evaluate_checkpoint(
     mcts = C.BatchedMctsEngine(mc)
     prefix_bank = RoomPrefixBank(B, device)
     rng = np.random.default_rng(seed + 99991)
+    action_rng = torch.Generator(device=device).manual_seed(seed)
     use_bf16 = device.type == "cuda"
 
     finished_slots = np.zeros(B, dtype=bool)
     completed: list[dict] = []
     tot_actions = 0
+    exit_anchors = 0
     tot_combat_roots = 0
     tot_mid_evals = 0
     tot_exit_evals = 0
@@ -115,7 +117,7 @@ def evaluate_checkpoint(
                 choice = logits.argmax(dim=-1).cpu().numpy()
             else:
                 probs = F.softmax(logits / temperature, dim=-1) * u_out["legal_mask"].float()
-                choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1).cpu().numpy()
+                choice = torch.multinomial(probs, 1, generator=action_rng).squeeze(-1).cpu().numpy()
             la_k_list: list[int] = []
             la_src: list[int] = []
             la_legs: list[list[int]] = []
@@ -218,13 +220,14 @@ def evaluate_checkpoint(
                 choice = post_logits.argmax(dim=-1).cpu().numpy()
             else:
                 probs = F.softmax(post_logits / temperature, dim=-1) * prior_out["legal_mask"].float()
-                choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1).cpu().numpy()
+                choice = torch.multinomial(probs, 1, generator=action_rng).squeeze(-1).cpu().numpy()
             for k, sid in enumerate(c_ids):
                 actions[sid] = int(cb_obs["legal_action_id"][k, int(choice[k])])
 
         # Step all slots without auto-reset so finished slots stop cleanly
         _, dones, truncs, _, _ = env.step_all(actions, False)
-        tot_actions += int(active.sum())
+        tot_actions += len(u_ids) + len(c_ids)
+        exit_anchors += int(np.count_nonzero(active & (phases == C.PHASE_EXIT_ANCHOR)))
 
         ended = np.where(active & ((dones != 0) | (truncs != 0)))[0]
         if len(ended) > 0:
@@ -282,6 +285,8 @@ def evaluate_checkpoint(
         "avg_keys": sum(e["keys"] for e in completed) / n_g,
         "avg_reward": sum(e["total_reward"] for e in completed) / n_g,
         "total_actions": tot_actions,
+        "exit_anchors": exit_anchors,
+        "simulator_transitions": tot_actions + exit_anchors,
         "combat_roots": tot_combat_roots,
         "avg_evals_per_root": (tot_mid_evals + tot_exit_evals) / max(1, tot_combat_roots),
         "budget_tier_counts": tier_counts,

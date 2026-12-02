@@ -668,6 +668,8 @@ def collect_rollout(
     H = cfg.horizon
     use_bf16 = cfg.use_bf16 and device.type == "cuda"
     scfg = cfg.search
+    # The per-rank NumPy stream is checkpointed. Use it to reproduce action draws on resume.
+    action_rng = torch.Generator(device=device).manual_seed(int(rng.integers(0, 2**63 - 1)))
     search_active = (round_idx >= scfg.search_start_round)
     adaptive_active = search_active and (round_idx >= scfg.adaptive_start_round)
     upper_la_active = (
@@ -728,7 +730,7 @@ def collect_rollout(
             logp_all = F.log_softmax(logits, dim=-1)
             probs = logp_all.exp() * u_out["legal_mask"].float()
             # Sample from policy (100% on-policy!)
-            choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1)
+            choice = torch.multinomial(probs, 1, generator=action_rng).squeeze(-1)
             lp = logp_all.gather(1, choice.unsqueeze(-1)).squeeze(-1)
 
             choice_np = choice.cpu().numpy()
@@ -904,7 +906,7 @@ def collect_rollout(
                             np.where(p_search >= scfg.adaptive_t1, min(1, len(tiers) - 1), 0),
                         )
                     else:
-                        b_choice = torch.multinomial(b_probs, 1).squeeze(-1).cpu().numpy()
+                        b_choice = torch.multinomial(b_probs, 1, generator=action_rng).squeeze(-1).cpu().numpy()
                     u_probe = rng.random(B_c)
                     for k in range(B_c):
                         if not multi_mask[k]:
@@ -1017,7 +1019,7 @@ def collect_rollout(
                 )
             logp_all = F.log_softmax(post_logits, dim=-1)
             probs = logp_all.exp() * prior_out["legal_mask"].float()
-            choice = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(-1)
+            choice = torch.multinomial(probs, 1, generator=action_rng).squeeze(-1)
             lp = logp_all.gather(1, choice.unsqueeze(-1)).squeeze(-1)
 
             choice_np = choice.cpu().numpy()

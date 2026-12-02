@@ -330,7 +330,7 @@ def _normalize_advantages_distributed(
     })
     for mask, pfx in ((c_mask, "c"), (u_mask, "u")):
         n = stats[f"{pfx}_n"]
-        if n > 1.0:
+        if n * exchange.world_size > 1.0:
             mean = stats[f"{pfx}_sum"] / n
             var = max(0.0, stats[f"{pfx}_sq"] / n - mean * mean)
             std = math.sqrt(var) + 1e-6
@@ -452,6 +452,13 @@ def update_agent(
     for _epoch in range(cfg.ppo_epochs):
         perm = rng.permutation(local_rows)
         n_groups = max(1, (local_rows + local_group - 1) // local_group)
+        mean_exit_counts = None
+        if cfg.student_exit_independent_norm and exchange.world_size > 1:
+            # Gradients are averaged across ranks. Divide local sums by the mean row
+            # count to give every exit anchor equal weight, including on sparse ranks.
+            exit_positions = np.flatnonzero(perm >= len(upper_rows) + len(combat_rows))
+            counts = np.bincount(exit_positions // local_group, minlength=n_groups)
+            mean_exit_counts = exchange.scalars({str(i): float(n) for i, n in enumerate(counts)})
 
         for g_idx in range(n_groups):
             grp = perm[g_idx * local_group : (g_idx + 1) * local_group]
@@ -722,7 +729,7 @@ def update_agent(
                         s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
                             s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
                         )
-                    exit_denom = float(max(1, len(g_exit)))
+                    exit_denom = mean_exit_counts[str(g_idx)] if mean_exit_counts is not None else len(g_exit)
                     (v_loss.sum() / denom + s_ex_loss.sum() / exit_denom).backward()
                 else:
                     s_ex_loss = cfg.student_value_weight * s_ex_base

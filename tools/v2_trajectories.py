@@ -164,8 +164,13 @@ def handle(handler, config, template):
     name = query.get("run", [ref["run_id"]])[0]
     complete_only = query.get("coverage") == ["complete"]
     if name not in (ref["run_id"], config["run_id"]):
-        handler.send_error(404)
-        return True
+        archived = next((entry for entry in config.get("live_comparisons", ())
+                         if entry.get("monitor_kind") == "v2" and entry["run_id"] == name
+                         and entry.get("inventory_file")), None)
+        if archived is None:
+            handler.send_error(404)
+            return True
+        ref = archived
     if name == config["run_id"] and not page:
         handler.path = "/api/trajectories"
         return False
