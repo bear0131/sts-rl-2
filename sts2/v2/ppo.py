@@ -162,6 +162,95 @@ def _h2d(arr: np.ndarray, device: torch.device) -> torch.Tensor:
     return torch.from_numpy(arr).to(device=device)
 
 
+_OBS_TRIM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("n_deck", ("deck_id", "deck_flt")),
+    ("n_relics", ("relic_id",)),
+    ("n_rcounters", ("rcounter_id", "rcounter_flt")),
+    ("n_potions", ("potion_set_id",)),
+    ("n_obj", ("obj_kind", "obj_ent1", "obj_ent2", "obj_flt", "obj_action_id")),
+    ("n_legal", ("legal_action_id", "legal_obj_idx", "legal_verb", "legal_src", "legal_tgt")),
+    ("n_hand", ("hand_id", "hand_flt")),
+    ("n_enemies", ("enemy_int", "enemy_flt")),
+    ("n_known_top", ("known_top_id", "known_top_flt")),
+    ("n_stasis", ("stasis_id", "stasis_flt")),
+    ("n_pile_entries", ("pile_zone", "pile_card_id", "pile_flt")),
+    ("n_select", ("select_id", "select_flt")),
+)
+_KEY_TO_COUNT_KEY: dict[str, str] = {
+    ak: ck for ck, aks in _OBS_TRIM_GROUPS for ak in aks
+}
+
+
+def _flatten_obs_dicts(dicts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """Pre-concatenate a round's per-step obs dicts ONCE into contiguous flat arrays
+    so every PPO microbatch can slice-gather in O(B) instead of grouping across 384 steps."""
+    if not dicts:
+        return {}
+    first = dicts[0]
+    first_key = next(iter(first))
+    total_rows = sum(int(d[first_key].shape[0]) for d in dicts)
+    out: dict[str, np.ndarray] = {}
+    for k, sample in first.items():
+        ndim = sample.ndim
+        dtype = sample.dtype
+        if ndim == 1:
+            arr = np.empty((total_rows,), dtype=dtype)
+            off = 0
+            for d in dicts:
+                src = d[k]
+                b = src.shape[0]
+                arr[off : off + b] = src
+                off += b
+        elif ndim == 2:
+            max_d1 = max(int(d[k].shape[1]) for d in dicts)
+            arr = np.zeros((total_rows, max_d1), dtype=dtype)
+            off = 0
+            for d in dicts:
+                src = d[k]
+                b, w = src.shape
+                arr[off : off + b, :w] = src
+                off += b
+        elif ndim == 3:
+            max_d1 = max(int(d[k].shape[1]) for d in dicts)
+            d2 = sample.shape[2]
+            arr = np.zeros((total_rows, max_d1, d2), dtype=dtype)
+            off = 0
+            for d in dicts:
+                src = d[k]
+                b, w, _ = src.shape
+                arr[off : off + b, :w, :] = src
+                off += b
+        else:
+            raise ValueError(f"unexpected ndim {ndim} for {k}")
+        out[k] = arr
+    return out
+
+
+def _gather_flat_obs_np(
+    flat: dict[str, np.ndarray],
+    idx: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Gather a microbatch from a flattened obs table with exact count-based dim-1 trimming
+    (only reads and allocates up to the microbatch's actual max count per variable key)."""
+    out: dict[str, np.ndarray] = {}
+    trim_widths: dict[str, int] = {}
+    for ck, _ in _OBS_TRIM_GROUPS:
+        if ck in flat:
+            c_sub = flat[ck][idx]
+            out[ck] = c_sub
+            trim_widths[ck] = max(1, int(c_sub.max())) if c_sub.size > 0 else 1
+    for k, arr in flat.items():
+        if k in out:
+            continue
+        ck = _KEY_TO_COUNT_KEY.get(k)
+        if ck is not None and ck in trim_widths and arr.ndim >= 2:
+            w = min(arr.shape[1], trim_widths[ck])
+            out[k] = arr[idx, :w] if w < arr.shape[1] else arr[idx]
+        else:
+            out[k] = arr[idx]
+    return out
+
+
 def _collate_padded_dicts_np(
     items: list[tuple[dict[str, np.ndarray], int]],
 ) -> dict[str, np.ndarray]:
@@ -428,13 +517,46 @@ def _build_room_grouped_splits(
     return [(groups_u[g], groups_c[g], groups_e[g]) for g in range(n_groups)]
 
 
+def _chunk_upper_indices(
+    g_upper: list[int],
+    upper_seq_lens: list[int],
+    mb_size: int,
+) -> list[list[int]]:
+    """Split sequence-length-sorted upper indices into microbatches with an automatic
+    Act 3/4 VRAM guardrail: short screens (`T <= 115`) can batch up to `min(mb_size, 1024)`,
+    while long Shop/Act 3-4 screens (`T > 115`) stay capped at `min(mb_size, 512)`."""
+    if not g_upper:
+        return []
+    if mb_size <= 512:
+        return [g_upper[s0 : s0 + mb_size] for s0 in range(0, len(g_upper), mb_size)]
+
+    max_short = min(mb_size, 1024)
+    chunks: list[list[int]] = []
+    cur: list[int] = []
+    cur_max_t = 0
+    for row_i in g_upper:
+        t_len = upper_seq_lens[row_i]
+        next_t = t_len if t_len > cur_max_t else cur_max_t
+        eff_cap = 512 if next_t > 115 else max_short
+        if cur and len(cur) >= eff_cap:
+            chunks.append(cur)
+            cur = [row_i]
+            cur_max_t = t_len
+        else:
+            cur.append(row_i)
+            cur_max_t = next_t
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def _chunk_combat_indices(
     g_combat: list[int],
     combat_pref_arr: list[int],
     prefix_s_lens: list[int],
     mb_size: int,
 ) -> list[list[int]]:
-    """Split prefix-sorted combat indices into microbatches with an automatic Act 4
+    """Split prefix-sorted combat indices into microbatches with an automatic Act 3/4
     VRAM guardrail when `mb_size > 768` (mathematically identical gradient sum!).
     """
     if not g_combat:
@@ -452,7 +574,7 @@ def _chunk_combat_indices(
         s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
         next_u = cur_u + (1 if pref != last_pref else 0)
         next_s = s_len if s_len > cur_max_s else cur_max_s
-        eff_cap = 640 if next_s > 130 else (768 if (next_s > 115 or next_u > 240) else mb_size)
+        eff_cap = 640 if next_s > 125 else (768 if (next_s > 105 or next_u > 220) else mb_size)
         if cur and len(cur) >= eff_cap:
             chunks.append(cur)
             cur = [row_i]
@@ -515,30 +637,136 @@ def update_agent(
     val_mae = float(np.mean(np.abs(batch.values - targets)))
     val_bias = float(np.mean(batch.values - targets))
 
-    # Build flat indexable row tables per phase: (rec_idx, local_row_idx, t, slot)
-    upper_rows: list[tuple[int, int, int, int]] = []
-    for r_i, rec in enumerate(batch.upper_records):
-        t = rec["t"]
-        for k, sid in enumerate(rec["slots"]):
-            upper_rows.append((r_i, k, t, int(sid)))
+    # Pre-flatten per-phase obs & auxiliary arrays ONCE per round so microbatch collation
+    # is O(B) vectorized slice-gather instead of grouping across up to 384 time-step records.
+    upper_n = sum(len(rec["slots"]) for rec in batch.upper_records)
+    combat_n = sum(len(rec["slots"]) for rec in batch.combat_records)
+    exit_n = sum(len(rec["slots"]) for rec in batch.exit_records)
 
-    combat_rows: list[tuple[int, int, int, int]] = []
-    for r_i, rec in enumerate(batch.combat_records):
-        t = rec["t"]
-        for k, sid in enumerate(rec["slots"]):
-            combat_rows.append((r_i, k, t, int(sid)))
+    flat_pref_obs = _flatten_obs_dicts(batch.prefixes)
+    if flat_pref_obs:
+        flat_pref_map_lens = (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+        prefix_s_lens = (
+            1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + flat_pref_map_lens
+        ).astype(np.int32).tolist()
+    else:
+        flat_pref_map_lens = np.empty(0, dtype=np.int32)
+        prefix_s_lens = []
 
-    exit_rows: list[tuple[int, int, int, int]] = []
-    for r_i, rec in enumerate(batch.exit_records):
-        t = rec["t"]
-        for k, sid in enumerate(rec["slots"]):
-            exit_rows.append((r_i, k, t, int(sid)))
+    flat_has_ula: np.ndarray | None = None
+    flat_ula_tgt: np.ndarray | None = None
+    if upper_n > 0:
+        flat_upper_obs = _flatten_obs_dicts([rec["obs"] for rec in batch.upper_records])
+        flat_upper_chosen = np.concatenate([rec["chosen_idx"].astype(np.int64, copy=False) for rec in batch.upper_records])
+        flat_upper_old_lp = np.concatenate([rec["old_logp"].astype(np.float32, copy=False) for rec in batch.upper_records])
+        flat_upper_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in batch.upper_records])
+        flat_upper_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in batch.upper_records])
+        flat_upper_tgt = targets[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+        flat_upper_adv = adv_norm[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+        flat_upper_map_lens = (flat_upper_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+        upper_seq_lens = (
+            5
+            + flat_upper_obs["n_deck"]
+            + flat_upper_obs["n_relics"]
+            + flat_upper_map_lens
+            + flat_upper_obs["n_rcounters"]
+            + flat_upper_obs["n_potions"]
+            + flat_upper_obs["n_obj"]
+            + flat_upper_obs["n_legal"]
+        ).astype(np.int32).tolist()
+        if cfg.upper_lookahead_distill_weight > 0.0 and any("has_lookahead" in rec for rec in batch.upper_records):
+            max_leg_u_all = max(
+                int(flat_upper_obs["legal_action_id"].shape[1]),
+                max(int(rec["lookahead_target"].shape[1]) for rec in batch.upper_records if "has_lookahead" in rec),
+            )
+            flat_has_ula = np.zeros(upper_n, dtype=np.bool_)
+            flat_ula_tgt = np.zeros((upper_n, max_leg_u_all), dtype=np.float16)
+            off = 0
+            for rec in batch.upper_records:
+                b = len(rec["slots"])
+                if "has_lookahead" in rec:
+                    flat_has_ula[off : off + b] = rec["has_lookahead"]
+                    w = rec["lookahead_target"].shape[1]
+                    flat_ula_tgt[off : off + b, :w] = rec["lookahead_target"]
+                off += b
+    else:
+        flat_upper_obs = {}
+        flat_upper_chosen = np.empty(0, dtype=np.int64)
+        flat_upper_old_lp = np.empty(0, dtype=np.float32)
+        flat_upper_tgt = np.empty(0, dtype=np.float32)
+        flat_upper_adv = np.empty(0, dtype=np.float32)
+        flat_upper_map_lens = np.empty(0, dtype=np.int32)
+        upper_seq_lens = []
+
+    if combat_n > 0:
+        flat_combat_obs = _flatten_obs_dicts([rec["obs"] for rec in batch.combat_records])
+        flat_combat_pref = np.concatenate([rec["prefix_refs"].astype(np.int32, copy=False) for rec in batch.combat_records])
+        flat_combat_chosen = np.concatenate([rec["chosen_idx"].astype(np.int64, copy=False) for rec in batch.combat_records])
+        flat_combat_old_lp = np.concatenate([rec["old_logp"].astype(np.float32, copy=False) for rec in batch.combat_records])
+        flat_combat_btgt = np.concatenate([rec["budget_target"].astype(np.int64, copy=False) for rec in batch.combat_records])
+        flat_combat_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in batch.combat_records])
+        flat_combat_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in batch.combat_records])
+        flat_combat_tgt = targets[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+        flat_combat_adv = adv_norm[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+        max_leg_c_all = max(
+            int(flat_combat_obs["legal_action_id"].shape[1]),
+            max(int(rec["search_feats"].shape[1]) for rec in batch.combat_records),
+        )
+        flat_combat_sf = np.zeros((combat_n, max_leg_c_all, C.SEARCH_FEAT_DIM), dtype=np.float32)
+        flat_combat_beh = np.zeros((combat_n, max_leg_c_all), dtype=np.float32)
+        off = 0
+        for rec in batch.combat_records:
+            b = len(rec["slots"])
+            w = rec["search_feats"].shape[1]
+            flat_combat_sf[off : off + b, :w, :] = rec["search_feats"]
+            flat_combat_beh[off : off + b, :w] = rec["behavior_probs"]
+            off += b
+        combat_pref_arr = flat_combat_pref.tolist()
+        room_has_sel = np.zeros(len(batch.prefixes), dtype=np.int32)
+        sel_prefs = flat_combat_pref[flat_combat_obs["n_select"] > 0]
+        if sel_prefs.size > 0:
+            room_has_sel[sel_prefs] = 1
+        room_has_sel_list = room_has_sel.tolist()
+        combat_sort_key = [
+            (room_has_sel_list[p] << 40) | (min(prefix_s_lens[p], 4095) << 28) | p
+            for p in combat_pref_arr
+        ]
+    else:
+        flat_combat_obs = {}
+        flat_combat_pref = np.empty(0, dtype=np.int32)
+        flat_combat_chosen = np.empty(0, dtype=np.int64)
+        flat_combat_old_lp = np.empty(0, dtype=np.float32)
+        flat_combat_btgt = np.empty(0, dtype=np.int64)
+        flat_combat_tgt = np.empty(0, dtype=np.float32)
+        flat_combat_adv = np.empty(0, dtype=np.float32)
+        flat_combat_sf = np.empty((0, 1, C.SEARCH_FEAT_DIM), dtype=np.float32)
+        flat_combat_beh = np.empty((0, 1), dtype=np.float32)
+        combat_pref_arr = []
+        combat_sort_key = []
+
+    if exit_n > 0:
+        flat_exit_obs = _flatten_obs_dicts([rec["obs"] for rec in batch.exit_records])
+        flat_exit_pref = np.concatenate([rec["prefix_refs"].astype(np.int32, copy=False) for rec in batch.exit_records])
+        flat_exit_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in batch.exit_records])
+        flat_exit_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in batch.exit_records])
+        flat_exit_tgt = targets[flat_exit_t, flat_exit_s].astype(np.float32, copy=False)
+        exit_pref_arr = flat_exit_pref.tolist()
+        exit_sort_key = [
+            (min(prefix_s_lens[p], 4095) << 28) | p
+            for p in exit_pref_arr
+        ]
+    else:
+        flat_exit_obs = {}
+        flat_exit_pref = np.empty(0, dtype=np.int32)
+        flat_exit_tgt = np.empty(0, dtype=np.float32)
+        exit_pref_arr = []
+        exit_sort_key = []
 
     # Unified global row list: (kind: 0=upper, 1=combat, 2=exit, local_idx)
     all_items: list[tuple[int, int]] = (
-        [(0, i) for i in range(len(upper_rows))]
-        + [(1, i) for i in range(len(combat_rows))]
-        + [(2, i) for i in range(len(exit_rows))]
+        [(0, i) for i in range(upper_n)]
+        + [(1, i) for i in range(combat_n)]
+        + [(2, i) for i in range(exit_n)]
     )
     local_rows = len(all_items)
     local_group = max(1, cfg.global_batch_size // max(1, exchange.world_size))
@@ -563,25 +791,11 @@ def update_agent(
     teacher_grad_norms: list[torch.Tensor] = []
     student_grad_norms: list[torch.Tensor] = []
 
-    # Pre-index combat/exit prefix_refs & static-prefix sequence lengths for O(1) sorting + VRAM guardrail
-    combat_pref_arr = [
-        int(batch.combat_records[r_i]["prefix_refs"][k])
-        for r_i, k, _, _ in combat_rows
-    ]
-    exit_pref_arr = [
-        int(batch.exit_records[r_i]["prefix_refs"][k])
-        for r_i, k, _, _ in exit_rows
-    ]
-    prefix_s_lens = [
-        1 + int(p["deck_id"].shape[1]) + int(p["relic_id"].shape[1]) + int((p["map_room"] > 0).sum())
-        for p in batch.prefixes
-    ]
-
     for _epoch in range(cfg.ppo_epochs):
         n_groups = max(1, (local_rows + local_group - 1) // local_group)
         if cfg.group_by_prefix:
             group_splits = _build_room_grouped_splits(
-                len(upper_rows), combat_pref_arr, exit_pref_arr, n_groups, rng,
+                upper_n, combat_pref_arr, exit_pref_arr, n_groups, rng,
             )
         else:
             perm = rng.permutation(local_rows)
@@ -606,48 +820,36 @@ def update_agent(
             adam.zero_grad(set_to_none=True)
             muon.zero_grad(set_to_none=True)
 
-            # Sort combat & exit by prefix_ref within the SAME optimizer group!
-            # Gradient over the group is the exact sum across microbatches -> 100% mathematically equivalent.
+            # Sort within the SAME optimizer group to minimize sequence padding & keep intact rooms
+            # contiguous! Gradient over the group is the exact sum across microbatches -> 100% equivalent.
+            if len(g_upper) > 1:
+                g_upper.sort(key=upper_seq_lens.__getitem__)
             if len(g_combat) > 1:
-                g_combat.sort(key=combat_pref_arr.__getitem__)
+                g_combat.sort(key=combat_sort_key.__getitem__)
             if len(g_exit) > 1:
-                g_exit.sort(key=exit_pref_arr.__getitem__)
+                g_exit.sort(key=exit_sort_key.__getitem__)
 
-            # ---- Upper microbatches (cap at 512 for Act 4 VRAM safety, with 1-slot CPU collate prefetch!) ----
-            upper_mb = min(mb_size, 512)
-
+            # ---- Upper microbatches (length-sorted + adaptive Act 3/4 cap + 1-slot CPU prefetch!) ----
             def _prep_upper_chunk(chunk: list[int]):
+                idx_arr = np.asarray(chunk, dtype=np.intp)
                 B_loc = len(chunk)
-                obs_items = [(batch.upper_records[upper_rows[i][0]]["obs"], upper_rows[i][1]) for i in chunk]
-                u_map_max_loc = max(
-                    1,
-                    max(int((d["map_room"][r] > 0).sum()) for d, r in obs_items),
-                )
-                obs_np = _collate_padded_dicts_np(obs_items)
-                chosen_np = np.array([batch.upper_records[upper_rows[i][0]]["chosen_idx"][upper_rows[i][1]] for i in chunk], dtype=np.int64)
-                old_lp_np = np.array([batch.upper_records[upper_rows[i][0]]["old_logp"][upper_rows[i][1]] for i in chunk], dtype=np.float32)
-                tgt_v_np = np.array([targets[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32)
-                adv_np = np.array([adv_norm[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32)
+                obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
+                u_map_max_loc = max(1, int(flat_upper_map_lens[idx_arr].max()))
+                chosen_np = flat_upper_chosen[idx_arr]
+                old_lp_np = flat_upper_old_lp[idx_arr]
+                tgt_v_np = flat_upper_tgt[idx_arr]
+                adv_np = flat_upper_adv[idx_arr]
                 has_ula_np = None
                 ula_tgt_np = None
-                if cfg.upper_lookahead_distill_weight > 0.0:
-                    max_leg_u = obs_np["legal_action_id"].shape[1]
-                    has_ula_loc = np.zeros(B_loc, dtype=np.bool_)
-                    ula_tgt_loc = np.zeros((B_loc, max_leg_u), dtype=np.float32)
-                    for b_i, row_i in enumerate(chunk):
-                        rec_u = batch.upper_records[upper_rows[row_i][0]]
-                        if "has_lookahead" in rec_u:
-                            ku = upper_rows[row_i][1]
-                            if rec_u["has_lookahead"][ku]:
-                                has_ula_loc[b_i] = True
-                                w = rec_u["lookahead_target"].shape[1]
-                                ula_tgt_loc[b_i, :w] = rec_u["lookahead_target"][ku].astype(np.float32)
-                    if has_ula_loc.any():
-                        has_ula_np = has_ula_loc.astype(np.float32)
-                        ula_tgt_np = ula_tgt_loc
+                if flat_has_ula is not None and flat_ula_tgt is not None:
+                    hu = flat_has_ula[idx_arr]
+                    if hu.any():
+                        max_leg_u = obs_np["legal_action_id"].shape[1]
+                        has_ula_np = hu.astype(np.float32)
+                        ula_tgt_np = flat_ula_tgt[idx_arr, :max_leg_u].astype(np.float32)
                 return B_loc, u_map_max_loc, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np
 
-            upper_chunks = [g_upper[s0 : s0 + upper_mb] for s0 in range(0, len(g_upper), upper_mb)]
+            upper_chunks = _chunk_upper_indices(g_upper, upper_seq_lens, mb_size)
             use_up_prefetch = (device.type == "cuda" and len(upper_chunks) > 1)
             up_pool = _get_ppo_prefetch_pool() if use_up_prefetch else None
             up_fut = up_pool.submit(_prep_upper_chunk, upper_chunks[0]) if up_pool is not None else None
@@ -724,31 +926,23 @@ def update_agent(
 
             # ---- Combat microbatches (Teacher Prior + Fusion + Budget + SearchNet, with 1-slot CPU collate prefetch!) ----
             def _prep_combat_chunk(chunk: list[int]):
+                idx_arr = np.asarray(chunk, dtype=np.intp)
                 B_loc = len(chunk)
-                obs_items = [(batch.combat_records[combat_rows[i][0]]["obs"], combat_rows[i][1]) for i in chunk]
-                has_sel_loc = any(int(d["n_select"][r]) > 0 for d, r in obs_items)
-                obs_np = _collate_padded_dicts_np(obs_items)
-                pref_refs = np.array([combat_pref_arr[i] for i in chunk], dtype=np.int32)
-                pref_np, inv_np, p_map_max_loc = _collate_prefixes_np(batch.prefixes, pref_refs)
+                obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
+                has_sel_loc = bool((obs_np["n_select"] > 0).any())
+                pref_refs = flat_combat_pref[idx_arr]
+                uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
+                inv_np = inv_raw.astype(np.int64, copy=False)
+                pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
+                p_map_max_loc = max(1, int(flat_pref_map_lens[uniq_refs].max()))
                 max_leg = obs_np["legal_action_id"].shape[1]
-                sf_np = np.zeros((B_loc, max_leg, C.SEARCH_FEAT_DIM), dtype=np.float32)
-                beh_np = np.zeros((B_loc, max_leg), dtype=np.float32)
-                chosen_np = np.empty(B_loc, dtype=np.int64)
-                old_lp_np = np.empty(B_loc, dtype=np.float32)
-                b_tgt_np = np.empty(B_loc, dtype=np.int64)
-                tgt_v_np = np.empty(B_loc, dtype=np.float32)
-                adv_np = np.empty(B_loc, dtype=np.float32)
-                for b_i, row_i in enumerate(chunk):
-                    r_i, k, t_step, sid = combat_rows[row_i]
-                    rec = batch.combat_records[r_i]
-                    w = rec["search_feats"].shape[1]
-                    sf_np[b_i, :w, :] = rec["search_feats"][k]
-                    beh_np[b_i, :w] = rec["behavior_probs"][k]
-                    chosen_np[b_i] = rec["chosen_idx"][k]
-                    old_lp_np[b_i] = rec["old_logp"][k]
-                    b_tgt_np[b_i] = rec["budget_target"][k]
-                    tgt_v_np[b_i] = targets[t_step, sid]
-                    adv_np[b_i] = adv_norm[t_step, sid]
+                sf_np = flat_combat_sf[idx_arr, :max_leg]
+                beh_np = flat_combat_beh[idx_arr, :max_leg]
+                chosen_np = flat_combat_chosen[idx_arr]
+                old_lp_np = flat_combat_old_lp[idx_arr]
+                b_tgt_np = flat_combat_btgt[idx_arr]
+                tgt_v_np = flat_combat_tgt[idx_arr]
+                adv_np = flat_combat_adv[idx_arr]
                 has_any_btgt_loc = bool((b_tgt_np >= 0).any())
                 return (
                     B_loc, has_sel_loc, obs_np, pref_np, inv_np, p_map_max_loc,
@@ -915,11 +1109,16 @@ def update_agent(
             for s0 in range(0, len(g_exit), mb_size):
                 chunk = g_exit[s0 : s0 + mb_size]
                 B = len(chunk)
-                obs_items = [(batch.exit_records[exit_rows[i][0]]["obs"], exit_rows[i][1]) for i in chunk]
-                obs_t = _collate_padded_dicts(obs_items, device)
-                pref_refs = np.array([exit_pref_arr[i] for i in chunk], dtype=np.int32)
-                pref_t, inv_t, p_map_max = _collate_prefixes(batch.prefixes, pref_refs, device)
-                tgt_v = _h2d(np.array([targets[exit_rows[i][2], exit_rows[i][3]] for i in chunk], dtype=np.float32), device)
+                idx_arr = np.asarray(chunk, dtype=np.intp)
+                obs_np = _gather_flat_obs_np(flat_exit_obs, idx_arr)
+                obs_t = {k: _h2d(v, device) for k, v in obs_np.items()}
+                pref_refs = flat_exit_pref[idx_arr]
+                uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
+                pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
+                pref_t = {k: _h2d(v, device) for k, v in pref_np.items()}
+                inv_t = _h2d(inv_raw.astype(np.int64, copy=False), device)
+                p_map_max = max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                tgt_v = _h2d(flat_exit_tgt[idx_arr], device)
 
                 # Phase A: Teacher exit forward + backward
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):

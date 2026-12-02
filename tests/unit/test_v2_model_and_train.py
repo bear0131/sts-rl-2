@@ -1447,6 +1447,72 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertEqual(list(ag.state_dict().keys()), keys0)
         self.assertEqual(weights_sha256(ag), sha0)
 
+    def test_flat_preconcat_collate_and_adaptive_upper_chunking(self) -> None:
+        from sts2.v2.ppo import (
+            _OBS_TRIM_GROUPS,
+            _chunk_combat_indices,
+            _chunk_upper_indices,
+            _collate_padded_dicts_np,
+            _flatten_obs_dicts,
+            _gather_flat_obs_np,
+        )
+
+        torch.manual_seed(93)
+        device = torch.device("cpu")
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
+        cfg = TrainConfig(
+            ascension=0, num_envs=8, horizon=32, num_threads=1,
+            global_batch_size=64, microbatch_size=32, ppo_epochs=1, use_bf16=False,
+            model=mcfg, search=scfg,
+        )
+        env = C.VecStsEnv(8, ascension=0, base_seed=7171, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(8, device)
+        ag = AgentV2(mcfg).to(device)
+        batch = collect_rollout(env, mcts, ag, pb, cfg, round_idx=0, device=device, rng=np.random.default_rng(11))
+
+        # Check exact valid-entry parity vs _collate_padded_dicts_np on both upper and combat records
+        for records in (batch.upper_records, batch.combat_records):
+            self.assertGreater(len(records), 0)
+            flat = _flatten_obs_dicts([r["obs"] for r in records])
+            row_map = [(r_i, k) for r_i, r in enumerate(records) for k in range(len(r["slots"]))]
+            rng = np.random.default_rng(19)
+            sample_idx = rng.choice(len(row_map), size=min(24, len(row_map)), replace=False).astype(np.intp)
+            got = _gather_flat_obs_np(flat, sample_idx)
+            ref = _collate_padded_dicts_np([(records[row_map[i][0]]["obs"], row_map[i][1]) for i in sample_idx])
+            self.assertEqual(set(got.keys()), set(ref.keys()))
+            key_to_ck = {ak: ck for ck, aks in _OBS_TRIM_GROUPS for ak in aks}
+            for k, arr_g in got.items():
+                self.assertTrue(arr_g.flags["C_CONTIGUOUS"], f"{k} must be C-contiguous")
+                arr_r = ref[k]
+                self.assertEqual(arr_g.dtype, arr_r.dtype)
+                if arr_g.ndim == 1 or k not in key_to_ck:
+                    np.testing.assert_array_equal(arr_g, arr_r)
+                else:
+                    self.assertLessEqual(arr_g.shape[1], arr_r.shape[1])
+                    cnts = ref[key_to_ck[k]]
+                    for b_i in range(len(sample_idx)):
+                        c = int(cnts[b_i])
+                        if c > 0:
+                            np.testing.assert_array_equal(arr_g[b_i, :c], arr_r[b_i, :c])
+
+        # Check _chunk_upper_indices adaptive cap (short T<=115 -> up to 1024; long T>115 -> <=512)
+        seq_lens = [80] * 1100 + [150] * 700
+        u_chunks = _chunk_upper_indices(list(range(1800)), seq_lens, mb_size=1280)
+        self.assertEqual([x for c in u_chunks for x in c], list(range(1800)))
+        self.assertEqual(len(u_chunks[0]), 1024)
+        for c in u_chunks:
+            if max(seq_lens[i] for i in c) > 115:
+                self.assertLessEqual(len(c), 512)
+
+        # Check tightened _chunk_combat_indices Act 3/4 thresholds (S>105 -> <=768, S>125 -> <=640)
+        prefs_100 = [r for r in range(100) for _ in range(12)]
+        c_s110 = _chunk_combat_indices(list(range(1200)), prefs_100, [110] * 100, mb_size=1280)
+        self.assertTrue(all(len(c) <= 768 for c in c_s110))
+        c_s130 = _chunk_combat_indices(list(range(1200)), prefs_100, [130] * 100, mb_size=1280)
+        self.assertTrue(all(len(c) <= 640 for c in c_s130))
+
 
 if __name__ == "__main__":
     unittest.main()
