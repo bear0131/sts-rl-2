@@ -927,8 +927,8 @@ def update_agent(
                 and hasattr(exchange, "start_gradients")
                 and hasattr(exchange, "finish_gradients")
             )
-            deferred_stu_combat: list[tuple] = []
-            deferred_stu_exit: list[tuple] = []
+            deferred_stu_combat: list[tuple | None] = []
+            deferred_stu_exit: list[tuple | None] = []
 
             def _run_student_combat_phase(
                 B_loc: int,
@@ -1168,11 +1168,11 @@ def update_agent(
                 # ALL SearchNet backward runs concurrently with Teacher's background WAN AllReduce!
                 if overlap_grad_sync:
                     deferred_stu_combat.append((
-                        chunk, B, has_sel, stu_pref_det, inv_t,
+                        B, has_sel, stu_pref_det, inv_t, obs_t,
                         beh_norm.detach(), lmask.detach(), multi.detach(),
                         t_v_logits_det, t_v_mean_det, tgt_v,
                     ))
-                    del obs_t, pref_t, sf_t, beh_t, chosen, old_lp, b_tgt, adv_t
+                    del pref_t, sf_t, beh_t, chosen, old_lp, b_tgt, adv_t
                 else:
                     _run_student_combat_phase(
                         B, has_sel, stu_pref_det, inv_t, obs_t,
@@ -1220,9 +1220,9 @@ def update_agent(
                 # Phase B: SearchNet exit forward + backward (detached from Teacher!)
                 if overlap_grad_sync:
                     deferred_stu_exit.append((
-                        chunk, B, stu_pref_det, inv_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
+                        B, stu_pref_det, inv_t, obs_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
                     ))
-                    del obs_t, pref_t
+                    del pref_t
                 else:
                     _run_student_exit_phase(
                         B, stu_pref_det, inv_t, obs_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
@@ -1232,47 +1232,29 @@ def update_agent(
             # Synchronize gradients across cluster ranks
             if overlap_grad_sync:
                 # Teacher gradients (16.7M params, ~89% of WAN payload) are 100% final!
-                # Start Teacher ring AllReduce on background thread while GPU runs detached Student backward.
+                # Start Teacher ring AllReduce on background thread while GPU runs detached Student backward
+                # directly on the already-resident GPU `obs_t` (~57 MB/group — zero duplicate CPU gather/H2D
+                # and zero GIL contention with the 8-stream WAN ring!).
                 t_sync = time.perf_counter()
                 teacher_sync_handle = exchange.start_gradients(agent.teacher)
                 m["sync_sec"] += time.perf_counter() - t_sync
 
-                stu_pool = _get_ppo_prefetch_pool() if (device.type == "cuda" and len(deferred_stu_combat) > 1) else None
-                stu_fut = (
-                    stu_pool.submit(_gather_flat_obs_np, flat_combat_obs, np.asarray(deferred_stu_combat[0][0], dtype=np.intp))
-                    if stu_pool is not None
-                    else None
-                )
-                for sc_i, (
-                    sc_chunk, sc_B, sc_has_sel, sc_pref, sc_inv,
-                    sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
-                ) in enumerate(deferred_stu_combat):
-                    if stu_fut is not None:
-                        sc_obs_np = stu_fut.result()
-                        stu_fut = (
-                            stu_pool.submit(
-                                _gather_flat_obs_np,
-                                flat_combat_obs,
-                                np.asarray(deferred_stu_combat[sc_i + 1][0], dtype=np.intp),
-                            )
-                            if (stu_pool is not None and sc_i + 1 < len(deferred_stu_combat))
-                            else None
-                        )
-                    else:
-                        sc_obs_np = _gather_flat_obs_np(flat_combat_obs, np.asarray(sc_chunk, dtype=np.intp))
-                    sc_obs_t = {k: _h2d(v, device) for k, v in sc_obs_np.items()}
+                for sc_i in range(len(deferred_stu_combat)):
+                    (
+                        sc_B, sc_has_sel, sc_pref, sc_inv, sc_obs_t,
+                        sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
+                    ) = deferred_stu_combat[sc_i]
+                    deferred_stu_combat[sc_i] = None  # release GPU refs immediately after this chunk
                     _run_student_combat_phase(
                         sc_B, sc_has_sel, sc_pref, sc_inv, sc_obs_t,
                         sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
                     )
-                    del sc_obs_t
                 deferred_stu_combat.clear()
 
-                for (se_chunk, se_B, se_pref, se_inv, se_evl, se_evm, se_tgt) in deferred_stu_exit:
-                    se_obs_np = _gather_flat_obs_np(flat_exit_obs, np.asarray(se_chunk, dtype=np.intp))
-                    se_obs_t = {k: _h2d(v, device) for k, v in se_obs_np.items()}
+                for se_i in range(len(deferred_stu_exit)):
+                    (se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt) = deferred_stu_exit[se_i]
+                    deferred_stu_exit[se_i] = None
                     _run_student_exit_phase(se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt)
-                    del se_obs_t
                 deferred_stu_exit.clear()
 
                 # Wait for remaining Teacher WAN sync (if any), then sync tiny Student (2.0M params)
