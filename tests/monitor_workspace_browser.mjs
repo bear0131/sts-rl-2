@@ -76,6 +76,12 @@ try {
   const viewport=(width,height)=>send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await viewport(1390,900);
   await send('Page.navigate',{url:base+'/'});await ready();
+  assert.deepEqual(await js("specs.filter(s=>s[1].some(k=>['game/act_3_won_mean','v2/act3_clear_rate','v2/act4_entry_rate'].includes(k))).map(s=>s[1])"),
+    [['game/act_1_won_mean','game/act_2_won_mean','game/act_3_won_mean']]);
+  assert.ok(await js("specs[0][1].includes('display/game_win_rate') && $('win-label').textContent.includes('心脏')"));
+  await js("document.querySelector('#group-list button[value=all]').click();$('raw-panel').open=true;renderCurves()");
+  assert.ok(await js("[...$('raw-metric').options].some(o=>o.value==='v2/act3_clears') && ![...$('raw-metric').options].some(o=>['v2/act4_entry_rate','v2/act4_entries'].includes(o.value))"));
+  await js("$('raw-panel').open=false;document.querySelector('#group-list button[value=overview]').click()");
   const readTotals=()=>js("({run:state.run_id, rounds:state.rows.length, total:state.rows.reduce((n,r)=>n+r.training_games,0), kpi:$('games').textContent, roundGames:state.rows.at(-1).training_games})");
   const totals=await readTotals();
   assert.equal(totals.kpi,totals.total.toLocaleString('zh-CN'));

@@ -1,6 +1,5 @@
 // Injected into the 8773 chart template before the chart elements are created.
 specs.splice(2, 0,
-  ['V2 通关进度', ['v2/act3_clear_rate', 'v2/act4_entry_rate', 'v2/heart_win_rate'], ['通过第三幕', '进入第四幕', '击败心脏'], true, [0, 1]],
   ['V2 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
   ['V2 资源探针 · 机器 1',
     ['v2/probe_hp_plus10_mean', 'v2/probe_hp250_vs_200_mean', 'v2/probe_gold_plus100_mean', 'v2/probe_potion_gain_mean',
@@ -100,7 +99,7 @@ function renderV2Summary() {
   }
   $('run').textContent = state.label + ' · ' + state.run_id;
   $('source-note').hidden = false;
-  $('source-note').textContent = '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。V2 以击败心脏为胜；第三幕通关与进入第四幕另列。';
+  $('source-note').textContent = '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。各幕通关率分别统计第一、二、三幕，心脏胜率统计击败心脏的对局。';
   $('win-label').textContent = '本轮心脏胜率';
   $('floor-label').textContent = '本轮平均楼层';
   $('win').textContent = fmt(latest?.training_win_rate, true);

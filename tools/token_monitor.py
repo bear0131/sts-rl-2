@@ -24,11 +24,10 @@ def v2_dashboard_html(html):
     if 'id="axis"' not in html:
         return html
     if 'id="monitor-run"' in html:
-        if 'id="monitor-workspace-style"' not in html:
-            start = html.index("// Injected into the 8773 chart template")
-            end = html.index("\nlet state=null;", start)
-            dashboard = Path(__file__).with_name("v2_monitor_dashboard.js").read_text(encoding="utf8")
-            html = html[:start] + dashboard + html[end:]
+        start = html.index("// Injected into the 8773 chart template")
+        end = html.index("\nlet state=null;", start)
+        dashboard = Path(__file__).with_name("v2_monitor_dashboard.js").read_text(encoding="utf8")
+        html = html[:start] + dashboard + html[end:]
         return workspace_html(html)
     marker = '<label class="label">横轴'
     changes = {
@@ -77,6 +76,9 @@ def v2_dashboard_html(html):
 
 
 def workspace_html(html):
+    html = html.replace("  }\n  const previous=select.value;", "  }\n"
+                        "  metrics.delete('v2/act4_entry_rate');\n"
+                        "  metrics.delete('v2/act4_entries');\n  const previous=select.value;")
     if 'id="monitor-workspace-style"' in html:
         return html
     assets = Path(__file__).with_name("monitor_web")
