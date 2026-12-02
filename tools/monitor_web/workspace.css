@@ -72,7 +72,7 @@ body.workspace-page,body.inventory-page {
 .ws-series {display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 8px;width:100%}
 .ws-series strong {font-weight:500;color:var(--ws-secondary)}
 .workspace-page .chart>svg {margin-top:auto;padding-top:4px;box-sizing:content-box}
-.workspace-page #tooltip {z-index:9;max-width:calc(100vw - 12px);max-height:75dvh;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.workspace-page #tooltip {z-index:9;width:max-content;max-width:min(44rem,calc(100vw - 24px));max-height:75dvh;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .workspace-page #extra-slot details {margin:12px 0;background:var(--ws-panel);border:1px solid var(--ws-line);border-radius:7px;padding:12px 14px}
 #panel-empty,#no-curves {padding:28px 12px;text-align:center;color:var(--ws-secondary);border:1px dashed var(--ws-line);border-radius:7px}
 .inventory-page .inventory-intro {max-width:1650px;margin:auto;padding:24px 24px 12px}

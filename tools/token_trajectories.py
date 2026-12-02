@@ -271,7 +271,10 @@ def validate_bundles(bundles, config, number):
 
 
 def collect(config, number):
-    from apps.trajectory_assets import build_catalog
+    if __package__:
+        from .v2_trajectories import build_inventory_catalog
+    else:
+        from v2_trajectories import build_inventory_catalog
 
     settings = config["trajectories"]
     directory = Path(settings["directory"])
@@ -297,7 +300,7 @@ def collect(config, number):
             for group in workers.map(replay_slot, tasks, chunksize=4)
             for row in group
         ]
-    catalog = build_catalog(settings["game_jar"], directory / "assets", rows)
+    catalog = build_inventory_catalog(settings["game_jar"], directory / "assets", rows)
     write_json(
         directory / "state.json",
         dict(

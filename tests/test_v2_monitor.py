@@ -8,7 +8,7 @@ import unittest
 
 from tools.monitor_lineage import chart_snapshot
 from tools.v2_monitor import act_counts, combine, read_rank, refresh, replay_from_checkpoint
-from tools.v2_trajectories import collect, fill_relic_images, handle
+from tools.v2_trajectories import RELIC_CATALOG_VERSION, canonical_relics, catalog, collect, fill_relic_images, handle
 
 
 def receipt(rank, number=1):
@@ -35,6 +35,29 @@ CONFIG = dict(ports=[1, 2, 3, 4], v2_comparison=REF)
 
 
 class V2Monitor(unittest.TestCase):
+    def test_relic_keys_use_game_display_names_and_preserve_exact_ids(self):
+        names = {"NeowsBlessing": {"NAME": "Neow's Lament"}, "Bag of Marbles": {"NAME": "Bag of Marbles"},
+                 "Molten Egg 2": {"NAME": "Molten Egg"}, "Boot": {"NAME": "The Boot"},
+                 "Other": {"NAME": "Boot"}, "A": {"NAME": "T-win"}, "B": {"NAME": "Twin"}}
+        expected = {"Neows Lament": "NeowsBlessing", "Bag Of Marbles": "Bag of Marbles",
+                    "Molten Egg": "Molten Egg 2", "Boot": "Boot", "The Boot": "Boot", "TWIN": "TWIN"}
+        self.assertEqual(canonical_relics(expected, names), expected)
+
+    def test_catalog_repairs_cached_art_and_absent_old_relics_once(self):
+        from unittest.mock import patch
+        previous = {"cards": {"Bash": {"name": "打击"}}, "relics": {
+            "Molten Egg": {"name": "Molten Egg", "image": "obsolete"}, "The Boot": {"image": None}}}
+        fixed = {"Molten Egg": {"name": "熔火之蛋", "image": "egg"}, "The Boot": {"name": "靴子", "image": "boot"}}
+        settings = {"game_jar": "game.jar", "directory": "."}
+        with patch('tools.v2_trajectories.subprocess.run') as worker:
+            worker.return_value.stdout = json.dumps(dict(cards={}, relics=fixed, relic_art_version=RELIC_CATALOG_VERSION))
+            repaired = catalog(settings, [], previous)
+            self.assertEqual(json.loads(worker.call_args.kwargs['input'])[2], [dict(deck=[], relics=sorted(fixed))])
+            self.assertEqual(repaired["relics"], fixed)
+            self.assertEqual(repaired["cards"], previous["cards"])
+            self.assertIs(catalog(settings, [dict(deck=[], relics=["The Boot"])], repaired), repaired)
+            worker.assert_called_once()
+
     def test_relic_art_falls_back_only_to_unique_canonical_filename(self):
         from io import BytesIO
         from zipfile import ZipFile

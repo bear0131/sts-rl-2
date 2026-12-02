@@ -98,11 +98,50 @@ def fill_relic_images(jar_path, directory, relics):
             relics[identity]["image"] = "/trajectory-assets/" + filename
 
 
+RELIC_CATALOG_VERSION = 2
+
+
+def canonical_relics(identities, english):
+    """Training receipts can use the English display name instead of the game's lookup key."""
+    def normalized(name):
+        return re.sub("[^a-z0-9]", "", name.lower())
+
+    aliases = {}
+    for key, item in english.items():
+        for name in (key, item["NAME"]):
+            aliases.setdefault(normalized(name), set()).add(key)
+    result = {}
+    for identity in identities:
+        matches = aliases.get(normalized(identity), set())
+        result[identity] = next(iter(matches)) if identity not in english and len(matches) == 1 else identity
+    return result
+
+
+def build_inventory_catalog(jar, directory, rows):
+    from apps.trajectory_assets import build_catalog
+
+    cards = {card[0] for row in rows for card in row["deck"]}
+    relics = {key for row in rows for key in row["relics"]}
+    with zipfile.ZipFile(jar) as archive:
+        english = json.loads(archive.read("localization/eng/relics.json").decode("utf-8-sig"))
+    keys = canonical_relics(relics, english)
+    sample = dict(deck=[(key, 0) for key in sorted(cards)], relics=sorted(set(keys.values())))
+    result = build_catalog(jar, directory, [sample])
+    fill_relic_images(jar, directory, result["relics"])
+    result["relics"] = {identity: result["relics"][key] for identity, key in keys.items()}
+    result["relic_art_version"] = RELIC_CATALOG_VERSION
+    return result
+
+
 def catalog(settings, rows, previous):
     cards = {id_ for row in rows for id_, _ in row["deck"]}
     relics = {id_ for row in rows for id_ in row["relics"]}
     missing_cards = cards.difference(previous.get("cards", {}))
     missing_relics = relics.difference(previous.get("relics", {}))
+    if previous.get("relic_art_version") != RELIC_CATALOG_VERSION:
+        # Re-resolve even entries with a thumbnail: an old direct filename could
+        # select obsolete art (e.g. an egg) as well as cache a missing image.
+        missing_relics.update(previous.get("relics", {}))
     if not missing_cards and not missing_relics:
         return previous
     # The existing image worker provides the local game archive, Pillow and the shared content-addressed assets.
@@ -111,7 +150,8 @@ def catalog(settings, rows, previous):
     reply = subprocess.run([settings.get("python", sys.executable), str(Path(__file__).resolve()), "--catalog"],
                            input=json.dumps(args).encode(), capture_output=True, timeout=90, check=True)
     new = json.loads(reply.stdout)
-    return {k: previous.get(k, {}) | new[k] for k in ("cards", "relics")}
+    return {**previous, "cards": previous.get("cards", {}) | new["cards"],
+            "relics": previous.get("relics", {}) | new["relics"], "relic_art_version": new["relic_art_version"]}
 
 
 def collect(config, state, path, previous, reader=fetch, artwork=catalog, *, complete_path=None):
@@ -240,9 +280,5 @@ def handle(handler, config, template):
 
 if __name__ == "__main__" and sys.argv[1:] == ["--catalog"]:
     sys.path.insert(0, str(Path.cwd()))
-    from apps.trajectory_assets import build_catalog
-
     jar, directory, rows = json.load(sys.stdin)
-    result = build_catalog(jar, directory, rows)
-    fill_relic_images(jar, directory, result["relics"])
-    print(json.dumps(result))
+    print(json.dumps(build_inventory_catalog(jar, directory, rows)))

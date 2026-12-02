@@ -25,12 +25,38 @@ function send(method,params={}) {
   return new Promise((resolve,reject)=>{calls.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
 }
 async function js(expression) {
-  const r=await send('Runtime.evaluate',{expression,returnByValue:true});
+  const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
   if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
   return r.result.value;
 }
 const check=(expr)=>until(()=>js(expr));
 const ready=()=>check("typeof state==='object' && state?.rows?.length && document.querySelector('#panel-count')?.textContent");
+async function verifyRelics() {
+  const result=await js(`(async()=>{
+    const ids=new Set(data.rows.flatMap(row=>row.relics));
+    const bad=[];
+    for(const id of ids){
+      const entry=data.catalog.relics[id];
+      if(!entry?.image||!/[\\u3400-\\u9fff]/.test(entry.name)){bad.push(id);continue;}
+      const image=new Image();image.src=entry.image;
+      try{await image.decode();if(!image.naturalWidth)bad.push(id);}catch{bad.push(id);}
+    }
+    return {count:ids.size,bad};
+  })()`);
+  assert.ok(result.count>0);assert.deepEqual(result.bad,[]);
+  return result.count;
+}
+async function verifyEdgeTooltip(){
+  const rect=await js(`(()=>{
+    const i=specs.findIndex(s=>s[1][0]==='v2/round_wall_sec'), svg=$('chart'+i);
+    svg.scrollIntoView({block:'center'});const r=svg.getBoundingClientRect();
+    $('tooltip').style.left=(innerWidth-35)+'px';
+    svg.dispatchEvent(new PointerEvent('pointermove',{clientX:r.right-18,clientY:r.top+35}));
+    const tip=$('tooltip').getBoundingClientRect();
+    return {width:tip.width,left:tip.left,right:tip.right,viewport:innerWidth};
+  })()`);
+  assert.ok(rect.width>=220 && rect.left>=0 && rect.right<=rect.viewport,JSON.stringify(rect));
+}
 async function screenshot(name){
   if(!process.argv[3])return;
   const r=await send('Page.captureScreenshot',{format:'png'});
@@ -54,6 +80,8 @@ try {
   const totals=await readTotals();
   assert.equal(totals.kpi,totals.total.toLocaleString('zh-CN'));
   await screenshot('workspace-desktop');
+  await js("document.querySelector('#group-list button[value=system]').click()");
+  await verifyEdgeTooltip();
   const legacy=await js("monitorPayload.run_id");
   await js("$('monitor-run').value="+JSON.stringify(legacy)+";$('monitor-run').dispatchEvent(new Event('change'))");
   assert.equal(await js("$('games').textContent"),await js("state.rows.at(-1).completed_full_games_global.toLocaleString('zh-CN')"));
@@ -70,6 +98,7 @@ try {
   await js("document.querySelector('header a[href^=\"/trajectories\"]').click()");
   await check("document.querySelector('#list .trajectory') && document.querySelector('#back-curves')");
   assert.equal(await js("new URL(location.href).searchParams.get('run')"),archive);
+  const archivedRelics=await verifyRelics();
   await js("document.querySelector('#back-curves').click()");
   await ready();
   assert.equal(await js("location.href"),dashboardUrl);
@@ -82,9 +111,12 @@ try {
   await viewport(390,844);
   await send('Page.navigate',{url:base+'/trajectories?run='+encodeURIComponent(totals.run)+'&group=system&range=60&coverage=complete'});
   await check("document.querySelector('#list .trajectory')");await screenshot('workspace-inventory-mobile');
+  const liveRelics=await verifyRelics();
   assert.ok(await js('document.documentElement.scrollWidth<=innerWidth'));
   await js("$('back-curves').click()");await ready();
   assert.equal(await js("$('range').value+' '+$('section-title').textContent"),'60 速度与资源');
+  await verifyEdgeTooltip();
+  await js("scrollTo(0,0)");
   await choose('group-mobile','overview');
   await screenshot('workspace-mobile');
   assert.ok(await js('document.documentElement.scrollWidth<=innerWidth'));
@@ -94,7 +126,7 @@ try {
   await js("$('panel-query').value='no-such-metric-123';$('panel-query').dispatchEvent(new Event('input'))");
   assert.equal(await js("$('panel-empty').hidden"),false);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({live:totals,archive:saved,restoredScroll:oldY,desktopAndMobile:true}));
+  console.log(JSON.stringify({live:totals,archive:saved,liveRelics,archivedRelics,restoredScroll:oldY,desktopAndMobile:true}));
 } finally {
   ws?.close();child.kill();await Promise.race([closed,sleep(2500)]);
   await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:150}).catch(()=>{});
