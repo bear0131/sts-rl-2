@@ -371,6 +371,104 @@ def _explained_variance(pred: np.ndarray, target: np.ndarray) -> float:
     return float(1.0 - np.var(target - pred) / var_y)
 
 
+def _build_room_grouped_splits(
+    upper_n: int,
+    combat_pref_arr: list[int],
+    exit_pref_arr: list[int],
+    n_groups: int,
+    rng: np.random.Generator,
+) -> list[tuple[list[int], list[int], list[int]]]:
+    """Randomly partition upper rows and intact combat rooms (grouped by prefix_ref,
+    keeping each room's combat rows + exit anchor together) into `n_groups` balanced
+    optimizer groups.
+
+    Eliminates cross-group prefix fragmentation (~4.4-6.4x fewer redundant
+    Teacher.encode_prefix() calls) while keeping every transition's marginal group
+    inclusion uniform across `n_groups` and preserving thousands of independent random
+    rooms per global update.
+    """
+    groups_u: list[list[int]] = [[] for _ in range(n_groups)]
+    groups_c: list[list[int]] = [[] for _ in range(n_groups)]
+    groups_e: list[list[int]] = [[] for _ in range(n_groups)]
+    sizes = [0] * n_groups
+
+    if upper_n > 0:
+        u_perm = rng.permutation(upper_n)
+        for idx, u_row in enumerate(u_perm):
+            g = idx % n_groups
+            groups_u[g].append(int(u_row))
+            sizes[g] += 1
+
+    rooms: dict[int, tuple[list[int], list[int]]] = {}
+    for i, pref in enumerate(combat_pref_arr):
+        entry = rooms.get(pref)
+        if entry is None:
+            rooms[pref] = ([i], [])
+        else:
+            entry[0].append(i)
+    for i, pref in enumerate(exit_pref_arr):
+        entry = rooms.get(pref)
+        if entry is None:
+            rooms[pref] = ([], [i])
+        else:
+            entry[1].append(i)
+
+    if rooms:
+        room_keys = list(rooms.keys())
+        room_order = rng.permutation(len(room_keys))
+        for rk_i in room_order:
+            c_rows, e_rows = rooms[room_keys[int(rk_i)]]
+            g_min = min(range(n_groups), key=sizes.__getitem__)
+            if c_rows:
+                groups_c[g_min].extend(c_rows)
+            if e_rows:
+                groups_e[g_min].extend(e_rows)
+            sizes[g_min] += len(c_rows) + len(e_rows)
+
+    return [(groups_u[g], groups_c[g], groups_e[g]) for g in range(n_groups)]
+
+
+def _chunk_combat_indices(
+    g_combat: list[int],
+    combat_pref_arr: list[int],
+    prefix_s_lens: list[int],
+    mb_size: int,
+) -> list[list[int]]:
+    """Split prefix-sorted combat indices into microbatches with an automatic Act 4
+    VRAM guardrail when `mb_size > 768` (mathematically identical gradient sum!).
+    """
+    if not g_combat:
+        return []
+    if mb_size <= 768:
+        return [g_combat[s0 : s0 + mb_size] for s0 in range(0, len(g_combat), mb_size)]
+
+    chunks: list[list[int]] = []
+    cur: list[int] = []
+    cur_u = 0
+    last_pref = -1
+    cur_max_s = 0
+    for row_i in g_combat:
+        pref = combat_pref_arr[row_i]
+        s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
+        next_u = cur_u + (1 if pref != last_pref else 0)
+        next_s = s_len if s_len > cur_max_s else cur_max_s
+        eff_cap = 640 if next_s > 130 else (768 if (next_s > 115 or next_u > 240) else mb_size)
+        if cur and len(cur) >= eff_cap:
+            chunks.append(cur)
+            cur = [row_i]
+            cur_u = 1
+            last_pref = pref
+            cur_max_s = s_len
+        else:
+            cur.append(row_i)
+            cur_u = next_u
+            last_pref = pref
+            cur_max_s = next_s
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def update_agent(
     agent: AgentV2,
     adam: torch.optim.AdamW,
@@ -384,6 +482,8 @@ def update_agent(
 ) -> dict[str, Any]:
     """Run synchronized Dual-GAE PPO + HL-Gauss + Universal Log-Floor + Distillation updates."""
     t_start = time.perf_counter()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     agent.train()
     use_bf16 = cfg.use_bf16 and device.type == "cuda"
 
@@ -463,7 +563,7 @@ def update_agent(
     teacher_grad_norms: list[torch.Tensor] = []
     student_grad_norms: list[torch.Tensor] = []
 
-    # Pre-index combat/exit prefix_refs for O(1) prefix-grouped sorting inside each optimizer group
+    # Pre-index combat/exit prefix_refs & static-prefix sequence lengths for O(1) sorting + VRAM guardrail
     combat_pref_arr = [
         int(batch.combat_records[r_i]["prefix_refs"][k])
         for r_i, k, _, _ in combat_rows
@@ -472,51 +572,103 @@ def update_agent(
         int(batch.exit_records[r_i]["prefix_refs"][k])
         for r_i, k, _, _ in exit_rows
     ]
+    prefix_s_lens = [
+        1 + int(p["deck_id"].shape[1]) + int(p["relic_id"].shape[1]) + int((p["map_room"] > 0).sum())
+        for p in batch.prefixes
+    ]
 
     for _epoch in range(cfg.ppo_epochs):
-        perm = rng.permutation(local_rows)
         n_groups = max(1, (local_rows + local_group - 1) // local_group)
+        if cfg.group_by_prefix:
+            group_splits = _build_room_grouped_splits(
+                len(upper_rows), combat_pref_arr, exit_pref_arr, n_groups, rng,
+            )
+        else:
+            perm = rng.permutation(local_rows)
+            group_splits = []
+            for g_idx in range(n_groups):
+                grp = perm[g_idx * local_group : (g_idx + 1) * local_group]
+                group_splits.append((
+                    [all_items[idx][1] for idx in grp if all_items[idx][0] == 0],
+                    [all_items[idx][1] for idx in grp if all_items[idx][0] == 1],
+                    [all_items[idx][1] for idx in grp if all_items[idx][0] == 2],
+                ))
+
         mean_exit_counts = None
         if cfg.student_exit_independent_norm and exchange.world_size > 1:
             # Gradients are averaged across ranks. Divide local sums by the mean row
             # count to give every exit anchor equal weight, including on sparse ranks.
-            exit_positions = np.flatnonzero(perm >= len(upper_rows) + len(combat_rows))
-            counts = np.bincount(exit_positions // local_group, minlength=n_groups)
+            counts = [len(g_e) for _, _, g_e in group_splits]
             mean_exit_counts = exchange.scalars({str(i): float(n) for i, n in enumerate(counts)})
 
-        for g_idx in range(n_groups):
-            grp = perm[g_idx * local_group : (g_idx + 1) * local_group]
-            denom = float(len(grp))
+        for g_idx, (g_upper, g_combat, g_exit) in enumerate(group_splits):
+            denom = float(max(1, len(g_upper) + len(g_combat) + len(g_exit)))
             adam.zero_grad(set_to_none=True)
             muon.zero_grad(set_to_none=True)
 
-            # Split group by phase; sort combat & exit by prefix_ref within the SAME optimizer group!
-            # Gradient over `grp` is the exact sum across microbatches -> 100% mathematically equivalent,
-            # while reducing redundant Teacher.encode_prefix() calls by ~6-10x!
-            g_upper = [all_items[idx][1] for idx in grp if all_items[idx][0] == 0]
-            g_combat = [all_items[idx][1] for idx in grp if all_items[idx][0] == 1]
-            g_exit = [all_items[idx][1] for idx in grp if all_items[idx][0] == 2]
+            # Sort combat & exit by prefix_ref within the SAME optimizer group!
+            # Gradient over the group is the exact sum across microbatches -> 100% mathematically equivalent.
             if len(g_combat) > 1:
                 g_combat.sort(key=combat_pref_arr.__getitem__)
             if len(g_exit) > 1:
                 g_exit.sort(key=exit_pref_arr.__getitem__)
 
-            # ---- Upper microbatches (cap at 512 to stay <17GB VRAM on worst-case Act 4 48-card screens!) ----
+            # ---- Upper microbatches (cap at 512 for Act 4 VRAM safety, with 1-slot CPU collate prefetch!) ----
             upper_mb = min(mb_size, 512)
-            for s0 in range(0, len(g_upper), upper_mb):
-                chunk = g_upper[s0 : s0 + upper_mb]
-                B = len(chunk)
+
+            def _prep_upper_chunk(chunk: list[int]):
+                B_loc = len(chunk)
                 obs_items = [(batch.upper_records[upper_rows[i][0]]["obs"], upper_rows[i][1]) for i in chunk]
-                u_map_max = max(
+                u_map_max_loc = max(
                     1,
                     max(int((d["map_room"][r] > 0).sum()) for d, r in obs_items),
                 )
-                obs_t = _collate_padded_dicts(obs_items, device)
+                obs_np = _collate_padded_dicts_np(obs_items)
+                chosen_np = np.array([batch.upper_records[upper_rows[i][0]]["chosen_idx"][upper_rows[i][1]] for i in chunk], dtype=np.int64)
+                old_lp_np = np.array([batch.upper_records[upper_rows[i][0]]["old_logp"][upper_rows[i][1]] for i in chunk], dtype=np.float32)
+                tgt_v_np = np.array([targets[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32)
+                adv_np = np.array([adv_norm[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32)
+                has_ula_np = None
+                ula_tgt_np = None
+                if cfg.upper_lookahead_distill_weight > 0.0:
+                    max_leg_u = obs_np["legal_action_id"].shape[1]
+                    has_ula_loc = np.zeros(B_loc, dtype=np.bool_)
+                    ula_tgt_loc = np.zeros((B_loc, max_leg_u), dtype=np.float32)
+                    for b_i, row_i in enumerate(chunk):
+                        rec_u = batch.upper_records[upper_rows[row_i][0]]
+                        if "has_lookahead" in rec_u:
+                            ku = upper_rows[row_i][1]
+                            if rec_u["has_lookahead"][ku]:
+                                has_ula_loc[b_i] = True
+                                w = rec_u["lookahead_target"].shape[1]
+                                ula_tgt_loc[b_i, :w] = rec_u["lookahead_target"][ku].astype(np.float32)
+                    if has_ula_loc.any():
+                        has_ula_np = has_ula_loc.astype(np.float32)
+                        ula_tgt_np = ula_tgt_loc
+                return B_loc, u_map_max_loc, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np
 
-                chosen = _h2d(np.array([batch.upper_records[upper_rows[i][0]]["chosen_idx"][upper_rows[i][1]] for i in chunk], dtype=np.int64), device)
-                old_lp = _h2d(np.array([batch.upper_records[upper_rows[i][0]]["old_logp"][upper_rows[i][1]] for i in chunk], dtype=np.float32), device)
-                tgt_v = _h2d(np.array([targets[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32), device)
-                adv_t = _h2d(np.array([adv_norm[upper_rows[i][2], upper_rows[i][3]] for i in chunk], dtype=np.float32), device)
+            upper_chunks = [g_upper[s0 : s0 + upper_mb] for s0 in range(0, len(g_upper), upper_mb)]
+            use_up_prefetch = (device.type == "cuda" and len(upper_chunks) > 1)
+            up_pool = _get_ppo_prefetch_pool() if use_up_prefetch else None
+            up_fut = up_pool.submit(_prep_upper_chunk, upper_chunks[0]) if up_pool is not None else None
+
+            for u_i, chunk in enumerate(upper_chunks):
+                if up_fut is not None:
+                    prepped_u = up_fut.result()
+                    up_fut = (
+                        up_pool.submit(_prep_upper_chunk, upper_chunks[u_i + 1])
+                        if (up_pool is not None and u_i + 1 < len(upper_chunks))
+                        else None
+                    )
+                else:
+                    prepped_u = _prep_upper_chunk(chunk)
+
+                B, u_map_max, obs_np, chosen_np, old_lp_np, tgt_v_np, adv_np, has_ula_np, ula_tgt_np = prepped_u
+                obs_t = {k: _h2d(v, device) for k, v in obs_np.items()}
+                chosen = _h2d(chosen_np, device)
+                old_lp = _h2d(old_lp_np, device)
+                tgt_v = _h2d(tgt_v_np, device)
+                adv_t = _h2d(adv_np, device)
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     out = agent.teacher.forward_upper(obs_t, map_max_len=u_map_max)
@@ -540,27 +692,15 @@ def update_agent(
                 ula_loss = p_loss.new_zeros(B)
                 n_ula_t = None
                 kl_ula_sum_t = None
-                if cfg.upper_lookahead_distill_weight > 0.0:
-                    max_leg_u = logits.shape[1]
-                    has_ula_np = np.zeros(B, dtype=np.bool_)
-                    ula_tgt_np = np.zeros((B, max_leg_u), dtype=np.float32)
-                    for b_i, row_i in enumerate(chunk):
-                        rec_u = batch.upper_records[upper_rows[row_i][0]]
-                        if "has_lookahead" in rec_u:
-                            ku = upper_rows[row_i][1]
-                            if rec_u["has_lookahead"][ku]:
-                                has_ula_np[b_i] = True
-                                w = rec_u["lookahead_target"].shape[1]
-                                ula_tgt_np[b_i, :w] = rec_u["lookahead_target"][ku].astype(np.float32)
-                    if has_ula_np.any():
-                        has_ula_t = _h2d(has_ula_np.astype(np.float32), device) * multi
-                        ula_t = _h2d(ula_tgt_np, device) * lmask.float()
-                        ula_clamped = ula_t.clamp_min(1e-8) * lmask.float()
-                        ula_norm = ula_clamped / ula_clamped.sum(dim=-1, keepdim=True).clamp_min(1e-8)
-                        kl_ula = (ula_norm * (torch.log(ula_norm.clamp_min(1e-8)) - logp_all.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
-                        ula_loss = cfg.upper_lookahead_distill_weight * kl_ula * has_ula_t
-                        n_ula_t = has_ula_t.sum()
-                        kl_ula_sum_t = (kl_ula * has_ula_t).sum()
+                if has_ula_np is not None and ula_tgt_np is not None:
+                    has_ula_t = _h2d(has_ula_np, device) * multi
+                    ula_t = _h2d(ula_tgt_np, device) * lmask.float()
+                    ula_clamped = ula_t.clamp_min(1e-8) * lmask.float()
+                    ula_norm = ula_clamped / ula_clamped.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+                    kl_ula = (ula_norm * (torch.log(ula_norm.clamp_min(1e-8)) - logp_all.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
+                    ula_loss = cfg.upper_lookahead_distill_weight * kl_ula * has_ula_t
+                    n_ula_t = has_ula_t.sum()
+                    kl_ula_sum_t = (kl_ula * has_ula_t).sum()
 
                 total = (p_loss + v_loss - ent_coef * ent + fl_loss + ula_loss).sum() / denom
                 total.backward()
@@ -615,7 +755,7 @@ def update_agent(
                     sf_np, beh_np, chosen_np, old_lp_np, b_tgt_np, tgt_v_np, adv_np, has_any_btgt_loc,
                 )
 
-            combat_chunks = [g_combat[s0 : s0 + mb_size] for s0 in range(0, len(g_combat), mb_size)]
+            combat_chunks = _chunk_combat_indices(g_combat, combat_pref_arr, prefix_s_lens, mb_size)
             use_prefetch = (device.type == "cuda" and len(combat_chunks) > 1)
             pf_pool = _get_ppo_prefetch_pool() if use_prefetch else None
             next_fut = pf_pool.submit(_prep_combat_chunk, combat_chunks[0]) if pf_pool is not None else None
@@ -853,6 +993,8 @@ def update_agent(
         m[k] = float(v.item())
     t_gn_vals = [float(x.item()) for x in teacher_grad_norms]
     s_gn_vals = [float(x.item()) for x in student_grad_norms]
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     update_sec = time.perf_counter() - t_start
     n_tot = max(1.0, m["n_total"])

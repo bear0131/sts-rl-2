@@ -345,6 +345,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-bf16", action="store_true")
     p.add_argument("--compile-rollout", "--compile-student", dest="compile_student", action="store_true",
                    help="Compile SearchNetV2 & TeacherV2 inference paths for faster rollout (zero state_dict change)")
+    p.add_argument("--compile-train", action="store_true",
+                   help="Compile MapDAGEncoderV2 & TeacherV2/SearchNetV2 training block loops (zero state_dict change)")
+    p.add_argument("--group-by-prefix", action="store_true",
+                   help="Assign intact combat rooms (by prefix_ref) randomly across PPO optimizer groups (~4-6x fewer encode_prefix calls)")
     p.add_argument("--keep-last", type=int, default=4)
     p.add_argument("--milestone-every", type=int, default=50)
     p.add_argument("--probe-every", type=int, default=5)
@@ -397,6 +401,8 @@ def main() -> None:
         decay_rounds=args.decay_rounds,
         use_bf16=not args.no_bf16,
         compile_student=args.compile_student,
+        compile_train=args.compile_train,
+        group_by_prefix=args.group_by_prefix,
         keep_last=args.keep_last,
         milestone_every=args.milestone_every,
         probe_every_rounds=args.probe_every,
@@ -505,6 +511,10 @@ def main() -> None:
             agent.student.enable_compiled_inference()
             agent.teacher.enable_compiled_inference()
             print(f"[rank{rank}] enabled zero-recompile torch.compile(dynamic=True) on SearchNetV2 & TeacherV2 inference", flush=True)
+        if cfg.compile_train and device.type == "cuda":
+            agent.teacher.enable_compiled_training()
+            agent.student.enable_compiled_training()
+            print(f"[rank{rank}] enabled modular torch.compile(dynamic=True) on MapDAG + TeacherV2/SearchNetV2 training blocks", flush=True)
 
         env = C.VecStsEnv(
             cfg.num_envs,

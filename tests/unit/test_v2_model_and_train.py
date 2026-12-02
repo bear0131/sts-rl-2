@@ -1362,6 +1362,91 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 self.assertIsNotNone(p2.grad)
                 torch.testing.assert_close(p1.grad, p2.grad, rtol=1e-5, atol=1e-6)
 
+    def test_room_grouped_prefix_splits_and_adaptive_combat_chunking(self) -> None:
+        from sts2.v2.ppo import _build_room_grouped_splits, _chunk_combat_indices
+
+        # 1. Exact coverage & intact room preservation in _build_room_grouped_splits
+        rng = np.random.default_rng(123)
+        combat_prefs = [r for r in range(20) for _ in range(10)]  # 20 rooms x 10 combat turns = 200
+        exit_prefs = list(range(20))                              # 1 exit anchor per room
+        splits = _build_room_grouped_splits(80, combat_prefs, exit_prefs, n_groups=4, rng=rng)
+        self.assertEqual(len(splits), 4)
+        seen_u, seen_c, seen_e = [], [], []
+        pref_to_group: dict[int, int] = {}
+        for g_idx, (gu, gc, ge) in enumerate(splits):
+            seen_u.extend(gu)
+            seen_c.extend(gc)
+            seen_e.extend(ge)
+            for ci in gc:
+                p = combat_prefs[ci]
+                if p in pref_to_group:
+                    self.assertEqual(pref_to_group[p], g_idx)
+                pref_to_group[p] = g_idx
+            for ei in ge:
+                p = exit_prefs[ei]
+                self.assertEqual(pref_to_group[p], g_idx)
+        self.assertEqual(sorted(seen_u), list(range(80)))
+        self.assertEqual(sorted(seen_c), list(range(200)))
+        self.assertEqual(sorted(seen_e), list(range(20)))
+        sizes = [len(gu) + len(gc) + len(ge) for gu, gc, ge in splits]
+        self.assertLessEqual(max(sizes) - min(sizes), 15)
+
+        # 2. Adaptive Act 4 VRAM guardrail in _chunk_combat_indices
+        # Normal Act 1/2 (S=80, 100 rooms x 12 turns = 1200) stays intact at mb=1280
+        norm_prefs = [r for r in range(100) for _ in range(12)]
+        norm_s = [80] * 100
+        norm_chunks = _chunk_combat_indices(list(range(1200)), norm_prefs, norm_s, mb_size=1280)
+        self.assertEqual([len(c) for c in norm_chunks], [1200])
+        # Act 4 giant prefixes (S=145) cap at <= 640
+        act4_s = [145] * 100
+        act4_chunks = _chunk_combat_indices(list(range(1200)), norm_prefs, act4_s, mb_size=1280)
+        self.assertTrue(all(len(c) <= 640 for c in act4_chunks))
+        self.assertEqual([x for c in act4_chunks for x in c], list(range(1200)))
+        # High unique-prefix count (U > 240, e.g. ungrouped shuffle) caps at <= 768
+        hi_u_prefs = [r for r in range(400) for _ in range(3)]
+        hi_u_chunks = _chunk_combat_indices(list(range(1200)), hi_u_prefs, [80] * 400, mb_size=1280)
+        self.assertTrue(all(len(c) <= 768 for c in hi_u_chunks))
+        self.assertEqual([x for c in hi_u_chunks for x in c], list(range(1200)))
+
+        # 3. End-to-end update_agent with group_by_prefix=True + student_exit_independent_norm=True
+        torch.manual_seed(55)
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
+        cfg_grp = TrainConfig(
+            ascension=0, num_envs=8, horizon=48, num_threads=1,
+            global_batch_size=96, microbatch_size=48, ppo_epochs=1, use_bf16=False,
+            student_exit_independent_norm=True, group_by_prefix=True,
+            model=mcfg, search=scfg,
+        )
+        device = torch.device("cpu")
+        env = C.VecStsEnv(8, ascension=0, base_seed=6060, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(8, device)
+        ag = AgentV2(mcfg).to(device)
+        batch = collect_rollout(env, mcts, ag, pb, cfg_grp, round_idx=0, device=device, rng=np.random.default_rng(7))
+        adam, muon = build_optimizers(ag, cfg_grp)
+        out = update_agent(ag, adam, muon, batch, cfg_grp, 1, LocalExchange(), np.random.default_rng(8), device)
+        self.assertTrue(np.isfinite(out["policy_loss"]))
+        self.assertTrue(np.isfinite(out["value_loss"]))
+        self.assertEqual(out["updates"], 4)
+
+    def test_compiled_training_state_dict_invariance(self) -> None:
+        from sts2.v2.ppo import weights_sha256
+
+        torch.manual_seed(77)
+        mcfg = _tiny_model_cfg()
+        ag = AgentV2(mcfg)
+        sha0 = weights_sha256(ag)
+        keys0 = list(ag.state_dict().keys())
+        ag.teacher.enable_compiled_training()
+        ag.student.enable_compiled_training()
+        self.assertEqual(list(ag.state_dict().keys()), keys0)
+        self.assertEqual(weights_sha256(ag), sha0)
+        ag.teacher.disable_compiled_training()
+        ag.student.disable_compiled_training()
+        self.assertEqual(list(ag.state_dict().keys()), keys0)
+        self.assertEqual(weights_sha256(ag), sha0)
+
 
 if __name__ == "__main__":
     unittest.main()

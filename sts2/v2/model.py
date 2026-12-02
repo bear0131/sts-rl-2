@@ -636,7 +636,17 @@ class TeacherV2(nn.Module):
         map_room = obs["map_room"].long().clamp(0, C.ROOM_VOCAB - 1)
         map_flt = obs["map_flt"].float()
         if self.use_map_dag:
-            map_tok_full = self.map_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
+            comp_dag = self.__dict__.get("_compiled_train_map_dag") if (self.training and B >= 2) else None
+            if comp_dag is not None:
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                if warmed is not None and "_compiled_train_map_dag" not in warmed:
+                    import torch._dynamo as _dynamo
+                    _dynamo.mark_dynamic(map_room, 0)
+                    _dynamo.mark_dynamic(map_flt, 0)
+                    warmed.add("_compiled_train_map_dag")
+                map_tok_full = comp_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
+            else:
+                map_tok_full = self.map_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
         else:
             map_tok_full = self.map_flat(torch.cat([self.room_emb(map_room), map_flt], dim=-1)) + self._role(self.ROLE_MAP, dev)
         map_valid_full = map_room > 0
@@ -685,6 +695,25 @@ class TeacherV2(nn.Module):
         x, s_valid = self._build_static_tokens(prefix_obs, map_max_len=map_max_len)
         # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
         allow = _make_safe_key_mask(s_valid)
+
+        comp_pb = self.__dict__.get("_compiled_train_prefix_blocks") if (self.training and x.shape[0] >= 2) else None
+        if comp_pb is not None:
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            if warmed is not None and "_compiled_train_prefix_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 3)
+                warmed.add("_compiled_train_prefix_blocks")
+            out = comp_pb(x, allow)
+            n = len(self.blocks)
+            return PrefixCache(
+                s_hidden=out[0],
+                k_layers=list(out[1 : 1 + n]),
+                v_layers=list(out[1 + n :]),
+                s_valid=s_valid,
+            )
 
         k_layers: list[torch.Tensor] = []
         v_layers: list[torch.Tensor] = []
@@ -862,17 +891,28 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & all_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        comp_ub = None if (self.training or B < 2) else self.__dict__.get("_compiled_upper_blocks")
+        if B >= 2:
+            if self.training:
+                comp_ub = self.__dict__.get("_compiled_train_upper_blocks")
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                wkey = "_compiled_train_upper_blocks"
+            else:
+                comp_ub = self.__dict__.get("_compiled_upper_blocks")
+                warmed = self.__dict__.get("_compiled_warmed")
+                wkey = "_compiled_upper_blocks"
+        else:
+            comp_ub = None
+            warmed = None
+            wkey = ""
         if comp_ub is not None:
-            warmed = self.__dict__.get("_compiled_warmed")
-            if warmed is not None and "_compiled_upper_blocks" not in warmed:
+            if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
                 _dynamo.mark_dynamic(x, 0)
                 _dynamo.mark_dynamic(x, 1)
                 _dynamo.mark_dynamic(allow, 0)
                 _dynamo.mark_dynamic(allow, 2)
                 _dynamo.mark_dynamic(allow, 3)
-                warmed.add("_compiled_upper_blocks")
+                warmed.add(wkey)
             x = comp_ub(x, allow)
         else:
             for blk in self.blocks:
@@ -1041,10 +1081,21 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & key_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        comp_cb = None if (self.training or B < 2) else self.__dict__.get("_compiled_combat_blocks")
+        if B >= 2:
+            if self.training:
+                comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                wkey = "_compiled_train_combat_blocks"
+            else:
+                comp_cb = self.__dict__.get("_compiled_combat_blocks")
+                warmed = self.__dict__.get("_compiled_warmed")
+                wkey = "_compiled_combat_blocks"
+        else:
+            comp_cb = None
+            warmed = None
+            wkey = ""
         if comp_cb is not None:
-            warmed = self.__dict__.get("_compiled_warmed")
-            if warmed is not None and "_compiled_combat_blocks" not in warmed:
+            if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
                 _dynamo.mark_dynamic(x, 0)
                 _dynamo.mark_dynamic(x, 1)
@@ -1057,7 +1108,7 @@ class TeacherV2(nn.Module):
                 for t in prefix.v_layers:
                     _dynamo.mark_dynamic(t, 0)
                     _dynamo.mark_dynamic(t, 2)
-                warmed.add("_compiled_combat_blocks")
+                warmed.add(wkey)
             x = comp_cb(x, allow, *prefix.k_layers, *prefix.v_layers)
         else:
             for i, blk in enumerate(self.blocks):
@@ -1103,16 +1154,27 @@ class TeacherV2(nn.Module):
         valid = torch.cat([torch.ones((B, 1), dtype=torch.bool, device=dev), legal_mask], dim=1)
         allow = _make_safe_key_mask(valid)
 
-        comp_fb = None if (self.training or B < 2) else self.__dict__.get("_compiled_fusion_blocks")
+        if B >= 2:
+            if self.training:
+                comp_fb = self.__dict__.get("_compiled_train_fusion_blocks")
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                wkey = "_compiled_train_fusion_blocks"
+            else:
+                comp_fb = self.__dict__.get("_compiled_fusion_blocks")
+                warmed = self.__dict__.get("_compiled_warmed")
+                wkey = "_compiled_fusion_blocks"
+        else:
+            comp_fb = None
+            warmed = None
+            wkey = ""
         if comp_fb is not None:
-            warmed = self.__dict__.get("_compiled_warmed")
-            if warmed is not None and "_compiled_fusion_blocks" not in warmed:
+            if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
                 _dynamo.mark_dynamic(seq, 0)
                 _dynamo.mark_dynamic(seq, 1)
                 _dynamo.mark_dynamic(allow, 0)
                 _dynamo.mark_dynamic(allow, 3)
-                warmed.add("_compiled_fusion_blocks")
+                warmed.add(wkey)
             seq = comp_fb(seq, allow)
         else:
             for blk in self.fusion_blocks:
@@ -1188,6 +1250,66 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_combat_blocks", None)
         self.__dict__.pop("_compiled_fusion_blocks", None)
         self.__dict__.pop("_compiled_warmed", None)
+
+    def enable_compiled_training(self) -> None:
+        """Attach training-mode torch.compile(dynamic=True) runners for MapDAGEncoderV2 and
+        TeacherV2 block loops (prefix, upper, combat, fusion) outside state_dict.
+        """
+        import torch._dynamo as _dynamo
+
+        _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        comp_opts = {"shape_padding": False}
+        n = len(self.blocks)
+
+        def _prefix_blocks(x: torch.Tensor, allow: torch.Tensor):
+            ks: list[torch.Tensor] = []
+            vs: list[torch.Tensor] = []
+            for blk in self.blocks:
+                x, k, v = blk(x, attn_mask=allow, return_kv=True)
+                ks.append(k)
+                vs.append(v)
+            return (x, *ks, *vs)
+
+        def _upper_blocks(x: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
+            for blk in self.blocks:
+                x = blk(x, attn_mask=allow)
+            return self.final_norm(x)
+
+        def _combat_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x)
+
+        def _fusion_blocks(seq: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
+            for blk in self.fusion_blocks:
+                seq = blk(seq, attn_mask=allow)
+            return seq
+
+        if self.use_map_dag:
+            self.__dict__["_compiled_train_map_dag"] = torch.compile(
+                self.map_dag, dynamic=True, options=comp_opts,
+            )
+        self.__dict__["_compiled_train_prefix_blocks"] = torch.compile(
+            _prefix_blocks, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_upper_blocks"] = torch.compile(
+            _upper_blocks, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_combat_blocks"] = torch.compile(
+            _combat_blocks, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_fusion_blocks"] = torch.compile(
+            _fusion_blocks, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_warmed"] = set()
+
+    def disable_compiled_training(self) -> None:
+        self.__dict__.pop("_compiled_train_map_dag", None)
+        self.__dict__.pop("_compiled_train_prefix_blocks", None)
+        self.__dict__.pop("_compiled_train_upper_blocks", None)
+        self.__dict__.pop("_compiled_train_combat_blocks", None)
+        self.__dict__.pop("_compiled_train_fusion_blocks", None)
+        self.__dict__.pop("_compiled_train_warmed", None)
 
 
 class SearchNetV2(nn.Module):
@@ -1351,6 +1473,29 @@ class SearchNetV2(nn.Module):
         self.__dict__.pop("_compiled_exit_val", None)
         self.__dict__.pop("_compiled_warmed", None)
 
+    def enable_compiled_training(self) -> None:
+        """Attach lightweight training-mode torch.compile(dynamic=True) runner for SearchNetV2's
+        Transformer block loop + final_norm only (avoids 30-key dict AOTAutograd compile stalls)
+        strictly outside state_dict.
+        """
+        import torch._dynamo as _dynamo
+
+        _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        n = self.n_layers
+        comp_opts = {"shape_padding": False}
+
+        def _train_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x)
+
+        self.__dict__["_compiled_train_blocks"] = torch.compile(_train_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_train_warmed"] = set()
+
+    def disable_compiled_training(self) -> None:
+        self.__dict__.pop("_compiled_train_blocks", None)
+        self.__dict__.pop("_compiled_train_warmed", None)
+
     @staticmethod
     def _mark_dynamic_obs(
         s_valid: torch.Tensor,
@@ -1466,9 +1611,27 @@ class SearchNetV2(nn.Module):
         key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
         allow = _make_safe_key_mask(key_valid)
 
-        for i, blk in enumerate(self.blocks):
-            x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
-        x = self.final_norm(x)
+        comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
+        if comp_sb is not None:
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            if warmed is not None and "_compiled_train_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 3)
+                for t in student_prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                for t in student_prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                warmed.add("_compiled_train_blocks")
+            x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
+        else:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+            x = self.final_norm(x)
 
         v_logits = self.exit_value_head.forward_logits(torch.cat([x[:, 0], x[:, 2]], dim=-1))
         v_mean, _ = self.exit_value_head.expectation_and_std(v_logits)
@@ -1587,9 +1750,27 @@ class SearchNetV2(nn.Module):
         key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
         allow = _make_safe_key_mask(key_valid)
 
-        for i, blk in enumerate(self.blocks):
-            x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
-        x = self.final_norm(x)
+        comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
+        if comp_sb is not None:
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            if warmed is not None and "_compiled_train_blocks" not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 3)
+                for t in student_prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                for t in student_prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                warmed.add("_compiled_train_blocks")
+            x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
+        else:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+            x = self.final_norm(x)
 
         p_out = x[:, 0]
         res_out = x[:, 3]
