@@ -48,6 +48,16 @@ function ascensionLabel(run) {
 }
 
 let monitorPayload;
+function completedV2Games(rows) {
+  let total = 0;
+  for (const [index, row] of rows.entries()) {
+    if (row.rollout_round !== index + 1 || !Number.isSafeInteger(row.training_games) || row.training_games < 0)
+      return null;
+    total += row.training_games;
+  }
+  return total;
+}
+
 function focusMonitor(payload) {
   monitorPayload = payload;
   const {comparisons = [], ...base} = payload;
@@ -59,12 +69,16 @@ function focusMonitor(payload) {
   const focus = live.find(run => run.run_id === requested)
     || live.find(run => run.run_id === payload.default_monitor_run) || main;
   picker.parentElement.hidden = live.length < 2;
-  picker.replaceChildren(...live.map(run => new Option(run.label, run.run_id)));
+  const signature = JSON.stringify(live.map(run => [run.run_id, run.label]));
+  if (picker.dataset.signature !== signature) {
+    picker.replaceChildren(...live.map(run => new Option(run.label, run.run_id)));
+    picker.dataset.signature = signature;
+  }
   picker.value = focus.run_id;
   picker.onchange = () => {
     const url = new URL(location.href);
     url.searchParams.set('run', picker.value);
-    history.replaceState(null, '', url);
+    history.replaceState(history.state, '', url);
     focusMonitor(monitorPayload);
   };
   state = {...focus, comparisons: focus === main ? peers : [main, ...peers.filter(run => run !== focus)]};
@@ -75,17 +89,25 @@ function renderV2Summary() {
   const trajectory = document.querySelector('header a[href^="/trajectories"]');
   if (trajectory && monitorPayload?.default_monitor_run)
     trajectory.href = '/trajectories?run=' + encodeURIComponent(state.run_id);
-  if (state.monitor_kind !== 'v2') return;
+  const gamesNote = $('games').nextElementSibling;
   const latest = state.rows.at(-1);
+  $('games-label').textContent = '累计结束局数';
+  if (state.monitor_kind !== 'v2') {
+    const total = latest?.completed_full_games_global;
+    $('games').textContent = Number.isSafeInteger(total) && total >= 0 ? total.toLocaleString('zh-CN') : '—';
+    gamesNote.textContent = Number.isSafeInteger(total) && total >= 0 ? '训练日志累计的完整对局' : '训练日志尚无累计记录';
+    return;
+  }
   $('run').textContent = state.label + ' · ' + state.run_id;
   $('source-note').hidden = false;
   $('source-note').textContent = '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。V2 以击败心脏为胜；第三幕通关与进入第四幕另列。';
   $('win-label').textContent = '本轮心脏胜率';
-  $('games-label').textContent = '本轮结束局数';
   $('floor-label').textContent = '本轮平均楼层';
   $('win').textContent = fmt(latest?.training_win_rate, true);
   $('floor').textContent = fmt(latest?.['game/floor_mean']);
-  $('games').textContent = fmt(latest?.training_games);
+  const completed = completedV2Games(state.rows);
+  $('games').textContent = completed === null ? '—' : completed.toLocaleString('zh-CN');
+  gamesNote.textContent = completed === null ? '缺少完整历史' : '自第 1 轮起 · 含截断局';
   $('winavg').textContent = latest ? latest.training_wins + ' 胜 / ' + latest.training_games + ' 局' : '等待四机同轮回执';
   $('seconds').textContent = latest ? '整轮 ' + fmt(latest.iteration_wall_sec) + ' 秒 · 四机最慢值' : '—';
   if (!latest) {

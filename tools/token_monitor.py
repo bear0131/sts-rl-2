@@ -21,8 +21,15 @@ def simulator_page(monitor):
 
 def v2_dashboard_html(html):
     """Install the run selector and level labels on the existing training page."""
-    if 'id="monitor-run"' in html or 'id="axis"' not in html:
+    if 'id="axis"' not in html:
         return html
+    if 'id="monitor-run"' in html:
+        if 'id="monitor-workspace-style"' not in html:
+            start = html.index("// Injected into the 8773 chart template")
+            end = html.index("\nlet state=null;", start)
+            dashboard = Path(__file__).with_name("v2_monitor_dashboard.js").read_text(encoding="utf8")
+            html = html[:start] + dashboard + html[end:]
+        return workspace_html(html)
     marker = '<label class="label">横轴'
     changes = {
         marker: '<label class="label" hidden>查看训练 <select id="monitor-run"></select></label> ' + marker,
@@ -65,6 +72,27 @@ def v2_dashboard_html(html):
     for before, after in changes.items():
         if html.count(before) != 1:
             raise ValueError("unsupported training page fragment: " + before)
+        html = html.replace(before, after)
+    return workspace_html(html)
+
+
+def workspace_html(html):
+    if 'id="monitor-workspace-style"' in html:
+        return html
+    assets = Path(__file__).with_name("monitor_web")
+    changes = {
+        "</head>": '<style id="monitor-workspace-style">' + (assets / "workspace.css").read_text(encoding="utf8") + "</style></head>",
+        "if(svg.parentElement.hidden)return;": "if(svg.parentElement.hidden||svg.parentElement.dataset.filtered==='true')return;",
+        "${run.label} · ${i<2?gameScope": "${i<2?gameScope",
+        "legend.append(span)}));": "workspace.legendSeries(legend,run.label,span)}));",
+        "renderRawMetric(sets,runs);": "renderRawMetric(sets,runs); workspace.countPanels();",
+        "renderV2Summary();}": "renderV2Summary();workspace.synced();}",
+        "new ResizeObserver(()=>render()).observe($('charts'));refresh();setInterval(refresh,5000);":
+            (assets / "workspace.js").read_text(encoding="utf8") + "\nworkspace.start();",
+    }
+    for before, after in changes.items():
+        if html.count(before) != 1:
+            raise ValueError("unsupported workspace template fragment: " + before)
         html = html.replace(before, after)
     return html
 

@@ -102,11 +102,15 @@ class V2Monitor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             page = tmp/'trajectories.html'
-            page.write_text("fetch('/api/trajectories',{cache:'no-store'})", encoding='utf8')
+            page.write_text('<a href="/">返回</a>' + "fetch('/api/trajectories',{cache:'no-store'})", encoding='utf8')
             cfg = dict(run_id='old', v2_comparison=dict(REF, inventory_file=str(tmp/'new.json')))
             req = Mock(path='/trajectories', wfile=BytesIO())
             self.assertTrue(handle(req, cfg, page))
             self.assertIn(b'/api/trajectories?run=heart', req.wfile.getvalue())
+            req = Mock(path='/trajectories?run=heart&coverage=complete&group=system&axis=relative&range=30&rank=2', wfile=BytesIO())
+            self.assertTrue(handle(req, cfg, page))
+            self.assertIn(b'href="/?run=heart&amp;group=system&amp;range=30&amp;axis=relative"', req.wfile.getvalue())
+            self.assertIn(b'/api/trajectories?run=heart&coverage=complete', req.wfile.getvalue())
             req = Mock(path='/api/trajectories?run=heart', wfile=BytesIO())
             self.assertTrue(handle(req, cfg, page))
             waiting = json.loads(req.wfile.getvalue())
@@ -356,6 +360,12 @@ class V2Monitor(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1]/'tools'/'v2_monitor_dashboard.js').read_text(encoding='utf8')
         script = 'const specs=[];\n' + script + """
 const assert = require('node:assert/strict');
+const rows=[3,0,7].map((training_games,i)=>({rollout_round:i+1,training_games}));
+assert.equal(completedV2Games(rows),10);
+assert.equal(completedV2Games([]),0);
+assert.equal(completedV2Games(rows.slice(1)),null);
+assert.equal(completedV2Games([rows[0],rows[2]]),null);
+assert.equal(completedV2Games([{rollout_round:1}]),null);
 const probe = specs.find(s => s[0].startsWith('V2 资源探针'));
 assert.equal(probe[1].length, 7);
 assert.equal(probe[1].length, probe[2].length);

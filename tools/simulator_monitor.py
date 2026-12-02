@@ -203,6 +203,10 @@ class Simulator:
 
     def handle(self, handler, method):
         path = handler.path.split("?", 1)[0]
+        if method == "GET" and path in ("/", "/training.html"):
+            # The legacy page handler matches the literal path. Keep the query in the browser.
+            handler.path = path
+            return False
         if method == "GET" and path in ("/trajectories", "/trajectories.html", "/api/trajectories") and self.monitor.config.get("v2_comparison"):
             from apps import training_monitor
             if __package__:

@@ -182,7 +182,14 @@ def handle(handler, config, template):
         query_string = "?" + urlencode(params)
         html = template.read_text(encoding="utf8")
         html = html.replace("fetch('/api/trajectories'", "fetch(" + json.dumps("/api/trajectories" + query_string))
-        html = html.replace('href="/"', 'href="/' + escape(query_string, quote=True) + '"', 1)
+        # Only the training and its view settings belong on the return link.
+        view = {key: query[key][0] for key in ("group", "range", "axis", "q", "y") if key in query}
+        back = "/?" + urlencode({"run": name, **view})
+        html = html.replace('href="/"', 'id="back-curves" href="' + escape(back, quote=True) + '"', 1)
+        assets = Path(__file__).with_name("monitor_web")
+        html = html.replace("</style>", "</style><style>" + (assets / "workspace.css").read_text(encoding="utf8") + "</style>", 1)
+        html = html.replace("filter();notice(value);", "restoreDeckFilters();filter();notice(value);")
+        html = html.replace("refresh();setInterval", (assets / "inventory.js").read_text(encoding="utf8") + "\nrefresh();setInterval")
         if name == ref["run_id"]:
             html = html.replace("个累计环境步", "个累计采样行")
             html = html.replace("else if(value.global_step!==data.global_step)",

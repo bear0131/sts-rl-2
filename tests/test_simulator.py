@@ -57,6 +57,15 @@ class Routes(unittest.TestCase):
         self.calls = []
         self.sim.worker.request = lambda msg: (self.calls.append(msg) or (200, {}))
 
+    def test_chart_deep_links_reach_the_legacy_page_handler(self):
+        for path in ("/", "/training.html"):
+            h = Handler(path + "?run=heart&group=system&range=30")
+            self.assertFalse(self.sim.handle(h, "GET"))
+            self.assertEqual(h.path, path)
+        h = Handler("/other?run=heart")
+        self.assertFalse(self.sim.handle(h, "GET"))
+        self.assertEqual(h.path, "/other?run=heart")
+
     def test_latest_excludes_archives_and_new_game_pins_the_round(self):
         self.assertEqual(self.sim.latest()["round"], 8)
         h = Handler("/api/simulator", b'{"op":"new","seed":0}')
