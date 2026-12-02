@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import math
 import time
@@ -14,7 +15,7 @@ import torch.nn.functional as F
 import sts_v2_native as C
 from sts2.learning.muon import Float32Muon
 from .config import TrainConfig
-from .model import AgentV2
+from .model import AgentV2, PrefixCache
 from .rollout import RolloutBatch
 
 
@@ -147,17 +148,25 @@ def masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.T
     return -(probs * lp).sum(dim=-1)
 
 
+_PPO_PREFETCH_POOL: ThreadPoolExecutor | None = None
+
+
+def _get_ppo_prefetch_pool() -> ThreadPoolExecutor:
+    global _PPO_PREFETCH_POOL
+    if _PPO_PREFETCH_POOL is None:
+        _PPO_PREFETCH_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ppo_collate")
+    return _PPO_PREFETCH_POOL
+
+
 def _h2d(arr: np.ndarray, device: torch.device) -> torch.Tensor:
     return torch.from_numpy(arr).to(device=device)
 
 
-def _collate_padded_dicts(
+def _collate_padded_dicts_np(
     items: list[tuple[dict[str, np.ndarray], int]],
-    device: torch.device,
-) -> dict[str, torch.Tensor]:
-    """Vectorized collation of `(record_obs_dict, row_idx)` grouped by source record."""
+) -> dict[str, np.ndarray]:
+    """Vectorized pure-NumPy collation of `(record_obs_dict, row_idx)` grouped by source record."""
     B = len(items)
-    # Group destination positions & source row indices by identical record dict object
     by_rec: dict[int, tuple[dict[str, np.ndarray], list[int], list[int]]] = {}
     for dst_i, (d, r) in enumerate(items):
         did = id(d)
@@ -172,7 +181,7 @@ def _collate_padded_dicts(
         for d, dst_l, src_l in by_rec.values()
     ]
     keys = list(items[0][0].keys())
-    out: dict[str, torch.Tensor] = {}
+    out: dict[str, np.ndarray] = {}
     for k in keys:
         sample = items[0][0][k]
         ndim = sample.ndim
@@ -198,20 +207,26 @@ def _collate_padded_dicts(
                 arr[dst_idx, :w, :] = src_a[src_idx]
         else:
             raise ValueError(f"unexpected ndim {ndim} for {k}")
-        out[k] = _h2d(arr, device)
+        out[k] = arr
     return out
 
 
-def _collate_prefixes(
+def _collate_padded_dicts(
+    items: list[tuple[dict[str, np.ndarray], int]],
+    device: torch.device,
+) -> dict[str, torch.Tensor]:
+    return {k: _h2d(v, device) for k, v in _collate_padded_dicts_np(items).items()}
+
+
+def _collate_prefixes_np(
     all_prefixes: list[dict[str, np.ndarray]],
     pref_refs: np.ndarray,
-    device: torch.device,
-) -> tuple[dict[str, torch.Tensor], torch.Tensor, int]:
-    """Deduplicate unique room prefixes in a microbatch so `encode_prefix` runs ONCE per room!"""
+) -> tuple[dict[str, np.ndarray], np.ndarray, int]:
+    """Pure-NumPy deduplication of unique room prefixes in a microbatch."""
     uniq_refs, inv = np.unique(pref_refs, return_inverse=True)
     U = len(uniq_refs)
     first = all_prefixes[int(uniq_refs[0])]
-    pref_batch: dict[str, torch.Tensor] = {}
+    pref_batch: dict[str, np.ndarray] = {}
     map_max_len = 1
     for k, sample in first.items():
         ndim = sample.ndim
@@ -237,9 +252,18 @@ def _collate_prefixes(
                 arr[i, : a.shape[1], :] = a[0]
         else:
             raise ValueError(f"unexpected ndim {ndim} for prefix key {k}")
-        pref_batch[k] = _h2d(arr, device)
-    inv_t = _h2d(inv.astype(np.int64), device)
-    return pref_batch, inv_t, map_max_len
+        pref_batch[k] = arr
+    return pref_batch, inv.astype(np.int64), map_max_len
+
+
+def _collate_prefixes(
+    all_prefixes: list[dict[str, np.ndarray]],
+    pref_refs: np.ndarray,
+    device: torch.device,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, int]:
+    """Deduplicate unique room prefixes in a microbatch so `encode_prefix` runs ONCE per room!"""
+    pref_np, inv_np, map_max_len = _collate_prefixes_np(all_prefixes, pref_refs)
+    return {k: _h2d(v, device) for k, v in pref_np.items()}, _h2d(inv_np, device), map_max_len
 
 
 def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, Float32Muon]:
@@ -558,24 +582,22 @@ def update_agent(
                     m_gpu["n_upper_multi"] += m_sum
                     m["n_total"] += float(B)
 
-            # ---- Combat microbatches (Teacher Prior + Fusion + Budget + SearchNet!) ----
-            for s0 in range(0, len(g_combat), mb_size):
-                chunk = g_combat[s0 : s0 + mb_size]
-                B = len(chunk)
+            # ---- Combat microbatches (Teacher Prior + Fusion + Budget + SearchNet, with 1-slot CPU collate prefetch!) ----
+            def _prep_combat_chunk(chunk: list[int]):
+                B_loc = len(chunk)
                 obs_items = [(batch.combat_records[combat_rows[i][0]]["obs"], combat_rows[i][1]) for i in chunk]
-                has_sel = any(int(d["n_select"][r]) > 0 for d, r in obs_items)
-                obs_t = _collate_padded_dicts(obs_items, device)
+                has_sel_loc = any(int(d["n_select"][r]) > 0 for d, r in obs_items)
+                obs_np = _collate_padded_dicts_np(obs_items)
                 pref_refs = np.array([combat_pref_arr[i] for i in chunk], dtype=np.int32)
-                pref_t, inv_t, p_map_max = _collate_prefixes(batch.prefixes, pref_refs, device)
-
-                max_leg = obs_t["legal_action_id"].shape[1]
-                sf_np = np.zeros((B, max_leg, C.SEARCH_FEAT_DIM), dtype=np.float32)
-                beh_np = np.zeros((B, max_leg), dtype=np.float32)
-                chosen_np = np.empty(B, dtype=np.int64)
-                old_lp_np = np.empty(B, dtype=np.float32)
-                b_tgt_np = np.empty(B, dtype=np.int64)
-                tgt_v_np = np.empty(B, dtype=np.float32)
-                adv_np = np.empty(B, dtype=np.float32)
+                pref_np, inv_np, p_map_max_loc = _collate_prefixes_np(batch.prefixes, pref_refs)
+                max_leg = obs_np["legal_action_id"].shape[1]
+                sf_np = np.zeros((B_loc, max_leg, C.SEARCH_FEAT_DIM), dtype=np.float32)
+                beh_np = np.zeros((B_loc, max_leg), dtype=np.float32)
+                chosen_np = np.empty(B_loc, dtype=np.int64)
+                old_lp_np = np.empty(B_loc, dtype=np.float32)
+                b_tgt_np = np.empty(B_loc, dtype=np.int64)
+                tgt_v_np = np.empty(B_loc, dtype=np.float32)
+                adv_np = np.empty(B_loc, dtype=np.float32)
                 for b_i, row_i in enumerate(chunk):
                     r_i, k, t_step, sid = combat_rows[row_i]
                     rec = batch.combat_records[r_i]
@@ -587,8 +609,35 @@ def update_agent(
                     b_tgt_np[b_i] = rec["budget_target"][k]
                     tgt_v_np[b_i] = targets[t_step, sid]
                     adv_np[b_i] = adv_norm[t_step, sid]
+                has_any_btgt_loc = bool((b_tgt_np >= 0).any())
+                return (
+                    B_loc, has_sel_loc, obs_np, pref_np, inv_np, p_map_max_loc,
+                    sf_np, beh_np, chosen_np, old_lp_np, b_tgt_np, tgt_v_np, adv_np, has_any_btgt_loc,
+                )
 
-                has_any_btgt = bool((b_tgt_np >= 0).any())
+            combat_chunks = [g_combat[s0 : s0 + mb_size] for s0 in range(0, len(g_combat), mb_size)]
+            use_prefetch = (device.type == "cuda" and len(combat_chunks) > 1)
+            pf_pool = _get_ppo_prefetch_pool() if use_prefetch else None
+            next_fut = pf_pool.submit(_prep_combat_chunk, combat_chunks[0]) if pf_pool is not None else None
+
+            for c_i, chunk in enumerate(combat_chunks):
+                if next_fut is not None:
+                    prepped = next_fut.result()
+                    next_fut = (
+                        pf_pool.submit(_prep_combat_chunk, combat_chunks[c_i + 1])
+                        if (pf_pool is not None and c_i + 1 < len(combat_chunks))
+                        else None
+                    )
+                else:
+                    prepped = _prep_combat_chunk(chunk)
+
+                (
+                    B, has_sel, obs_np, pref_np, inv_np, p_map_max,
+                    sf_np, beh_np, chosen_np, old_lp_np, b_tgt_np, tgt_v_np, adv_np, has_any_btgt,
+                ) = prepped
+                obs_t = {k: _h2d(v, device) for k, v in obs_np.items()}
+                pref_t = {k: _h2d(v, device) for k, v in pref_np.items()}
+                inv_t = _h2d(inv_np, device)
                 sf_t = _h2d(sf_np, device)
                 beh_t = _h2d(beh_np, device)
                 chosen = _h2d(chosen_np, device)
@@ -597,6 +646,8 @@ def update_agent(
                 tgt_v = _h2d(tgt_v_np, device)
                 adv_t = _h2d(adv_np, device)
 
+                # Phase A: Teacher forward + backward FIRST (frees ~20-25 GB Teacher autograd graph
+                # BEFORE SearchNet runs! Strictly bit-exact because SearchNet is 100% detached from Teacher.)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     uniq_pref = agent.teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                     row_pref = uniq_pref.gather(inv_t)
@@ -608,10 +659,6 @@ def update_agent(
                         sf_t,
                         prior_out["legal_mask"],
                     )
-                    # SearchNet (strictly detached from Teacher via project_static_kv!)
-                    s_uniq_pref = agent.student.project_static_kv(uniq_pref)
-                    s_row_pref = s_uniq_pref.gather(inv_t)
-                    s_out = agent.student(s_row_pref, obs_t, has_sel=has_sel)
 
                 lmask = prior_out["legal_mask"]
                 multi = (lmask.sum(dim=-1) >= 2).float()
@@ -657,25 +704,21 @@ def update_agent(
                     b_loss = post_logits.new_tensor(0.0)
                     n_b_t = None
 
-                # Fast Static-KV SearchNet dual-head distillation (policy + intermediate value!)
-                logp_stu = F.log_softmax(s_out["logits"], dim=-1)
-                kl_stu_pol = (beh_norm * (torch.log(beh_norm.clamp_min(1e-8)) - logp_stu.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
-                stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi
+                # Keep ONLY tiny detached tensors needed for SearchNet distillation
+                stu_pref_det = PrefixCache(
+                    s_hidden=uniq_pref.s_hidden.detach(),
+                    k_layers=[],
+                    v_layers=[],
+                    s_valid=uniq_pref.s_valid,
+                )
+                t_v_logits_det = prior_out["value_logits"].detach()
+                t_v_mean_det = prior_out["value"].detach()
 
-                stu_val_kl = agent.student.value_head.kl_to_teacher(s_out["value_logits"], prior_out["value_logits"])
-                stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v)
-                mix = cfg.student_value_teacher_mix
-                stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
-                if cfg.student_value_mean_weight > 0.0:
-                    stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                        s_out["value"], prior_out["value"].detach(), beta=0.01, reduction="none"
-                    )
-
-                total = (
-                    (p_loss + v_loss - ent_coef * ent + fl_loss + prior_distill + prior_fl + stu_pol_loss + stu_val_loss).sum()
+                teacher_total = (
+                    (p_loss + v_loss - ent_coef * ent + fl_loss + prior_distill + prior_fl).sum()
                     + b_loss
                 ) / denom
-                total.backward()
+                teacher_total.backward()
 
                 with torch.no_grad():
                     m_gpu["policy_loss"] += p_loss.sum()
@@ -685,9 +728,6 @@ def update_agent(
                     m_gpu["entropy_combat"] += ent_sum
                     m_gpu["log_floor_loss"] += fl_loss.sum()
                     m_gpu["prior_distill_loss"] += (kl_prior * any_seen).sum()
-                    m_gpu["student_policy_loss"] += (kl_stu_pol * multi).sum()
-                    m_gpu["student_value_loss"] += stu_val_loss.sum()
-                    m_gpu["student_value_mae"] += (s_out["value"] - prior_out["value"].detach()).abs().sum()
                     m_gpu["budget_loss"] += b_loss
                     m_gpu["approx_kl"] += ((old_lp - new_lp) * multi).sum()
                     m_gpu["clip_frac"] += (((ratio - 1.0).abs() > cfg.clip_eps).float() * multi).sum()
@@ -697,8 +737,39 @@ def update_agent(
                     m_gpu["n_searched"] += any_seen.sum()
                     if n_b_t is not None:
                         m_gpu["n_budget"] += n_b_t
+
+                del uniq_pref, row_pref, prior_out, post_logits, logp_post, logp_prior
+                del p_loss, v_loss, ent, fl_loss, kl_prior, prior_distill, prior_fl, b_loss, teacher_total
+
+                # Phase B: SearchNet forward + backward on freed GPU memory
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det)
+                    s_row_pref = s_uniq_pref.gather(inv_t)
+                    s_out = agent.student(s_row_pref, obs_t, has_sel=has_sel)
+
+                logp_stu = F.log_softmax(s_out["logits"], dim=-1)
+                kl_stu_pol = (beh_norm * (torch.log(beh_norm.clamp_min(1e-8)) - logp_stu.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
+                stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi
+
+                stu_val_kl = agent.student.value_head.kl_to_teacher(s_out["value_logits"], t_v_logits_det)
+                stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v)
+                mix = cfg.student_value_teacher_mix
+                stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
+                if cfg.student_value_mean_weight > 0.0:
+                    stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                        s_out["value"], t_v_mean_det, beta=0.01, reduction="none"
+                    )
+
+                ((stu_pol_loss + stu_val_loss).sum() / denom).backward()
+
+                with torch.no_grad():
+                    m_gpu["student_policy_loss"] += (kl_stu_pol * multi).sum()
+                    m_gpu["student_value_loss"] += stu_val_loss.sum()
+                    m_gpu["student_value_mae"] += (s_out["value"] - t_v_mean_det).abs().sum()
                     m["n_student_val"] += float(B)
                     m["n_total"] += float(B)
+
+                del stu_pref_det, s_uniq_pref, s_row_pref, s_out
 
             # ---- Combat Exit Anchor microbatches ----
             for s0 in range(0, len(g_exit), mb_size):
@@ -710,16 +781,34 @@ def update_agent(
                 pref_t, inv_t, p_map_max = _collate_prefixes(batch.prefixes, pref_refs, device)
                 tgt_v = _h2d(np.array([targets[exit_rows[i][2], exit_rows[i][3]] for i in chunk], dtype=np.float32), device)
 
+                # Phase A: Teacher exit forward + backward
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     uniq_pref = agent.teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                     row_pref = uniq_pref.gather(inv_t)
                     ex_v_logits, ex_v_mean, _ = agent.teacher.forward_exit(row_pref, obs_t)
-                    # Distill fast Static-KV SearchNet exit value head (detached from Teacher!)
-                    s_uniq_pref = agent.student.project_static_kv(uniq_pref)
-                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t), obs_t)
 
                 v_loss = agent.teacher.value_head.loss(ex_v_logits, tgt_v) * cfg.value_weight
-                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits)
+                stu_pref_det = PrefixCache(
+                    s_hidden=uniq_pref.s_hidden.detach(),
+                    k_layers=[],
+                    v_layers=[],
+                    s_valid=uniq_pref.s_valid,
+                )
+                ex_v_logits_det = ex_v_logits.detach()
+                ex_v_mean_det = ex_v_mean.detach()
+                (v_loss.sum() / denom).backward()
+
+                with torch.no_grad():
+                    m_gpu["value_loss"] += v_loss.sum()
+
+                del uniq_pref, row_pref, ex_v_logits, ex_v_mean, v_loss
+
+                # Phase B: SearchNet exit forward + backward (detached from Teacher!)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det)
+                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t), obs_t)
+
+                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits_det)
                 s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v)
                 mix = cfg.student_value_teacher_mix
                 s_ex_base = mix * s_ex_kl + (1.0 - mix) * s_ex_ce
@@ -727,23 +816,24 @@ def update_agent(
                     s_ex_loss = cfg.student_exit_value_weight * s_ex_base
                     if cfg.student_value_mean_weight > 0.0:
                         s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                            s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
+                            s_ex_mean, ex_v_mean_det, beta=0.01, reduction="none"
                         )
                     exit_denom = mean_exit_counts[str(g_idx)] if mean_exit_counts is not None else len(g_exit)
-                    (v_loss.sum() / denom + s_ex_loss.sum() / exit_denom).backward()
+                    (s_ex_loss.sum() / exit_denom).backward()
                 else:
                     s_ex_loss = cfg.student_value_weight * s_ex_base
                     if cfg.student_value_mean_weight > 0.0:
                         s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                            s_ex_mean, ex_v_mean.detach(), beta=0.01, reduction="none"
+                            s_ex_mean, ex_v_mean_det, beta=0.01, reduction="none"
                         )
-                    ((v_loss + s_ex_loss).sum() / denom).backward()
+                    (s_ex_loss.sum() / denom).backward()
 
                 with torch.no_grad():
-                    m_gpu["value_loss"] += v_loss.sum()
-                    m_gpu["student_exit_vmae"] += (s_ex_mean - ex_v_mean.detach()).abs().sum()
+                    m_gpu["student_exit_vmae"] += (s_ex_mean - ex_v_mean_det).abs().sum()
                     m["n_student_exit"] += float(B)
                     m["n_total"] += float(B)
+
+                del stu_pref_det, s_uniq_pref, s_ex_logits, s_ex_mean
 
             # Synchronize gradients across cluster ranks
             t_sync = time.perf_counter()

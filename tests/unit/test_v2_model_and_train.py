@@ -1297,6 +1297,71 @@ class TestV2ModelAndTrain(unittest.TestCase):
         assert ex1.g is not None and ex2.g is not None
         torch.testing.assert_close(ex1.g, ex2.g, rtol=1e-4, atol=1e-5)
 
+    def test_decoupled_teacher_student_backward_matches_coupled(self) -> None:
+        from sts2.v2.model import PrefixCache
+
+        torch.manual_seed(909)
+        mcfg = ModelConfig(
+            d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+            student_d=48, student_layers=3, student_heads=4, student_ffn=96,
+            clean_arch_init=True, upper_slot_invariant=True,
+            bind_map_action_dag=True, bind_card_select_task=True,
+        )
+        device = torch.device("cpu")
+        env = C.VecStsEnv(8, ascension=0, base_seed=4242, num_threads=1)
+        rng = np.random.default_rng(7)
+        for _ in range(18):
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(8, dtype=np.int32)
+            for p, fn in ((C.PHASE_UPPER, env.encode_upper_batch), (C.PHASE_COMBAT, env.encode_combat_batch)):
+                ids = np.where(ph == p)[0].astype(np.int32)
+                if len(ids):
+                    ob = fn(ids)
+                    for k, sid in enumerate(ids):
+                        acts[sid] = int(ob["legal_action_id"][k, rng.integers(0, max(1, int(ob["n_legal"][k])))])
+            env.step_all(acts, True)
+        ph, _, _, _, _ = env.get_phases_and_versions()
+        cids = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+        self.assertGreater(len(cids), 0)
+        pref_t = {k: torch.from_numpy(v) for k, v in env.encode_static_prefixes(cids).items()}
+        obs_t = {k: torch.from_numpy(v) for k, v in env.encode_combat_batch(cids).items()}
+        inv_t = torch.arange(len(cids), dtype=torch.long)
+        tgt_v = torch.linspace(0.05, 0.35, len(cids))
+
+        a_coupled = AgentV2(mcfg).to(device).train()
+        a_decoupled = AgentV2(mcfg).to(device).train()
+        a_decoupled.load_state_dict(a_coupled.state_dict())
+
+        # Coupled forward + single backward
+        up = a_coupled.teacher.encode_prefix(pref_t)
+        po = a_coupled.teacher.forward_combat_prior(up.gather(inv_t), obs_t)
+        sp = a_coupled.student.project_static_kv(up).gather(inv_t)
+        so = a_coupled.student(sp, obs_t)
+        t_loss = a_coupled.teacher.value_head.loss(po["value_logits"], tgt_v).mean() + po["prior_logits"].masked_fill(~po["legal_mask"], 0.0).mean()
+        s_loss = a_coupled.student.value_head.kl_to_teacher(so["value_logits"], po["value_logits"]).mean() + so["logits"].masked_fill(~so["legal_mask"], 0.0).mean()
+        (t_loss + s_loss).backward()
+
+        # Decoupled: Teacher backward FIRST, then Student backward on detached PrefixCache + value_logits
+        up2 = a_decoupled.teacher.encode_prefix(pref_t)
+        po2 = a_decoupled.teacher.forward_combat_prior(up2.gather(inv_t), obs_t)
+        sp_det = PrefixCache(s_hidden=up2.s_hidden.detach(), k_layers=[], v_layers=[], s_valid=up2.s_valid)
+        tv_det = po2["value_logits"].detach()
+        t_loss2 = a_decoupled.teacher.value_head.loss(po2["value_logits"], tgt_v).mean() + po2["prior_logits"].masked_fill(~po2["legal_mask"], 0.0).mean()
+        t_loss2.backward()
+        del up2, po2, t_loss2
+        sp2 = a_decoupled.student.project_static_kv(sp_det).gather(inv_t)
+        so2 = a_decoupled.student(sp2, obs_t)
+        s_loss2 = a_decoupled.student.value_head.kl_to_teacher(so2["value_logits"], tv_det).mean() + so2["logits"].masked_fill(~so2["legal_mask"], 0.0).mean()
+        s_loss2.backward()
+
+        for (n1, p1), (n2, p2) in zip(a_coupled.named_parameters(), a_decoupled.named_parameters()):
+            self.assertEqual(n1, n2)
+            if p1.grad is None:
+                self.assertIsNone(p2.grad)
+            else:
+                self.assertIsNotNone(p2.grad)
+                torch.testing.assert_close(p1.grad, p2.grad, rtol=1e-5, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

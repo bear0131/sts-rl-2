@@ -303,6 +303,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--boss-worlds", type=int, default=8)
     p.add_argument("--boss-sims", type=int, default=20)
     p.add_argument("--vl-batch", type=int, default=4)
+    p.add_argument("--vl-penalty", type=float, default=0.15)
     p.add_argument("--robust-q-norm", action="store_true")
     p.add_argument("--root-prior-mix", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
@@ -426,6 +427,7 @@ def main() -> None:
             boss_worlds=args.boss_worlds,
             boss_sims=args.boss_sims,
             vl_batch=args.vl_batch,
+            vl_penalty=args.vl_penalty,
             robust_q_norm=args.robust_q_norm,
             root_prior_mix=args.root_prior_mix,
             use_teacher_exit_value=args.use_teacher_exit,
