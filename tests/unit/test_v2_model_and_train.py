@@ -1513,6 +1513,131 @@ class TestV2ModelAndTrain(unittest.TestCase):
         c_s130 = _chunk_combat_indices(list(range(1200)), prefs_100, [130] * 100, mb_size=1280)
         self.assertTrue(all(len(c) <= 640 for c in c_s130))
 
+    def test_indexed_student_prefix_parity_mid_and_exit(self) -> None:
+        torch.manual_seed(2027)
+        device = torch.device("cpu")
+        mcfg = _tiny_model_cfg()
+        ag = AgentV2(mcfg).to(device).eval()
+        env = C.VecStsEnv(8, ascension=20, base_seed=4242, num_threads=1)
+        pb = RoomPrefixBank(8, device)
+        for _ in range(20):
+            ph, ver, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(8, dtype=np.int32)
+            u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
+            c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+            if len(u):
+                acts[u] = env.encode_upper_batch(u)["legal_action_id"][:, 0]
+            if len(c):
+                acts[c] = env.encode_combat_batch(c)["legal_action_id"][:, 0]
+            env.step_all(acts, True)
+        ph, ver, _, _, _ = env.get_phases_and_versions()
+        c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+        self.assertGreater(len(c), 0)
+        pb.sync_slots(env, ag, c, ver, use_bf16=False)
+        cb = env.encode_combat_batch(c)
+        cb_t = {k: torch.from_numpy(v) for k, v in cb.items()}
+        with torch.no_grad():
+            for has_sel in (False, True):
+                v_ref, p_ref = ag.student.infer_mid_probs(pb.gather_student(c), cb_t, has_sel=has_sel)
+                v_idx, p_idx = ag.student.infer_mid_probs(pb.view_student_indexed(c), cb_t, has_sel=has_sel)
+                torch.testing.assert_close(v_idx, v_ref, rtol=1e-4, atol=1e-5)
+                torch.testing.assert_close(p_idx, p_ref, rtol=1e-4, atol=1e-5)
+            ex = env.encode_exit_batch(c)
+            ex_t = {k: torch.from_numpy(v) for k, v in ex.items()}
+            ve_ref = ag.student.infer_exit_value(pb.gather_student(c), ex_t)
+            ve_idx = ag.student.infer_exit_value(pb.view_student_indexed(c), ex_t)
+            torch.testing.assert_close(ve_idx, ve_ref, rtol=1e-4, atol=1e-5)
+
+        # Verify release_gpu_cache frees tensors and subsequent sync_slots rebuilds identically
+        pb.release_gpu_cache()
+        self.assertIsNone(pb.s_kv)
+        self.assertIsNone(pb.t_kv)
+        self.assertEqual(pb.s_cap, 0)
+        pb.sync_slots(env, ag, c, ver, use_bf16=False)
+        with torch.no_grad():
+            v_after, p_after = ag.student.infer_mid_probs(pb.view_student_indexed(c), cb_t, has_sel=False)
+            v_ref0, p_ref0 = ag.student.infer_mid_probs(pb.gather_student(c), cb_t, has_sel=False)
+            torch.testing.assert_close(v_after, v_ref0, rtol=1e-4, atol=1e-5)
+            torch.testing.assert_close(p_after, p_ref0, rtol=1e-4, atol=1e-5)
+
+    def test_ppo_teacher_student_overlap_sync_equivalence(self) -> None:
+        torch.manual_seed(515)
+        device = torch.device("cpu")
+        mcfg = _tiny_model_cfg()
+        scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
+        cfg = TrainConfig(
+            ascension=0,
+            num_envs=8,
+            horizon=36,
+            num_threads=1,
+            global_batch_size=192,
+            microbatch_size=48,
+            ppo_epochs=1,
+            use_bf16=False,
+            student_exit_independent_norm=True,
+            model=mcfg,
+            search=scfg,
+        )
+        env = C.VecStsEnv(8, ascension=0, base_seed=8181, num_threads=1)
+        mcts = C.BatchedMctsEngine(C.MctsConfig())
+        pb = RoomPrefixBank(8, device)
+        ag0 = AgentV2(mcfg).to(device)
+        batch = collect_rollout(env, mcts, ag0, pb, cfg, round_idx=0, device=device, rng=np.random.default_rng(7))
+
+        class _SerialExchange:
+            rank = 0
+            world_size = 2
+
+            def scalars(self, values):
+                return {k: float(v) for k, v in values.items()}
+
+            def gradients(self, core):
+                for p in core.parameters():
+                    if p.requires_grad and p.grad is not None:
+                        p.grad.mul_(0.5)
+
+        class _OverlapExchange(_SerialExchange):
+            def __init__(self):
+                self.events: list[str] = []
+
+            def start_gradients(self, core):
+                self.events.append("start_teacher")
+                # Snapshot teacher grads immediately (verifies teacher grads were finalized before student!)
+                snap = [
+                    (p, (p.grad.detach().clone() * 0.5) if p.grad is not None else torch.zeros_like(p))
+                    for p in core.parameters()
+                    if p.requires_grad
+                ]
+                return snap
+
+            def finish_gradients(self, handle):
+                self.events.append("finish_teacher")
+                for p, g in handle:
+                    p.grad = g
+
+            def gradients(self, core):
+                self.events.append("sync_student")
+                super().gradients(core)
+
+        ag_ser = AgentV2(mcfg).to(device)
+        ag_ser.load_state_dict(ag0.state_dict())
+        adam_s, muon_s = build_optimizers(ag_ser, cfg)
+        out_ser = update_agent(ag_ser, adam_s, muon_s, batch, cfg, 0, _SerialExchange(), np.random.default_rng(13), device)
+
+        ag_ov = AgentV2(mcfg).to(device)
+        ag_ov.load_state_dict(ag0.state_dict())
+        adam_o, muon_o = build_optimizers(ag_ov, cfg)
+        ex_ov = _OverlapExchange()
+        out_ov = update_agent(ag_ov, adam_o, muon_o, batch, cfg, 0, ex_ov, np.random.default_rng(13), device)
+
+        self.assertGreater(len(ex_ov.events), 0)
+        self.assertEqual(ex_ov.events[:3], ["start_teacher", "finish_teacher", "sync_student"])
+        for k in ("policy_loss", "value_loss", "student_policy_kl", "student_value_loss", "student_exit_vmae_vs_teacher"):
+            self.assertAlmostEqual(out_ser[k], out_ov[k], places=5, msg=f"mismatch in {k}")
+        for (n1, p1), (n2, p2) in zip(ag_ser.named_parameters(), ag_ov.named_parameters()):
+            self.assertEqual(n1, n2)
+            torch.testing.assert_close(p1, p2, rtol=1e-5, atol=1e-6, msg=f"param mismatch in {n1}")
+
 
 if __name__ == "__main__":
     unittest.main()

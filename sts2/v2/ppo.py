@@ -134,9 +134,7 @@ def universal_log_floor_loss(
         return log_probs.new_zeros(log_probs.shape[0])
     K = legal_mask.sum(dim=-1).float()
     multi = K >= 2.0
-    if not multi.any():
-        return log_probs.new_zeros(log_probs.shape[0])
-    target_lp = torch.log(torch.tensor(eps, device=log_probs.device, dtype=torch.float32) / K.clamp_min(2.0)).unsqueeze(-1)
+    target_lp = (math.log(eps) - torch.log(K.clamp_min(2.0))).unsqueeze(-1)
     deficit = F.relu(target_lp - log_probs.float()) * legal_mask.float()
     per_row = (deficit * deficit).sum(dim=-1) / K.clamp_min(1.0)
     return weight * per_row * multi.float()
@@ -924,6 +922,96 @@ def update_agent(
                     m_gpu["n_upper_multi"] += m_sum
                     m["n_total"] += float(B)
 
+            overlap_grad_sync = (
+                exchange.world_size > 1
+                and hasattr(exchange, "start_gradients")
+                and hasattr(exchange, "finish_gradients")
+            )
+            deferred_stu_combat: list[tuple] = []
+            deferred_stu_exit: list[tuple] = []
+
+            def _run_student_combat_phase(
+                B_loc: int,
+                has_sel_loc: bool,
+                stu_pref_det_loc: PrefixCache,
+                inv_t_loc: torch.Tensor,
+                obs_t_loc: dict[str, torch.Tensor],
+                beh_norm_loc: torch.Tensor,
+                lmask_loc: torch.Tensor,
+                multi_loc: torch.Tensor,
+                t_v_logits_det_loc: torch.Tensor,
+                t_v_mean_det_loc: torch.Tensor,
+                tgt_v_loc: torch.Tensor,
+            ) -> None:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det_loc)
+                    s_row_pref = s_uniq_pref.gather(inv_t_loc)
+                    s_out = agent.student(s_row_pref, obs_t_loc, has_sel=has_sel_loc)
+
+                logp_stu = F.log_softmax(s_out["logits"], dim=-1)
+                kl_stu_pol = (
+                    beh_norm_loc
+                    * (torch.log(beh_norm_loc.clamp_min(1e-8)) - logp_stu.clamp_min(-50.0))
+                    * lmask_loc.float()
+                ).sum(dim=-1)
+                stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi_loc
+
+                stu_val_kl = agent.student.value_head.kl_to_teacher(s_out["value_logits"], t_v_logits_det_loc)
+                stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v_loc)
+                mix = cfg.student_value_teacher_mix
+                stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
+                if cfg.student_value_mean_weight > 0.0:
+                    stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                        s_out["value"], t_v_mean_det_loc, beta=0.01, reduction="none"
+                    )
+
+                ((stu_pol_loss + stu_val_loss).sum() / denom).backward()
+
+                with torch.no_grad():
+                    m_gpu["student_policy_loss"] += (kl_stu_pol * multi_loc).sum()
+                    m_gpu["student_value_loss"] += stu_val_loss.sum()
+                    m_gpu["student_value_mae"] += (s_out["value"] - t_v_mean_det_loc).abs().sum()
+                    m["n_student_val"] += float(B_loc)
+                    m["n_total"] += float(B_loc)
+
+            def _run_student_exit_phase(
+                B_loc: int,
+                stu_pref_det_loc: PrefixCache,
+                inv_t_loc: torch.Tensor,
+                obs_t_loc: dict[str, torch.Tensor],
+                ex_v_logits_det_loc: torch.Tensor,
+                ex_v_mean_det_loc: torch.Tensor,
+                tgt_v_loc: torch.Tensor,
+            ) -> None:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det_loc)
+                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t_loc), obs_t_loc)
+
+                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits_det_loc)
+                s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v_loc)
+                mix = cfg.student_value_teacher_mix
+                s_ex_base = mix * s_ex_kl + (1.0 - mix) * s_ex_ce
+                if cfg.student_exit_independent_norm:
+                    s_ex_loss = cfg.student_exit_value_weight * s_ex_base
+                    if cfg.student_value_mean_weight > 0.0:
+                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                            s_ex_mean, ex_v_mean_det_loc, beta=0.01, reduction="none"
+                        )
+                    exit_denom = mean_exit_counts[str(g_idx)] if mean_exit_counts is not None else len(g_exit)
+                    (s_ex_loss.sum() / exit_denom).backward()
+                else:
+                    s_ex_loss = cfg.student_value_weight * s_ex_base
+                    if cfg.student_value_mean_weight > 0.0:
+                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
+                            s_ex_mean, ex_v_mean_det_loc, beta=0.01, reduction="none"
+                        )
+                    (s_ex_loss.sum() / denom).backward()
+
+                with torch.no_grad():
+                    m_gpu["student_exit_vmae"] += (s_ex_mean - ex_v_mean_det_loc).abs().sum()
+                    m["n_student_exit"] += float(B_loc)
+                    m["n_total"] += float(B_loc)
+
             # ---- Combat microbatches (Teacher Prior + Fusion + Budget + SearchNet, with 1-slot CPU collate prefetch!) ----
             def _prep_combat_chunk(chunk: list[int]):
                 idx_arr = np.asarray(chunk, dtype=np.intp)
@@ -1075,35 +1163,22 @@ def update_agent(
                 del uniq_pref, row_pref, prior_out, post_logits, logp_post, logp_prior
                 del p_loss, v_loss, ent, fl_loss, kl_prior, prior_distill, prior_fl, b_loss, teacher_total
 
-                # Phase B: SearchNet forward + backward on freed GPU memory
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det)
-                    s_row_pref = s_uniq_pref.gather(inv_t)
-                    s_out = agent.student(s_row_pref, obs_t, has_sel=has_sel)
-
-                logp_stu = F.log_softmax(s_out["logits"], dim=-1)
-                kl_stu_pol = (beh_norm * (torch.log(beh_norm.clamp_min(1e-8)) - logp_stu.clamp_min(-50.0)) * lmask.float()).sum(dim=-1)
-                stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi
-
-                stu_val_kl = agent.student.value_head.kl_to_teacher(s_out["value_logits"], t_v_logits_det)
-                stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v)
-                mix = cfg.student_value_teacher_mix
-                stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
-                if cfg.student_value_mean_weight > 0.0:
-                    stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                        s_out["value"], t_v_mean_det, beta=0.01, reduction="none"
+                # Phase B: SearchNet forward + backward on freed GPU memory.
+                # On multi-rank clusters (`overlap_grad_sync=True`), defer detached Phase B so
+                # ALL SearchNet backward runs concurrently with Teacher's background WAN AllReduce!
+                if overlap_grad_sync:
+                    deferred_stu_combat.append((
+                        chunk, B, has_sel, stu_pref_det, inv_t,
+                        beh_norm.detach(), lmask.detach(), multi.detach(),
+                        t_v_logits_det, t_v_mean_det, tgt_v,
+                    ))
+                    del obs_t, pref_t, sf_t, beh_t, chosen, old_lp, b_tgt, adv_t
+                else:
+                    _run_student_combat_phase(
+                        B, has_sel, stu_pref_det, inv_t, obs_t,
+                        beh_norm, lmask, multi, t_v_logits_det, t_v_mean_det, tgt_v,
                     )
-
-                ((stu_pol_loss + stu_val_loss).sum() / denom).backward()
-
-                with torch.no_grad():
-                    m_gpu["student_policy_loss"] += (kl_stu_pol * multi).sum()
-                    m_gpu["student_value_loss"] += stu_val_loss.sum()
-                    m_gpu["student_value_mae"] += (s_out["value"] - t_v_mean_det).abs().sum()
-                    m["n_student_val"] += float(B)
-                    m["n_total"] += float(B)
-
-                del stu_pref_det, s_uniq_pref, s_row_pref, s_out
+                    del stu_pref_det
 
             # ---- Combat Exit Anchor microbatches ----
             for s0 in range(0, len(g_exit), mb_size):
@@ -1143,41 +1218,72 @@ def update_agent(
                 del uniq_pref, row_pref, ex_v_logits, ex_v_mean, v_loss
 
                 # Phase B: SearchNet exit forward + backward (detached from Teacher!)
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    s_uniq_pref = agent.student.project_static_kv(stu_pref_det)
-                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t), obs_t)
-
-                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits_det)
-                s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v)
-                mix = cfg.student_value_teacher_mix
-                s_ex_base = mix * s_ex_kl + (1.0 - mix) * s_ex_ce
-                if cfg.student_exit_independent_norm:
-                    s_ex_loss = cfg.student_exit_value_weight * s_ex_base
-                    if cfg.student_value_mean_weight > 0.0:
-                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                            s_ex_mean, ex_v_mean_det, beta=0.01, reduction="none"
-                        )
-                    exit_denom = mean_exit_counts[str(g_idx)] if mean_exit_counts is not None else len(g_exit)
-                    (s_ex_loss.sum() / exit_denom).backward()
+                if overlap_grad_sync:
+                    deferred_stu_exit.append((
+                        chunk, B, stu_pref_det, inv_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
+                    ))
+                    del obs_t, pref_t
                 else:
-                    s_ex_loss = cfg.student_value_weight * s_ex_base
-                    if cfg.student_value_mean_weight > 0.0:
-                        s_ex_loss = s_ex_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
-                            s_ex_mean, ex_v_mean_det, beta=0.01, reduction="none"
-                        )
-                    (s_ex_loss.sum() / denom).backward()
-
-                with torch.no_grad():
-                    m_gpu["student_exit_vmae"] += (s_ex_mean - ex_v_mean_det).abs().sum()
-                    m["n_student_exit"] += float(B)
-                    m["n_total"] += float(B)
-
-                del stu_pref_det, s_uniq_pref, s_ex_logits, s_ex_mean
+                    _run_student_exit_phase(
+                        B, stu_pref_det, inv_t, obs_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
+                    )
+                    del stu_pref_det
 
             # Synchronize gradients across cluster ranks
-            t_sync = time.perf_counter()
-            exchange.gradients(agent)
-            m["sync_sec"] += time.perf_counter() - t_sync
+            if overlap_grad_sync:
+                # Teacher gradients (16.7M params, ~89% of WAN payload) are 100% final!
+                # Start Teacher ring AllReduce on background thread while GPU runs detached Student backward.
+                t_sync = time.perf_counter()
+                teacher_sync_handle = exchange.start_gradients(agent.teacher)
+                m["sync_sec"] += time.perf_counter() - t_sync
+
+                stu_pool = _get_ppo_prefetch_pool() if (device.type == "cuda" and len(deferred_stu_combat) > 1) else None
+                stu_fut = (
+                    stu_pool.submit(_gather_flat_obs_np, flat_combat_obs, np.asarray(deferred_stu_combat[0][0], dtype=np.intp))
+                    if stu_pool is not None
+                    else None
+                )
+                for sc_i, (
+                    sc_chunk, sc_B, sc_has_sel, sc_pref, sc_inv,
+                    sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
+                ) in enumerate(deferred_stu_combat):
+                    if stu_fut is not None:
+                        sc_obs_np = stu_fut.result()
+                        stu_fut = (
+                            stu_pool.submit(
+                                _gather_flat_obs_np,
+                                flat_combat_obs,
+                                np.asarray(deferred_stu_combat[sc_i + 1][0], dtype=np.intp),
+                            )
+                            if (stu_pool is not None and sc_i + 1 < len(deferred_stu_combat))
+                            else None
+                        )
+                    else:
+                        sc_obs_np = _gather_flat_obs_np(flat_combat_obs, np.asarray(sc_chunk, dtype=np.intp))
+                    sc_obs_t = {k: _h2d(v, device) for k, v in sc_obs_np.items()}
+                    _run_student_combat_phase(
+                        sc_B, sc_has_sel, sc_pref, sc_inv, sc_obs_t,
+                        sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
+                    )
+                    del sc_obs_t
+                deferred_stu_combat.clear()
+
+                for (se_chunk, se_B, se_pref, se_inv, se_evl, se_evm, se_tgt) in deferred_stu_exit:
+                    se_obs_np = _gather_flat_obs_np(flat_exit_obs, np.asarray(se_chunk, dtype=np.intp))
+                    se_obs_t = {k: _h2d(v, device) for k, v in se_obs_np.items()}
+                    _run_student_exit_phase(se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt)
+                    del se_obs_t
+                deferred_stu_exit.clear()
+
+                # Wait for remaining Teacher WAN sync (if any), then sync tiny Student (2.0M params)
+                t_sync = time.perf_counter()
+                exchange.finish_gradients(teacher_sync_handle)
+                exchange.gradients(agent.student)
+                m["sync_sec"] += time.perf_counter() - t_sync
+            else:
+                t_sync = time.perf_counter()
+                exchange.gradients(agent)
+                m["sync_sec"] += time.perf_counter() - t_sync
 
             # Separate gradient clipping for Teacher and SearchNet!
             teacher_grad_norms.append(nn.utils.clip_grad_norm_(agent.teacher.parameters(), cfg.max_grad_norm).detach())

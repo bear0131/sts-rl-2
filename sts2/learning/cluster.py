@@ -1,5 +1,6 @@
 """The training ring. Local config specifies its size and the next SSH peer."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -73,6 +74,9 @@ class Cluster:
                 )
             self.ring = ParallelRingAllReduce(links) if len(links) > 1 else links[0]
             self.link = links[0]
+            self._grad_pool = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix=f"cluster-grad-{self.rank}"
+            )
         except BaseException:
             for link in links:
                 link.close()
@@ -86,7 +90,13 @@ class Cluster:
         result, _ = self.ring.average(vector, schema=names)
         return dict(zip(names, result.tolist(), strict=True))
 
-    def gradients(self, core):
+    def start_gradients(self, core):
+        """Launch ring AllReduce of `core` gradients on a background thread.
+
+        Copies the flat gradient vector from GPU -> CPU synchronously so the caller
+        may safely overlap unrelated GPU work (e.g. detached SearchNet backward)
+        with the WAN ring transfer, then call `finish_gradients(handle)`.
+        """
         params = [p for p in core.parameters() if p.requires_grad]
         vector = torch.cat(
             [
@@ -94,15 +104,22 @@ class Cluster:
                 for p in params
             ]
         )
-        reduced, _ = self.ring.average(vector.cpu().contiguous())
-        # The training model is on one device. Transfer the flat result once and
-        # keep disjoint gradient views alive through clipping and Adam.
-        reduced = reduced.to(vector.device)
+        cpu_vec = vector.cpu().contiguous()
+        fut = self._grad_pool.submit(self.ring.average, cpu_vec)
+        return (params, vector.device, fut)
+
+    def finish_gradients(self, handle) -> None:
+        params, dev, fut = handle
+        reduced, _ = fut.result()
+        reduced = reduced.to(dev)
         offset = 0
         for p in params:
             size = p.numel()
             p.grad = reduced[offset : offset + size].reshape_as(p)
             offset += size
+
+    def gradients(self, core):
+        self.finish_gradients(self.start_gradients(core))
 
     def gather(self, payload):
         lengths = np.array([len(payload)], dtype=np.int64)
@@ -123,5 +140,9 @@ class Cluster:
         try:
             self.ring.close()
         finally:
-            for marker in self.markers:
-                marker.unlink(missing_ok=True)
+            try:
+                if hasattr(self, "_grad_pool"):
+                    self._grad_pool.shutdown(wait=True, cancel_futures=True)
+            finally:
+                for marker in self.markers:
+                    marker.unlink(missing_ok=True)

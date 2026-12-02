@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 import sts_v2_native as C
 from .config import TrainConfig
-from .model import AgentV2, PrefixCache, StudentPrefixCache
+from .model import AgentV2, IndexedStudentPrefix, PrefixCache, StudentPrefixCache
 
 
 _MCTS_BG_POOL: ThreadPoolExecutor | None = None
@@ -45,6 +45,7 @@ class RoomPrefixBank:
         self.versions = np.zeros(num_envs, dtype=np.uint64)
         self.prefix_ref = np.full(num_envs, -1, dtype=np.int32)
         self.slot_s_len = np.ones(num_envs, dtype=np.int32)
+        self.slot_s_len_t = torch.ones(num_envs, dtype=torch.int32, device=device)
 
         # Dynamically sized GPU caches (allocated on first encode_prefix)
         # Stacked [N, 2*L, H, s_cap, hd] so gather_student/gather_teacher run 1 CUDA kernel instead of 2*L!
@@ -64,6 +65,26 @@ class RoomPrefixBank:
         self.prefix_ref.fill(-1)
         # Force storing current in-progress combat rooms into round_prefixes on first touch
         self.versions.fill(0)
+
+    def release_gpu_cache(self) -> None:
+        """Free GPU KV prefix buffers before PPO backward (`reset_round_store` re-encodes every round anyway)."""
+        self.t_hidden = None
+        self.t_kv = None
+        self.s_kv = None
+        self.s_valid = None
+        self.s_cap = 0
+        self.versions.fill(0)
+        self.prefix_ref.fill(-1)
+
+    def release_gpu_cache(self) -> None:
+        """Free GPU KV cache buffers between rollout and PPO update to maximize training VRAM headroom."""
+        self.t_hidden = None
+        self.t_kv = None
+        self.s_kv = None
+        self.s_valid = None
+        self.s_cap = 0
+        self.versions.fill(0)
+        self.prefix_ref.fill(-1)
 
     def _ensure_capacity(self, new_s: int, t_cache: PrefixCache, s_cache: StudentPrefixCache) -> None:
         if self.t_hidden is not None and new_s <= self.s_cap:
@@ -148,7 +169,10 @@ class RoomPrefixBank:
             self.s_valid[idx_t] = False
             self.s_valid[idx_t, :S] = t_cache.s_valid
             self.versions[stale_slots] = cur_versions[stale_slots]
-            self.slot_s_len[stale_slots] = int(S)
+            pos_idx = torch.arange(1, S + 1, device=self.device, dtype=torch.int32)
+            true_lens = (t_cache.s_valid.to(torch.int32) * pos_idx.unsqueeze(0)).amax(dim=1).clamp_min(1)
+            self.slot_s_len_t[idx_t] = true_lens
+            self.slot_s_len[stale_slots] = true_lens.cpu().numpy()
 
         return self.prefix_ref[slot_ids].copy()
 
@@ -175,6 +199,17 @@ class RoomPrefixBank:
             k_layers=[kv_sel[:, i] for i in range(Ls)],
             v_layers=[kv_sel[:, Ls + i] for i in range(Ls)],
             s_valid=self.s_valid[:, :s_len].index_select(0, idx_t),
+        )
+
+    def view_student_indexed(self, slot_ids: np.ndarray) -> IndexedStudentPrefix:
+        """Zero-copy view into `s_kv` / `s_valid` indexed by per-leaf `slot_ids`."""
+        assert self.s_valid is not None and self.s_kv is not None
+        idx_t = torch.from_numpy(slot_ids).to(device=self.device, dtype=torch.int32)
+        return IndexedStudentPrefix(
+            kv_bank=self.s_kv,
+            s_valid_bank=self.s_valid,
+            slot_idx=idx_t,
+            slot_s_len=self.slot_s_len_t,
         )
 
 
@@ -478,7 +513,7 @@ def run_batched_mcts(
             return _empty_v, _empty_p, _empty_v
         tg0 = time.perf_counter()
         if n_mid > 0:
-            s_pref = prefix_bank.gather_student(mid_slots)
+            s_pref = prefix_bank.view_student_indexed(mid_slots)
             has_sel = bool(mid_obs["n_select"].any())
             m_t = _to_device_dict(mid_obs, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -496,7 +531,7 @@ def run_batched_mcts(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     _, ex_vals_t, _ = agent.teacher.forward_exit(t_pref, e_t)
             else:
-                s_ex_pref = prefix_bank.gather_student(ex_slots)
+                s_ex_pref = prefix_bank.view_student_indexed(ex_slots)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     ex_vals_t = agent.student.infer_exit_value(s_ex_pref, e_t)
             ex_vals = ex_vals_t.cpu().numpy().astype(np.float32, copy=False)
@@ -739,14 +774,12 @@ def collect_rollout(
             t_nn += time.perf_counter() - t0
 
             n_leg_u = u_obs_np["n_legal"]
-            for k, sid in enumerate(upper_ids):
-                c_idx = int(choice_np[k])
-                actions[sid] = int(u_obs_np["legal_action_id"][k, c_idx])
-                chosen_buf[t, sid] = c_idx
-                logps_buf[t, sid] = float(lp_np[k])
-                values_buf[t, sid] = float(val_np[k])
-                if int(n_leg_u[k]) >= 2:
-                    upper_multi_buf[t, sid] = 1
+            rows_u = np.arange(len(upper_ids))
+            actions[upper_ids] = u_obs_np["legal_action_id"][rows_u, choice_np]
+            chosen_buf[t, upper_ids] = choice_np
+            logps_buf[t, upper_ids] = lp_np
+            values_buf[t, upper_ids] = val_np
+            upper_multi_buf[t, upper_ids] = (n_leg_u >= 2).astype(np.int8)
 
             rec_u: dict = {
                 "t": t,
@@ -838,10 +871,9 @@ def collect_rollout(
             ex_val_np = ex_val.cpu().numpy()
             t_nn += time.perf_counter() - t0
 
-            for k, sid in enumerate(exit_ids):
-                actions[sid] = 0
-                values_buf[t, sid] = float(ex_val_np[k])
-                logps_buf[t, sid] = 0.0
+            actions[exit_ids] = 0
+            values_buf[t, exit_ids] = ex_val_np
+            logps_buf[t, exit_ids] = 0.0
 
             exit_records.append({
                 "t": t,
@@ -982,8 +1014,15 @@ def collect_rollout(
                         rs_p = prior_out["root_summary"].index_select(0, p_idx_t)
                         lm_p = prior_out["legal_mask"].index_select(0, p_idx_t)
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            l_quick = agent.teacher.forward_combat_fusion(ah_p, pl_p, rs_p, sf_quick, lm_p)
-                            l_deep = agent.teacher.forward_combat_fusion(ah_p, pl_p, rs_p, sf_deep, lm_p)
+                            l_both = agent.teacher.forward_combat_fusion(
+                                torch.cat([ah_p, ah_p], dim=0),
+                                torch.cat([pl_p, pl_p], dim=0),
+                                torch.cat([rs_p, rs_p], dim=0),
+                                torch.cat([sf_quick, sf_deep], dim=0),
+                                torch.cat([lm_p, lm_p], dim=0),
+                            )
+                        n_pr = len(probe_idx)
+                        l_quick, l_deep = l_both[:n_pr], l_both[n_pr:]
                         p0 = (F.softmax(pl_p, dim=-1) * lm_p.float()).cpu().numpy()
                         p1 = (F.softmax(l_quick, dim=-1) * lm_p.float()).cpu().numpy()
                         p2 = (F.softmax(l_deep, dim=-1) * lm_p.float()).cpu().numpy()
@@ -1028,12 +1067,11 @@ def collect_rollout(
             beh_probs_np = probs.cpu().numpy().astype(np.float16)
             t_nn += time.perf_counter() - t0
 
-            for k, sid in enumerate(combat_ids):
-                c_idx = int(choice_np[k])
-                actions[sid] = int(cb_obs_np["legal_action_id"][k, c_idx])
-                chosen_buf[t, sid] = c_idx
-                logps_buf[t, sid] = float(lp_np[k])
-                values_buf[t, sid] = float(val_np[k])
+            rows_c = np.arange(B_c)
+            actions[combat_ids] = cb_obs_np["legal_action_id"][rows_c, choice_np]
+            chosen_buf[t, combat_ids] = choice_np
+            logps_buf[t, combat_ids] = lp_np
+            values_buf[t, combat_ids] = val_np
 
             combat_records.append({
                 "t": t,

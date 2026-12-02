@@ -11,6 +11,7 @@ import torch.nn.functional as F
 import sts_v2_native as C
 from .config import ModelConfig
 from .hl_gauss import HLGaussHead
+from .prefix_attn import indexed_prefix_sdpa
 
 
 @dataclass
@@ -43,6 +44,15 @@ class StudentPrefixCache:
             v_layers=[v.index_select(0, indices) for v in self.v_layers],
             s_valid=self.s_valid.index_select(0, indices),
         )
+
+
+@dataclass
+class IndexedStudentPrefix:
+    """Zero-copy view into RoomPrefixBank.s_kv for Triton Indexed-Prefix FlashAttention."""
+    kv_bank: torch.Tensor               # [N_bank, 2*Ls, Hs, S_cap, hds]
+    s_valid_bank: torch.Tensor          # [N_bank, S_cap] bool
+    slot_idx: torch.Tensor              # [B] int32
+    slot_s_len: torch.Tensor            # [N_bank] int32
 
 
 class FastRMSNorm(nn.Module):
@@ -127,6 +137,9 @@ class ModernBlock(nn.Module):
         attn_mask: torch.Tensor | None = None,
         prefix_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         return_kv: bool = False,
+        indexed_prefix: tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None
+        ] | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         B, T, D = x.shape
         q, k, v = self.qkv(self.norm1(x)).chunk(3, dim=-1)
@@ -135,12 +148,17 @@ class ModernBlock(nn.Module):
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
 
         k_out, v_out = k, v
-        if prefix_kv is not None:
-            pk, pv = prefix_kv
-            k = torch.cat([pk.to(dtype=k.dtype), k], dim=2)
-            v = torch.cat([pv.to(dtype=v.dtype), v], dim=2)
-
-        y = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        if indexed_prefix is not None:
+            pk_b, pv_b, pval_b, slot_idx, slot_s_len, dyn_valid, row_q_len = indexed_prefix
+            y = indexed_prefix_sdpa(
+                q, k, v, pk_b, pv_b, pval_b, slot_idx, slot_s_len, dyn_valid, row_q_len
+            )
+        else:
+            if prefix_kv is not None:
+                pk, pv = prefix_kv
+                k = torch.cat([pk.to(dtype=k.dtype), k], dim=2)
+                v = torch.cat([pv.to(dtype=v.dtype), v], dim=2)
+            y = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         x = x + self.proj(y.transpose(1, 2).contiguous().view(B, T, D))
 
         u, g = self.w13(self.norm2(x)).chunk(2, dim=-1)
@@ -1462,15 +1480,54 @@ class SearchNetV2(nn.Module):
             _, v_mean = self.forward_exit(sp, obs)
             return v_mean
 
+        def _mid_nosel_idx(
+            kv_bank: torch.Tensor,
+            s_valid_bank: torch.Tensor,
+            slot_idx: torch.Tensor,
+            slot_s_len: torch.Tensor,
+            obs: dict[str, torch.Tensor],
+        ):
+            sp = IndexedStudentPrefix(kv_bank=kv_bank, s_valid_bank=s_valid_bank, slot_idx=slot_idx, slot_s_len=slot_s_len)
+            o = self.forward(sp, obs, has_sel=False)
+            return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
+
+        def _mid_sel_idx(
+            kv_bank: torch.Tensor,
+            s_valid_bank: torch.Tensor,
+            slot_idx: torch.Tensor,
+            slot_s_len: torch.Tensor,
+            obs: dict[str, torch.Tensor],
+        ):
+            sp = IndexedStudentPrefix(kv_bank=kv_bank, s_valid_bank=s_valid_bank, slot_idx=slot_idx, slot_s_len=slot_s_len)
+            o = self.forward(sp, obs, has_sel=True)
+            return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
+
+        def _exit_val_idx(
+            kv_bank: torch.Tensor,
+            s_valid_bank: torch.Tensor,
+            slot_idx: torch.Tensor,
+            slot_s_len: torch.Tensor,
+            obs: dict[str, torch.Tensor],
+        ):
+            sp = IndexedStudentPrefix(kv_bank=kv_bank, s_valid_bank=s_valid_bank, slot_idx=slot_idx, slot_s_len=slot_s_len)
+            _, v_mean = self.forward_exit(sp, obs)
+            return v_mean
+
         self.__dict__["_compiled_mid_nosel"] = torch.compile(_mid_nosel, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_mid_sel"] = torch.compile(_mid_sel, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_exit_val"] = torch.compile(_exit_val, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_mid_nosel_idx"] = torch.compile(_mid_nosel_idx, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_mid_sel_idx"] = torch.compile(_mid_sel_idx, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_exit_val_idx"] = torch.compile(_exit_val_idx, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_warmed"] = set()
 
     def disable_compiled_inference(self) -> None:
         self.__dict__.pop("_compiled_mid_nosel", None)
         self.__dict__.pop("_compiled_mid_sel", None)
         self.__dict__.pop("_compiled_exit_val", None)
+        self.__dict__.pop("_compiled_mid_nosel_idx", None)
+        self.__dict__.pop("_compiled_mid_sel_idx", None)
+        self.__dict__.pop("_compiled_exit_val_idx", None)
         self.__dict__.pop("_compiled_warmed", None)
 
     def enable_compiled_training(self) -> None:
@@ -1497,6 +1554,23 @@ class SearchNetV2(nn.Module):
         self.__dict__.pop("_compiled_train_warmed", None)
 
     @staticmethod
+    def _mark_dynamic_obs_dict(obs: dict[str, torch.Tensor]) -> None:
+        import torch._dynamo as _dynamo
+
+        _var_d1 = (
+            "rcounter_id", "rcounter_flt", "potion_set_id",
+            "hand_id", "hand_flt", "enemy_int", "enemy_flt",
+            "known_top_id", "known_top_flt", "stasis_id", "stasis_flt",
+            "pile_zone", "pile_card_id", "pile_flt",
+            "select_id", "select_flt",
+            "legal_action_id", "legal_verb", "legal_src", "legal_tgt",
+        )
+        for k, t in obs.items():
+            _dynamo.mark_dynamic(t, 0)
+            if k in _var_d1 and t.ndim >= 2:
+                _dynamo.mark_dynamic(t, 1)
+
+    @staticmethod
     def _mark_dynamic_obs(
         s_valid: torch.Tensor,
         obs: dict[str, torch.Tensor],
@@ -1513,26 +1587,48 @@ class SearchNetV2(nn.Module):
         for t in v_layers:
             _dynamo.mark_dynamic(t, 0)
             _dynamo.mark_dynamic(t, 2)
-        _var_d1 = (
-            "rcounter_id", "rcounter_flt", "potion_set_id",
-            "hand_id", "hand_flt", "enemy_int", "enemy_flt",
-            "known_top_id", "known_top_flt", "stasis_id", "stasis_flt",
-            "pile_zone", "pile_card_id", "pile_flt",
-            "select_id", "select_flt",
-            "legal_action_id", "legal_verb", "legal_src", "legal_tgt",
-        )
-        for k, t in obs.items():
-            _dynamo.mark_dynamic(t, 0)
-            if k in _var_d1 and t.ndim >= 2:
-                _dynamo.mark_dynamic(t, 1)
+        SearchNetV2._mark_dynamic_obs_dict(obs)
+
+    @staticmethod
+    def _mark_dynamic_obs_indexed(
+        sp: IndexedStudentPrefix,
+        obs: dict[str, torch.Tensor],
+    ) -> None:
+        import torch._dynamo as _dynamo
+
+        _dynamo.mark_dynamic(sp.kv_bank, 0)
+        _dynamo.mark_dynamic(sp.kv_bank, 3)
+        _dynamo.mark_dynamic(sp.s_valid_bank, 0)
+        _dynamo.mark_dynamic(sp.s_valid_bank, 1)
+        _dynamo.mark_dynamic(sp.slot_idx, 0)
+        _dynamo.mark_dynamic(sp.slot_s_len, 0)
+        SearchNetV2._mark_dynamic_obs_dict(obs)
 
     def infer_mid_probs(
         self,
-        student_prefix: StudentPrefixCache,
+        student_prefix: StudentPrefixCache | IndexedStudentPrefix,
         obs: dict[str, torch.Tensor],
         has_sel: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         B = obs["player_flt"].shape[0]
+        if isinstance(student_prefix, IndexedStudentPrefix):
+            if not self.training and B >= 2:
+                key = "_compiled_mid_sel_idx" if has_sel else "_compiled_mid_nosel_idx"
+                fn = self.__dict__.get(key)
+                if fn is not None:
+                    warmed = self.__dict__.get("_compiled_warmed")
+                    if warmed is not None and key not in warmed:
+                        self._mark_dynamic_obs_indexed(student_prefix, obs)
+                        warmed.add(key)
+                    return fn(
+                        student_prefix.kv_bank,
+                        student_prefix.s_valid_bank,
+                        student_prefix.slot_idx,
+                        student_prefix.slot_s_len,
+                        obs,
+                    )
+            o = self.forward(student_prefix, obs, has_sel=has_sel)
+            return o["value"], F.softmax(o["logits"], dim=-1) * o["legal_mask"].float()
         if not self.training and B >= 2:
             key = "_compiled_mid_sel" if has_sel else "_compiled_mid_nosel"
             fn = self.__dict__.get(key)
@@ -1547,10 +1643,28 @@ class SearchNetV2(nn.Module):
 
     def infer_exit_value(
         self,
-        student_prefix: StudentPrefixCache,
+        student_prefix: StudentPrefixCache | IndexedStudentPrefix,
         obs: dict[str, torch.Tensor],
     ) -> torch.Tensor:
         B = obs["hp_cur_flt"].shape[0]
+        if isinstance(student_prefix, IndexedStudentPrefix):
+            if not self.training and B >= 2:
+                key = "_compiled_exit_val_idx"
+                fn = self.__dict__.get(key)
+                if fn is not None:
+                    warmed = self.__dict__.get("_compiled_warmed")
+                    if warmed is not None and key not in warmed:
+                        self._mark_dynamic_obs_indexed(student_prefix, obs)
+                        warmed.add(key)
+                    return fn(
+                        student_prefix.kv_bank,
+                        student_prefix.s_valid_bank,
+                        student_prefix.slot_idx,
+                        student_prefix.slot_s_len,
+                        obs,
+                    )
+            _, v_mean = self.forward_exit(student_prefix, obs)
+            return v_mean
         if not self.training and B >= 2:
             key = "_compiled_exit_val"
             fn = self.__dict__.get(key)
@@ -1580,7 +1694,7 @@ class SearchNetV2(nn.Module):
 
     def forward_exit(
         self,
-        student_prefix: StudentPrefixCache,
+        student_prefix: StudentPrefixCache | IndexedStudentPrefix,
         obs: dict[str, torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Fast 2-layer Static-KV post-combat exit value (distilled from Teacher.forward_exit)."""
@@ -1608,30 +1722,48 @@ class SearchNetV2(nn.Module):
         x = torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1)  # [B, 5, ds]
         Q = 5
         dyn_valid = torch.ones((B, Q), dtype=torch.bool, device=dev)
-        key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
-        allow = _make_safe_key_mask(key_valid)
 
-        comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
-        if comp_sb is not None:
-            warmed = self.__dict__.get("_compiled_train_warmed")
-            if warmed is not None and "_compiled_train_blocks" not in warmed:
-                import torch._dynamo as _dynamo
-                _dynamo.mark_dynamic(x, 0)
-                _dynamo.mark_dynamic(x, 1)
-                _dynamo.mark_dynamic(allow, 0)
-                _dynamo.mark_dynamic(allow, 3)
-                for t in student_prefix.k_layers:
-                    _dynamo.mark_dynamic(t, 0)
-                    _dynamo.mark_dynamic(t, 2)
-                for t in student_prefix.v_layers:
-                    _dynamo.mark_dynamic(t, 0)
-                    _dynamo.mark_dynamic(t, 2)
-                warmed.add("_compiled_train_blocks")
-            x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
-        else:
+        if isinstance(student_prefix, IndexedStudentPrefix):
+            n = self.n_layers
             for i, blk in enumerate(self.blocks):
-                x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+                x = blk(
+                    x,
+                    indexed_prefix=(
+                        student_prefix.kv_bank[:, i],
+                        student_prefix.kv_bank[:, n + i],
+                        student_prefix.s_valid_bank,
+                        student_prefix.slot_idx,
+                        student_prefix.slot_s_len,
+                        dyn_valid,
+                        None,
+                    ),
+                )
             x = self.final_norm(x)
+        else:
+            key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
+            allow = _make_safe_key_mask(key_valid)
+
+            comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
+            if comp_sb is not None:
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                if warmed is not None and "_compiled_train_blocks" not in warmed:
+                    import torch._dynamo as _dynamo
+                    _dynamo.mark_dynamic(x, 0)
+                    _dynamo.mark_dynamic(x, 1)
+                    _dynamo.mark_dynamic(allow, 0)
+                    _dynamo.mark_dynamic(allow, 3)
+                    for t in student_prefix.k_layers:
+                        _dynamo.mark_dynamic(t, 0)
+                        _dynamo.mark_dynamic(t, 2)
+                    for t in student_prefix.v_layers:
+                        _dynamo.mark_dynamic(t, 0)
+                        _dynamo.mark_dynamic(t, 2)
+                    warmed.add("_compiled_train_blocks")
+                x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
+            else:
+                for i, blk in enumerate(self.blocks):
+                    x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+                x = self.final_norm(x)
 
         v_logits = self.exit_value_head.forward_logits(torch.cat([x[:, 0], x[:, 2]], dim=-1))
         v_mean, _ = self.exit_value_head.expectation_and_std(v_logits)
@@ -1639,7 +1771,7 @@ class SearchNetV2(nn.Module):
 
     def forward(
         self,
-        student_prefix: StudentPrefixCache,
+        student_prefix: StudentPrefixCache | IndexedStudentPrefix,
         obs: dict[str, torch.Tensor],
         has_sel: bool | None = None,
     ) -> dict[str, torch.Tensor]:
@@ -1747,30 +1879,48 @@ class SearchNetV2(nn.Module):
             x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1)
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid], dim=1)
 
-        key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
-        allow = _make_safe_key_mask(key_valid)
-
-        comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
-        if comp_sb is not None:
-            warmed = self.__dict__.get("_compiled_train_warmed")
-            if warmed is not None and "_compiled_train_blocks" not in warmed:
-                import torch._dynamo as _dynamo
-                _dynamo.mark_dynamic(x, 0)
-                _dynamo.mark_dynamic(x, 1)
-                _dynamo.mark_dynamic(allow, 0)
-                _dynamo.mark_dynamic(allow, 3)
-                for t in student_prefix.k_layers:
-                    _dynamo.mark_dynamic(t, 0)
-                    _dynamo.mark_dynamic(t, 2)
-                for t in student_prefix.v_layers:
-                    _dynamo.mark_dynamic(t, 0)
-                    _dynamo.mark_dynamic(t, 2)
-                warmed.add("_compiled_train_blocks")
-            x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
-        else:
+        if isinstance(student_prefix, IndexedStudentPrefix):
+            n = self.n_layers
+            row_q_len = ((9 + H + E + KT + ST) + obs["n_select"].to(torch.int32)) if has_sel else None
             for i, blk in enumerate(self.blocks):
-                x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+                x = blk(
+                    x,
+                    indexed_prefix=(
+                        student_prefix.kv_bank[:, i],
+                        student_prefix.kv_bank[:, n + i],
+                        student_prefix.s_valid_bank,
+                        student_prefix.slot_idx,
+                        student_prefix.slot_s_len,
+                        dyn_valid,
+                        row_q_len,
+                    ),
+                )
             x = self.final_norm(x)
+        else:
+            key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
+            allow = _make_safe_key_mask(key_valid)
+
+            comp_sb = self.__dict__.get("_compiled_train_blocks") if (self.training and B >= 2) else None
+            if comp_sb is not None:
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                if warmed is not None and "_compiled_train_blocks" not in warmed:
+                    import torch._dynamo as _dynamo
+                    _dynamo.mark_dynamic(x, 0)
+                    _dynamo.mark_dynamic(x, 1)
+                    _dynamo.mark_dynamic(allow, 0)
+                    _dynamo.mark_dynamic(allow, 3)
+                    for t in student_prefix.k_layers:
+                        _dynamo.mark_dynamic(t, 0)
+                        _dynamo.mark_dynamic(t, 2)
+                    for t in student_prefix.v_layers:
+                        _dynamo.mark_dynamic(t, 0)
+                        _dynamo.mark_dynamic(t, 2)
+                    warmed.add("_compiled_train_blocks")
+                x = comp_sb(x, allow, *student_prefix.k_layers, *student_prefix.v_layers)
+            else:
+                for i, blk in enumerate(self.blocks):
+                    x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
+                x = self.final_norm(x)
 
         p_out = x[:, 0]
         res_out = x[:, 3]

@@ -573,6 +573,7 @@ def main() -> None:
                 env, mcts, agent, prefix_bank, cfg, round_idx, rng_rollout, device,
                 scratch_env=scratch_env, cs_env=cs_env,
             )
+            prefix_bank.release_gpu_cache()
             upd = update_agent(agent, adam, muon, batch, cfg, round_idx, exchange, rng_update, device)
 
             wsha = weights_sha256(agent)
