@@ -257,6 +257,33 @@ class V2Monitor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             combine(reports[:3], 256)
 
+    def test_budget_changes_accumulate_actual_samples_and_align_inventories(self):
+        def reader(config, ref, rank, after):
+            batch = []
+            for n, samples in enumerate((256, 512, 768), start=1):
+                if n <= after:
+                    continue
+                report = receipt(rank, n)
+                report["global_steps_per_sec"] = samples / report["wall_sec"]
+                report["rollout"].update(game_actions=samples // 4 - 1, exit_anchors=1)
+                report["train"]["updates"] = 4 * n
+                batch.append(report)
+            return dict(rank=rank, reports=batch, inventory_rounds=[2])
+
+        initial = refresh(CONFIG, {}, reader)
+        state = refresh(CONFIG, dict(run_id="heart", rows=initial["rows"][:1]), reader)
+        self.assertEqual(state["rows"], initial["rows"])
+        self.assertEqual(state["iteration_steps"], 768)
+        self.assertEqual([r["global_timesteps"] for r in state["rows"]], [256, 768, 1536])
+        with tempfile.TemporaryDirectory() as tmp:
+            def inventory(cfg, rank, number):
+                game = dict(slot=0, terminal=False, seed="17", deck=[], relics=[])
+                return dict(schema_version=1, rank=rank, run_id="heart", round=number,
+                            weight_sha256=str(number), ascension=20, slots=1, rows=[game], captured_at=100)
+            snap = collect(dict(CONFIG, trajectories={}), state, Path(tmp)/"snap.json", {},
+                           inventory, lambda *args: {})
+            self.assertEqual((snap["rollout_round"], snap["global_step"]), (2, 768))
+
     def test_rollback_keeps_shared_history_and_replaces_the_same_run_tail(self):
         def original(config, ref, rank, after):
             return dict(rank=rank, reports=[receipt(rank, n) for n in range(after+1, 6)])

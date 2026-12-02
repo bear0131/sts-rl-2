@@ -116,17 +116,25 @@ def act_counts(episode, rewards):
     return (first, second) if n >= first >= second >= episode["act3_clears"] else None
 
 
-def combine(reports, expected_steps, reward_history=()):
+def combine(reports, expected_steps=None, reward_history=(), *, previous_steps=None):
     first = reports[0]
     n, world, name = first["round"], first["world"], first["run_id"]
     if sorted(r["rank"] for r in reports) != list(range(world)):
         raise ValueError(f"incomplete V2 ranks at round {n}")
+    if expected_steps is None:
+        budget = first["global_steps_per_sec"] * first["wall_sec"]
+        if not math.isfinite(budget) or budget <= 0:
+            raise ValueError(f"invalid V2 sampling budget at round {n}")
+        expected_steps = round(budget)
     identity = ("run_id", "round", "world", "ascension", "weight_sha256")
     for r in reports:
         if any(r[k] != first[k] for k in identity):
             raise ValueError(f"V2 receipt mismatch at round {n}")
-        if (r["train"]["updates"] != first["train"]["updates"] or
-                not math.isclose(r["wall_sec"] * r["global_steps_per_sec"], expected_steps, abs_tol=0.01)):
+        rollout = r["rollout"]
+        if (r["train"]["updates"] != first["train"]["updates"] or expected_steps <= 0 or
+                not math.isclose(r["wall_sec"] * r["global_steps_per_sec"], expected_steps, abs_tol=0.01) or
+                ("game_actions" in rollout and "exit_anchors" in rollout and
+                 world * (rollout["game_actions"] + rollout["exit_anchors"]) != expected_steps)):
             raise ValueError(f"V2 update or sampling budget mismatch at round {n}")
     episodes = [r["episodes_local"] for r in reports]
     counts = {k: sum(e[k] for e in episodes) for k in
@@ -146,7 +154,8 @@ def combine(reports, expected_steps, reward_history=()):
 
     wall = max(r["wall_sec"] for r in reports)
     row = {
-        "rollout_round": n, "global_timesteps": n * expected_steps, "ascension": first["ascension"],
+        "rollout_round": n, "global_timesteps": (n * expected_steps if previous_steps is None else previous_steps + expected_steps),
+        "ascension": first["ascension"],
         "training_source": name, "training_win_scope": "v2_heart_completed",
         "training_games": games, "training_wins": counts["heart_wins"],
         "training_win_rate": counts["heart_wins"] / games if games else None,
@@ -239,13 +248,15 @@ def refresh(config, previous, reader=fetch_rank):
             error = f"nonconsecutive V2 receipts at round {after + 1}"
             break
         try:
-            row = combine(group, ref["iteration_steps"], ref.get("reward_history", ()))
+            row = combine(group, reward_history=ref.get("reward_history", ()),
+                          previous_steps=rows[-1]["global_timesteps"] if rows else 0)
         except (ValueError, KeyError) as exc:
             error = str(exc)
             break
         rows.append(row)
         after += 1
-    return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=ref["iteration_steps"],
+    current_steps = rows[-1].get("v2/sampling_rows", ref["iteration_steps"]) if rows else ref["iteration_steps"]
+    return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=current_steps,
                 ascension=rows[-1]["ascension"] if rows else ref["ascension"],
                 rollout_mode="fixed_steps", branch_round=0, branch_step=0, updated_at=time.time(),
                 rows=rows, ranks=ranks, poll_error=error,

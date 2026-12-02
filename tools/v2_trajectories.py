@@ -140,8 +140,9 @@ def collect(config, state, path, previous, reader=fetch, artwork=catalog, *, com
     rows = merge(bundles, state, number, present)
     complete = len(present) == len(ranks)
     last_complete = previous.get("last_complete_round", prior_round or None)
+    step = next(r["global_timesteps"] for r in reversed(state["rows"]) if r["rollout_round"] == number)
     data = dict(schema_version=2, run_id=state["run_id"], label=f"A{state['ascension']} · {state['label']}",
-                kind="v2_training_inventories", rollout_round=number, global_step=number * state["iteration_steps"],
+                kind="v2_training_inventories", rollout_round=number, global_step=step,
                 present_ranks=present, total_ranks=len(ranks), complete=complete,
                 last_complete_round=number if complete else last_complete,
                 captured_at=min(b["captured_at"] for b in bundles), updated_at=time.time(), rows=rows,
