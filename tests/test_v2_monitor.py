@@ -159,11 +159,18 @@ class V2Monitor(unittest.TestCase):
 
         hosts = ['retained-0', 'new-1', 'new-2', 'retained-3']
         ports = [5001, 5002, 5003, 5004]
-        ssh = dict(hosts=hosts, ports=ports, ssh_known_hosts='v2-known-hosts')
+        from tools.token_trajectories import rank_ssh
+        ssh = dict(hosts=hosts, ports=ports, ssh_known_hosts='v2-known-hosts', session_ssh_python='local-python')
+        def check_session(config, rank):
+            argv = rank_ssh(config, rank)
+            self.assertEqual(argv[0], 'local-python')
+            self.assertEqual(argv[2:], [hosts[rank], str(ports[rank]), 'v2-known-hosts'])
         def receipts(config, ref, rank, after):
+            check_session(config, rank)
             self.assertEqual((config['hosts'], config['ports'], config['ssh_known_hosts']), (hosts, ports, 'v2-known-hosts'))
             return dict(rank=rank, inventory_rounds=[1], reports=[receipt(rank, n) for n in range(after+1, 3)])
         def inventory(config, rank, number):
+            check_session(config, rank)
             self.assertEqual((config['hosts'][rank], config['ports'][rank]), (hosts[rank], ports[rank]))
             game = dict(slot=0, terminal=False, seed=str(rank), deck=[['Bash', 1]], relics=['Pen Nib'])
             return dict(schema_version=1, rank=rank, round=number, run_id='heart', weight_sha256=str(number),

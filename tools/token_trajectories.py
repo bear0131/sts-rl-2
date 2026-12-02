@@ -14,6 +14,9 @@ import time
 
 def rank_ssh(config, rank):
     hosts = config.get("hosts") or [config["host"]] * len(config["ports"])
+    if config.get("session_ssh_python"):
+        return [config["session_ssh_python"], str(Path(__file__).with_name("monitor_session_ssh.py")),
+                hosts[rank], str(config["ports"][rank]), config["ssh_known_hosts"]]
     ssh = [
         "ssh",
         "-i",

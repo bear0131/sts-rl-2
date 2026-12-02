@@ -76,7 +76,7 @@ RANK_READER = inspect.getsource(read_rank)
 
 def comparison_connection(config):
     ssh = config["v2_comparison"].get("ssh", {})
-    return config | {key: ssh[key] for key in ("hosts", "ports", "ssh_key", "ssh_known_hosts") if key in ssh}
+    return config | {key: ssh[key] for key in ("hosts", "ports", "ssh_key", "ssh_known_hosts", "session_ssh_python") if key in ssh}
 
 
 def fetch_rank(config, ref, rank, after):
