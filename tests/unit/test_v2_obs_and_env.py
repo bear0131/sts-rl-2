@@ -941,6 +941,120 @@ class TestV2ObsAndEnv(unittest.TestCase):
         self.assertGreaterEqual(int(cb_after["n_known_top"][0]), 1)
         self.assertEqual(int(cb_after["known_top_id"][0, 0]), expected_card_id)
 
+    def test_v2_heavenly_punishment_turn20_mcts_and_hot_upgrade_replay(self):
+        # 1) Default RewardConfig keeps heavenly_punishment=False (vanilla rules);
+        #    enabling it deals 20 unblockable HP loss at turn>=20 (native turn 19 -> 20) bypassing Block!
+        rc_off = C.RewardConfig()
+        self.assertFalse(rc_off.heavenly_punishment)
+        rc_on = C.RewardConfig()
+        rc_on.heavenly_punishment = True
+
+        env_off = C.VecStsEnv(1, ascension=20, base_seed=77711, num_threads=1, reward_config=rc_off)
+        env_on = C.VecStsEnv(1, ascension=20, base_seed=77711, num_threads=1, reward_config=rc_on)
+        jw = C.encounter_id_by_name("JAW_WORM")
+        for env in (env_off, env_on):
+            env.test_enter_battle(0, jw)
+            env.test_set_hp(0, 60, 80)
+            env.test_set_monster_hp(0, 0, 50)
+            env.test_set_turn_and_block(0, 19, 500)
+
+        self.assertEqual(env_off.test_get_heavenly_punishment(0), (-1, False))
+        self.assertEqual(env_on.test_get_heavenly_punishment(0), (0, True))
+
+        env_off.step_all(np.array([C.COMBAT_END_TURN], dtype=np.int32), False)
+        env_on.step_all(np.array([C.COMBAT_END_TURN], dtype=np.int32), False)
+
+        hp_off = float(env_off.encode_combat_batch(_slot_arr(0))["hp_cur_flt"][0, 0]) * 100.0
+        hp_on = float(env_on.encode_combat_batch(_slot_arr(0))["hp_cur_flt"][0, 0]) * 100.0
+        self.assertAlmostEqual(hp_off, 60.0, places=3)
+        self.assertAlmostEqual(hp_on, 40.0, places=3)
+
+        # 2) MCTS inherits heavenly_punishment=True on cloned BattleContext: at turn 19 with 20 HP,
+        #    500 Block, and lethal Strike vs 6-HP Jaw Worm, END_TURN triggers lethal heavenly punishment
+        #    (Q=0, survive=0) while Strike wins -> MCTS must prefer Strike with >80% visits!
+        env_m = C.VecStsEnv(1, ascension=20, base_seed=77712, num_threads=1, reward_config=rc_on)
+        env_m.test_enter_battle(0, jw)
+        env_m.test_set_hp(0, 20, 80)
+        env_m.test_set_energy(0, 3)
+        env_m.test_set_monster_hp(0, 0, 6)
+        env_m.test_set_hand(0, [(C.card_id_by_name("STRIKE_RED"), 0, 0)])
+        env_m.test_set_turn_and_block(0, 19, 500)
+        cb_root = env_m.encode_combat_batch(_slot_arr(0))
+        nleg = int(cb_root["n_legal"][0])
+        self.assertEqual(nleg, 2)  # END_TURN (0) and Strike->0
+        mc = C.MctsConfig()
+        mc.vl_batch = 1
+        mcts = C.BatchedMctsEngine(mc)
+        # Uniform prior; value model returns constant 0.50 on both mid & exit (no bias!)
+        priors = np.full((1, nleg), 1.0 / nleg, dtype=np.float32)
+        mcts.begin_search(
+            env_m, _slot_arr(0), priors, np.array([0.5], dtype=np.float32),
+            np.array([2], dtype=np.int32), np.array([12], dtype=np.int32), 12345,
+        )
+        for _ in range(32):
+            nm, _, mid_obs, ne, _, _ = mcts.select_leaves(env_m)
+            if nm == 0 and ne == 0:
+                break
+            mid_v = np.full((nm,), 0.5, dtype=np.float32)
+            mid_p = np.zeros((nm, mid_obs["legal_action_id"].shape[1]), dtype=np.float32) if nm > 0 else np.zeros((0, 1), dtype=np.float32)
+            for i in range(nm):
+                nl_i = int(mid_obs["n_legal"][i])
+                if nl_i > 0:
+                    mid_p[i, :nl_i] = 1.0 / nl_i
+            exit_v = np.full((ne,), 0.5, dtype=np.float32)
+            mcts.backup_leaves(env_m, mid_v, mid_p, exit_v)
+        feats, q, n = mcts.extract_root_stats(env_m, nleg)
+        aids = cb_root["legal_action_id"][0, :nleg].tolist()
+        end_i = aids.index(C.COMBAT_END_TURN)
+        atk_i = 1 - end_i
+        self.assertAlmostEqual(float(q[0, end_i]), 0.0, places=5)
+        self.assertAlmostEqual(float(q[0, atk_i]), 0.5, places=5)
+        self.assertGreater(int(n[0, atk_i]), int(n[0, end_i]))
+
+        # 3) Hot-upgrade load_replay_state() boundary test:
+        #    Record a live in-flight combat episode WITHOUT heavenly_punishment (legacy dict without
+        #    heavenly_punishment_start_actions), load it into an env WITH heavenly_punishment=True ->
+        #    must replay historical actions cleanly, activate heavenly punishment at exact boundary,
+        #    and survive a second get_replay_state()/load_replay_state() round-trip bit-for-bit!
+        env_leg = C.VecStsEnv(2, ascension=20, base_seed=88801, num_threads=1, reward_config=rc_off)
+        # Step both slots until slot 0 enters its first combat!
+        for _ in range(10):
+            ph, _, _, _, _ = env_leg.get_phases_and_versions()
+            if int(ph[0]) == C.PHASE_COMBAT:
+                break
+            acts = np.zeros(2, dtype=np.int32)
+            for i in range(2):
+                if ph[i] == C.PHASE_UPPER:
+                    acts[i] = int(env_leg.encode_upper_batch(_slot_arr(i))["legal_action_id"][0, 0])
+                elif ph[i] == C.PHASE_COMBAT:
+                    acts[i] = C.COMBAT_END_TURN
+            env_leg.step_all(acts, False)
+        ph_leg, _, _, _, _ = env_leg.get_phases_and_versions()
+        self.assertEqual(int(ph_leg[0]), C.PHASE_COMBAT)
+
+        replay_legacy = env_leg.get_replay_state()
+        # Simulate pre-feature checkpoint lacking heavenly_punishment_start_actions key!
+        replay_legacy.pop("heavenly_punishment_start_actions", None)
+        hist_len_0 = int(replay_legacy["action_offsets"][1] - replay_legacy["action_offsets"][0])
+
+        env_up = C.VecStsEnv(2, ascension=20, base_seed=99999, num_threads=1, reward_config=rc_on)
+        env_up.load_replay_state(replay_legacy)
+        self.assertEqual(env_up.test_get_heavenly_punishment(0), (hist_len_0, True))
+
+        # Step once more with heavenly punishment active, save replay, reload into fresh env -> bit-exact!
+        env_up.step_all(np.array([C.COMBAT_END_TURN, C.COMBAT_END_TURN], dtype=np.int32), False)
+        obs_after_1 = env_up.encode_combat_batch(_slot_arr(0))
+        replay_post = env_up.get_replay_state()
+        self.assertIn("heavenly_punishment_start_actions", replay_post)
+        self.assertEqual(int(replay_post["heavenly_punishment_start_actions"][0]), hist_len_0)
+
+        env_up2 = C.VecStsEnv(2, ascension=20, base_seed=11111, num_threads=1, reward_config=rc_on)
+        env_up2.load_replay_state(replay_post)
+        self.assertEqual(env_up2.test_get_heavenly_punishment(0), (hist_len_0, True))
+        obs_after_2 = env_up2.encode_combat_batch(_slot_arr(0))
+        for k in obs_after_1:
+            np.testing.assert_array_equal(obs_after_1[k], obs_after_2[k], err_msg=f"mismatch on {k}")
+
 
 if __name__ == "__main__":
     unittest.main()

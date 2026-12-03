@@ -41,6 +41,9 @@ py::dict inventoryRow(const GameInventory &row, int slot) {
     d["source"] = row.terminal ? "last_completed" : "live";
     d["result"] = row.truncated ? "truncated" : row.won ? "won" : row.terminal ? "lost" : "running";
     if (row.terminal) d["finished_at"] = row.finishedAt;
+    if (row.heavenlyPunishmentStartAction >= 0) {
+        d["heavenly_punishment_start_action"] = row.heavenlyPunishmentStartAction;
+    }
     if (!row.actionHistory.empty()) d["action_history"] = row.actionHistory;
     return d;
 }
@@ -785,6 +788,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_readwrite("heart_bonus", &RewardConfig::heart_bonus)
         .def_readwrite("enable_act4", &RewardConfig::enable_act4)
         .def_readwrite("force_last_chance_keys", &RewardConfig::force_last_chance_keys)
+        .def_readwrite("heavenly_punishment", &RewardConfig::heavenly_punishment)
         .def_readwrite("max_episode_steps", &RewardConfig::max_episode_steps);
 
     py::class_<MctsConfig>(m, "MctsConfig")
@@ -822,7 +826,9 @@ PYBIND11_MODULE(sts_v2_native, m) {
             return rows;
         })
         .def_property_readonly("ascension", &VecStsEnv::ascension)
-        .def("reset_slot", &VecStsEnv::resetSlot, py::arg("idx"), py::arg("seed") = 0)
+        .def("reset_slot", [](VecStsEnv &env, int idx, std::uint64_t seed) {
+            env.resetSlot(idx, seed);
+        }, py::arg("idx"), py::arg("seed") = 0)
         .def("get_phases_and_versions", [](const VecStsEnv &env) {
             const int N = env.numEnvs();
             auto phases = makeArr<std::int8_t>({N});
@@ -1092,6 +1098,9 @@ PYBIND11_MODULE(sts_v2_native, m) {
             s.battleStartBlue = s.gc.blueKey;
             s.bc = BattleContext{};
             s.bc.init(s.gc);
+            const bool hpActive = (s.heavenlyPunishmentStartAction >= 0) &&
+                (s.episodeSteps >= s.heavenlyPunishmentStartAction);
+            s.bc.setHeavenlyPunishment(hpActive);
             s.inBattle = true;
             s.atExitAnchor = false;
             s.pendingMultiMask = 0;
@@ -1124,6 +1133,19 @@ PYBIND11_MODULE(sts_v2_native, m) {
             auto &s = env.slot(idx);
             if (!s.inBattle) throw std::logic_error("not in battle");
             s.bc.player.energy = energy;
+        })
+        .def("test_set_turn_and_block", [](VecStsEnv &env, int idx, int turn, int block) {
+            auto &s = env.slot(idx);
+            if (!s.inBattle) throw std::logic_error("not in battle");
+            s.bc.turn = turn;
+            s.bc.player.block = block;
+        })
+        .def("test_get_heavenly_punishment", [](const VecStsEnv &env, int idx) {
+            const auto &s = env.slot(idx);
+            return py::make_tuple(
+                s.heavenlyPunishmentStartAction,
+                s.inBattle ? s.bc.heavenlyPunishmentEnabled() : false
+            );
         })
         .def("test_set_monster_hp", [](VecStsEnv &env, int idx, int mIdx, int hp) {
             auto &s = env.slot(idx);
@@ -1204,15 +1226,18 @@ PYBIND11_MODULE(sts_v2_native, m) {
             auto epSeeds = makeArr<std::uint64_t>({N});
             auto nxtSeeds = makeArr<std::uint64_t>({N});
             auto offsets = makeArr<std::int32_t>({N + 1});
+            auto hpStarts = makeArr<std::int32_t>({N});
             auto *epPtr = epSeeds.mutable_data();
             auto *nxPtr = nxtSeeds.mutable_data();
             auto *offPtr = offsets.mutable_data();
+            auto *hpPtr = hpStarts.mutable_data();
             std::int32_t tot = 0;
             offPtr[0] = 0;
             for (int i = 0; i < N; ++i) {
                 const auto &s = env.slot(i);
                 epPtr[i] = s.episodeStartSeed;
                 nxPtr[i] = s.nextSeed;
+                hpPtr[i] = s.heavenlyPunishmentStartAction;
                 tot += static_cast<std::int32_t>(env.actionHistory(i).size());
                 offPtr[i + 1] = tot;
             }
@@ -1234,6 +1259,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
             d["next_seeds"] = nxtSeeds;
             d["action_offsets"] = offsets;
             d["action_history"] = acts;
+            d["heavenly_punishment_start_actions"] = hpStarts;
             return d;
         })
         .def("load_replay_state", [](VecStsEnv &env, const py::dict &d) {
@@ -1252,6 +1278,16 @@ PYBIND11_MODULE(sts_v2_native, m) {
             if (epSeeds.size() != N || nxtSeeds.size() != N || offsets.size() != N + 1) {
                 throw std::invalid_argument("replay array shape mismatch");
             }
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> hpStarts;
+            const std::int32_t *hpPtr = nullptr;
+            if (d.contains("heavenly_punishment_start_actions")) {
+                hpStarts = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(
+                    d["heavenly_punishment_start_actions"]);
+                if (hpStarts.size() != N) {
+                    throw std::invalid_argument("replay heavenly_punishment_start_actions shape mismatch");
+                }
+                hpPtr = hpStarts.data();
+            }
             const auto *epPtr = epSeeds.data();
             const auto *nxPtr = nxtSeeds.data();
             const auto *offPtr = offsets.data();
@@ -1259,7 +1295,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
             const int tot = static_cast<int>(acts.size());
             {
                 py::gil_scoped_release rel;
-                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot);
+                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot, hpPtr);
             }
         })
         .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {

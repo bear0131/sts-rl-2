@@ -36,6 +36,7 @@ struct RewardConfig {
     float heart_bonus = 1.00f;
     bool enable_act4 = true;
     bool force_last_chance_keys = true;
+    bool heavenly_punishment = false;   // heavenly-punishment-v1: 20 unblockable HP loss at turn>=20 or >100 cards/turn
     int max_episode_steps = 4000;
 };
 
@@ -252,6 +253,7 @@ struct EnvSlot {
     float episodeReward = 0.0f;
     int clearedAct3 = 0;
     int enteredAct4 = 0;
+    int heavenlyPunishmentStartAction = -1;  // -1=off, 0=from episode start, >0=hot-upgrade boundary step
 
     // Pre-battle tracking so exit anchor reward computes cleanly
     int battleStartAct = 1;
@@ -272,6 +274,7 @@ struct GameInventory {
     int act, floor, hp, maxHp, gold, actions, phase;
     int slot = -1;
     bool terminal = false, won = false, truncated = false;
+    int heavenlyPunishmentStartAction = -1;
     double finishedAt = 0;
     std::vector<std::pair<CardId, int>> cards;
     std::vector<RelicId> relics;
@@ -320,7 +323,7 @@ public:
     EnvSlot &slot(int idx) { return slots_.at(idx); }
     const EnvSlot &slot(int idx) const { return slots_.at(idx); }
 
-    void resetSlot(int idx, std::uint64_t overrideSeed = 0) {
+    void resetSlot(int idx, std::uint64_t overrideSeed = 0, int hpStartOverride = -2) {
         auto &s = slots_[idx];
         const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
         s.episodeStartSeed = seed;
@@ -335,6 +338,8 @@ public:
         s.episodeReward = 0.0f;
         s.clearedAct3 = 0;
         s.enteredAct4 = 0;
+        s.heavenlyPunishmentStartAction =
+            (hpStartOverride == -2) ? (cfg_.heavenly_punishment ? 0 : -1) : hpStartOverride;
         ++s.prefixVersion;
         advanceRewardCursor(s.gc, s.cursor);
         float dummyRew = 0.0f;
@@ -584,13 +589,14 @@ public:
     }
 
     // Deterministic parallel replay restore for all numEnvs_ slots (preserves exact in-flight
-    // GameContext, BattleContext, RewardCursor, RNG streams, and nextSeed across resume).
+    // GameContext, BattleContext, RewardCursor, RNG streams, heavenly-punishment boundary, and nextSeed).
     void loadReplayState(
         const std::uint64_t *episodeSeeds,
         const std::uint64_t *nextSeeds,
         const std::int32_t *offsets,
         const std::int32_t *actions,
-        int totalActions
+        int totalActions,
+        const std::int32_t *hpStartActions = nullptr
     ) {
         completed_.clear();
         beh_ = {};
@@ -600,16 +606,32 @@ public:
             if (beg < 0 || end < beg || end > totalActions) {
                 throw std::invalid_argument("invalid replay action offsets");
             }
-            resetSlot(i, episodeSeeds[i]);
+            const int origHpStart = (hpStartActions != nullptr) ? hpStartActions[i] : -1;
+            resetSlot(i, episodeSeeds[i], origHpStart);
             std::vector<EpisodeRecord> dummyComp;
             BehaviorCounters dummyBeh{};
             for (int k = beg; k < end; ++k) {
+                const int relStep = k - beg;
+                if (origHpStart >= 0 && relStep == origHpStart && slots_[i].inBattle) {
+                    slots_[i].bc.setHeavenlyPunishment(true);
+                }
                 float rew = 0.0f;
                 bool done = false;
                 bool trunc = false;
                 stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
                 if (done || trunc) {
                     throw std::runtime_error("in-flight replay episode terminated unexpectedly");
+                }
+            }
+            const int replayedSteps = end - beg;
+            if (origHpStart >= 0 && replayedSteps == origHpStart && slots_[i].inBattle) {
+                slots_[i].bc.setHeavenlyPunishment(true);
+            }
+            if (cfg_.heavenly_punishment && origHpStart < 0) {
+                // Hot-upgrade boundary: never charge historical actions; activate from here onward.
+                slots_[i].heavenlyPunishmentStartAction = replayedSteps;
+                if (slots_[i].inBattle) {
+                    slots_[i].bc.setHeavenlyPunishment(true);
                 }
             }
             slots_[i].nextSeed = nextSeeds[i];
@@ -635,6 +657,9 @@ private:
             s.battleStartBlue = s.gc.blueKey;
             s.bc = BattleContext{};
             s.bc.init(s.gc);
+            const bool hpActive = (s.heavenlyPunishmentStartAction >= 0) &&
+                (s.episodeSteps >= s.heavenlyPunishmentStartAction);
+            s.bc.setHeavenlyPunishment(hpActive);
             s.inBattle = true;
             s.pendingMultiMask = 0;
             ++s.prefixVersion;
@@ -882,6 +907,7 @@ private:
             last.terminal = true;
             last.won = r.heart_win;
             last.truncated = truncated;
+            last.heavenlyPunishmentStartAction = s.heavenlyPunishmentStartAction;
             last.finishedAt = std::chrono::duration<double>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             if (last.won || last.act >= 4) {

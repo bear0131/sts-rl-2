@@ -31,6 +31,8 @@ def _make_reward_cfg(r: RewardSettings) -> C.RewardConfig:
     rc.heart_bonus = r.heart_bonus
     rc.enable_act4 = r.enable_act4
     rc.force_last_chance_keys = r.force_last_chance_keys
+    if hasattr(rc, "heavenly_punishment"):
+        rc.heavenly_punishment = r.heavenly_punishment
     rc.max_episode_steps = r.max_episode_steps
     return rc
 
@@ -273,6 +275,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=20261201)
     p.add_argument("--no-act4", action="store_true", help="Disable Act 4 (Act 3 win only)")
     p.add_argument("--no-force-keys", action="store_true", help="Disable Act 3 last-chance key forcing")
+    p.add_argument("--heavenly-punishment", action="store_true",
+                   help="Enable heavenly-punishment-v1 anti-stall rule in training (20 unblockable HP loss at turn>=20 or >100 cards/turn)")
     p.add_argument("--key-bonus", type=float, default=0.02)
     p.add_argument("--act4-entry-bonus", type=float, default=0.0)
 
@@ -453,6 +457,7 @@ def main() -> None:
             act4_entry_bonus=args.act4_entry_bonus,
             enable_act4=not args.no_act4,
             force_last_chance_keys=not args.no_force_keys,
+            heavenly_punishment=args.heavenly_punishment,
         ),
     )
 
@@ -503,6 +508,7 @@ def main() -> None:
         s_params = sum(p.numel() for p in agent.student.parameters())
         print(
             f"[rank{rank}/{world}] run={args.run_id} A{cfg.ascension} act4={cfg.reward.enable_act4} "
+            f"hp_rule={cfg.reward.heavenly_punishment} "
             f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]} "
             f"grad_codec={getattr(exchange, 'grad_codec', 'local')}",
             flush=True,

@@ -61,6 +61,9 @@ def evaluate_checkpoint(
     rc = C.RewardConfig()
     rc.enable_act4 = True
     rc.force_last_chance_keys = True
+    # Frozen evaluation always uses vanilla game rules (never copies heavenly_punishment from training ckpt).
+    if hasattr(rc, "heavenly_punishment"):
+        rc.heavenly_punishment = False
     r_raw = ckpt.get("config", {}).get("reward", {})
     if isinstance(r_raw, dict):
         for fld in ("floor_reward", "act1_bonus", "act2_bonus", "act3_bonus", "key_bonus", "act4_entry_bonus", "heart_bonus"):

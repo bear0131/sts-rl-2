@@ -91,6 +91,7 @@ class RewardSettings:
     heart_bonus: float = 1.00
     enable_act4: bool = True
     force_last_chance_keys: bool = True
+    heavenly_punishment: bool = False  # heavenly-punishment-v1: 20 unblockable HP loss at turn>=20 or >100 cards/turn
     max_episode_steps: int = 4000
 
 
