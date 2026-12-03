@@ -2068,3 +2068,37 @@ class AgentV2(nn.Module):
         """Split 2D Transformer block matrices for Float32Muon vs remaining params for AdamW."""
         t_muon, s_muon, t_adam, s_adam = self.split_param_groups()
         return t_muon + s_muon, t_adam + s_adam
+
+
+def load_v2_checkpoint_agent(
+    ckpt_path: str | object,
+    device: torch.device,
+    *,
+    character: str | None = None,
+    override_upper_slot_invariant: bool | None = None,
+) -> tuple[AgentV2, dict, ModelConfig, str]:
+    """Unified V2 checkpoint loader with automatic legacy v21 (120/22) shape inference.
+
+    Returns `(agent, ckpt, mcfg, resolved_character)` in eval mode.
+    """
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    char = (character or str(ckpt.get("config", {}).get("character", "ironclad"))).lower()
+    m_raw = dict(ckpt.get("config", {}).get("model", {}))
+    if "budget_tiers" in m_raw:
+        m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
+    m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
+    sd = ckpt["agent"] if "agent" in ckpt else ckpt["model"]
+    if m_raw.get("select_task_vocab") is None and "teacher.select_task_emb.weight" in sd:
+        m_raw["select_task_vocab"] = int(sd["teacher.select_task_emb.weight"].shape[0])
+    if m_raw.get("player_flt_dim") is None:
+        if "teacher.player_proj.flt_proj.weight" in sd:
+            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
+        elif "teacher.player_proj.weight" in sd:
+            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.weight"].shape[1]) - 35
+    if override_upper_slot_invariant is not None:
+        m_raw["upper_slot_invariant"] = bool(override_upper_slot_invariant)
+    mcfg = ModelConfig(**m_raw)
+    agent = AgentV2(mcfg).to(device)
+    agent.load_state_dict(sd)
+    agent.eval()
+    return agent, ckpt, mcfg, char

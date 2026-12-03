@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 import sts_v2_native as C
 from .config import ModelConfig, SearchConfig, TrainConfig
-from .model import AgentV2
+from .model import AgentV2, load_v2_checkpoint_agent
 from .rollout import (
     SCREEN_CARD_SELECT,
     RoomPrefixBank,
@@ -50,23 +50,34 @@ UPPER_SHOP_REMOVE = 62
 SCREEN_SHOP_ROOM = 8
 
 
-def _load_agent(ckpt_path: Path, device: torch.device) -> tuple[AgentV2, dict[str, Any], ModelConfig]:
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    m_raw = dict(ckpt["config"]["model"])
-    if "budget_tiers" in m_raw:
-        m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
-    m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
-    mcfg = ModelConfig(**m_raw)
-    agent = AgentV2(mcfg).to(device)
-    agent.load_state_dict(ckpt["agent"])
-    agent.eval()
+_STARTER_CARDS_BY_CHAR: dict[str, tuple[str, str]] = {
+    "ironclad": ("STRIKE_RED", "DEFEND_RED"),
+    "silent": ("STRIKE_GREEN", "DEFEND_GREEN"),
+    "defect": ("STRIKE_BLUE", "DEFEND_BLUE"),
+    "watcher": ("STRIKE_PURPLE", "DEFEND_PURPLE"),
+}
+
+
+def _load_agent(
+    ckpt_path: Path,
+    device: torch.device,
+    *,
+    character: str | None = None,
+) -> tuple[AgentV2, dict[str, Any], ModelConfig]:
+    agent, ckpt, mcfg, _ = load_v2_checkpoint_agent(ckpt_path, device, character=character)
     return agent, ckpt, mcfg
+
+
+def _resolve_ckpt_character(ckpt: dict[str, Any], character: str | None = None) -> str:
+    return (character or str(ckpt.get("config", {}).get("character", "ironclad"))).lower()
 
 
 def _make_reward_cfg(ckpt: dict[str, Any]) -> Any:
     rc = C.RewardConfig()
     rc.enable_act4 = True
     rc.force_last_chance_keys = True
+    if hasattr(rc, "heavenly_punishment"):
+        rc.heavenly_punishment = False
     r_raw = ckpt.get("config", {}).get("reward", {})
     if isinstance(r_raw, dict):
         for fld in ("floor_reward", "act1_bonus", "act2_bonus", "act3_bonus",
@@ -234,6 +245,7 @@ def eval_cross_play(
     combat_mode: str = "no-search",
     upper_lookahead: bool = False,
     lookahead_blend: float = 1.0,  # 1.0 = pure argmax Q_1step; <1 mixes logp + Q_1step
+    character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict[str, Any]:
@@ -241,13 +253,23 @@ def eval_cross_play(
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
     combat_agent, combat_raw, c_mcfg = _load_agent(combat_ckpt, device)
+    combat_char = _resolve_ckpt_character(combat_raw)
     is_random_upper = str(upper_ckpt).lower() == "random"
     if is_random_upper:
         upper_agent = None
+        char = _resolve_ckpt_character(combat_raw, character)
     elif Path(upper_ckpt).resolve() == combat_ckpt.resolve():
         upper_agent = combat_agent
+        char = _resolve_ckpt_character(combat_raw, character)
     else:
-        upper_agent, _, _ = _load_agent(Path(upper_ckpt), device)
+        upper_agent, upper_raw, _ = _load_agent(Path(upper_ckpt), device)
+        upper_char = _resolve_ckpt_character(upper_raw)
+        if character is None and upper_char != combat_char:
+            raise ValueError(
+                f"eval_cross_play character mismatch: upper={upper_char!r} vs combat={combat_char!r}; "
+                "pass explicit character=... to override"
+            )
+        char = (character or combat_char).lower()
 
     scfg = SearchConfig()
     cfg = TrainConfig(model=c_mcfg, search=scfg, use_bf16=use_bf16)
@@ -255,9 +277,9 @@ def eval_cross_play(
 
     B = min(slots, games)
     max_scratch = 24
-    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
-    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
-    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
+    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
+    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_seed = seed + B
@@ -375,6 +397,7 @@ def eval_upper_audit(
     seed: int = 20271201,
     combat_mode: str = "no-search",
     sample_rate: float = 0.5,   # fraction of multi-choice upper states to run 1-step Critic regret audit on
+    character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict[str, Any]:
@@ -382,15 +405,16 @@ def eval_upper_audit(
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
     agent, raw, mcfg = _load_agent(ckpt_path, device)
+    char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig()
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
     rc = _make_reward_cfg(raw)
 
     B = min(slots, games)
     max_scratch = 24
-    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
-    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 510001, num_threads=num_threads, reward_config=rc)
-    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 610001, num_threads=num_threads, reward_config=rc)
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
+    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 510001, num_threads=num_threads, reward_config=rc, character=char)
+    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 610001, num_threads=num_threads, reward_config=rc, character=char)
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_seed = seed + B
@@ -545,6 +569,7 @@ def eval_counterfactual_rollouts(
     seed: int = 20272001,
     combat_mode: str = "no-search",
     max_collect_steps: int = 4000,
+    character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict[str, Any]:
@@ -564,6 +589,7 @@ def eval_counterfactual_rollouts(
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
     agent, raw, mcfg = _load_agent(ckpt_path, device)
+    char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig()
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
     rc = _make_reward_cfg(raw)
@@ -574,13 +600,13 @@ def eval_counterfactual_rollouts(
         "shop_remove_vs_policy",
         "act2_card_skip_vs_policy",
     ]
-    out: dict[str, Any] = {"checkpoint": str(ckpt_path), "combat_mode": combat_mode, "scenarios": {}}
+    out: dict[str, Any] = {"checkpoint": str(ckpt_path), "character": char, "combat_mode": combat_mode, "scenarios": {}}
 
     for sc_name in scenarios:
         # Allocate 2*pairs forked slots + 32 collector slots + 2 scratch slots
         n_col = 32
         fork_base = n_col
-        env = C.VecStsEnv(n_col + pairs * 2, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
+        env = C.VecStsEnv(n_col + pairs * 2, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
         for i in range(n_col):
             env.reset_slot(i, seed + i)
         next_seed = seed + n_col
@@ -783,6 +809,7 @@ def eval_micro_autopsy(
     boss_sims: int = 20,
     use_teacher_exit: bool = False,
     robust_q_norm: bool = False,
+    character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict[str, Any]:
@@ -799,15 +826,17 @@ def eval_micro_autopsy(
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
     agent, raw, mcfg = _load_agent(ckpt_path, device)
+    char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit, robust_q_norm=robust_q_norm)
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
     rc = _make_reward_cfg(raw)
 
-    strike_id = C.card_id_by_name("STRIKE_RED")
-    defend_id = C.card_id_by_name("DEFEND_RED")
+    s_name, d_name = _STARTER_CARDS_BY_CHAR.get(char, ("STRIKE_RED", "DEFEND_RED"))
+    strike_id = C.card_id_by_name(s_name)
+    defend_id = C.card_id_by_name(d_name)
 
     B = min(slots, games)
-    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_seed = seed + B
@@ -1067,6 +1096,7 @@ def main() -> None:
     p_cp.add_argument("--combat-mode", choices=["no-search", "fixed-mcts"], default="no-search")
     p_cp.add_argument("--upper-lookahead", action="store_true")
     p_cp.add_argument("--lookahead-blend", type=float, default=1.0)
+    p_cp.add_argument("--character", type=str, default=None)
     p_cp.add_argument("--num-threads", type=int, default=16)
     p_cp.add_argument("--output", type=Path, default=None)
 
@@ -1077,6 +1107,7 @@ def main() -> None:
     p_au.add_argument("--seed", type=int, default=20271201)
     p_au.add_argument("--combat-mode", choices=["no-search", "fixed-mcts"], default="no-search")
     p_au.add_argument("--sample-rate", type=float, default=0.5)
+    p_au.add_argument("--character", type=str, default=None)
     p_au.add_argument("--num-threads", type=int, default=16)
     p_au.add_argument("--output", type=Path, default=None)
 
@@ -1085,6 +1116,7 @@ def main() -> None:
     p_cf.add_argument("--pairs", type=int, default=48)
     p_cf.add_argument("--seed", type=int, default=20272001)
     p_cf.add_argument("--combat-mode", choices=["no-search", "fixed-mcts"], default="no-search")
+    p_cf.add_argument("--character", type=str, default=None)
     p_cf.add_argument("--num-threads", type=int, default=16)
     p_cf.add_argument("--output", type=Path, default=None)
 
@@ -1096,6 +1128,7 @@ def main() -> None:
     p_ma.add_argument("--combat-mode", choices=["no-search", "fixed-mcts"], default="no-search")
     p_ma.add_argument("--use-teacher-exit", action="store_true")
     p_ma.add_argument("--robust-q-norm", action="store_true")
+    p_ma.add_argument("--character", type=str, default=None)
     p_ma.add_argument("--num-threads", type=int, default=16)
     p_ma.add_argument("--output", type=Path, default=None)
 
@@ -1107,6 +1140,7 @@ def main() -> None:
             combat_mode=args.combat_mode,
             upper_lookahead=args.upper_lookahead,
             lookahead_blend=args.lookahead_blend,
+            character=args.character,
             num_threads=args.num_threads,
         )
     elif args.cmd == "audit":
@@ -1114,6 +1148,7 @@ def main() -> None:
             args.checkpoint,
             games=args.games, slots=args.slots, seed=args.seed,
             combat_mode=args.combat_mode, sample_rate=args.sample_rate,
+            character=args.character,
             num_threads=args.num_threads,
         )
     elif args.cmd == "micro-autopsy":
@@ -1123,13 +1158,16 @@ def main() -> None:
             combat_mode=args.combat_mode,
             use_teacher_exit=args.use_teacher_exit,
             robust_q_norm=args.robust_q_norm,
+            character=args.character,
             num_threads=args.num_threads,
         )
     else:
         res = eval_counterfactual_rollouts(
             args.checkpoint,
             pairs=args.pairs, seed=args.seed,
-            combat_mode=args.combat_mode, num_threads=args.num_threads,
+            combat_mode=args.combat_mode,
+            character=args.character,
+            num_threads=args.num_threads,
         )
     txt = json.dumps(res, indent=2)
     print(txt, flush=True)

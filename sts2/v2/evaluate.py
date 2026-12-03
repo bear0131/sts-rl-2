@@ -12,7 +12,7 @@ import torch.nn.functional as F
 
 import sts_v2_native as C
 from .config import ModelConfig, RewardSettings, SearchConfig, TrainConfig
-from .model import AgentV2
+from .model import AgentV2, load_v2_checkpoint_agent
 from .probes import run_resource_value_probes
 from .rollout import RoomPrefixBank, _to_device_dict, run_batched_mcts, score_upper_lookahead_batch
 
@@ -44,29 +44,14 @@ def evaluate_checkpoint(
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict:
     device = torch.device(device_str)
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    char = character or str(ckpt.get("config", {}).get("character", "ironclad"))
-    m_raw = dict(ckpt["config"]["model"])
-    if "budget_tiers" in m_raw:
-        m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
-    m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
-    sd = ckpt["agent"]
-    if m_raw.get("select_task_vocab") is None and "teacher.select_task_emb.weight" in sd:
-        m_raw["select_task_vocab"] = int(sd["teacher.select_task_emb.weight"].shape[0])
-    if m_raw.get("player_flt_dim") is None:
-        if "teacher.player_proj.flt_proj.weight" in sd:
-            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
-        elif "teacher.player_proj.weight" in sd:
-            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.weight"].shape[1]) - 35
-    if override_upper_slot_invariant is not None:
-        m_raw["upper_slot_invariant"] = bool(override_upper_slot_invariant)
-    mcfg = ModelConfig(**m_raw)
+    agent, ckpt, mcfg, char = load_v2_checkpoint_agent(
+        ckpt_path,
+        device,
+        character=character,
+        override_upper_slot_invariant=override_upper_slot_invariant,
+    )
     scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit)
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=(device.type == "cuda"))
-
-    agent = AgentV2(mcfg).to(device)
-    agent.load_state_dict(ckpt["agent"])
-    agent.eval()
 
     rc = C.RewardConfig()
     rc.enable_act4 = True

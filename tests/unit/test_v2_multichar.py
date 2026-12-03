@@ -302,3 +302,85 @@ def test_watcher_a20_100_game_fuzz():
     completed, total_steps, max_floor = _fuzz_character("watcher", target_games=100, n_envs=16, base_seed=20261205)
     assert completed >= 100
 
+
+@pytest.mark.parametrize("clean_arch_init", [False, True])
+def test_diag_loaders_accept_legacy_v21_checkpoints(tmp_path, clean_arch_init):
+    """V2-COMPAT-DIAG-LOADER: upper_eval & probes load legacy v21 (120/22) checkpoints missing new config keys."""
+    import torch
+    from sts2.v2.config import ModelConfig
+    from sts2.v2.model import AgentV2, load_v2_checkpoint_agent
+    from sts2.v2 import probes, upper_eval
+
+    legacy_cfg = ModelConfig(
+        d_model=64, n_layers=1, n_heads=2, ffn_dim=128, fusion_layers=1,
+        student_d=32, student_layers=1, student_heads=2, student_ffn=64,
+        clean_arch_init=clean_arch_init,
+        player_flt_dim=120,
+        select_task_vocab=22,
+    )
+    ag = AgentV2(legacy_cfg)
+    raw_model_cfg = {
+        "d_model": 64, "n_layers": 1, "n_heads": 2, "ffn_dim": 128, "fusion_layers": 1,
+        "student_d": 32, "student_layers": 1, "student_heads": 2, "student_ffn": 64,
+        "clean_arch_init": clean_arch_init,
+        # Explicitly omit player_flt_dim & select_task_vocab (exact legacy v21 format)
+    }
+    ckpt_path = tmp_path / f"legacy_v21_clean{int(clean_arch_init)}.pt"
+    torch.save({"config": {"model": raw_model_cfg}, "agent": ag.state_dict()}, ckpt_path)
+
+    dev = torch.device("cpu")
+    a1, _, m1, c1 = load_v2_checkpoint_agent(ckpt_path, dev)
+    assert m1.player_flt_dim == 120 and m1.select_task_vocab == 22 and c1 == "ironclad"
+    a2, _, m2 = upper_eval._load_agent(ckpt_path, dev)
+    assert m2.player_flt_dim == 120 and m2.select_task_vocab == 22
+    a3, c3 = probes._load_agent_for_probes(ckpt_path, dev)
+    assert a3.teacher.player_flt_dim == 120 and a3.teacher.select_task_vocab == 22 and c3 == "ironclad"
+
+
+def test_upper_eval_propagates_character_and_rejects_cross_play_mismatch(tmp_path, monkeypatch):
+    """V2-DIAG-MULTICHAR: upper_eval constructs VecStsEnv with checkpoint character & rejects cross-char mismatch."""
+    import torch
+    from sts2.v2.config import ModelConfig
+    from sts2.v2.model import AgentV2
+    from sts2.v2 import upper_eval
+
+    tiny = ModelConfig(
+        d_model=64, n_layers=1, n_heads=2, ffn_dim=128, fusion_layers=1,
+        student_d=32, student_layers=1, student_heads=2, student_ffn=64,
+        clean_arch_init=True,
+    )
+    ag = AgentV2(tiny)
+    raw_m = {
+        "d_model": 64, "n_layers": 1, "n_heads": 2, "ffn_dim": 128, "fusion_layers": 1,
+        "student_d": 32, "student_layers": 1, "student_heads": 2, "student_ffn": 64,
+        "clean_arch_init": True,
+    }
+    silent_ckpt = tmp_path / "silent.pt"
+    iron_ckpt = tmp_path / "ironclad.pt"
+    torch.save({"config": {"character": "silent", "model": raw_m}, "agent": ag.state_dict()}, silent_ckpt)
+    torch.save({"config": {"character": "ironclad", "model": raw_m}, "agent": ag.state_dict()}, iron_ckpt)
+
+    seen_chars = []
+    seen_max_hps = []
+    real_vec = upper_eval.C.VecStsEnv
+
+    class _StopAfterInit(RuntimeError):
+        pass
+
+    def _spy_vec(*args, **kwargs):
+        seen_chars.append(kwargs.get("character"))
+        env = real_vec(*args, **kwargs)
+        seen_max_hps.append(env.slot_info(0)["max_hp"])
+        if len(seen_chars) >= 3:
+            raise _StopAfterInit()
+        return env
+
+    monkeypatch.setattr(upper_eval.C, "VecStsEnv", _spy_vec)
+    with pytest.raises(_StopAfterInit):
+        upper_eval.eval_upper_audit(silent_ckpt, games=1, slots=1, num_threads=1, device_str="cpu")
+    assert seen_chars == ["silent", "silent", "silent"]
+    assert seen_max_hps == [66, 66, 66]  # Silent A20 max_hp = 70 - 4 = 66 (not Ironclad 75!)
+
+    with pytest.raises(ValueError, match="character mismatch"):
+        upper_eval.eval_cross_play(silent_ckpt, iron_ckpt, games=1, slots=1, num_threads=1, device_str="cpu")
+

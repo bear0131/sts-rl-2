@@ -11,8 +11,16 @@ import torch
 
 import sts_v2_native as C
 from .config import ModelConfig
-from .model import AgentV2
+from .model import AgentV2, load_v2_checkpoint_agent
 from .rollout import _to_device_dict
+
+
+_STARTER_STRIKE_BY_CHAR = {
+    "ironclad": "STRIKE_RED",
+    "silent": "STRIKE_GREEN",
+    "defect": "STRIKE_BLUE",
+    "watcher": "STRIKE_PURPLE",
+}
 
 
 @torch.no_grad()
@@ -134,6 +142,7 @@ def run_value_economics_probes(
     device: torch.device,
     use_bf16: bool = True,
     n_seeds: int = 32,
+    character: str = "ironclad",
 ) -> dict[str, object]:
     """Whole-run counterfactual Value Economics & SearchNet Surrogate SNR probe suite.
 
@@ -148,12 +157,13 @@ def run_value_economics_probes(
     """
     agent.eval()
     amp_ok = use_bf16 and device.type == "cuda"
+    char = character.lower()
 
     jw = C.encounter_id_by_name("JAW_WORM")
     chosen_enc = C.encounter_id_by_name("CHOSEN")
     orb_enc = C.encounter_id_by_name("ORB_WALKER")
     fire = C.potion_id_by_name("Fire Potion")
-    strike = C.card_id_by_name("STRIKE_RED")
+    strike = C.card_id_by_name(_STARTER_STRIKE_BY_CHAR.get(char, "STRIKE_RED"))
     shrug = C.card_id_by_name("SHRUG_IT_OFF")
     pommel = C.card_id_by_name("POMMEL_STRIKE")
     inflame = C.card_id_by_name("INFLAME")
@@ -177,7 +187,7 @@ def run_value_economics_probes(
         return t_v.float().cpu().numpy(), s_v.float().cpu().numpy()
 
     def build_act_env(act: int, enc_id: int, hp: int, gold: int, add_midgame_deck: bool) -> C.VecStsEnv:
-        env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=778001 + act * 1000, num_threads=4)
+        env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=778001 + act * 1000, num_threads=4, character=char)
         for i in range(n_seeds):
             if act >= 2:
                 env.test_transition_act(i, act)
@@ -350,6 +360,7 @@ def run_indist_act2_value_economics(
     n_snaps: int = 24,
     base_seed: int = 20271201,
     max_collect_steps: int = 2500,
+    character: str = "ironclad",
 ) -> dict[str, object]:
     """Evaluate Value Economics & SearchNet Surrogate SNR on REAL in-distribution Act 2 states.
 
@@ -359,9 +370,10 @@ def run_indist_act2_value_economics(
     checkpoints in `agents_by_name` on the EXACT same frozen real mid-run snapshots!
     """
     amp_ok = use_bf16 and device.type == "cuda"
+    char = character.lower()
     collector_agent.eval()
     n_col = min(64, max(16, n_snaps * 2))
-    env = C.VecStsEnv(n_col + n_snaps * 3, ascension=20, base_seed=base_seed, num_threads=8)
+    env = C.VecStsEnv(n_col + n_snaps * 3, ascension=20, base_seed=base_seed, num_threads=8, character=char)
     for i in range(n_col):
         env.reset_slot(i, base_seed + i)
 
@@ -417,7 +429,7 @@ def run_indist_act2_value_economics(
     shrug = C.card_id_by_name("SHRUG_IT_OFF")
     inflame = C.card_id_by_name("INFLAME")
     pommel = C.card_id_by_name("POMMEL_STRIKE")
-    strike = C.card_id_by_name("STRIKE_RED")
+    strike = C.card_id_by_name(_STARTER_STRIKE_BY_CHAR.get(char, "STRIKE_RED"))
     injury = C.card_id_by_name("INJURY")
     vajra = C.relic_id_by_name("VAJRA")
     bagp = C.relic_id_by_name("BAG_OF_PREPARATION")
@@ -530,16 +542,14 @@ def run_indist_act2_value_economics(
     return results
 
 
-def _load_agent_for_probes(ckpt_path: Path, device: torch.device) -> AgentV2:
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    m_raw = dict(ckpt.get("config", {}).get("model", {}))
-    if "budget_tiers" in m_raw:
-        m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
-    mcfg = ModelConfig(**{k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__})
-    agent = AgentV2(mcfg).to(device)
-    agent.load_state_dict(ckpt["agent"] if "agent" in ckpt else ckpt["model"])
-    agent.eval()
-    return agent
+def _load_agent_for_probes(
+    ckpt_path: Path,
+    device: torch.device,
+    *,
+    character: str | None = None,
+) -> tuple[AgentV2, str]:
+    agent, _, _, char = load_v2_checkpoint_agent(ckpt_path, device, character=character)
+    return agent, char
 
 
 def main() -> None:
@@ -548,21 +558,29 @@ def main() -> None:
     p.add_argument("--seeds", type=int, default=32)
     p.add_argument("--in-dist", action="store_true", help="Evaluate on real on-policy Act 2 snapshots")
     p.add_argument("--snaps", type=int, default=24)
+    p.add_argument("--character", type=str, default=None, help="Override character (default: infer from checkpoint config)")
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    agents = {str(cp): _load_agent_for_probes(cp, device) for cp in args.checkpoints}
+    loaded = {str(cp): _load_agent_for_probes(cp, device, character=args.character) for cp in args.checkpoints}
+    agents = {k: v[0] for k, v in loaded.items()}
+    chars = {k: v[1] for k, v in loaded.items()}
     if args.in_dist:
+        uniq_chars = set(chars.values())
+        if len(uniq_chars) > 1 and args.character is None:
+            raise ValueError(f"--in-dist requires checkpoints of the same character, got {chars}")
+        char_shared = next(iter(uniq_chars))
         collector = agents[str(args.checkpoints[-1])]
         out: dict[str, object] = {
-            "indist_act2": run_indist_act2_value_economics(agents, collector, device, n_snaps=args.snaps),
-            "legacy_7": {k: run_resource_value_probes(ag, device, n_seeds=args.seeds) for k, ag in agents.items()},
+            "indist_act2": run_indist_act2_value_economics(agents, collector, device, n_snaps=args.snaps, character=char_shared),
+            "legacy_7": {k: run_resource_value_probes(ag, device, n_seeds=args.seeds, character=chars[k]) for k, ag in agents.items()},
         }
     else:
         out = {
             k: {
-                "legacy_7": run_resource_value_probes(ag, device, n_seeds=args.seeds),
-                "economics": run_value_economics_probes(ag, device, n_seeds=args.seeds),
+                "character": chars[k],
+                "legacy_7": run_resource_value_probes(ag, device, n_seeds=args.seeds, character=chars[k]),
+                "economics": run_value_economics_probes(ag, device, n_seeds=args.seeds, character=chars[k]),
             }
             for k, ag in agents.items()
         }
