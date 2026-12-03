@@ -228,7 +228,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     auto n_legal = makeArr<std::int32_t>({B});
     auto legal_action_id = makeArr<std::int16_t>({B, maxLeg});
     auto legal_verb = makeArr<std::int8_t>({B, maxLeg});
-    auto legal_src = makeArr<std::int8_t>({B, maxLeg});
+    auto legal_src = makeArr<std::int16_t>({B, maxLeg});
     auto legal_tgt = makeArr<std::int8_t>({B, maxLeg});
 
     auto *pFlt = player_flt.mutable_data();
@@ -341,14 +341,14 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
         if (it.n_legal > 0) {
             std::memcpy(pLAid + i * maxLeg, it.legal_action_id, it.n_legal * sizeof(std::int16_t));
             std::memcpy(pLVerb + i * maxLeg, it.legal_verb, it.n_legal);
-            std::memcpy(pLSrc + i * maxLeg, it.legal_src, it.n_legal);
+            std::memcpy(pLSrc + i * maxLeg, it.legal_src, it.n_legal * sizeof(std::int16_t));
             std::memcpy(pLTgt + i * maxLeg, it.legal_tgt, it.n_legal);
         }
         if (it.n_legal < maxLeg) {
             const int rem = maxLeg - it.n_legal;
             std::memset(pLAid + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
             std::memset(pLVerb + i * maxLeg + it.n_legal, 0, rem);
-            std::memset(pLSrc + i * maxLeg + it.n_legal, 0, rem);
+            std::memset(pLSrc + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
             std::memset(pLTgt + i * maxLeg + it.n_legal, 0, rem);
         }
     };
@@ -727,7 +727,11 @@ PYBIND11_MODULE(sts_v2_native, m) {
     m.attr("COMBAT_POT_UNTARGETED") = kCombatPotUntargeted;
     m.attr("COMBAT_POT_TARGETED") = kCombatPotTargeted;
     m.attr("COMBAT_PICK_CARD") = kCombatPickCard;
+    m.attr("COMBAT_PICK_CARD_LEGACY_CAP") = kCombatPickCardLegacyCap;
     m.attr("COMBAT_CONFIRM_SELECT") = kCombatConfirmSelect;
+    m.attr("COMBAT_PICK_CARD_OVERFLOW") = kCombatPickCardOverflow;
+    m.attr("MAX_SELECT") = kMaxSelect;
+    m.attr("MAX_COMBAT_LEGAL") = kMaxCombatLegal;
     m.attr("UPPER_MAP") = kUpperMap;
     m.attr("UPPER_REWARD_GOLD") = kUpperRewardGold;
     m.attr("UPPER_REWARD_RELIC") = kUpperRewardRelic;

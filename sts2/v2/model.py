@@ -1478,7 +1478,7 @@ class SearchNetV2(nn.Module):
                 pure_flt_projs=(self.hp_cur_proj, self.hp_max_proj, self.res_proj),
             )
         # Non-persistent arange cache (zero state_dict footprint!)
-        self.register_buffer("_arange", torch.arange(256, dtype=torch.long), persistent=False)
+        self.register_buffer("_arange", torch.arange(512, dtype=torch.long), persistent=False)
 
     def _fast_idx_valid(self, counts: torch.Tensor, max_len: int) -> torch.Tensor:
         if max_len <= self._arange.shape[0]:

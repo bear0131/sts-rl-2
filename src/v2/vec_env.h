@@ -198,8 +198,7 @@ inline void executeCombatAction(BattleContext &bc, std::uint16_t &pendingMultiMa
         pendingMultiMask = 0;
         return;
     }
-    if (actionId >= kCombatPickCard && actionId < kCombatPickCard + 96) {
-        const int pickIdx = actionId - kCombatPickCard;
+    if (const int pickIdx = combatPickCardIndexFromActionId(actionId); pickIdx >= 0) {
         if (bc.inputState != InputState::CARD_SELECT) {
             throw std::invalid_argument("PICK_CARD outside CARD_SELECT");
         }
@@ -218,7 +217,7 @@ inline void executeCombatAction(BattleContext &bc, std::uint16_t &pendingMultiMa
             }
             return;
         }
-        const auto choices = sts::search::combatChoices(bc, sts::search::CombatChoiceContract::FixedPolicySlots);
+        const auto choices = sts::search::combatChoices(bc, sts::search::CombatChoiceContract::NativeHandles);
         if (pickIdx < 0 || pickIdx >= static_cast<int>(choices.cards.size())) {
             throw std::invalid_argument("single-select pick out of range");
         }

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -55,8 +57,8 @@ constexpr int kMaxEnemies = 5;
 constexpr int kMaxKnownTop = 8;
 constexpr int kMaxStasis = 2;
 constexpr int kMaxPileEntries = 96;
-constexpr int kMaxSelect = 96;
-constexpr int kMaxCombatLegal = 97;
+constexpr int kMaxSelect = 384;
+constexpr int kMaxCombatLegal = 385;
 constexpr int kMaxUpperObj = 112;
 constexpr int kMaxUpperLegal = 100;
 
@@ -75,15 +77,34 @@ constexpr int kPileFltDim = 3;
 constexpr int kSelectFltDim = 5;
 constexpr int kUpperObjFltDim = 8;
 
-// Atomic Combat Action IDs (0..187)
+// Atomic Combat Action IDs (0..187 legacy, 188+ overflow select picks)
 constexpr int kCombatEndTurn = 0;
 constexpr int kCombatPlayUntargeted = 1;    // + h (0..9) -> 1..10
 constexpr int kCombatPlayTargeted = 11;     // + h*5 + t -> 11..60
 constexpr int kCombatPotUntargeted = 61;    // + p (0..4) -> 61..65
 constexpr int kCombatPotTargeted = 66;      // + p*5 + t -> 66..90
 constexpr int kCombatPickCard = 91;         // + idx (0..95) -> 91..186
-constexpr int kCombatConfirmSelect = 187;
-constexpr int kNumCombatActions = 188;
+constexpr int kCombatPickCardLegacyCap = 96;
+constexpr int kCombatConfirmSelect = 187;   // Fixed for backward-compatible action_history replay!
+constexpr int kCombatPickCardOverflow = 188;  // + (idx - 96) for idx in [96, kMaxSelect)
+constexpr int kNumCombatActions = kCombatPickCardOverflow + (kMaxSelect - kCombatPickCardLegacyCap);
+
+inline constexpr int combatPickCardActionId(int idx) {
+    return (idx < kCombatPickCardLegacyCap)
+        ? (kCombatPickCard + idx)
+        : (kCombatPickCardOverflow + (idx - kCombatPickCardLegacyCap));
+}
+
+inline constexpr int combatPickCardIndexFromActionId(int actionId) {
+    if (actionId >= kCombatPickCard && actionId < kCombatPickCard + kCombatPickCardLegacyCap) {
+        return actionId - kCombatPickCard;
+    }
+    if (actionId >= kCombatPickCardOverflow &&
+        actionId < kCombatPickCardOverflow + (kMaxSelect - kCombatPickCardLegacyCap)) {
+        return kCombatPickCardLegacyCap + (actionId - kCombatPickCardOverflow);
+    }
+    return -1;
+}
 
 // Upper Action IDs (0..164)
 constexpr int kUpperMap = 0;                // + col (0..6) -> 0..6
@@ -182,7 +203,7 @@ struct CombatBoardObs {
     std::int32_t n_legal = 0;
     std::int16_t legal_action_id[kMaxCombatLegal]{};
     std::int8_t legal_verb[kMaxCombatLegal]{};
-    std::int8_t legal_src[kMaxCombatLegal]{};
+    std::int16_t legal_src[kMaxCombatLegal]{};
     std::int8_t legal_tgt[kMaxCombatLegal]{};
 };
 
@@ -788,7 +809,7 @@ inline void encodeCombatBoard(
         if (nl >= kMaxCombatLegal) return;
         out.legal_action_id[nl] = static_cast<std::int16_t>(aid);
         out.legal_verb[nl] = static_cast<std::int8_t>(verb);
-        out.legal_src[nl] = static_cast<std::int8_t>(src);
+        out.legal_src[nl] = static_cast<std::int16_t>(src);
         out.legal_tgt[nl] = static_cast<std::int8_t>(tgt);
         ++nl;
     };
@@ -827,9 +848,14 @@ inline void encodeCombatBoard(
         } else if (bc.inputState == InputState::CARD_SELECT) {
             out.select_task = static_cast<std::int16_t>(
                 std::clamp(static_cast<int>(bc.cardSelectInfo.cardSelectTask), 0, kSelectTaskVocab - 1));
-            const auto choices = sts::search::combatChoices(bc, sts::search::CombatChoiceContract::FixedPolicySlots);
+            const auto choices = sts::search::combatChoices(bc, sts::search::CombatChoiceContract::NativeHandles);
+            if (static_cast<int>(choices.cards.size()) > kMaxSelect) {
+                throw std::runtime_error(
+                    "v2 combat select capacity " + std::to_string(kMaxSelect) +
+                    " exceeded after equivalence: " + std::to_string(choices.cards.size()) + " distinct");
+            }
             out.select_zone = static_cast<std::int16_t>(choices.zone);
-            const int nch = std::min(static_cast<int>(choices.cards.size()), kMaxSelect);
+            const int nch = static_cast<int>(choices.cards.size());
             out.n_select = nch;
 
             if (isMulti) {
@@ -847,7 +873,7 @@ inline void encodeCombatBoard(
                     out.select_flt[i][3] = 0.0f;
                     out.select_flt[i][4] = picked ? 1.0f : 0.0f;
                     if (!picked && selectedCount < maxPick) {
-                        pushAction(kCombatPickCard + i, 5, i, -1);
+                        pushAction(combatPickCardActionId(i), 5, i, -1);
                     }
                 }
                 if (canConfirm || nl == 0) {
@@ -862,7 +888,7 @@ inline void encodeCombatBoard(
                     out.select_flt[i][2] = 0.0f;
                     out.select_flt[i][3] = ch.skip ? 1.0f : 0.0f;
                     out.select_flt[i][4] = 0.0f;
-                    pushAction(kCombatPickCard + i, 5, i, -1);
+                    pushAction(combatPickCardActionId(i), 5, i, -1);
                 }
             }
         }

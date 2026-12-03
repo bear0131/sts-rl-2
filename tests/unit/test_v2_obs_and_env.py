@@ -868,6 +868,79 @@ class TestV2ObsAndEnv(unittest.TestCase):
         # Draining again is empty
         self.assertEqual(env.drain_notable_inventories(), [])
 
+    def test_v2_select_cap96_overflow_preserves_all_distinct_and_confirm_id(self):
+        # V2-SELECT-CAP96: >96 distinct equivalent cards in CARD_SELECT (e.g., Headbutt / Exhume /
+        # Liquid Memories under Dead Branch + Snecko Eye) must neither throw SIGABRT nor silently
+        # truncate candidates, must use int16 legal_src (>127 safe), and must keep
+        # COMBAT_CONFIRM_SELECT == 187 and legacy pick IDs 91..186 unchanged!
+        self.assertEqual(C.COMBAT_PICK_CARD, 91)
+        self.assertEqual(C.COMBAT_CONFIRM_SELECT, 187)
+        self.assertEqual(C.COMBAT_PICK_CARD_OVERFLOW, 188)
+        self.assertGreaterEqual(C.MAX_SELECT, 384)
+
+        env = C.VecStsEnv(1, ascension=20, base_seed=560561, num_threads=1)
+        jw = C.encounter_id_by_name("JAW_WORM")
+        headbutt = C.card_id_by_name("HEADBUTT")
+        env.test_enter_battle(0, jw)
+        env.test_set_energy(0, 3)
+        env.test_set_monster_hp(0, 0, 100)
+        env.test_set_hand(0, [(headbutt, 0, 0)])
+
+        # Build 140 distinct (card_id, upgraded) cards (>96 AND >127 int8 max) plus duplicates.
+        card_names = [
+            "STRIKE_RED", "DEFEND_RED", "BASH", "ANGER", "ARMAMENTS", "BODY_SLAM", "CLASH",
+            "CLEAVE", "CLOTHESLINE", "FLEX", "HAVOC", "HEADBUTT", "HEAVY_BLADE", "IRON_WAVE",
+            "PERFECTED_STRIKE", "POMMEL_STRIKE", "SHRUG_IT_OFF", "SWORD_BOOMERANG", "THUNDERCLAP",
+            "TRUE_GRIT", "TWIN_STRIKE", "WARCRY", "WILD_STRIKE", "BATTLE_TRANCE", "BLOOD_FOR_BLOOD",
+            "BLOODLETTING", "BURNING_PACT", "CARNAGE", "COMBUST", "DARK_EMBRACE", "DISARM",
+            "DROPKICK", "DUAL_WIELD", "ENTRENCH", "EVOLVE", "FEEL_NO_PAIN", "FIRE_BREATHING",
+            "FLAME_BARRIER", "GHOSTLY_ARMOR", "HEMOKINESIS", "INFLAME", "INTIMIDATE", "METALLICIZE",
+            "POWER_THROUGH", "PUMMEL", "RAGE", "RAMPAGE", "RECKLESS_CHARGE", "RUPTURE",
+            "SECOND_WIND", "SEEING_RED", "SENTINEL", "SEVER_SOUL", "SHOCKWAVE", "SPOT_WEAKNESS",
+            "UPPERCUT", "WHIRLWIND", "BARRICADE", "BERSERK", "BLUDGEON", "BRUTALITY", "CORRUPTION",
+            "DEMON_FORM", "DOUBLE_TAP", "EXHUME", "FEED", "FIEND_FIRE", "IMMOLATE", "IMPERVIOUS",
+            "JUGGERNAUT",
+        ]
+        discard_cards = []
+        for nm in card_names:
+            cid = C.card_id_by_name(nm)
+            discard_cards.append((cid, 0))
+            discard_cards.append((cid, 1))
+        # Append 20 duplicate copies to confirm equivalence compaction still runs without dropping distinct entries.
+        discard_cards.extend(discard_cards[:20])
+        env.test_set_discard(0, discard_cards)
+
+        # Play Headbutt on Jaw Worm (targeted idx 0) -> enters CARD_SELECT over discardPile (140 distinct + Headbutt itself if already discarded? Wait: Headbutt moves to discard AFTER card select finishes).
+        play_hb = C.COMBAT_PLAY_TARGETED + 0 * 5 + 0
+        env.step_all(np.array([play_hb], dtype=np.int32), False)
+
+        cb = env.encode_combat_batch(_slot_arr(0))
+        nsel = int(cb["n_select"][0])
+        nleg = int(cb["n_legal"][0])
+        self.assertEqual(nsel, 140)
+        self.assertEqual(nleg, 140)
+        self.assertEqual(cb["legal_src"].dtype, np.int16)
+
+        aids = cb["legal_action_id"][0, :nleg].tolist()
+        srcs = cb["legal_src"][0, :nleg].tolist()
+        # Legacy indices 0..95 keep exact 91..186 IDs; overflow 96..139 map to 188..231 (skipping 187!)
+        self.assertEqual(aids[:96], list(range(91, 187)))
+        self.assertNotIn(C.COMBAT_CONFIRM_SELECT, aids)
+        self.assertEqual(aids[96:], list(range(188, 188 + (140 - 96))))
+        self.assertEqual(srcs, list(range(140)))
+
+        # Pick overflow candidate idx=130 (>127, action_id=222) and verify exact card placed on top of draw pile!
+        pick_idx = 130
+        expected_card_id = int(cb["select_id"][0, pick_idx])
+        pick_aid = int(cb["legal_action_id"][0, pick_idx])
+        self.assertEqual(pick_aid, 188 + (pick_idx - 96))
+
+        env.step_all(np.array([pick_aid], dtype=np.int32), False)
+        cb_after = env.encode_combat_batch(_slot_arr(0))
+        self.assertEqual(int(cb_after["n_select"][0]), 0)
+        self.assertGreaterEqual(int(cb_after["n_known_top"][0]), 1)
+        self.assertEqual(int(cb_after["known_top_id"][0, 0]), expected_card_id)
+
 
 if __name__ == "__main__":
     unittest.main()
