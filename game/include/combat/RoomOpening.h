@@ -453,7 +453,7 @@ inline void prepareOpeningRelics(BattleContext &bc, const RoomView &gc, BossPred
             break;
 
         case R::TWISTED_FUNNEL:
-            bc.addToBot(OpeningAction::create(OpeningAction::EnemyDebuff, int(MS::POISON), 4, true));
+            bc.addToBot(OpeningAction::create(OpeningAction::EnemyDebuff, int(MS::POISON), 4, false));
             break;
 
         default:

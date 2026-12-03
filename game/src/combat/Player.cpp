@@ -458,15 +458,24 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
                 bc.addToTop(Actions::DecrementStatus<PS::REGEN>());
                 break;
 
-                //case RetainCardPower -> if not has relic runic pyramid and not has power equilibrium, addToBot retain cards action
+            case PS::WELL_LAID_PLANS:
+                if (!hasRelic<R::RUNIC_PYRAMID>() && !hasStatus<PS::EQUILIBRIUM>()) {
+                    bc.addToBot({[amount](BattleContext &ctx) {
+                        if (ctx.cards.cardsInHand <= 0) return;
+                        ctx.openSimpleCardSelectScreen(CardSelectTask::RETAIN, std::min(amount, ctx.cards.cardsInHand));
+                        ctx.cardSelectInfo.canPickZero = true;
+                        ctx.cardSelectInfo.canPickAnyNumber = false;
+                    }});
+                }
+                break;
 
             case PS::RITUAL:
                 bc.addToBot(Actions::BuffPlayer<PS::STRENGTH>(amount));
                 break;
                 // case TheBomb
 
-            case PS::WRAITH_FORM: // todo does this debuff or just decrement?
-                bc.addToBot(Actions::DecrementStatus<PS::DEXTERITY>(amount));
+            case PS::WRAITH_FORM:
+                bc.addToBot(Actions::DebuffPlayer<PS::DEXTERITY>(-amount, false));
                 break;
 
             default:
@@ -685,7 +694,16 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 removeStatus<PS::NEXT_TURN_BLOCK>();
                 break;
 
-                // todo  case NightMarePower: this.bc.addToBot(new MakeTempCardInHandAction(this.card, this.amount)); bc.addToBot remove power
+            case PS::NIGHTMARE:
+                if (!nightmareCards.empty()) {
+                    const auto copies = nightmareCards;
+                    nightmareCards.clear();
+                    for (const auto &nc : copies) {
+                        bc.addToBot(Actions::MakeTempCardInHand(nc, 3));
+                    }
+                }
+                removeStatus<PS::NIGHTMARE>();
+                break;
 
             case PS::PANACHE:
                 panacheCounter = 5;
@@ -758,7 +776,9 @@ void Player::applyStartOfTurnPostDrawPowers(BattleContext &bc) {
 
             case PS::TOOLS_OF_THE_TRADE:
                 bc.addToBot( Actions::DrawCards(pair.second) );
-//                bc.addToBot( Actions::SetState(InputState::CHOOSE_DISCARD_CARDS, pair.second) );
+                bc.addToBot({[n = pair.second](BattleContext &ctx) {
+                    ctx.triggerDiscardChoice(n, false);
+                }});
                 break;
 
             default:

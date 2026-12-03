@@ -261,16 +261,22 @@ struct Player {
 // intangible
     template <PlayerStatus s>
     void Player::setJustApplied(bool value) {
-        if (value) {
-            justAppliedBits |= (1ULL << static_cast<int>(s));
-        } else {
-            justAppliedBits &= ~(1ULL << static_cast<int>(s));
+        if constexpr (static_cast<int>(s) < 64) {
+            if (value) {
+                justAppliedBits |= (1ULL << static_cast<int>(s));
+            } else {
+                justAppliedBits &= ~(1ULL << static_cast<int>(s));
+            }
         }
     }
 
     template <PlayerStatus s>
     bool Player::wasJustApplied() const {
-        return justAppliedBits & (1ULL << static_cast<int>(s));
+        if constexpr (static_cast<int>(s) < 64) {
+            return justAppliedBits & (1ULL << static_cast<int>(s));
+        } else {
+            return false;
+        }
     }
 
     template<PlayerStatus s>

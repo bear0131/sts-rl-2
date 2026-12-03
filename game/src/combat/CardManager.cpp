@@ -430,9 +430,22 @@ void CardManager::draw(BattleContext &bc, int amount) {
 
         }
 
+        if (c.getId() == CardId::EVISCERATE) {
+            c.setCostForTurn(std::max(0, static_cast<int>(c.cost) - bc.player.cardsDiscardedThisTurn));
+        }
+
         // do we need to check this?
         if (cardsInHand < 10) {
             moveToHand(c);
+            if (c.getId() == CardId::ENDLESS_AGONY) {
+                bc.addToTop(Actions::MakeTempCardInHand(c.makeStatEquivalentCopy()));
+            } else if (c.getId() == CardId::DEUS_EX_MACHINA) {
+                const int miracles = c.isUpgraded() ? 3 : 2;
+                const int handIdx = cardsInHand - 1;
+                const auto uid = c.uniqueId;
+                bc.addToTop(Actions::MakeTempCardInHand(CardId::MIRACLE, bc.player.hasStatus<PS::MASTER_REALITY>(), miracles));
+                bc.addToTop(Actions::ExhaustSpecificCardInHand(handIdx, uid));
+            }
         } else {
             moveToDiscardPile(c);
         }

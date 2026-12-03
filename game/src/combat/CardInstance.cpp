@@ -320,7 +320,6 @@ bool CardInstance::canUse(const BattleContext &bc, int target, const bool inAuto
                             bc.monsters.arr[target].isDying())) return false;
     }
 
-    // todo grand finale, signature move, reflex, deus ex machina, tactician
     switch (getType()) {
         case CardType::ATTACK:
             if (bc.player.hasStatus<PS::ENTANGLED>()) {
@@ -329,9 +328,23 @@ bool CardInstance::canUse(const BattleContext &bc, int target, const bool inAuto
             if (getId() == CardId::CLASH && !canUseClash(bc)) {
                 return false;
             }
+            if (getId() == CardId::GRAND_FINALE && !bc.cards.drawPile.empty()) {
+                return false;
+            }
+            if (getId() == CardId::SIGNATURE_MOVE) {
+                for (int i = 0; i < bc.cards.cardsInHand; ++i) {
+                    const auto &other = bc.cards.hand[i];
+                    if (other.uniqueId != uniqueId && other.getType() == CardType::ATTACK) {
+                        return false;
+                    }
+                }
+            }
             break;
 
         case CardType::SKILL:
+            if (id == CardId::REFLEX || id == CardId::TACTICIAN || id == CardId::DEUS_EX_MACHINA) {
+                return false;
+            }
             if (id == CardId::SECRET_TECHNIQUE) {
                 const bool haveSkill = std::find_if(
                         bc.cards.drawPile.begin(),

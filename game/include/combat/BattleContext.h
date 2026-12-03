@@ -237,6 +237,8 @@ namespace sts {
         void noOpRollMove(); // called by monsters to manipulate the aiRng counter when their rollMove function doesn't do anything
 
         void onManualDiscard(const CardInstance &c);
+        void triggerDiscardChoice(int count, bool random = false);
+        void triggerChoke();
         void onCardDrawOrDiscard();
         void applyPowersToHand();
         void onShuffle();
@@ -355,9 +357,14 @@ namespace sts {
 
     template <MonsterStatus s>
     void BattleContext::debuffEnemy(int idx, int amount, bool isSourceMonster) {
-        // todo poison and snake skull
         Monster &e = monsters.arr[idx];
         if (!e.isTargetable()) return;
+
+        if constexpr (s == MS::POISON) {
+            if (!isSourceMonster && player.hasRelic<RelicId::SNECKO_SKULL>()) {
+                amount += 1;
+            }
+        }
 
         if (e.hasStatus<MS::ARTIFACT>()) {
             e.decrementStatus<MS::ARTIFACT>();
