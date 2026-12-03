@@ -326,7 +326,9 @@ Action Actions::NoOpRollMove() {
 }
 
 Action Actions::ChangeStance(Stance stance) {
-    return sts::Action();
+    return {[stance] (BattleContext &bc) {
+        bc.changeStance(stance);
+    }};
 }
 
 Action Actions::GainEnergy(int amount) {
@@ -427,33 +429,44 @@ Action Actions::MakeTempCardInHand(CardId card, bool upgraded, int amount) {
 }
 
 Action Actions::MakeTempCardInHand(CardInstance card, int amount) {
-    // todo master reality when the action is created
     return {[=](BattleContext &bc) {
+        CardInstance copy = card;
+        if (bc.player.hasStatus<PS::MASTER_REALITY>() && copy.canUpgrade()) {
+            copy.upgrade();
+        }
         for (int i = 0; i < amount; ++i) {
-            bc.cards.createTempCardInHand(bc, card);
+            bc.cards.createTempCardInHand(bc, copy);
         }
     }};
 }
 
 Action Actions::MakeTempCardInDrawPile(const CardInstance &c, int amount, bool shuffleInto) {
-    // the random calculation is done in an effect so it be wrong to do it here?
     return {[=](BattleContext &bc) {
+        CardInstance copy = c;
+        if (bc.player.hasStatus<PS::MASTER_REALITY>() && copy.canUpgrade()) {
+            copy.upgrade();
+        }
         for (int i = 0; i < amount; ++i) {
             if (shuffleInto) {
                 const int idx = bc.cards.drawPile.empty() ? 0 : bc.cardRandomRng.random(static_cast<int>(bc.cards.drawPile.size()-1));
-                bc.cards.createTempCardInDrawPile(idx, c);
+                bc.cards.createTempCardInDrawPile(idx, copy);
+            } else {
+                bc.cards.createTempCardInDrawPile(static_cast<int>(bc.cards.drawPile.size()), copy);
             }
-            // todo else
         }
-        if (amount > 0 && shuffleInto) bc.applyPowersToHand();
+        if (amount > 0) bc.applyPowersToHand();
     }};
 }
 
 Action Actions::MakeTempCardInDiscard(const CardInstance &c, int amount) {
     CardInstance c_copy(c);
-    return {[=](BattleContext &bc) { // todo maybe store by reference instead of copy if CardInstance is too big to fit directly in the lambda. Make a seperate space where the card will be stored
+    return {[=](BattleContext &bc) {
+        CardInstance copy = c_copy;
+        if (bc.player.hasStatus<PS::MASTER_REALITY>() && copy.canUpgrade()) {
+            copy.upgrade();
+        }
         for (int i = 0; i < amount; ++i) {
-            bc.cards.createTempCardInDiscard(c_copy);
+            bc.cards.createTempCardInDiscard(copy);
         }
         if (amount > 0) bc.applyPowersToHand();
     }};

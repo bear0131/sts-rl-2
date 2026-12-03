@@ -467,6 +467,9 @@ void Monster::attackedUnblockedHelper(BattleContext &bc, int damage) {
     if (hasStatus<MS::THORNS>()) {
         bc.addToTop(OpeningAction::create(OpeningAction::PlayerDamage, getStatus<MS::THORNS>()));
     }
+    if (hasStatus<MS::BLOCK_RETURN>()) {
+        bc.addToBot(Actions::GainBlock(getStatus<MS::BLOCK_RETURN>()));
+    }
     if (damage <= 0) return;
 
     if (hasStatus<MS::PLATED_ARMOR>()) {

@@ -244,3 +244,61 @@ def test_defect_a20_100_game_fuzz():
     completed, total_steps, max_floor = _fuzz_character("defect", target_games=100, n_envs=16, base_seed=20261204)
     assert completed >= 100
 
+
+WATCHER_ALL_CARDS = [
+    "SMITE", "THROUGH_VIOLENCE", "EXPUNGER", "MIRACLE", "INSIGHT", "SAFETY", "BETA", "OMEGA",
+    "BOWLING_BASH", "BRILLIANCE", "CARVE_REALITY", "CONCLUDE", "CONSECRATE", "CRUSH_JOINTS",
+    "CUT_THROUGH_FATE", "EMPTY_FIST", "ERUPTION", "FEAR_NO_EVIL", "FLURRY_OF_BLOWS",
+    "FLYING_SLEEVES", "FOLLOW_UP", "JUST_LUCKY", "LESSON_LEARNED", "RAGNAROK", "REACH_HEAVEN",
+    "SANDS_OF_TIME", "SASH_WHIP", "SIGNATURE_MOVE", "STRIKE_PURPLE", "TALK_TO_THE_HAND",
+    "TANTRUM", "WALLOP", "WEAVE", "WHEEL_KICK", "WINDMILL_STRIKE",
+    "ALPHA", "BLASPHEMY", "COLLECT", "CONJURE_BLADE", "CRESCENDO", "DECEIVE_REALITY",
+    "DEFEND_PURPLE", "DEUS_EX_MACHINA", "EMPTY_BODY", "EMPTY_MIND", "EVALUATE",
+    "FOREIGN_INFLUENCE", "HALT", "INDIGNATION", "INNER_PEACE", "JUDGMENT", "MEDITATE",
+    "OMNISCIENCE", "PERSEVERANCE", "PRAY", "PRESSURE_POINTS", "PROSTRATE", "PROTECT",
+    "SANCTITY", "SCRAWL", "SIMMERING_FURY", "SPIRIT_SHIELD", "SWIVEL", "THIRD_EYE",
+    "TRANQUILITY", "VAULT", "VIGILANCE", "WAVE_OF_THE_HAND", "WISH", "WORSHIP",
+    "WREATH_OF_FLAME",
+    "BATTLE_HYMN", "DEVA_FORM", "DEVOTION", "ESTABLISHMENT", "FASTING", "FORESIGHT",
+    "LIKE_WATER", "MASTER_REALITY", "MENTAL_FORTRESS", "NIRVANA", "RUSHDOWN", "STUDY",
+]
+
+
+def test_watcher_stances_mantra_and_halt():
+    env = N.VecStsEnv(1, ascension=20, base_seed=13579, num_threads=1, character="watcher")
+    info = env.slot_info(0)
+    assert info["max_hp"] == 68  # Watcher 72 - 4 (A14)
+    jw = N.encounter_id_by_name("JAW_WORM")
+    env.test_enter_battle(0, jw)
+    env.test_set_monster_hp(0, 0, 500)
+    env.test_set_energy(0, 10)
+    env.test_set_turn_and_block(0, 0, 0)
+    env.test_set_hand(0, [
+        (N.card_id_by_name("MENTAL_FORTRESS"), 0, 0),  # +4 block per stance change (cost 1 -> 9)
+        (N.card_id_by_name("VIGILANCE"), 0, 0),        # +8 block, Calm (+4 MF = 12) (cost 2 -> 7)
+        (N.card_id_by_name("ERUPTION"), 0, 0),         # exit Calm (+2), Wrath (+4 MF = 16) (cost 2 -> 7)
+        (N.card_id_by_name("HALT"), 0, 0),             # in Wrath: +3 +9 = +12 -> 28 block (cost 0 -> 7)
+        (N.card_id_by_name("WORSHIP"), 0, 0),          # +5 mantra (cost 2 -> 5)
+        (N.card_id_by_name("WORSHIP"), 0, 0),          # +5 mantra -> Divinity (+3 energy, +4 MF = 32 block) (cost 2 -> 6)
+    ])
+    env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    env.test_step_slot(0, N.COMBAT_PLAY_TARGETED + 0 * 5 + 0, False)
+    env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    cb = env.encode_combat_batch(_slot_arr(0))
+    assert np.all(np.isfinite(cb["player_flt"]))
+    assert cb["player_flt"][0, 0] * 50.0 == pytest.approx(32.0, abs=1e-3)
+    assert cb["player_flt"][0, 2] * 10.0 == pytest.approx(6.0, abs=1e-3)
+
+
+def test_watcher_all_75_cards_and_tokens_playable_smoke():
+    _smoke_all_cards("watcher", WATCHER_ALL_CARDS, unplayable={"DEUS_EX_MACHINA", "SIGNATURE_MOVE"})
+
+
+def test_watcher_a20_100_game_fuzz():
+    """Play 100 full A20 Watcher runs with random legal policies: 0 crashes, 0 unimplemented cards, 0 softlocks."""
+    completed, total_steps, max_floor = _fuzz_character("watcher", target_games=100, n_envs=16, base_seed=20261205)
+    assert completed >= 100
+

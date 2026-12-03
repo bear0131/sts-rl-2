@@ -239,6 +239,9 @@ namespace sts {
         void onManualDiscard(const CardInstance &c);
         void triggerDiscardChoice(int count, bool random = false);
         void triggerChoke();
+        void changeStance(Stance newStance);
+        void gainMantra(int amount);
+        void triggerScry(int count);
         void onCardDrawOrDiscard();
         void applyPowersToHand();
         void onShuffle();

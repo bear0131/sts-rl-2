@@ -273,6 +273,7 @@ inline void prepareOpeningRelics(BattleContext &bc, const RoomView &gc, BossPred
 
         case R::DAMARU:
             p.buff<PS::MANTRA>(1);
+            p.totalMantraGained += 1;
             break;
 
         case R::DATA_DISK:
@@ -552,6 +553,8 @@ inline void startRoomBattle(BattleContext &bc, const RoomView &gc, MonsterEncoun
     bc.player.lightningChanneledThisCombat = 0;
     bc.player.clawBonus = 0;
     bc.player.powersPlayedThisCombat = 0;
+    bc.player.lessonLearnedUpgrades = 0;
+    bc.player.devaFormEnergyPerTurn = 1;
     bc.player.hoveringKiteTriggeredThisTurn = false;
     bc.player.emotionChipTriggered = false;
     bc.player.damagedLastTurn = false;

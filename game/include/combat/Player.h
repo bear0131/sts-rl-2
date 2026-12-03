@@ -166,6 +166,7 @@ struct Player {
         int16_t lightningChanneledThisCombat = 0;
         int16_t clawBonus = 0;
         int16_t powersPlayedThisCombat = 0;
+        int8_t lessonLearnedUpgrades = 0;
         bool hoveringKiteTriggeredThisTurn = false;
         bool emotionChipTriggered = false;
         bool damagedLastTurn = false;

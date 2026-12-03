@@ -91,7 +91,9 @@ void Player::gainBlock(BattleContext &bc, int amount) {
         bc.addToBot(OpeningAction::create(OpeningAction::RandomDamage, getStatus<PS::JUGGERNAUT>()));
     }
 
-    // todo watcher weak power
+    if (hasStatus<PS::WAVE_OF_THE_HAND>()) {
+        bc.addToBot(Actions::DebuffAllEnemy<MS::WEAK>(getStatus<PS::WAVE_OF_THE_HAND>(), false));
+    }
 }
 
 void Player::gainGold(BattleContext &bc, int amount) {
@@ -685,6 +687,10 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
             case PS::RITUAL:
                 bc.addToBot(Actions::BuffPlayer<PS::STRENGTH>(amount));
                 break;
+
+            case PS::STUDY:
+                bc.addToBot(Actions::MakeTempCardInDrawPile(CardInstance(CardId::INSIGHT), amount, true));
+                break;
                 // case TheBomb
 
             case PS::WRAITH_FORM:
@@ -776,8 +782,7 @@ void Player::applyStartOfTurnRelics(BattleContext &bc) {
     }
 
     if (hasRelic<R::DAMARU>()) {
-        bc.addToBot( Actions::BuffPlayer<PS::MANTRA>(1) );
-        // todo handle mantra change stance
+        bc.addToBot({[](BattleContext &ctx) { ctx.gainMantra(1); }});
     }
 
     if (hasRelic<R::EMOTION_CHIP>()) {
@@ -869,12 +874,22 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 //  add energy dont need? just change energy per turn instead
                 break;
 
-            case PS::FORESIGHT:
-                if (bc.cards.drawPile.empty()) {
-                    bc.addToTop( Actions::SetState(InputState::SHUFFLE_DISCARD_TO_DRAW) );
-                }
-//                bc.addToBot( Actions::SetState(InputState::SCRY, pair.second) ); // tood
+            case PS::FORESIGHT: {
+                const int scryAmt = pair.second;
+                bc.addToBot({[scryAmt](BattleContext &ctx) {
+                    if (ctx.cards.drawPile.empty() && !ctx.cards.discardPile.empty()) {
+                        ctx.onShuffle();
+                        ctx.cards.moveDiscardPileIntoToDrawPile();
+                        java::Collections::shuffle(
+                            ctx.cards.drawPile.begin(),
+                            ctx.cards.drawPile.end(),
+                            java::Random(ctx.shuffleRng.randomLong()));
+                        ctx.cards.knownDrawTop = 0;
+                    }
+                    ctx.triggerScry(scryAmt);
+                }});
                 break;
+            }
 
             case PS::FLAME_BARRIER:
                 removeStatus<PS::FLAME_BARRIER>();
@@ -997,8 +1012,8 @@ void Player::applyStartOfTurnPostDrawPowers(BattleContext &bc) {
                 bc.addToBot( Actions::BuffPlayer<PS::STRENGTH>(pair.second) );
                 break;
 
-            case PS::DEVOTION: // the implementation of this is really weird in the game code
-                bc.addToBot( Actions::BuffPlayer<PS::MANTRA>(pair.second) ); // todo make buffing mantra switch stance
+            case PS::DEVOTION:
+                bc.addToBot({[amt = pair.second](BattleContext &ctx) { ctx.gainMantra(amt); }});
                 break;
 
             case PS::DRAW_CARD_NEXT_TURN:
@@ -1033,7 +1048,7 @@ void Player::rechargeEnergy(BattleContext &bc) {
     // ****** Player powers onEnergyRecharge ******
     if (hasStatus<PS::COLLECT>()) {
         decrementStatus<PS::COLLECT>();
-        bc.addToBot(Actions::MakeTempCardInHand(CardId::MIRACLE) );
+        bc.addToBot(Actions::MakeTempCardInHand(CardId::MIRACLE, true, 1));
     }
 
     if (hasStatus<PS::DEVA>()) {

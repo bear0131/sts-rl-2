@@ -489,6 +489,7 @@ namespace sts {
             case CardId::BOOT_SEQUENCE:
             case CardId::DRAMATIC_ENTRANCE:
             case CardId::MIND_BLAST:
+            case CardId::PRIDE:
             case CardId::WRITHE:
                 return true;
 
@@ -559,6 +560,7 @@ namespace sts {
             case CardId::DOPPELGANGER:
             case CardId::MALAISE:
             case CardId::NIGHTMARE:
+            case CardId::TERROR:
 
             case CardId::BOOT_SEQUENCE:
             case CardId::CHILL:
@@ -703,142 +705,238 @@ namespace sts {
 
     static constexpr int getEnergyCost(CardId id, bool upgraded) {
         switch (id) {
+            case CardId::ADRENALINE:
             case CardId::ANGER:
             case CardId::BACKSTAB:
             case CardId::BANDAGE_UP:
             case CardId::BATTLE_TRANCE:
+            case CardId::BEAM_CELL:
             case CardId::BERSERK:
             case CardId::BLIND:
             case CardId::BLOODLETTING:
+            case CardId::BOOT_SEQUENCE:
             case CardId::BRUTALITY:
+            case CardId::CALCULATED_GAMBLE:
+            case CardId::CHILL:
             case CardId::CLASH:
+            case CardId::CLAW:
+            case CardId::CONCENTRATE:
+            case CardId::CONSECRATE:
             case CardId::DARK_SHACKLES:
             case CardId::DEEP_BREATH:
+            case CardId::DEFLECT:
             case CardId::DRAMATIC_ENTRANCE:
+            case CardId::ENDLESS_AGONY:
             case CardId::ENLIGHTENMENT:
+            case CardId::ESCAPE_PLAN:
             case CardId::FINESSE:
+            case CardId::FISSION:
             case CardId::FLASH_OF_STEEL:
             case CardId::FLEX:
+            case CardId::FLURRY_OF_BLOWS:
+            case CardId::FOREIGN_INFLUENCE:
             case CardId::FORETHOUGHT:
+            case CardId::FTL:
             case CardId::GOOD_INSTINCTS:
+            case CardId::GO_FOR_THE_EYES:
+            case CardId::GRAND_FINALE:
+            case CardId::HALT:
             case CardId::IMPATIENCE:
             case CardId::INSIGHT:
             case CardId::INTIMIDATE:
             case CardId::JACK_OF_ALL_TRADES:
             case CardId::JAX:
+            case CardId::JUST_LUCKY:
+            case CardId::MASTERFUL_STAB:
             case CardId::MASTER_OF_STRATEGY:
             case CardId::MIRACLE:
+            case CardId::NEUTRALIZE:
             case CardId::OFFERING:
+            case CardId::OVERCLOCK:
             case CardId::PANACEA:
             case CardId::PANACHE:
             case CardId::PANIC_BUTTON:
+            case CardId::PREPARED:
+            case CardId::PROSTRATE:
             case CardId::PURITY:
             case CardId::RAGE:
+            case CardId::REBOOT:
             case CardId::RECKLESS_CHARGE:
             case CardId::SADISTIC_NATURE:
             case CardId::SECRET_TECHNIQUE:
             case CardId::SECRET_WEAPON:
+            case CardId::SEEK:
+            case CardId::SHIV:
+            case CardId::SLICE:
+            case CardId::STEAM_BARRIER:
             case CardId::SWIFT_STRIKE:
             case CardId::THINKING_AHEAD:
+            case CardId::THROUGH_VIOLENCE:
             case CardId::TRIP:
+            case CardId::TURBO:
             case CardId::VIOLENCE:
             case CardId::WARCRY:
+            case CardId::WEAVE:
                 return 0;
 
-            case CardId::DEFEND_BLUE:
-            case CardId::DEFEND_GREEN:
-            case CardId::DEFEND_PURPLE:
-            case CardId::DEFEND_RED:
-            case CardId::DOUBLE_TAP:
-            case CardId::STRIKE_BLUE:
-            case CardId::STRIKE_GREEN:
-            case CardId::STRIKE_PURPLE:
-            case CardId::STRIKE_RED:
-            case CardId::SWORD_BOOMERANG:
-            case CardId::TRUE_GRIT:
-            case CardId::WILD_STRIKE:
-                return 1;
-
-            case CardId::BASH:
-            case CardId::BETA:
-            case CardId::CARNAGE:
-            case CardId::CHRYSALIS:
-            case CardId::CLOTHESLINE:
-            case CardId::FIEND_FIRE:
-            case CardId::FLAME_BARRIER:
-            case CardId::HAND_OF_GREED:
-            case CardId::HEAVY_BLADE:
-            case CardId::IMMOLATE:
-            case CardId::IMPERVIOUS:
-            case CardId::JUGGERNAUT:
-            case CardId::METAMORPHOSIS:
-            case CardId::PERFECTED_STRIKE:
-            case CardId::REAPER:
-            case CardId::SHOCKWAVE:
-            case CardId::THE_BOMB:
-            case CardId::UPPERCUT:
-            case CardId::SEARING_BLOW:
-            case CardId::SEVER_SOUL:
-                return 2;
-
-            case CardId::BARRICADE:
-            case CardId::CORRUPTION:
-                return upgraded ? 2 : 3;
-
-            case CardId::BLUDGEON:
-            case CardId::OMEGA:
-            case CardId::WRAITH_FORM:
-            case CardId::DEMON_FORM:
-                return 3;
-
-            case CardId::BLOOD_FOR_BLOOD:
-                return upgraded ? 3 : 4;
+            case CardId::ALCHEMIZE:
+            case CardId::BODY_SLAM:
+            case CardId::CRESCENDO:
+            case CardId::DISTRACTION:
+            case CardId::DOUBLE_ENERGY:
+            case CardId::DUALCAST:
+            case CardId::EXHUME:
+            case CardId::HAVOC:
+            case CardId::INFERNAL_BLADE:
+            case CardId::MADNESS:
+            case CardId::MASTER_REALITY:
+            case CardId::PHANTASMAL_KILLER:
+            case CardId::RECURSION:
+            case CardId::RECYCLE:
+            case CardId::RUSHDOWN:
+            case CardId::SCRAWL:
+            case CardId::SEEING_RED:
+            case CardId::SETUP:
+            case CardId::TERROR:
+            case CardId::TOOLS_OF_THE_TRADE:
+            case CardId::TRANQUILITY:
+            case CardId::WHITE_NOISE:
+            case CardId::ZAP:
+                return upgraded ? 0 : 1;
 
             case CardId::APOTHEOSIS:
+            case CardId::BETA:
+            case CardId::DARK_EMBRACE:
+            case CardId::ENTRENCH:
+            case CardId::ENVENOM:
+            case CardId::ERUPTION:
+            case CardId::FUSION:
             case CardId::MAGNETISM:
             case CardId::MAYHEM:
             case CardId::MIND_BLAST:
-            case CardId::DARK_EMBRACE:
-            case CardId::ENTRENCH:
+            case CardId::STUDY:
                 return upgraded ? 1 : 2;
 
-            case CardId::HAVOC:
-            case CardId::SEEING_RED:
-            case CardId::BODY_SLAM:
-            case CardId::EXHUME:
-            case CardId::INFERNAL_BLADE:
-            case CardId::MADNESS:
-                return upgraded ? 0 : 1;
+            case CardId::ALL_FOR_ONE:
+            case CardId::A_THOUSAND_CUTS:
+            case CardId::BASH:
+            case CardId::BOUNCING_FLASK:
+            case CardId::BUFFER:
+            case CardId::CARNAGE:
+            case CardId::CHOKE:
+            case CardId::CHRYSALIS:
+            case CardId::CLOTHESLINE:
+            case CardId::CONSUME:
+            case CardId::CORPSE_EXPLOSION:
+            case CardId::CRIPPLING_CLOUD:
+            case CardId::DASH:
+            case CardId::DOOM_AND_GLOOM:
+            case CardId::ELECTRODYNAMICS:
+            case CardId::EQUILIBRIUM:
+            case CardId::FASTING:
+            case CardId::FIEND_FIRE:
+            case CardId::FLAME_BARRIER:
+            case CardId::GLACIER:
+            case CardId::HAND_OF_GREED:
+            case CardId::HEAVY_BLADE:
+            case CardId::HYPERBEAM:
+            case CardId::IMMOLATE:
+            case CardId::IMPERVIOUS:
+            case CardId::JUGGERNAUT:
+            case CardId::LEG_SWEEP:
+            case CardId::LESSON_LEARNED:
+            case CardId::METAMORPHOSIS:
+            case CardId::PERFECTED_STRIKE:
+            case CardId::PREDATOR:
+            case CardId::PROTECT:
+            case CardId::RAINBOW:
+            case CardId::REACH_HEAVEN:
+            case CardId::REAPER:
+            case CardId::RIDDLE_WITH_HOLES:
+            case CardId::SEARING_BLOW:
+            case CardId::SEVER_SOUL:
+            case CardId::SHOCKWAVE:
+            case CardId::SIGNATURE_MOVE:
+            case CardId::SNEAKY_STRIKE:
+            case CardId::SPIRIT_SHIELD:
+            case CardId::STREAMLINE:
+            case CardId::SWIVEL:
+            case CardId::THE_BOMB:
+            case CardId::UPPERCUT:
+            case CardId::VIGILANCE:
+            case CardId::WALLOP:
+            case CardId::WHEEL_KICK:
+            case CardId::WINDMILL_STRIKE:
+            case CardId::WORSHIP:
+                return 2;
 
+            case CardId::BARRICADE:
+            case CardId::BULLET_TIME:
+            case CardId::CORRUPTION:
+            case CardId::CREATIVE_AI:
+            case CardId::NIGHTMARE:
+            case CardId::VAULT:
+                return upgraded ? 2 : 3;
 
-            case CardId::WHIRLWIND:
-            case CardId::TRANSMUTATION:
+            case CardId::BLUDGEON:
+            case CardId::DEMON_FORM:
+            case CardId::DEVA_FORM:
+            case CardId::ECHO_FORM:
+            case CardId::EVISCERATE:
+            case CardId::OMEGA:
+            case CardId::RAGNAROK:
+            case CardId::SUNDER:
+            case CardId::THUNDER_STRIKE:
+            case CardId::WISH:
+            case CardId::WRAITH_FORM:
+                return 3;
+
+            case CardId::BLOOD_FOR_BLOOD:
+            case CardId::OMNISCIENCE:
+                return upgraded ? 3 : 4;
+
+            case CardId::FORCE_FIELD:
+            case CardId::SANDS_OF_TIME:
+                return 4;
+
+            case CardId::METEOR_STRIKE:
+                return 5;
+
+            case CardId::COLLECT:
+            case CardId::CONJURE_BLADE:
+            case CardId::DOPPELGANGER:
             case CardId::MALAISE:
             case CardId::MULTI_CAST:
             case CardId::REINFORCED_BODY:
+            case CardId::SKEWER:
+            case CardId::TEMPEST:
+            case CardId::TRANSMUTATION:
+            case CardId::WHIRLWIND:
                 return -1;
 
             case CardId::BURN:
             case CardId::DAZED:
+            case CardId::DEUS_EX_MACHINA:
+            case CardId::REFLEX:
+            case CardId::TACTICIAN:
             case CardId::VOID:
             case CardId::WOUND:
                 return -2;
 
             case CardId::ASCENDERS_BANE:
             case CardId::CLUMSY:
+            case CardId::CURSE_OF_THE_BELL:
             case CardId::DECAY:
             case CardId::DOUBT:
             case CardId::INJURY:
+            case CardId::NECRONOMICURSE:
             case CardId::NORMALITY:
             case CardId::PAIN:
             case CardId::PARASITE:
             case CardId::REGRET:
             case CardId::SHAME:
             case CardId::WRITHE:
-            case CardId::NECRONOMICURSE:
-            case CardId::CURSE_OF_THE_BELL:
                 return -3;
-
 
             default:
                 return 1;
