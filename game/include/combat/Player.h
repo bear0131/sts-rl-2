@@ -111,7 +111,7 @@ struct Player {
         std::vector<PlayerStatus> endTurnPowerOrder;
         static constexpr int endTurnPowerPriority(PlayerStatus status) {
             switch (status) {
-                case PS::BURST: case PS::COMBUST: case PS::DOUBLE_TAP:
+                case PS::AMPLIFY: case PS::BURST: case PS::COMBUST: case PS::DOUBLE_TAP:
                 case PS::ENTANGLED: case PS::EQUILIBRIUM:
                 case PS::LIKE_WATER: case PS::LOSE_DEXTERITY: case PS::LOSE_STRENGTH:
                 case PS::NO_DRAW: case PS::OMEGA: case PS::RAGE:
@@ -235,8 +235,21 @@ struct Player {
         void useEnergy(int amount);
         void gainEnergy(int amount);
         void increaseOrbSlots(int amount);
+        void decreaseOrbSlots(int amount);
         void channelOrb(Orb orb);
+        void channelOrb(BattleContext &bc, Orb orb);
+        void channelOrbSlot(BattleContext &bc, OrbSlot slot);
+        void evokeOrb(BattleContext &bc);
+        void evokeWithoutRemovingOrb(BattleContext &bc);
+        void removeNextOrb();
+        void triggerOrbEvoke(BattleContext &bc, const OrbSlot &slot);
+        void triggerOrbStartOfTurn(BattleContext &bc, OrbSlot &slot);
+        void triggerOrbEndOfTurn(BattleContext &bc, OrbSlot &slot);
+        void triggerAllOrbsStartOfTurn(BattleContext &bc);
+        void triggerAllOrbsEndOfTurn(BattleContext &bc);
+        void triggerImpulse(BattleContext &bc, bool darkOnly = false);
         [[nodiscard]] bool hasEmptyOrb() const;
+        [[nodiscard]] int filledOrbCount() const { return orbCount; }
 
         void applyEndOfTurnPowers(BattleContext &bc);
         void applyAtEndOfRoundPowers();

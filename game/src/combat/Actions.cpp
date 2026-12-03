@@ -528,7 +528,7 @@ Action Actions::MonsterStartTurnAction() {
 
 Action Actions::TriggerEndOfTurnOrbsAction() {
     return {[] (BattleContext &bc) {
-        // todo
+        bc.player.triggerAllOrbsEndOfTurn(bc);
     }};
 }
 
@@ -1082,11 +1082,18 @@ Action Actions::UpgradeAllCardsInHand() {
 }
 
 Action Actions::EssenceOfDarkness(int darkOrbsPerSlot) {
-    return sts::Action();
+    return {[darkOrbsPerSlot] (BattleContext &bc) {
+        const int count = darkOrbsPerSlot * std::max(0, static_cast<int>(bc.player.orbSlots));
+        for (int i = 0; i < count; ++i) {
+            bc.player.channelOrb(bc, Orb::DARK);
+        }
+    }};
 }
 
 Action Actions::IncreaseOrbSlots(int count) {
-    return sts::Action();
+    return {[count] (BattleContext &bc) {
+        bc.player.increaseOrbSlots(count);
+    }};
 }
 
 Action Actions::SuicideAction(int monsterIdx, bool triggerRelics) {

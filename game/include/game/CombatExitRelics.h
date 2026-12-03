@@ -16,6 +16,9 @@ inline void applyCombatExitRelics(GameContext &g, const PlayerState &player, boo
     if (survived && g.hasRelic(RelicId::MEAT_ON_THE_BONE) && g.curHp <= g.maxHp / 2) {
         heal(12);
     }
+    if (survived && player.template hasStatus<PlayerStatus::SELF_REPAIR>()) {
+        heal(player.template getStatus<PlayerStatus::SELF_REPAIR>());
+    }
     for (auto &r : g.relics.relics) {
         switch (r.id) {
         case RelicId::ANCIENT_TEA_SET:

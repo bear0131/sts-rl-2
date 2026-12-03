@@ -122,15 +122,215 @@ void Player::gainEnergy(int amount) {
 }
 
 void Player::increaseOrbSlots(int amount) {
-    // todo
+    if (amount <= 0) return;
+    orbSlots = static_cast<int8_t>(std::min(MAX_ORB_SLOTS, static_cast<int>(orbSlots) + amount));
+}
+
+void Player::decreaseOrbSlots(int amount) {
+    if (amount <= 0) return;
+    orbSlots = static_cast<int8_t>(std::max(0, static_cast<int>(orbSlots) - amount));
+    while (orbCount > orbSlots) {
+        orbs[--orbCount] = OrbSlot{};
+    }
 }
 
 void Player::channelOrb(Orb orb) {
-    // todo
+    if (orbSlots <= 0 || orb == Orb::EMPTY) return;
+    ++orbsChanneledThisCombat;
+    if (orb == Orb::LIGHTNING) ++lightningChanneledThisCombat;
+    else if (orb == Orb::FROST) ++frostChanneledThisCombat;
+    OrbSlot slot{};
+    slot.type = orb;
+    slot.baseEvoke = (orb == Orb::DARK) ? 6 : 0;
+    if (orbCount < orbSlots) {
+        orbs[orbCount++] = slot;
+    } else {
+        // Without BattleContext (pre-combat opening relics), shift without evoke.
+        for (int i = 0; i + 1 < orbCount; ++i) orbs[i] = orbs[i + 1];
+        orbs[orbCount - 1] = slot;
+    }
+}
+
+void Player::channelOrbSlot(BattleContext &bc, OrbSlot slot) {
+    if (orbSlots <= 0 || slot.type == Orb::EMPTY) return;
+    ++orbsChanneledThisCombat;
+    if (slot.type == Orb::LIGHTNING) ++lightningChanneledThisCombat;
+    else if (slot.type == Orb::FROST) ++frostChanneledThisCombat;
+    if (orbCount >= orbSlots) {
+        evokeOrb(bc);
+    }
+    if (orbCount < orbSlots) {
+        orbs[orbCount++] = slot;
+    }
+}
+
+void Player::channelOrb(BattleContext &bc, Orb orb) {
+    if (orbSlots <= 0 || orb == Orb::EMPTY) return;
+    OrbSlot slot{};
+    slot.type = orb;
+    slot.baseEvoke = (orb == Orb::DARK) ? 6 : 0;
+    channelOrbSlot(bc, slot);
+}
+
+void Player::triggerOrbEvoke(BattleContext &bc, const OrbSlot &slot) {
+    const int foc = getStatus<PS::FOCUS>();
+    const int amt = slot.evokeAmount(foc);
+    switch (slot.type) {
+        case Orb::LIGHTNING: {
+            if (hasStatus<PS::ELECTRO>()) {
+                bc.addToTop({[amt](BattleContext &ctx) {
+                    for (int i = 0; i < ctx.monsters.monsterCount; ++i) {
+                        auto &m = ctx.monsters.arr[i];
+                        if (!m.isDeadOrEscaped()) {
+                            int dmg = m.hasStatus<MS::LOCK_ON>() ? (amt * 3) / 2 : amt;
+                            m.damage(ctx, dmg);
+                        }
+                    }
+                }});
+            } else {
+                bc.addToTop({[amt](BattleContext &ctx) {
+                    const int target = ctx.monsters.getRandomMonsterIdx(ctx.cardRandomRng, true);
+                    if (target >= 0) {
+                        auto &m = ctx.monsters.arr[target];
+                        int dmg = m.hasStatus<MS::LOCK_ON>() ? (amt * 3) / 2 : amt;
+                        m.damage(ctx, dmg);
+                    }
+                }});
+            }
+            break;
+        }
+        case Orb::FROST:
+            bc.addToTop(Actions::GainBlock(amt));
+            break;
+        case Orb::DARK:
+            bc.addToTop({[amt](BattleContext &ctx) {
+                int best = -1;
+                int bestHp = std::numeric_limits<int>::max();
+                for (int i = 0; i < ctx.monsters.monsterCount; ++i) {
+                    const auto &m = ctx.monsters.arr[i];
+                    if (!m.isDeadOrEscaped() && m.curHp < bestHp) {
+                        bestHp = m.curHp;
+                        best = i;
+                    }
+                }
+                if (best >= 0) {
+                    auto &m = ctx.monsters.arr[best];
+                    int dmg = m.hasStatus<MS::LOCK_ON>() ? (amt * 3) / 2 : amt;
+                    m.damage(ctx, dmg);
+                }
+            }});
+            break;
+        case Orb::FUSION:
+            bc.addToTop(Actions::GainEnergy(amt));
+            break;
+        default:
+            break;
+    }
+}
+
+void Player::evokeOrb(BattleContext &bc) {
+    if (orbCount <= 0) return;
+    OrbSlot front = orbs[0];
+    for (int i = 0; i + 1 < orbCount; ++i) {
+        orbs[i] = orbs[i + 1];
+    }
+    orbs[--orbCount] = OrbSlot{};
+    triggerOrbEvoke(bc, front);
+}
+
+void Player::evokeWithoutRemovingOrb(BattleContext &bc) {
+    if (orbCount <= 0) return;
+    triggerOrbEvoke(bc, orbs[0]);
+}
+
+void Player::removeNextOrb() {
+    if (orbCount <= 0) return;
+    for (int i = 0; i + 1 < orbCount; ++i) {
+        orbs[i] = orbs[i + 1];
+    }
+    orbs[--orbCount] = OrbSlot{};
+}
+
+void Player::triggerOrbStartOfTurn(BattleContext &bc, OrbSlot &slot) {
+    if (slot.type == Orb::FUSION) {
+        bc.addToBot(Actions::GainEnergy(1));
+    }
+}
+
+void Player::triggerOrbEndOfTurn(BattleContext &bc, OrbSlot &slot) {
+    const int foc = getStatus<PS::FOCUS>();
+    const int amt = slot.passiveAmount(foc);
+    switch (slot.type) {
+        case Orb::LIGHTNING: {
+            if (hasStatus<PS::ELECTRO>()) {
+                bc.addToBot({[amt](BattleContext &ctx) {
+                    for (int i = 0; i < ctx.monsters.monsterCount; ++i) {
+                        auto &m = ctx.monsters.arr[i];
+                        if (!m.isDeadOrEscaped()) {
+                            int dmg = m.hasStatus<MS::LOCK_ON>() ? (amt * 3) / 2 : amt;
+                            m.damage(ctx, dmg);
+                        }
+                    }
+                }});
+            } else {
+                bc.addToBot({[amt](BattleContext &ctx) {
+                    const int target = ctx.monsters.getRandomMonsterIdx(ctx.cardRandomRng, true);
+                    if (target >= 0) {
+                        auto &m = ctx.monsters.arr[target];
+                        int dmg = m.hasStatus<MS::LOCK_ON>() ? (amt * 3) / 2 : amt;
+                        m.damage(ctx, dmg);
+                    }
+                }});
+            }
+            break;
+        }
+        case Orb::FROST:
+            bc.addToBot(Actions::GainBlock(amt));
+            break;
+        case Orb::DARK:
+            slot.baseEvoke = static_cast<std::int16_t>(std::min(30000, static_cast<int>(slot.baseEvoke) + amt));
+            break;
+        case Orb::FUSION:
+        default:
+            break;
+    }
+}
+
+void Player::triggerAllOrbsStartOfTurn(BattleContext &bc) {
+    if (orbCount <= 0) return;
+    for (int i = 0; i < orbCount; ++i) {
+        triggerOrbStartOfTurn(bc, orbs[i]);
+    }
+    if (hasRelic<R::GOLD_PLATED_CABLES>()) {
+        triggerOrbStartOfTurn(bc, orbs[0]);
+    }
+}
+
+void Player::triggerAllOrbsEndOfTurn(BattleContext &bc) {
+    if (orbCount <= 0) return;
+    for (int i = 0; i < orbCount; ++i) {
+        triggerOrbEndOfTurn(bc, orbs[i]);
+    }
+    if (hasRelic<R::GOLD_PLATED_CABLES>()) {
+        triggerOrbEndOfTurn(bc, orbs[0]);
+    }
+}
+
+void Player::triggerImpulse(BattleContext &bc, bool darkOnly) {
+    if (orbCount <= 0) return;
+    for (int i = 0; i < orbCount; ++i) {
+        if (darkOnly && orbs[i].type != Orb::DARK) continue;
+        triggerOrbStartOfTurn(bc, orbs[i]);
+        triggerOrbEndOfTurn(bc, orbs[i]);
+    }
+    if (hasRelic<R::GOLD_PLATED_CABLES>() && (!darkOnly || orbs[0].type == Orb::DARK)) {
+        triggerOrbStartOfTurn(bc, orbs[0]);
+        triggerOrbEndOfTurn(bc, orbs[0]);
+    }
 }
 
 bool Player::hasEmptyOrb() const {
-    return false;
+    return orbCount < orbSlots;
 }
 
 void Player::removeDebuffs() {
@@ -273,6 +473,15 @@ void Player::attacked(BattleContext &bc, int enemyIdx, int calculatedDamage) {
             bc.addToBot( Actions::MakeTempCardInDiscard({CardId::WOUND}) );
         }
 
+        if (hasStatus<PS::STATIC_DISCHARGE>()) {
+            const int cnt = getStatus<PS::STATIC_DISCHARGE>();
+            bc.addToTop({[cnt](BattleContext &ctx) {
+                for (int i = 0; i < cnt; ++i) {
+                    ctx.player.channelOrb(ctx, Orb::LIGHTNING);
+                }
+            }});
+        }
+
         hpWasLost(bc, damage, false);
 
     } else {
@@ -325,7 +534,7 @@ void Player::hpWasLost(BattleContext &bc, int amount, bool selfDamage) {
     }
 
     if (hasRelic<RelicId::EMOTION_CHIP>()) {
-        // todo
+        damagedThisTurn = true;
     }
 
     if (hasRelic<RelicId::SELF_FORMING_CLAY>()) {
@@ -396,6 +605,10 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
         }
         const int amount = getStatusRuntime(status);
         switch (status) {
+            case PS::AMPLIFY:
+                bc.addToBot(Actions::RemoveStatus<PS::AMPLIFY>());
+                break;
+
             case PS::BURST:
                 bc.addToBot(Actions::RemoveStatus<PS::BURST>());
                 break;
@@ -568,7 +781,11 @@ void Player::applyStartOfTurnRelics(BattleContext &bc) {
     }
 
     if (hasRelic<R::EMOTION_CHIP>()) {
-        // todo if lost hp last turn addToBot(new ImpulseAction())
+        if (damagedLastTurn && orbCount > 0) {
+            bc.addToBot({[](BattleContext &ctx) {
+                ctx.player.triggerImpulse(ctx, false);
+            }});
+        }
     }
 
     if (hasRelic<R::HAPPY_FLOWER>()) {
@@ -631,7 +848,12 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 break;
 
             case PS::CREATIVE_AI:
-//                bc.addToBot( Actions::SetState(InputState::CREATE_RANDOM_CARD_IN_HAND_POWER, pair.second) ); // todo
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    for (int i = 0; i < pair.second; ++i) {
+                        const auto card = getTrulyRandomCardInCombat(bc.cardRandomRng, bc.player.cc, CardType::POWER);
+                        bc.addToBot(Actions::MakeTempCardInHand(card, hasStatus<PS::MASTER_REALITY>(), 1));
+                    }
+                }
                 break;
 
             case PS::ECHO_FORM:
@@ -658,8 +880,13 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 removeStatus<PS::FLAME_BARRIER>();
                 break;
 
-            case PS::HELLO_WORLD: // todo
-                removeStatus<PS::HELLO_WORLD>();
+            case PS::HELLO_WORLD:
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    for (int i = 0; i < pair.second; ++i) {
+                        const auto card = getRandomClassCardOfRarity(bc.cardRandomRng, bc.player.cc, CardRarity::COMMON);
+                        bc.addToBot(Actions::MakeTempCardInHand(card, hasStatus<PS::MASTER_REALITY>(), 1));
+                    }
+                }
                 break;
 
             case PS::INFINITE_BLADES:
@@ -667,7 +894,16 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 break;
 
             case PS::LOOP:
-                // todo do amount times : call orb[0].onStartOfTurn, orb[0].onEndOfTurn
+                if (orbCount > 0) {
+                    const int times = pair.second;
+                    bc.addToBot({[times](BattleContext &ctx) {
+                        if (ctx.player.orbCount <= 0) return;
+                        for (int i = 0; i < times; ++i) {
+                            ctx.player.triggerOrbStartOfTurn(ctx, ctx.player.orbs[0]);
+                            ctx.player.triggerOrbEndOfTurn(ctx, ctx.player.orbs[0]);
+                        }
+                    }});
+                }
                 break;
 
             case PS::MAGNETISM:

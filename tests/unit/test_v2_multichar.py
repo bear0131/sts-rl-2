@@ -194,3 +194,53 @@ def _smoke_all_cards(character: str, card_names: list[str], unplayable: set[str]
 def test_silent_all_75_cards_playable_smoke():
     _smoke_all_cards("silent", SILENT_ALL_CARDS, unplayable={"REFLEX", "TACTICIAN", "GRAND_FINALE"})
 
+
+DEFECT_ALL_CARDS = [
+    "ALL_FOR_ONE", "BALL_LIGHTNING", "BARRAGE", "BEAM_CELL", "BLIZZARD", "BULLSEYE",
+    "CLAW", "COLD_SNAP", "COMPILE_DRIVER", "CORE_SURGE", "DOOM_AND_GLOOM", "FTL",
+    "GO_FOR_THE_EYES", "HYPERBEAM", "MELTER", "METEOR_STRIKE", "REBOUND", "RIP_AND_TEAR",
+    "SCRAPE", "STREAMLINE", "STRIKE_BLUE", "SUNDER", "SWEEPING_BEAM", "THUNDER_STRIKE",
+    "AGGREGATE", "AMPLIFY", "AUTO_SHIELDS", "BOOT_SEQUENCE", "CHAOS", "CHARGE_BATTERY",
+    "CHILL", "CONSUME", "COOLHEADED", "DARKNESS", "DEFEND_BLUE", "DOUBLE_ENERGY",
+    "DUALCAST", "EQUILIBRIUM", "FISSION", "FORCE_FIELD", "FUSION", "GENETIC_ALGORITHM",
+    "GLACIER", "HOLOGRAM", "LEAP", "MULTI_CAST", "OVERCLOCK", "RAINBOW", "REBOOT",
+    "RECURSION", "RECYCLE", "REINFORCED_BODY", "REPROGRAM", "SEEK", "SKIM", "STACK",
+    "STEAM_BARRIER", "TEMPEST", "TURBO", "WHITE_NOISE", "ZAP",
+    "BIASED_COGNITION", "BUFFER", "CAPACITOR", "CREATIVE_AI", "DEFRAGMENT", "ECHO_FORM",
+    "ELECTRODYNAMICS", "HEATSINKS", "HELLO_WORLD", "LOOP", "MACHINE_LEARNING",
+    "SELF_REPAIR", "STATIC_DISCHARGE", "STORM",
+]
+
+
+def test_defect_starter_orbs_and_dualcast():
+    env = N.VecStsEnv(1, ascension=20, base_seed=54321, num_threads=1, character="defect")
+    info = env.slot_info(0)
+    assert info["max_hp"] == 71  # Defect 75 - 4 (A14)
+    jw = N.encounter_id_by_name("JAW_WORM")
+    env.test_enter_battle(0, jw)
+    env.test_set_monster_hp(0, 0, 200)
+    env.test_set_energy(0, 10)
+    env.test_set_turn_and_block(0, 0, 0)
+    # Cracked Core already channeled 1 Lightning orb into slot 0 of 3 slots!
+    env.test_set_hand(0, [
+        (N.card_id_by_name("DEFRAGMENT"), 0, 0),  # +1 Focus
+        (N.card_id_by_name("GLACIER"), 0, 0),     # +7 block, +2 Frost (slots full: [L, F, F])
+        (N.card_id_by_name("ZAP"), 0, 0),         # Evokes L (9 dmg), channels L ([F, F, L])
+        (N.card_id_by_name("DUALCAST"), 0, 0),    # Evokes front F twice -> +2*(5+1) = +12 block (total 19)
+    ])
+    for _ in range(4):
+        env.test_step_slot(0, N.COMBAT_PLAY_UNTARGETED + 0, False)
+    cb = env.encode_combat_batch(_slot_arr(0))
+    assert np.all(np.isfinite(cb["player_flt"]))
+    assert cb["player_flt"][0, 0] * 50.0 == pytest.approx(19.0, abs=1e-3)
+
+
+def test_defect_all_75_cards_playable_smoke():
+    _smoke_all_cards("defect", DEFECT_ALL_CARDS, unplayable=set())
+
+
+def test_defect_a20_100_game_fuzz():
+    """Play 100 full A20 Defect runs with random legal policies: 0 crashes, 0 unimplemented cards, 0 softlocks."""
+    completed, total_steps, max_floor = _fuzz_character("defect", target_games=100, n_envs=16, base_seed=20261204)
+    assert completed >= 100
+

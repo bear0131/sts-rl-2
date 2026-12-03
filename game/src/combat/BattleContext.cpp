@@ -144,10 +144,9 @@ void cardOnExit(const CardInstance &c, Deck &deck) {
         deckCard.misc = c.specialData;
     }
 
-    // todo
-//    if (c.getId() == CardId::GENETIC_ALGORITHM) {
-//        deckCard.misc = c.specialData;
-//    }
+    if (c.getId() == CardId::GENETIC_ALGORITHM) {
+        deckCard.misc = c.specialData;
+    }
 }
 
 void BattleContext::updateCardsOnExit(Deck &deck) const {
@@ -985,6 +984,224 @@ void BattleContext::useAttackCard() {
             }});
             break;
 
+        // ==================== DEFECT ATTACKS ====================
+        case CardId::ALL_FOR_ONE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 14 : 10)));
+            addToBot({[](BattleContext &bc) {
+                for (int i = static_cast<int>(bc.cards.discardPile.size()) - 1; i >= 0; --i) {
+                    const auto &dc = bc.cards.discardPile[i];
+                    if (dc.cost == 0 || dc.costForTurn == 0 || dc.freeToPlayOnce) {
+                        if (bc.cards.cardsInHand >= CardManager::MAX_HAND_SIZE) break;
+                        CardInstance card = dc;
+                        bc.cards.removeFromDiscard(i);
+                        bc.moveToHandHelper(card);
+                    }
+                }
+                bc.applyPowersToHand();
+            }});
+            break;
+
+        case CardId::BALL_LIGHTNING:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 7)));
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::LIGHTNING); }});
+            break;
+
+        case CardId::BARRAGE: {
+            const int dmg = calculateCardDamage(c, t, up ? 6 : 4);
+            addToBot({[t, dmg](BattleContext &bc) {
+                const int hits = bc.player.filledOrbCount();
+                for (int i = 0; i < hits; ++i) {
+                    bc.addToTop(Actions::AttackEnemy(t, dmg));
+                }
+            }});
+            break;
+        }
+
+        case CardId::BEAM_CELL:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 4 : 3)));
+            addToBot(Actions::DebuffEnemy<MS::VULNERABLE>(t, up ? 2 : 1, false));
+            break;
+
+        case CardId::BLIZZARD: {
+            const int base = (up ? 3 : 2) * static_cast<int>(player.frostChanneledThisCombat);
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, base)));
+            break;
+        }
+
+        case CardId::BULLSEYE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 11 : 8)));
+            addToBot(Actions::DebuffEnemy<MS::LOCK_ON>(t, up ? 3 : 2, false));
+            break;
+
+        case CardId::CLAW: {
+            const int base = (up ? 5 : 3) + static_cast<int>(player.clawBonus);
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, base)));
+            addToBot({[](BattleContext &bc) { bc.player.clawBonus += 2; }});
+            break;
+        }
+
+        case CardId::COLD_SNAP:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 9 : 6)));
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::FROST); }});
+            break;
+
+        case CardId::COMPILE_DRIVER:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 7)));
+            addToBot({[](BattleContext &bc) {
+                bool seen[5]{};
+                int uniqueOrbs = 0;
+                for (int i = 0; i < bc.player.orbCount; ++i) {
+                    const int oi = static_cast<int>(bc.player.orbs[i].type);
+                    if (oi > 0 && oi < 5 && !seen[oi]) {
+                        seen[oi] = true;
+                        ++uniqueOrbs;
+                    }
+                }
+                if (uniqueOrbs > 0) {
+                    bc.addToTop(Actions::DrawCards(uniqueOrbs));
+                }
+            }});
+            break;
+
+        case CardId::CORE_SURGE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 15 : 11)));
+            addToBot(Actions::BuffPlayer<PS::ARTIFACT>(1));
+            break;
+
+        case CardId::DOOM_AND_GLOOM:
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 14 : 10)));
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::DARK); }});
+            break;
+
+        case CardId::FTL: {
+            const int threshold = up ? 4 : 3;
+            const bool shouldDraw = (player.cardsPlayedThisTurn - 1) < threshold;
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 6 : 5)));
+            if (shouldDraw) {
+                addToBot(Actions::DrawCards(1));
+            }
+            break;
+        }
+
+        case CardId::GO_FOR_THE_EYES:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 4 : 3)));
+            addToBot({[t, amt = up ? 2 : 1](BattleContext &bc) {
+                if (t >= 0 && t < bc.monsters.monsterCount) {
+                    auto &m = bc.monsters.arr[t];
+                    if (!m.isDeadOrEscaped() && m.isAttacking()) {
+                        bc.debuffEnemy<MS::WEAK>(t, amt, false);
+                    }
+                }
+            }});
+            break;
+
+        case CardId::HYPERBEAM:
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 34 : 26)));
+            addToBot(Actions::DebuffPlayer<PS::FOCUS>(-3, false));
+            break;
+
+        case CardId::MELTER:
+            addToBot({[t](BattleContext &bc) {
+                if (t >= 0 && t < bc.monsters.monsterCount) {
+                    bc.monsters.arr[t].block = 0;
+                }
+            }});
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 14 : 10)));
+            break;
+
+        case CardId::METEOR_STRIKE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 30 : 24)));
+            addToBot({[](BattleContext &bc) {
+                for (int i = 0; i < 3; ++i) bc.player.channelOrb(bc, Orb::FUSION);
+            }});
+            break;
+
+        case CardId::REBOUND:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 12 : 9)));
+            addToBot(Actions::BuffPlayer<PS::REBOUND>(2));
+            break;
+
+        case CardId::RIP_AND_TEAR: {
+            const int baseDmg = up ? 9 : 7;
+            const CardInstance cardCopy = c;
+            for (int i = 0; i < 2; ++i) {
+                addToBot({[cardCopy, baseDmg](BattleContext &bc) {
+                    const int target = bc.monsters.getRandomMonsterIdx(bc.cardRandomRng, true);
+                    if (target >= 0) {
+                        const int dmg = bc.calculateCardDamage(cardCopy, target, baseDmg);
+                        bc.addToTop(Actions::AttackEnemy(target, dmg));
+                    }
+                }});
+            }
+            break;
+        }
+
+        case CardId::SCRAPE: {
+            const int n = up ? 5 : 4;
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 10 : 7)));
+            addToBot({[n](BattleContext &bc) {
+                const int before = bc.cards.cardsInHand;
+                bc.addToTop({[before](BattleContext &ctx) {
+                    fixed_list<CardInstance, 10> toDiscard;
+                    for (int i = ctx.cards.cardsInHand - 1; i >= before; --i) {
+                        const auto &hc = ctx.cards.hand[i];
+                        if (hc.costForTurn != 0 && !hc.freeToPlayOnce) {
+                            toDiscard.push_back(hc);
+                            ctx.cards.removeFromHandAtIdx(i);
+                        }
+                    }
+                    for (const auto &dc : toDiscard) {
+                        ctx.cards.moveToDiscardPile(dc);
+                        ++ctx.player.cardsDiscardedThisTurn;
+                        ctx.onManualDiscard(dc);
+                    }
+                    if (!toDiscard.empty()) ctx.onCardDrawOrDiscard();
+                }});
+                bc.addToTop(Actions::DrawCards(n));
+            }});
+            break;
+        }
+
+        case CardId::STREAMLINE:
+            addToBot(Actions::AttackEnemy(t, calculateCardDamage(c, t, up ? 20 : 15)));
+            if (c.cost > 0) c.updateCost(-1);
+            break;
+
+        case CardId::SUNDER: {
+            const int dmg = calculateCardDamage(c, t, up ? 32 : 24);
+            addToBot({[t, dmg](BattleContext &bc) {
+                if (t < 0 || t >= bc.monsters.monsterCount) return;
+                auto &m = bc.monsters.arr[t];
+                if (m.isDeadOrEscaped()) return;
+                m.attackedUnblockedHelper(bc, dmg);
+                if (m.isDying() || m.curHp <= 0) {
+                    bc.addToBot(Actions::GainEnergy(3));
+                }
+            }});
+            break;
+        }
+
+        case CardId::SWEEPING_BEAM:
+            addToBot(Actions::AttackAllEnemy(calculateCardDamageMatrix(c, up ? 9 : 6)));
+            addToBot(Actions::DrawCards(1));
+            break;
+
+        case CardId::THUNDER_STRIKE: {
+            const int baseDmg = up ? 9 : 7;
+            const int hits = static_cast<int>(player.lightningChanneledThisCombat);
+            const CardInstance cardCopy = c;
+            for (int i = 0; i < hits; ++i) {
+                addToBot({[cardCopy, baseDmg](BattleContext &bc) {
+                    const int target = bc.monsters.getRandomMonsterIdx(bc.cardRandomRng, true);
+                    if (target >= 0) {
+                        const int dmg = bc.calculateCardDamage(cardCopy, target, baseDmg);
+                        bc.addToTop(Actions::AttackEnemy(target, dmg));
+                    }
+                }});
+            }
+            break;
+        }
+
         default:
             throw std::logic_error(
                 std::string("attempted to use unimplemented attack card: ")
@@ -1590,6 +1807,317 @@ void BattleContext::useSkillCard() {
             addToBot(Actions::DebuffEnemy<MS::VULNERABLE>(t, 99, false));
             break;
 
+        // ==================== DEFECT SKILLS ====================
+        case CardId::AGGREGATE: {
+            const int denom = up ? 3 : 4;
+            addToBot({[denom](BattleContext &bc) {
+                const int gain = static_cast<int>(bc.cards.drawPile.size()) / denom;
+                if (gain > 0) bc.addToTop(Actions::GainEnergy(gain));
+            }});
+            break;
+        }
+
+        case CardId::AMPLIFY:
+            addToBot(Actions::BuffPlayer<PS::AMPLIFY>(up ? 2 : 1));
+            break;
+
+        case CardId::AUTO_SHIELDS: {
+            const int blk = calculateCardBlock(up ? 15 : 11);
+            addToBot({[blk](BattleContext &bc) {
+                if (bc.player.block == 0) {
+                    bc.addToTop(Actions::GainBlock(blk));
+                }
+            }});
+            break;
+        }
+
+        case CardId::BOOT_SEQUENCE:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 13 : 10)));
+            break;
+
+        case CardId::CHAOS: {
+            const int cnt = up ? 2 : 1;
+            addToBot({[cnt](BattleContext &bc) {
+                static constexpr Orb kRandomOrbs[4] = {Orb::LIGHTNING, Orb::FROST, Orb::DARK, Orb::FUSION};
+                for (int i = 0; i < cnt; ++i) {
+                    const int pick = bc.cardRandomRng.random(0, 3);
+                    bc.player.channelOrb(bc, kRandomOrbs[pick]);
+                }
+            }});
+            break;
+        }
+
+        case CardId::CHARGE_BATTERY:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 10 : 7)));
+            addToBot(Actions::BuffPlayer<PS::ENERGIZED>(1));
+            break;
+
+        case CardId::CHILL:
+            addToBot({[](BattleContext &bc) {
+                int alive = 0;
+                for (int i = 0; i < bc.monsters.monsterCount; ++i) {
+                    if (!bc.monsters.arr[i].isDeadOrEscaped()) ++alive;
+                }
+                for (int i = 0; i < alive; ++i) {
+                    bc.player.channelOrb(bc, Orb::FROST);
+                }
+            }});
+            break;
+
+        case CardId::CONSUME:
+            addToBot(Actions::BuffPlayer<PS::FOCUS>(up ? 3 : 2));
+            addToBot({[](BattleContext &bc) { bc.player.decreaseOrbSlots(1); }});
+            break;
+
+        case CardId::COOLHEADED:
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::FROST); }});
+            addToBot(Actions::DrawCards(up ? 2 : 1));
+            break;
+
+        case CardId::DARKNESS:
+            addToBot({[up](BattleContext &bc) {
+                bc.player.channelOrb(bc, Orb::DARK);
+                if (up) {
+                    bc.player.triggerImpulse(bc, true);
+                }
+            }});
+            break;
+
+        case CardId::DOUBLE_ENERGY:
+            addToBot({[](BattleContext &bc) {
+                if (bc.player.energy > 0) {
+                    bc.player.gainEnergy(bc.player.energy);
+                }
+            }});
+            break;
+
+        case CardId::DUALCAST:
+            addToBot({[](BattleContext &bc) {
+                if (bc.player.orbCount <= 0) return;
+                bc.player.evokeWithoutRemovingOrb(bc);
+                bc.player.evokeOrb(bc);
+            }});
+            break;
+
+        case CardId::EQUILIBRIUM:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 16 : 13)));
+            addToBot(Actions::BuffPlayer<PS::EQUILIBRIUM>(1));
+            break;
+
+        case CardId::FISSION:
+            addToBot({[up](BattleContext &bc) {
+                const int n = bc.player.filledOrbCount();
+                if (n <= 0) return;
+                if (up) {
+                    for (int i = 0; i < n; ++i) bc.player.evokeOrb(bc);
+                } else {
+                    for (int i = 0; i < n; ++i) bc.player.removeNextOrb();
+                }
+                bc.addToBot(Actions::GainEnergy(n));
+                bc.addToBot(Actions::DrawCards(n));
+            }});
+            break;
+
+        case CardId::FORCE_FIELD:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 16 : 12)));
+            break;
+
+        case CardId::FUSION:
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::FUSION); }});
+            break;
+
+        case CardId::GENETIC_ALGORITHM: {
+            const int baseBlk = std::max(1, static_cast<int>(c.specialData));
+            addToBot(Actions::GainBlock(calculateCardBlock(baseBlk)));
+            addToBot(Actions::IncreaseCardSpecialData(c.uniqueId, up ? 3 : 2));
+            break;
+        }
+
+        case CardId::GLACIER:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 10 : 7)));
+            addToBot({[](BattleContext &bc) {
+                bc.player.channelOrb(bc, Orb::FROST);
+                bc.player.channelOrb(bc, Orb::FROST);
+            }});
+            break;
+
+        case CardId::HOLOGRAM:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 5 : 3)));
+            addToBot(Actions::BetterDiscardPileToHandAction(1, CardSelectTask::HOLOGRAM));
+            break;
+
+        case CardId::LEAP:
+            addToBot(Actions::GainBlock(calculateCardBlock(up ? 12 : 9)));
+            break;
+
+        case CardId::MULTI_CAST: {
+            if (!item.ignoreEnergyTotal && !item.autoplay && player.energy < item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+            const int energyOnUse = item.energyOnUse;
+            const bool spendEnergy = !(item.freeToPlay || c.freeToPlayOnce);
+            addToBot({[up, energyOnUse, spendEnergy](BattleContext &bc) {
+                int effect = energyOnUse >= 0 ? energyOnUse : bc.player.energy;
+                if (bc.player.hasRelic<R::CHEMICAL_X>()) effect += 2;
+                if (up) ++effect;
+                if (effect > 0) {
+                    if (bc.player.orbCount > 0) {
+                        for (int i = 0; i < effect - 1; ++i) {
+                            bc.player.evokeWithoutRemovingOrb(bc);
+                        }
+                        bc.player.evokeOrb(bc);
+                    }
+                    if (spendEnergy) bc.player.useEnergy(bc.player.energy);
+                }
+            }});
+            break;
+        }
+
+        case CardId::OVERCLOCK:
+            addToBot(Actions::DrawCards(up ? 3 : 2));
+            addToBot(Actions::MakeTempCardInDiscard(CardInstance(CardId::BURN), 1));
+            break;
+
+        case CardId::RAINBOW:
+            addToBot({[](BattleContext &bc) {
+                bc.player.channelOrb(bc, Orb::LIGHTNING);
+                bc.player.channelOrb(bc, Orb::FROST);
+                bc.player.channelOrb(bc, Orb::DARK);
+            }});
+            break;
+
+        case CardId::REBOOT:
+            addToBot({[drawAmt = up ? 6 : 4](BattleContext &bc) {
+                while (bc.cards.cardsInHand > 0) {
+                    CardInstance hc = bc.cards.hand[bc.cards.cardsInHand - 1];
+                    bc.cards.removeFromHandAtIdx(bc.cards.cardsInHand - 1);
+                    bc.cards.moveToDrawPileTop(hc);
+                }
+                bc.onShuffle();
+                bc.cards.moveDiscardPileIntoToDrawPile();
+                bc.addToTop(Actions::DrawCards(drawAmt));
+                bc.addToTop(Actions::ShuffleDrawPile());
+            }});
+            break;
+
+        case CardId::RECURSION:
+            addToBot({[](BattleContext &bc) {
+                if (bc.player.orbCount <= 0) return;
+                Player::OrbSlot front = bc.player.orbs[0];
+                bc.player.evokeOrb(bc);
+                bc.player.channelOrbSlot(bc, front);
+            }});
+            break;
+
+        case CardId::RECYCLE:
+            addToBot({[](BattleContext &bc) {
+                if (bc.cards.cardsInHand == 0) return;
+                if (bc.cards.cardsInHand == 1) {
+                    bc.chooseRecycleCard(0);
+                } else {
+                    bc.openSimpleCardSelectScreen(CardSelectTask::RECYCLE, 1);
+                }
+            }});
+            break;
+
+        case CardId::REINFORCED_BODY: {
+            if (!item.ignoreEnergyTotal && !item.autoplay && player.energy < item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+            const int blk = calculateCardBlock(up ? 9 : 7);
+            const int energyOnUse = item.energyOnUse;
+            const bool spendEnergy = !(item.freeToPlay || c.freeToPlayOnce);
+            addToBot({[blk, energyOnUse, spendEnergy](BattleContext &bc) {
+                int effect = energyOnUse >= 0 ? energyOnUse : bc.player.energy;
+                if (bc.player.hasRelic<R::CHEMICAL_X>()) effect += 2;
+                if (effect > 0) {
+                    for (int i = 0; i < effect; ++i) {
+                        bc.addToBot(Actions::GainBlock(blk));
+                    }
+                    if (spendEnergy) bc.player.useEnergy(bc.player.energy);
+                }
+            }});
+            break;
+        }
+
+        case CardId::REPROGRAM:
+            addToBot(Actions::DebuffPlayer<PS::FOCUS>(up ? -2 : -1, false));
+            addToBot(Actions::BuffPlayer<PS::STRENGTH>(up ? 2 : 1));
+            addToBot(Actions::BuffPlayer<PS::DEXTERITY>(up ? 2 : 1));
+            break;
+
+        case CardId::SEEK: {
+            const int n = up ? 2 : 1;
+            addToBot({[n](BattleContext &bc) {
+                const int dsz = static_cast<int>(bc.cards.drawPile.size());
+                if (dsz == 0) return;
+                if (dsz <= n) {
+                    for (int i = 0; i < dsz; ++i) {
+                        const int idx = static_cast<int>(bc.cards.drawPile.size()) - 1;
+                        bc.chooseDrawToHandCards(&idx, 1);
+                    }
+                    bc.applyPowersToHand();
+                } else {
+                    bc.openSimpleCardSelectScreen(CardSelectTask::SEEK, n);
+                }
+            }});
+            break;
+        }
+
+        case CardId::SKIM:
+            addToBot(Actions::DrawCards(up ? 4 : 3));
+            break;
+
+        case CardId::STACK: {
+            const int base = static_cast<int>(cards.discardPile.size()) + (up ? 3 : 0);
+            addToBot(Actions::GainBlock(calculateCardBlock(base)));
+            break;
+        }
+
+        case CardId::STEAM_BARRIER: {
+            const int base = std::max(0, (up ? 8 : 6) - static_cast<int>(c.specialData));
+            addToBot(Actions::GainBlock(calculateCardBlock(base)));
+            addToBot(Actions::IncreaseCardSpecialData(c.uniqueId, 1));
+            break;
+        }
+
+        case CardId::TEMPEST: {
+            if (!item.ignoreEnergyTotal && !item.autoplay && player.energy < item.energyOnUse) {
+                item.energyOnUse = player.energy;
+            }
+            const int energyOnUse = item.energyOnUse;
+            const bool spendEnergy = !(item.freeToPlay || c.freeToPlayOnce);
+            addToBot({[up, energyOnUse, spendEnergy](BattleContext &bc) {
+                int effect = energyOnUse >= 0 ? energyOnUse : bc.player.energy;
+                if (bc.player.hasRelic<R::CHEMICAL_X>()) effect += 2;
+                if (up) ++effect;
+                if (effect > 0) {
+                    for (int i = 0; i < effect; ++i) {
+                        bc.player.channelOrb(bc, Orb::LIGHTNING);
+                    }
+                    if (spendEnergy) bc.player.useEnergy(bc.player.energy);
+                }
+            }});
+            break;
+        }
+
+        case CardId::TURBO:
+            addToBot(Actions::GainEnergy(up ? 3 : 2));
+            addToBot(Actions::MakeTempCardInDiscard(CardInstance(CardId::VOID), 1));
+            break;
+
+        case CardId::WHITE_NOISE: {
+            const auto id = getTrulyRandomCardInCombat(cardRandomRng, player.cc, CardType::POWER);
+            auto generated = makeCardCopy(id);
+            generated.setCostForTurn(0);
+            addToBot(Actions::MakeTempCardInHand(generated));
+            break;
+        }
+
+        case CardId::ZAP:
+            addToBot({[](BattleContext &bc) { bc.player.channelOrb(bc, Orb::LIGHTNING); }});
+            break;
+
         default:
             throw std::logic_error(
                 std::string("attempted to use unimplemented skill card: ")
@@ -1728,6 +2256,68 @@ void BattleContext::usePowerCard() {
 
         case CardId::WELL_LAID_PLANS:
             addToBot(Actions::BuffPlayer<PS::WELL_LAID_PLANS>(up ? 2 : 1));
+            break;
+
+        // ==================== DEFECT POWERS ====================
+        case CardId::BIASED_COGNITION:
+            addToBot(Actions::BuffPlayer<PS::FOCUS>(up ? 5 : 4));
+            addToBot(Actions::DebuffPlayer<PS::BIAS>(1, false));
+            break;
+
+        case CardId::BUFFER:
+            addToBot(Actions::BuffPlayer<PS::BUFFER>(up ? 2 : 1));
+            break;
+
+        case CardId::CAPACITOR:
+            addToBot(Actions::IncreaseOrbSlots(up ? 3 : 2));
+            break;
+
+        case CardId::CREATIVE_AI:
+            addToBot(Actions::BuffPlayer<PS::CREATIVE_AI>(1));
+            break;
+
+        case CardId::DEFRAGMENT:
+            addToBot(Actions::BuffPlayer<PS::FOCUS>(up ? 2 : 1));
+            break;
+
+        case CardId::ECHO_FORM:
+            addToBot(Actions::BuffPlayer<PS::ECHO_FORM>(1));
+            break;
+
+        case CardId::ELECTRODYNAMICS:
+            addToBot(Actions::BuffPlayer<PS::ELECTRO>(1));
+            addToBot({[cnt = up ? 3 : 2](BattleContext &bc) {
+                for (int i = 0; i < cnt; ++i) bc.player.channelOrb(bc, Orb::LIGHTNING);
+            }});
+            break;
+
+        case CardId::HEATSINKS:
+            addToBot(Actions::BuffPlayer<PS::HEATSINKS>(up ? 2 : 1));
+            break;
+
+        case CardId::HELLO_WORLD:
+            addToBot(Actions::BuffPlayer<PS::HELLO_WORLD>(1));
+            break;
+
+        case CardId::LOOP:
+            addToBot(Actions::BuffPlayer<PS::LOOP>(up ? 2 : 1));
+            break;
+
+        case CardId::MACHINE_LEARNING:
+            ++player.cardDrawPerTurn;
+            addToBot(Actions::BuffPlayer<PS::MACHINE_LEARNING>(1));
+            break;
+
+        case CardId::SELF_REPAIR:
+            addToBot(Actions::BuffPlayer<PS::SELF_REPAIR>(up ? 10 : 7));
+            break;
+
+        case CardId::STATIC_DISCHARGE:
+            addToBot(Actions::BuffPlayer<PS::STATIC_DISCHARGE>(up ? 2 : 1));
+            break;
+
+        case CardId::STORM:
+            addToBot(Actions::BuffPlayer<PS::STORM>(1));
             break;
 
         default:
@@ -2000,8 +2590,24 @@ void BattleContext::onUsePowerCard() {
     auto &c = item.card;
     auto &p = player;
 
+    ++p.powersPlayedThisCombat;
+    for (int i = 0; i < cards.cardsInHand; ++i) {
+        if (cards.hand[i].id == CardId::FORCE_FIELD) cards.hand[i].updateCost(-1);
+    }
+    for (auto &dc : cards.drawPile) {
+        if (dc.id == CardId::FORCE_FIELD) dc.updateCost(-1);
+    }
+    for (auto &dc : cards.discardPile) {
+        if (dc.id == CardId::FORCE_FIELD) dc.updateCost(-1);
+    }
+
     if (p.hasStatus<PS::AFTER_IMAGE>()) {
         addToBot(OpeningAction::create(OpeningAction::Block, p.getStatus<PS::AFTER_IMAGE>()));
+    }
+
+    if (!item.purgeOnUse && p.hasStatus<PS::AMPLIFY>()) {
+        queuePurgeCard(c, item.target);
+        p.decrementStatus<PS::AMPLIFY>();
     }
 
     if (!item.purgeOnUse && p.hasStatus<PS::DUPLICATION>()) {
@@ -2016,6 +2622,17 @@ void BattleContext::onUsePowerCard() {
             ++player.echoFormCardsDoubled;
             queuePurgeCard(c, item.target);
         }
+    }
+
+    if (p.hasStatus<PS::STORM>()) {
+        const int cnt = p.getStatus<PS::STORM>();
+        addToBot({[cnt](BattleContext &ctx) {
+            for (int i = 0; i < cnt; ++i) ctx.player.channelOrb(ctx, Orb::LIGHTNING);
+        }});
+    }
+
+    if (p.hasStatus<PS::HEATSINKS>()) {
+        addToTop(Actions::DrawCards(p.getStatus<PS::HEATSINKS>()));
     }
 
     if (p.hasStatus<PS::HEX>()) {
@@ -2188,7 +2805,7 @@ void BattleContext::callEndOfTurnActions() {
                 addToBot(OpeningAction::create(OpeningAction::Block, cards.cardsInHand));
                 break;
             case R::FROZEN_CORE:
-                if (player.hasEmptyOrb()) player.channelOrb(Orb::FROST);
+                if (player.hasEmptyOrb()) player.channelOrb(*this, Orb::FROST);
                 break;
             case R::NILRYS_CODEX:
                 addToBot(Actions::CodexAction());
@@ -2402,9 +3019,7 @@ void BattleContext::afterMonsterTurns() {
 
     player.applyStartOfTurnPowers(*(this));
 
-    // player.applyStartOfTurnOrbs()
-    //for each orb : OnStartOfTurn
-    //if have relic cables: apply orb[0].OnStartOfTurn again
+    player.triggerAllOrbsStartOfTurn(*this);
 
     if (player.hasStatus<PS::BARRICADE>()) {
 
@@ -3122,7 +3737,8 @@ void BattleContext::increaseCardSpecialData(std::int16_t uniqueId, int amount) {
     for (const auto *card : instances) {
         if ((card->id != CardId::RAMPAGE && card->id != CardId::RITUAL_DAGGER &&
              card->id != CardId::GLASS_KNIFE && card->id != CardId::WINDMILL_STRIKE &&
-             card->id != CardId::PERSEVERANCE && card->id != CardId::GENETIC_ALGORITHM) ||
+             card->id != CardId::PERSEVERANCE && card->id != CardId::GENETIC_ALGORITHM &&
+             card->id != CardId::STEAM_BARRIER) ||
             amount > 32767 - card->specialData)
             throw std::overflow_error("unrepresentable combat card growth");
     }
