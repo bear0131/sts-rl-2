@@ -804,10 +804,29 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_readwrite("root_prior_mix", &MctsConfig::root_prior_mix);
 
     py::class_<VecStsEnv>(m, "VecStsEnv")
-        .def(py::init<int, int, std::uint64_t, int, RewardConfig>(),
+        .def(py::init([](int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads,
+                         RewardConfig cfg, const std::string &character) {
+                 CharacterClass cc = CharacterClass::IRONCLAD;
+                 if (character == "ironclad" || character == "IRONCLAD") cc = CharacterClass::IRONCLAD;
+                 else if (character == "silent" || character == "SILENT") cc = CharacterClass::SILENT;
+                 else if (character == "defect" || character == "DEFECT") cc = CharacterClass::DEFECT;
+                 else if (character == "watcher" || character == "WATCHER") cc = CharacterClass::WATCHER;
+                 else throw std::invalid_argument("unknown character: " + character);
+                 return new VecStsEnv(numEnvs, ascension, baseSeed, numThreads, cfg, cc);
+             }),
              py::arg("num_envs"), py::arg("ascension") = 20, py::arg("base_seed") = 1,
-             py::arg("num_threads") = 8, py::arg("reward_config") = RewardConfig{})
+             py::arg("num_threads") = 8, py::arg("reward_config") = RewardConfig{},
+             py::arg("character") = "ironclad")
         .def_property_readonly("num_envs", &VecStsEnv::numEnvs)
+        .def_property_readonly("character", [](const VecStsEnv &env) -> std::string {
+            switch (env.characterClass()) {
+                case CharacterClass::IRONCLAD: return "ironclad";
+                case CharacterClass::SILENT:   return "silent";
+                case CharacterClass::DEFECT:   return "defect";
+                case CharacterClass::WATCHER:  return "watcher";
+                default: return "ironclad";
+            }
+        })
         .def("enable_inventory", &VecStsEnv::enableInventory)
         .def("inventory_rows", [](const VecStsEnv &env) {
             py::list rows;
@@ -1255,6 +1274,11 @@ PYBIND11_MODULE(sts_v2_native, m) {
             d["format"] = "sts2-v2-env-replay-v1";
             d["num_envs"] = N;
             d["ascension"] = env.ascension();
+            const char *ccName = "ironclad";
+            if (env.characterClass() == CharacterClass::SILENT) ccName = "silent";
+            else if (env.characterClass() == CharacterClass::DEFECT) ccName = "defect";
+            else if (env.characterClass() == CharacterClass::WATCHER) ccName = "watcher";
+            d["character"] = ccName;
             d["episode_seeds"] = epSeeds;
             d["next_seeds"] = nxtSeeds;
             d["action_offsets"] = offsets;
@@ -1270,6 +1294,16 @@ PYBIND11_MODULE(sts_v2_native, m) {
             }
             if (asc != env.ascension()) {
                 throw std::invalid_argument("replay ascension mismatch");
+            }
+            if (d.contains("character")) {
+                const std::string rc = py::cast<std::string>(d["character"]);
+                const char *ec = "ironclad";
+                if (env.characterClass() == CharacterClass::SILENT) ec = "silent";
+                else if (env.characterClass() == CharacterClass::DEFECT) ec = "defect";
+                else if (env.characterClass() == CharacterClass::WATCHER) ec = "watcher";
+                if (rc != ec) {
+                    throw std::invalid_argument("replay character mismatch: " + rc + " vs " + ec);
+                }
             }
             auto epSeeds = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(d["episode_seeds"]);
             auto nxtSeeds = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(d["next_seeds"]);

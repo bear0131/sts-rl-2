@@ -2909,7 +2909,205 @@ void BattleContext::chooseForethoughtCards(const fixed_list<int, 10> &idxs) {
 }
 
 void BattleContext::chooseRecycleCard(int handIdx) {
-    // todo
+    auto c = cards.hand[handIdx];
+    const int gain = c.isXCost() ? player.energy : std::max(0, static_cast<int>(c.freeToPlayOnce ? 0 : c.costForTurn));
+    cards.removeFromHandAtIdx(handIdx);
+    triggerAndMoveToExhaustPile(c);
+    if (gain > 0) player.gainEnergy(gain);
+    applyPowersToHand();
+}
+
+void BattleContext::chooseDiscardOneCard(int handIdx) {
+    auto c = cards.hand[handIdx];
+    cards.removeFromHandAtIdx(handIdx);
+    cards.moveToDiscardPile(c);
+    ++player.cardsDiscardedThisTurn;
+    onManualDiscard(c);
+    onCardDrawOrDiscard();
+    applyPowersToHand();
+}
+
+void BattleContext::chooseDiscardCards(const fixed_list<int, 10> &idxs) {
+    if (idxs.empty()) return;
+    auto listCopy = idxs;
+    std::sort(listCopy.begin(), listCopy.end(), [](auto a, auto b) { return b < a; });
+    fixed_list<CardInstance, 10> selected;
+    for (const auto handIdx : listCopy) {
+        selected.push_back(cards.hand[handIdx]);
+        cards.removeFromHandAtIdx(handIdx);
+    }
+    for (const auto &c : selected) {
+        cards.moveToDiscardPile(c);
+        ++player.cardsDiscardedThisTurn;
+        onManualDiscard(c);
+    }
+    onCardDrawOrDiscard();
+    applyPowersToHand();
+}
+
+void BattleContext::chooseRetainCards(const fixed_list<int, 10> &idxs) {
+    for (const auto handIdx : idxs) {
+        if (handIdx >= 0 && handIdx < cards.cardsInHand) {
+            cards.hand[handIdx].retain = true;
+        }
+    }
+}
+
+void BattleContext::chooseNightmareCard(int handIdx) {
+    auto c = cards.hand[handIdx];
+    player.nightmareCards.push_back(c);
+    player.buff<PS::NIGHTMARE>(3);
+}
+
+void BattleContext::chooseSetupCard(int handIdx) {
+    auto c = cards.hand[handIdx];
+    if (c.cost > 0) {
+        c.freeToPlayOnce = true;
+    }
+    cards.removeFromHandAtIdx(handIdx);
+    cards.moveToDrawPileTop(c);
+    applyPowersToHand();
+}
+
+bool BattleContext::chooseSeekCard(int drawIdx) {
+    auto &info = cardSelectInfo;
+    if (info.cardSelectTask != CardSelectTask::SEEK ||
+        info.pickCount < 1 || info.pickCount > CardSelectInfo::GRID_PICK_CAPACITY ||
+        info.selectedCount < 0 || info.selectedCount >= info.pickCount ||
+        drawIdx < 0 || drawIdx >= static_cast<int>(cards.drawPile.size()) ||
+        info.hasSelectedUid(cards.drawPile[drawIdx].uniqueId)) {
+        throw std::invalid_argument("invalid Seek selection progress");
+    }
+    info.selectedUids[info.selectedCount++] = cards.drawPile[drawIdx].uniqueId;
+    if (info.selectedCount < info.pickCount &&
+        info.selectedCount < static_cast<int>(cards.drawPile.size())) {
+        return false;
+    }
+    for (int i = 0; i < info.selectedCount; ++i) {
+        const auto uid = info.selectedUids[i];
+        const auto it = std::find_if(cards.drawPile.begin(), cards.drawPile.end(),
+            [uid](const CardInstance &card) { return card.uniqueId == uid; });
+        if (it == cards.drawPile.end()) continue;
+        const int idx = static_cast<int>(it - cards.drawPile.begin());
+        chooseDrawToHandCards(&idx, 1);
+    }
+    info.selectedCount = 0;
+    info.selectedUids.fill(0);
+    applyPowersToHand();
+    return true;
+}
+
+bool BattleContext::chooseMeditateCard(int discardIdx) {
+    auto &info = cardSelectInfo;
+    if (info.cardSelectTask != CardSelectTask::MEDITATE ||
+        info.pickCount < 1 || info.pickCount > CardSelectInfo::GRID_PICK_CAPACITY ||
+        info.selectedCount < 0 || info.selectedCount >= info.pickCount ||
+        discardIdx < 0 || discardIdx >= static_cast<int>(cards.discardPile.size()) ||
+        info.hasSelectedUid(cards.discardPile[discardIdx].uniqueId)) {
+        throw std::invalid_argument("invalid Meditate selection progress");
+    }
+    info.selectedUids[info.selectedCount++] = cards.discardPile[discardIdx].uniqueId;
+    if (info.selectedCount < info.pickCount &&
+        info.selectedCount < static_cast<int>(cards.discardPile.size())) {
+        return false;
+    }
+    for (int i = 0; i < info.selectedCount; ++i) {
+        const auto uid = info.selectedUids[i];
+        const auto it = std::find_if(cards.discardPile.begin(), cards.discardPile.end(),
+            [uid](const CardInstance &card) { return card.uniqueId == uid; });
+        if (it == cards.discardPile.end()) continue;
+        if (cards.cardsInHand < CardManager::MAX_HAND_SIZE) {
+            CardInstance c = *it;
+            c.retain = true;
+            cards.removeFromDiscard(static_cast<int>(it - cards.discardPile.begin()));
+            moveToHandHelper(c);
+        }
+    }
+    info.selectedCount = 0;
+    info.selectedUids.fill(0);
+    applyPowersToHand();
+    return true;
+}
+
+void BattleContext::chooseScryCards(const fixed_list<int, 10> &idxs) {
+    const int nScry = std::min(cardSelectInfo.data0, static_cast<int>(cards.drawPile.size()));
+    const int drawSize = static_cast<int>(cards.drawPile.size());
+    bool discardFlags[10]{};
+    int discarded = 0;
+    for (const int idx : idxs) {
+        if (idx >= 0 && idx < nScry && !discardFlags[idx]) {
+            discardFlags[idx] = true;
+            ++discarded;
+        }
+    }
+    // Remove discarded indices from top of draw pile (highest drawPile index first = lowest scry idx first)
+    for (int i = 0; i < nScry; ++i) {
+        if (!discardFlags[i]) continue;
+        const int drawPos = drawSize - 1 - i;
+        if (drawPos >= 0 && drawPos < static_cast<int>(cards.drawPile.size())) {
+            CardInstance c = cards.drawPile[drawPos];
+            cards.removeFromDrawPileAtIdx(drawPos);
+            cards.moveToDiscardPile(c);
+        }
+    }
+    const int kept = nScry - discarded;
+    cards.knownDrawTop = std::min(static_cast<int>(cards.drawPile.size()),
+                                  std::max(cards.knownDrawTop, kept));
+    // Trigger Weave in discard pile: return all Weave cards in discard pile to hand on Scry!
+    for (int i = static_cast<int>(cards.discardPile.size()) - 1; i >= 0; --i) {
+        if (cards.discardPile[i].id == CardId::WEAVE) {
+            if (cards.cardsInHand < CardManager::MAX_HAND_SIZE) {
+                CardInstance w = cards.discardPile[i];
+                cards.removeFromDiscard(i);
+                moveToHandHelper(w);
+            }
+        }
+    }
+    applyPowersToHand();
+}
+
+void BattleContext::chooseStanceChoice(int choiceIdx) {
+    if (choiceIdx == 0) {
+        addToTop(Actions::ChangeStance(Stance::CALM));
+    } else {
+        addToTop(Actions::ChangeStance(Stance::WRATH));
+    }
+}
+
+void BattleContext::chooseWishChoice(int choiceIdx) {
+    const bool upg = (cardSelectInfo.data0 != 0);
+    if (choiceIdx == 0) {
+        // Become Almighty: gain 3 (4) Strength
+        addToTop(Actions::BuffPlayer<PS::STRENGTH>(upg ? 4 : 3));
+    } else if (choiceIdx == 1) {
+        // Fame and Fortune: gain 25 (30) Gold
+        player.gainGold(*this, upg ? 30 : 25);
+    } else {
+        // Live Forever: gain 6 (8) Plated Armor
+        addToTop(Actions::BuffPlayer<PS::PLATED_ARMOR>(upg ? 8 : 6));
+    }
+}
+
+void BattleContext::chooseOmniscienceCard(int drawIdx) {
+    if (drawIdx < 0 || drawIdx >= static_cast<int>(cards.drawPile.size())) return;
+    CardInstance c = cards.drawPile[drawIdx];
+    cards.removeFromDrawPileAtIdx(drawIdx);
+    c.exhaust = true;
+    const int target = monsters.getRandomMonsterIdx(cardRandomRng, false);
+    CardQueueItem first(c, target, player.energy);
+    first.freeToPlay = true;
+    first.ignoreEnergyTotal = true;
+    first.exhaustOnUse = true;
+    first.randomTarget = true;
+    CardQueueItem second(c, target, player.energy);
+    second.freeToPlay = true;
+    second.ignoreEnergyTotal = true;
+    second.purgeOnUse = true;
+    second.randomTarget = true;
+    // Play chosen card twice (first exhausts original, second is purged copy)
+    addToTopCard(second);
+    addToTopCard(first);
+    applyPowersToHand();
 }
 
 void BattleContext::chooseWarcryCard(int handIdx) {

@@ -1157,7 +1157,7 @@ Action Actions::CodexAction() {
         bc.openSimpleCardSelectScreen(CardSelectTask::CODEX, 1);
         bc.cardSelectInfo.setOrigin(SelectOrigin::Relic,int(R::NILRYS_CODEX));
         bc.cardSelectInfo.codexCards() =
-                generateDiscoveryCards(bc.cardRandomRng, CharacterClass::IRONCLAD, CardType::INVALID);
+                generateDiscoveryCards(bc.cardRandomRng, bc.player.cc, CardType::INVALID);
     }};
 }
 

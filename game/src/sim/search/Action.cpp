@@ -172,13 +172,17 @@ bool isValidSingleCardSelectAction(const BattleContext &bc, const search::Action
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < 4;
 
         case CardSelectTask::DISCOVERY:
+        case CardSelectTask::WISH:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < 3;
+
+        case CardSelectTask::STANCE_CHOICE:
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < 2;
 
         case CardSelectTask::HOLOGRAM:
         case CardSelectTask::HEADBUTT:
-        case CardSelectTask::MEDITATE:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.discardPile.size();
 
+        case CardSelectTask::MEDITATE:
         case CardSelectTask::LIQUID_MEMORIES_POTION:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.discardPile.size() &&
                 !bc.cardSelectInfo.hasSelectedUid(bc.cards.discardPile[a.getSelectIdx()].uniqueId);
@@ -189,6 +193,7 @@ bool isValidSingleCardSelectAction(const BattleContext &bc, const search::Action
             }
             return bc.cards.exhaustPile[a.getSelectIdx()].id != sts::CardId::EXHUME;
 
+        case CardSelectTask::DISCARD_ONE:
         case CardSelectTask::EXHAUST_ONE:
         case CardSelectTask::FORETHOUGHT:
         case CardSelectTask::NIGHTMARE:
@@ -226,10 +231,17 @@ bool isValidSingleCardSelectAction(const BattleContext &bc, const search::Action
         }
 
         case CardSelectTask::SEEK:
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.drawPile.size() &&
+                !bc.cardSelectInfo.hasSelectedUid(bc.cards.drawPile[a.getSelectIdx()].uniqueId);
+
+        case CardSelectTask::OMNISCIENCE:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.drawPile.size();
 
         case CardSelectTask::EXHAUST_MANY:
         case CardSelectTask::GAMBLE:
+        case CardSelectTask::DISCARD_MANY:
+        case CardSelectTask::RETAIN:
+        case CardSelectTask::SCRY:
         default:
             return false;
     }
@@ -239,13 +251,39 @@ bool isValidMultiCardSelectAction(const BattleContext &bc, const search::Action 
     if (bc.inputState != InputState::CARD_SELECT || !bc.cardSelectInfo.isMultiSelection())
         return false;
     switch (bc.cardSelectInfo.cardSelectTask) {
-        case sts::CardSelectTask::EXHAUST_MANY: {
+        case sts::CardSelectTask::EXHAUST_MANY:
+        case sts::CardSelectTask::RETAIN: {
             const auto selected = a.getSelectedIdxs();
             if (selected.size() > bc.cardSelectInfo.pickCount) {
                 return false;
             }
             for (auto x : selected) {
                 if (x >= bc.cards.cardsInHand) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        case sts::CardSelectTask::DISCARD_MANY: {
+            const auto selected = a.getSelectedIdxs();
+            const int need = std::min(bc.cards.cardsInHand, bc.cardSelectInfo.pickCount);
+            if (selected.size() != need) {
+                return false;
+            }
+            for (auto x : selected) {
+                if (x >= bc.cards.cardsInHand) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        case sts::CardSelectTask::SCRY: {
+            const auto selected = a.getSelectedIdxs();
+            const int nCand = std::min(bc.cardSelectInfo.data0, static_cast<int>(bc.cards.drawPile.size()));
+            for (auto x : selected) {
+                if (x >= nCand) {
                     return false;
                 }
             }
@@ -552,12 +590,40 @@ bool executeSingleCardSelectActionHelper(BattleContext &bc, search::Action a) {
             bc.chooseWarcryCard(idx);
             break;
 
-        case CardSelectTask::MEDITATE:
+        case CardSelectTask::DISCARD_ONE:
+            bc.chooseDiscardOneCard(idx);
+            break;
+
         case CardSelectTask::NIGHTMARE:
+            bc.chooseNightmareCard(idx);
+            break;
+
         case CardSelectTask::RECYCLE:
+            bc.chooseRecycleCard(idx);
+            break;
+
         case CardSelectTask::SETUP:
+            bc.chooseSetupCard(idx);
+            break;
+
         case CardSelectTask::SEEK:
-            // not implemented
+            return bc.chooseSeekCard(idx);
+
+        case CardSelectTask::MEDITATE:
+            return bc.chooseMeditateCard(idx);
+
+        case CardSelectTask::STANCE_CHOICE:
+            bc.chooseStanceChoice(idx);
+            break;
+
+        case CardSelectTask::WISH:
+            bc.chooseWishChoice(idx);
+            break;
+
+        case CardSelectTask::OMNISCIENCE:
+            bc.chooseOmniscienceCard(idx);
+            break;
+
         case CardSelectTask::INVALID:
         default:
             break;
@@ -579,6 +645,18 @@ void executeMultiCardSelectActionHelper(BattleContext &bc, search::Action a) {
 
         case sts::CardSelectTask::GAMBLE:
             bc.chooseGambleCards(a.getSelectedIdxs());
+            break;
+
+        case sts::CardSelectTask::DISCARD_MANY:
+            bc.chooseDiscardCards(a.getSelectedIdxs());
+            break;
+
+        case sts::CardSelectTask::RETAIN:
+            bc.chooseRetainCards(a.getSelectedIdxs());
+            break;
+
+        case sts::CardSelectTask::SCRY:
+            bc.chooseScryCards(a.getSelectedIdxs());
             break;
 
         default:
@@ -647,7 +725,11 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
     std::vector<search::Action> actions;
 
     if (bc.cardSelectInfo.isMultiSelection()) {
-        for (int subset = 0; subset < (1 << bc.cards.cardsInHand); ++subset) {
+        const int nCand = (bc.cardSelectInfo.cardSelectTask == CardSelectTask::SCRY)
+            ? std::min(bc.cardSelectInfo.data0, static_cast<int>(bc.cards.drawPile.size()))
+            : bc.cards.cardsInHand;
+        const int lim = std::min(nCand, 10);
+        for (int subset = 0; subset < (1 << lim); ++subset) {
             const Action candidate(ActionType::MULTI_CARD_SELECT, subset);
             if (candidate.isValidAction(bc)) actions.push_back(candidate);
         }
@@ -667,7 +749,14 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
             break;
 
         case CardSelectTask::DISCOVERY:
+        case CardSelectTask::WISH:
             for (int i = 0; i < 3; ++i) {
+                actions.push_back({Action(search::ActionType::SINGLE_CARD_SELECT, i)});
+            }
+            break;
+
+        case CardSelectTask::STANCE_CHOICE:
+            for (int i = 0; i < 2; ++i) {
                 actions.push_back({Action(search::ActionType::SINGLE_CARD_SELECT, i)});
             }
             break;
@@ -684,24 +773,38 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
                                    [](const auto &c) { return c.getId() != CardId::EXHUME; });
             break;
 
+        case CardSelectTask::DISCARD_ONE:
         case CardSelectTask::EXHAUST_ONE:
-            setupCardOptionsHelper(actions, bc.cards.hand.begin(), bc.cards.hand.begin() + bc.cards.cardsInHand);
-            break;
-
         case CardSelectTask::FORETHOUGHT:
+        case CardSelectTask::NIGHTMARE:
+        case CardSelectTask::RECYCLE:
+        case CardSelectTask::SETUP:
         case CardSelectTask::WARCRY:
             setupCardOptionsHelper(actions, bc.cards.hand.begin(), bc.cards.hand.begin() + bc.cards.cardsInHand);
             break;
 
         case CardSelectTask::HEADBUTT:
+        case CardSelectTask::HOLOGRAM:
             setupCardOptionsHelper(actions, bc.cards.discardPile.begin(), bc.cards.discardPile.end());
             break;
 
         case CardSelectTask::LIQUID_MEMORIES_POTION:
+        case CardSelectTask::MEDITATE:
             for (int i = 0; i < bc.cards.discardPile.size(); ++i) {
                 const Action action(ActionType::SINGLE_CARD_SELECT, i);
                 if (action.isValidAction(bc)) actions.push_back(action);
             }
+            break;
+
+        case CardSelectTask::SEEK:
+            for (int i = 0; i < bc.cards.drawPile.size(); ++i) {
+                const Action action(ActionType::SINGLE_CARD_SELECT, i);
+                if (action.isValidAction(bc)) actions.push_back(action);
+            }
+            break;
+
+        case CardSelectTask::OMNISCIENCE:
+            setupCardOptionsHelper(actions, bc.cards.drawPile.begin(), bc.cards.drawPile.end());
             break;
 
         case CardSelectTask::SECRET_TECHNIQUE:
@@ -720,6 +823,9 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
 
         case CardSelectTask::EXHAUST_MANY:
         case CardSelectTask::GAMBLE:
+        case CardSelectTask::DISCARD_MANY:
+        case CardSelectTask::RETAIN:
+        case CardSelectTask::SCRY:
             for (int subset = 0; subset < (1 << bc.cards.cardsInHand); ++subset) {
                 const Action candidate(ActionType::MULTI_CARD_SELECT, subset);
                 if (candidate.isValidAction(bc)) actions.push_back(candidate);

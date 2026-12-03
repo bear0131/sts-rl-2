@@ -268,6 +268,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 
     # Environment & rollout
+    p.add_argument("--character", choices=["ironclad", "silent", "defect", "watcher"], default="ironclad")
     p.add_argument("--ascension", type=int, default=20)
     p.add_argument("--num-envs", type=int, default=128)
     p.add_argument("--horizon", type=int, default=512)
@@ -375,6 +376,7 @@ def main() -> None:
     world = exchange.world_size
 
     cfg = TrainConfig(
+        character=args.character,
         ascension=args.ascension,
         num_envs=args.num_envs,
         horizon=args.horizon,
@@ -426,6 +428,8 @@ def main() -> None:
             student_layers=args.student_layers,
             student_heads=args.student_heads,
             student_ffn=args.student_ffn,
+            player_flt_dim=C.PLAYER_FLT_DIM,
+            select_task_vocab=C.SELECT_TASK_VOCAB,
         ),
         search=SearchConfig(
             search_start_round=args.search_start_round,
@@ -463,6 +467,18 @@ def main() -> None:
 
     try:
         torch.manual_seed(cfg.base_seed)
+        ckpt_path = args.resume or _find_latest_checkpoint(run_dir, rank)
+        ckpt: dict[str, Any] | None = None
+        if ckpt_path is not None and ckpt_path.exists():
+            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            sd_ckpt = ckpt.get("agent", {})
+            if "teacher.select_task_emb.weight" in sd_ckpt:
+                cfg.model.select_task_vocab = int(sd_ckpt["teacher.select_task_emb.weight"].shape[0])
+            if "teacher.player_proj.flt_proj.weight" in sd_ckpt:
+                cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
+            elif "teacher.player_proj.weight" in sd_ckpt:
+                cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.weight"].shape[1]) - 35
+
         agent = AgentV2(cfg.model).to(device)
         adam, muon = build_optimizers(agent, cfg)
 
@@ -471,9 +487,7 @@ def main() -> None:
         start_round = 0
         loaded_env_replay: dict[str, Any] | None = None
 
-        ckpt_path = args.resume or _find_latest_checkpoint(run_dir, rank)
-        if ckpt_path is not None and ckpt_path.exists():
-            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        if ckpt is not None:
             incompat = agent.load_state_dict(ckpt["agent"], strict=False)
             if incompat.unexpected_keys:
                 raise RuntimeError(f"Unexpected checkpoint keys: {incompat.unexpected_keys}")
@@ -507,8 +521,8 @@ def main() -> None:
         t_params = sum(p.numel() for p in agent.teacher.parameters())
         s_params = sum(p.numel() for p in agent.student.parameters())
         print(
-            f"[rank{rank}/{world}] run={args.run_id} A{cfg.ascension} act4={cfg.reward.enable_act4} "
-            f"hp_rule={cfg.reward.heavenly_punishment} "
+            f"[rank{rank}/{world}] run={args.run_id} char={cfg.character} A{cfg.ascension} act4={cfg.reward.enable_act4} "
+            f"hp_rule={cfg.reward.heavenly_punishment} obs_v={C.OBS_VERSION}(pf={cfg.model.player_flt_dim}) "
             f"teacher={t_params/1e6:.2f}M student={s_params/1e6:.2f}M wsha={weights_sha256(agent)[:12]} "
             f"grad_codec={getattr(exchange, 'grad_codec', 'local')}",
             flush=True,
@@ -529,6 +543,7 @@ def main() -> None:
             base_seed=cfg.base_seed + rank * 1000000007 + start_round * 131071,
             num_threads=cfg.num_threads,
             reward_config=_make_reward_cfg(cfg.reward),
+            character=cfg.character,
         )
         if (
             loaded_env_replay is not None
@@ -560,6 +575,7 @@ def main() -> None:
                 base_seed=cfg.base_seed + 900001 + rank * 7919,
                 num_threads=min(16, cfg.num_threads),
                 reward_config=_make_reward_cfg(cfg.reward),
+                character=cfg.character,
             )
             cs_env = C.VecStsEnv(
                 sc_cap,
@@ -567,6 +583,7 @@ def main() -> None:
                 base_seed=cfg.base_seed + 950001 + rank * 7919,
                 num_threads=min(16, cfg.num_threads),
                 reward_config=_make_reward_cfg(cfg.reward),
+                character=cfg.character,
             )
 
         rdir = run_dir / f"rank{rank}"
@@ -592,7 +609,7 @@ def main() -> None:
 
             probes = {}
             if rank == 0 and cfg.probe_every_rounds > 0 and (round_idx % cfg.probe_every_rounds == 0 or step_r == 1):
-                probes = run_resource_value_probes(agent, device, use_bf16=cfg.use_bf16, n_seeds=32)
+                probes = run_resource_value_probes(agent, device, use_bf16=cfg.use_bf16, n_seeds=32, character=cfg.character)
 
             env_replay = env.get_replay_state() if hasattr(env, "get_replay_state") else None
             _save_checkpoint(

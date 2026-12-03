@@ -404,7 +404,9 @@ class TeacherV2(nn.Module):
         self.encounter_emb = nn.Embedding(C.ENCOUNTER_VOCAB, 48)
         self.event_emb = nn.Embedding(C.EVENT_VOCAB, 48)
         self.room_emb = nn.Embedding(C.ROOM_VOCAB, 32)
-        self.select_task_emb = nn.Embedding(C.SELECT_TASK_VOCAB, 32)
+        self.player_flt_dim = int(cfg.player_flt_dim) if getattr(cfg, "player_flt_dim", None) is not None else int(C.PLAYER_FLT_DIM)
+        self.select_task_vocab = int(cfg.select_task_vocab) if getattr(cfg, "select_task_vocab", None) is not None else int(C.SELECT_TASK_VOCAB)
+        self.select_task_emb = nn.Embedding(self.select_task_vocab, 32)
         self.neow_bonus_emb = nn.Embedding(C.NEOW_BONUS_VOCAB, 32)
         self.neow_drawback_emb = nn.Embedding(C.NEOW_DRAWBACK_VOCAB, 16)
         self.role_emb = nn.Embedding(self.NUM_ROLES, d)
@@ -442,9 +444,9 @@ class TeacherV2(nn.Module):
         # Combat Board B encoders
         if self.clean_arch_init:
             self.select_zone_emb = nn.Embedding(8, 16)
-            self.player_proj = SplitTokenProj(32 + 16, C.PLAYER_FLT_DIM + 3, d)
+            self.player_proj = SplitTokenProj(32 + 16, self.player_flt_dim + 3, d)
         else:
-            self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 32 + 3, d)  # +select_task_emb + pile_totals
+            self.player_proj = nn.Linear(self.player_flt_dim + 32 + 3, d)  # +select_task_emb + pile_totals
         self.hand_proj = SplitTokenProj(128, C.HAND_FLT_DIM, d, upg_idx=0) if self.clean_arch_init else nn.Linear(128 + C.HAND_FLT_DIM, d)
         self.enemy_slot_emb = nn.Embedding(5, d)
         en_emb_dim = 64 + 48 * 3 + 16
@@ -959,7 +961,8 @@ class TeacherV2(nn.Module):
         B = obs["player_flt"].shape[0]
         dev = obs["player_flt"].device
 
-        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
+        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, self.select_task_vocab - 1))
+        pf_t = obs["player_flt"][..., :self.player_flt_dim].float()
         if self.clean_arch_init:
             zone_t = obs.get("select_zone")
             if zone_t is None:
@@ -967,9 +970,9 @@ class TeacherV2(nn.Module):
             else:
                 zone_idx = zone_t.long().clamp(0, 7)
             zone_e = self.select_zone_emb(zone_idx)
-            p_vec = torch.cat([task_e, zone_e, obs["player_flt"].float(), obs["pile_totals"].float()], dim=-1)
+            p_vec = torch.cat([task_e, zone_e, pf_t, obs["pile_totals"].float()], dim=-1)
         else:
-            p_vec = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
+            p_vec = torch.cat([pf_t, task_e, obs["pile_totals"].float()], dim=-1)
         p_tok = (self.player_proj(p_vec) + self._role(self.ROLE_PLAYER, dev)).unsqueeze(1)
         p_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
@@ -1392,16 +1395,18 @@ class SearchNetV2(nn.Module):
         self.monster_emb = nn.Embedding(C.MONSTER_VOCAB, 32)
         self.move_emb = nn.Embedding(C.MOVE_VOCAB, 24)
         self.intent_emb = nn.Embedding(C.INTENT_VOCAB, 8)
-        self.select_task_emb = nn.Embedding(C.SELECT_TASK_VOCAB, 16)
+        self.player_flt_dim = int(cfg.player_flt_dim) if getattr(cfg, "player_flt_dim", None) is not None else int(C.PLAYER_FLT_DIM)
+        self.select_task_vocab = int(cfg.select_task_vocab) if getattr(cfg, "select_task_vocab", None) is not None else int(C.SELECT_TASK_VOCAB)
+        self.select_task_emb = nn.Embedding(self.select_task_vocab, 16)
         self.role_emb = nn.Embedding(14, ds)
 
         # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
         self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
         if self.clean_arch_init:
             self.select_zone_emb = nn.Embedding(8, 8)
-            self.player_proj = SplitTokenProj(16 + 8, C.PLAYER_FLT_DIM + 3, ds)
+            self.player_proj = SplitTokenProj(16 + 8, self.player_flt_dim + 3, ds)
         else:
-            self.player_proj = nn.Linear(C.PLAYER_FLT_DIM + 16 + 3, ds)
+            self.player_proj = nn.Linear(self.player_flt_dim + 16 + 3, ds)
         self.hp_cur_proj = nn.Linear(3, ds)
         self.hp_max_proj = nn.Linear(3, ds)
         self.res_proj = nn.Linear(C.RES_FLT_DIM, ds)
@@ -1814,14 +1819,15 @@ class SearchNetV2(nn.Module):
         ds = self.cfg.student_d
 
         # Fixed 9 summary/global tokens: player, hp_cur, hp_max, res, rc_sum, pot_sum, 3 pile_sums
-        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, C.SELECT_TASK_VOCAB - 1))
+        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, self.select_task_vocab - 1))
+        pf_t = obs["player_flt"][..., :self.player_flt_dim].float()
         if self.clean_arch_init:
             zone_t = obs.get("select_zone")
             zone_idx = torch.zeros(B, dtype=torch.long, device=dev) if zone_t is None else zone_t.long().clamp(0, 7)
             zone_e = self.select_zone_emb(zone_idx)
-            p_in = torch.cat([task_e, zone_e, obs["player_flt"].float(), obs["pile_totals"].float()], dim=-1)
+            p_in = torch.cat([task_e, zone_e, pf_t, obs["pile_totals"].float()], dim=-1)
         else:
-            p_in = torch.cat([obs["player_flt"].float(), task_e, obs["pile_totals"].float()], dim=-1)
+            p_in = torch.cat([pf_t, task_e, obs["pile_totals"].float()], dim=-1)
         p_tok = (self.player_proj(p_in) + self.role_emb.weight[0]).unsqueeze(1)
         hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
         hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)

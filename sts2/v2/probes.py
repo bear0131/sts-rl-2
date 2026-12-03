@@ -21,12 +21,13 @@ def run_resource_value_probes(
     device: torch.device,
     use_bf16: bool = True,
     n_seeds: int = 32,
+    character: str = "ironclad",
 ) -> dict[str, float]:
     """Measure emergent HP, Gold, Potion, Pen Nib, Lizard Tail, and Potion-Slot-Invariance
     value sensitivity on A20 combat exit anchors (ZERO artificial resource rewards!).
     """
     agent.eval()
-    env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=777001, num_threads=4)
+    env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=777001, num_threads=4, character=character)
     jw = C.encounter_id_by_name("JAW_WORM")
     fire = C.potion_id_by_name("Fire Potion")
     pen = C.relic_id_by_name("PEN_NIB")

@@ -21,9 +21,12 @@
 #include <limits>
 #include <stdexcept>
 
+#include <array>
 #include <constants/CharacterClasses.h>
+#include <constants/Cards.h>
 #include <constants/Relics.h>
 #include <constants/PlayerStatusEffects.h>
+#include <combat/CardInstance.h>
 
 // powers that use justApplied:
 // Vulnerable, requires isSourceMonster and actionManager turn has ended
@@ -45,7 +48,7 @@ struct Player {
             static_cast<std::int64_t>(-MAX_STRENGTH_DEXTERITY),
             static_cast<std::int64_t>(MAX_STRENGTH_DEXTERITY)));
     }
-        CharacterClass cc;
+        CharacterClass cc = CharacterClass::IRONCLAD;
 
         int16_t gold = 0;
         int curHp = 80;
@@ -58,7 +61,33 @@ struct Player {
         int8_t cardDrawPerTurn = 5; // AbstractPlayer gameHandSize
 
         Stance stance = Stance::NEUTRAL;
+        static constexpr int MAX_ORB_SLOTS = 10;
+        struct OrbSlot {
+            Orb type = Orb::EMPTY;
+            std::int16_t baseEvoke = 0;   // Dark accumulated evoke (or base evoke)
+            std::int16_t basePassive = 0; // Base passive
+            [[nodiscard]] int passiveAmount(int focus) const {
+                switch (type) {
+                    case Orb::LIGHTNING: return std::max(0, 3 + focus);
+                    case Orb::FROST:     return std::max(0, 2 + focus);
+                    case Orb::DARK:      return std::max(0, 6 + focus);
+                    case Orb::FUSION:    return 1;
+                    default:             return 0;
+                }
+            }
+            [[nodiscard]] int evokeAmount(int focus) const {
+                switch (type) {
+                    case Orb::LIGHTNING: return std::max(0, 8 + focus);
+                    case Orb::FROST:     return std::max(0, 5 + focus);
+                    case Orb::DARK:      return std::max(0, static_cast<int>(baseEvoke));
+                    case Orb::FUSION:    return 2;
+                    default:             return 0;
+                }
+            }
+        };
         int8_t orbSlots = 0;
+        int8_t orbCount = 0;
+        std::array<OrbSlot, MAX_ORB_SLOTS> orbs{};
 
         // for spire spear/shield
         std::int8_t lastTargetedMonster = 1;
@@ -72,7 +101,7 @@ struct Player {
 
         std::uint32_t justAppliedBits = 0;
         std::uint64_t statusBits0 = 0;
-        std::uint32_t statusBits1 = 0;
+        std::uint64_t statusBits1 = 0;
         std::map<PlayerStatus, std::int16_t> statusMap;
         // Equal-priority Java powers retain their first-application order.
         // Only these two player onExhaust hooks enqueue ordered effects.
@@ -84,9 +113,10 @@ struct Player {
             switch (status) {
                 case PS::BURST: case PS::COMBUST: case PS::DOUBLE_TAP:
                 case PS::ENTANGLED: case PS::EQUILIBRIUM:
-                case PS::LOSE_DEXTERITY: case PS::LOSE_STRENGTH:
+                case PS::LIKE_WATER: case PS::LOSE_DEXTERITY: case PS::LOSE_STRENGTH:
                 case PS::NO_DRAW: case PS::OMEGA: case PS::RAGE:
                 case PS::REBOUND: case PS::REGEN: case PS::RITUAL:
+                case PS::STUDY: case PS::WELL_LAID_PLANS:
                 case PS::WRAITH_FORM: case PS::THE_BOMB:
                     return 5;
                 case PS::ESTABLISHMENT: return 25;
@@ -104,6 +134,7 @@ struct Player {
 
         std::uint64_t relicBits0 = 0;
         std::uint64_t relicBits1 = 0;
+        std::uint64_t relicBits2 = 0;
 
         // special info
         int8_t  happyFlowerCounter = 0;
@@ -126,6 +157,20 @@ struct Player {
         int16_t skillsPlayedThisTurn = 0;
         std::bitset<3> orangePelletsCardTypesPlayed;
         int16_t cardsDiscardedThisTurn = 0;
+
+        // Multi-character combat tracking
+        int16_t totalMantraGained = 0;
+        CardType lastCardTypePlayed = CardType::INVALID;
+        int16_t orbsChanneledThisCombat = 0;
+        int16_t frostChanneledThisCombat = 0;
+        int16_t lightningChanneledThisCombat = 0;
+        int16_t clawBonus = 0;
+        int16_t powersPlayedThisCombat = 0;
+        bool hoveringKiteTriggeredThisTurn = false;
+        bool emotionChipTriggered = false;
+        bool damagedLastTurn = false;
+        bool damagedThisTurn = false;
+        std::vector<CardInstance> nightmareCards;
 
         // currently unused
         int16_t lastAttackUnblockedDamage = 0;
@@ -534,27 +579,35 @@ struct Player {
 
     template <RelicId r>
     void Player::setHasRelic(bool value) {
+        const int idx = static_cast<int>(r);
         if (value) {
-            if ((int) r < 64) {
-                relicBits0 |= 1ULL << (int)r;
+            if (idx < 64) {
+                relicBits0 |= 1ULL << idx;
+            } else if (idx < 128) {
+                relicBits1 |= 1ULL << (idx - 64);
             } else {
-                relicBits1 |= 1ULL << ((int)r-64);
+                relicBits2 |= 1ULL << (idx - 128);
             }
         } else {
-            if ((int) r < 64) {
-                relicBits0 &= ~(1ULL << (int)r);
+            if (idx < 64) {
+                relicBits0 &= ~(1ULL << idx);
+            } else if (idx < 128) {
+                relicBits1 &= ~(1ULL << (idx - 64));
             } else {
-                relicBits1 &= ~(1ULL << ((int)r-64));
+                relicBits2 &= ~(1ULL << (idx - 128));
             }
         }
     }
 
     template <RelicId r>
     bool Player::hasRelic() const {
-        if ((int) r < 64) {
-            return relicBits0 & (1ULL << (int)r);
+        const int idx = static_cast<int>(r);
+        if (idx < 64) {
+            return relicBits0 & (1ULL << idx);
+        } else if (idx < 128) {
+            return relicBits1 & (1ULL << (idx - 64));
         } else {
-            return relicBits1 & (1ULL << ((int)r-64));
+            return relicBits2 & (1ULL << (idx - 128));
         }
     }
 

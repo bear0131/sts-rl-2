@@ -79,6 +79,7 @@ inline void prepareOpeningRelics(BattleContext &bc, const RoomView &gc, BossPred
     }
     bc.player.relicBits0 = gc.relics.relicBits0;
     bc.player.relicBits1 = gc.relics.relicBits1;
+    bc.player.relicBits2 = gc.relics.relicBits2;
 
     fixed_list<RelicId, 4> atBattleStartPreDraw;
     fixed_list<RelicId, 12> atBattleStart;
@@ -535,9 +536,27 @@ inline void startRoomBattle(BattleContext &bc, const RoomView &gc, MonsterEncoun
     bc.potionCapacity = gc.potionCapacity;
     bc.potions = gc.potions;
 
+    bc.player.cc = gc.cc;
     bc.player.curHp = gc.curHp;
     bc.player.maxHp = gc.maxHp;
     bc.player.gold = gc.gold;
+    bc.player.stance = Stance::NEUTRAL;
+    bc.player.orbSlots = (gc.cc == CharacterClass::DEFECT)
+        ? 3 : (gc.hasRelic(R::PRISMATIC_SHARD) ? 1 : 0);
+    bc.player.orbCount = 0;
+    bc.player.orbs = {};
+    bc.player.totalMantraGained = 0;
+    bc.player.lastCardTypePlayed = CardType::INVALID;
+    bc.player.orbsChanneledThisCombat = 0;
+    bc.player.frostChanneledThisCombat = 0;
+    bc.player.lightningChanneledThisCombat = 0;
+    bc.player.clawBonus = 0;
+    bc.player.powersPlayedThisCombat = 0;
+    bc.player.hoveringKiteTriggeredThisTurn = false;
+    bc.player.emotionChipTriggered = false;
+    bc.player.damagedLastTurn = false;
+    bc.player.damagedThisTurn = false;
+    bc.player.nightmareCards.clear();
     // AbstractPlayer.preBattlePrep initializes the bloodied latch for a fresh
     // battle; strict real roots subsequently restore both actual latch values.
     bc.player.bloodied = gc.curHp <= gc.maxHp / 2;

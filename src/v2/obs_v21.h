@@ -29,7 +29,7 @@
 
 namespace sts::v2 {
 
-constexpr int kObsVersion = 21;
+constexpr int kObsVersion = 22;
 
 // Vocab sizes (matching native C++ enums with room for PAD=0)
 constexpr int kCardVocab = 372;
@@ -41,7 +41,7 @@ constexpr int kIntentVocab = 10;
 constexpr int kEncounterVocab = 65;
 constexpr int kEventVocab = 58;
 constexpr int kRoomVocab = 11;
-constexpr int kSelectTaskVocab = 22;
+constexpr int kSelectTaskVocab = 28;
 constexpr int kNeowBonusVocab = 21;
 constexpr int kNeowDrawbackVocab = 8;
 
@@ -67,7 +67,7 @@ constexpr int kRunFltDim = 12;
 constexpr int kDeckFltDim = 5;
 constexpr int kResFltDim = 9;
 constexpr int kRCounterFltDim = 4;
-constexpr int kPlayerFltDim = 120;     // 28 scalars + 86 statuses + 6 just_applied
+constexpr int kPlayerFltDim = 220;     // 0..119 v21 exact (28 scalars + 86 statuses + 6 just_applied) + 120..219 multi-char (10 statuses + 20 stance/class counters + 10x7 orbs)
 constexpr int kHandFltDim = 14;
 constexpr int kEnemyIntDim = 5;
 constexpr int kEnemyFltDim = 60;       // 17 scalars + 43 statuses
@@ -640,6 +640,48 @@ inline void encodeCombatBoard(
     // First 6 PlayerStatus enums (1..6) are justApplied debuffs/turn statuses
     for (int s = 1; s <= 6; ++s) {
         pf[28 + 86 + (s - 1)] = (p.justAppliedBits & (1u << s)) ? 1.0f : 0.0f;
+    }
+
+    // --- v22 multi-character extension (indices 120..219; indices 0..119 remain v21 bit-exact!) ---
+    // 120..129: new PlayerStatus enums 87..96
+    for (int s = 87; s <= 96; ++s) {
+        pf[120 + (s - 87)] = static_cast<float>(playerStatusValue(p, s)) / 10.0f;
+    }
+    // 130..133: Watcher stance one-hot [NEUTRAL, CALM, WRATH, DIVINITY]
+    const int stanceIdx = static_cast<int>(p.stance);
+    if (stanceIdx >= 0 && stanceIdx < 4) pf[130 + stanceIdx] = 1.0f;
+    // 134..149: Class-specific combat counters
+    pf[134] = static_cast<float>(p.totalMantraGained) / 20.0f;
+    if (p.lastCardTypePlayed == CardType::ATTACK) pf[135] = 1.0f;
+    else if (p.lastCardTypePlayed == CardType::SKILL) pf[136] = 1.0f;
+    else if (p.lastCardTypePlayed == CardType::POWER) pf[137] = 1.0f;
+    else if (p.lastCardTypePlayed != CardType::INVALID) pf[138] = 1.0f;
+    pf[139] = static_cast<float>(p.devaFormEnergyPerTurn) / 10.0f;
+    pf[140] = static_cast<float>(p.echoFormCardsDoubled) / 5.0f;
+    pf[141] = static_cast<float>(p.orbSlots) / 10.0f;
+    pf[142] = static_cast<float>(p.orbsChanneledThisCombat) / 20.0f;
+    pf[143] = static_cast<float>(p.frostChanneledThisCombat) / 10.0f;
+    pf[144] = static_cast<float>(p.lightningChanneledThisCombat) / 10.0f;
+    pf[145] = static_cast<float>(p.clawBonus) / 20.0f;
+    pf[146] = static_cast<float>(p.powersPlayedThisCombat) / 10.0f;
+    pf[147] = p.hoveringKiteTriggeredThisTurn ? 1.0f : 0.0f;
+    pf[148] = p.emotionChipTriggered ? 1.0f : 0.0f;
+    pf[149] = static_cast<float>(p.nightmareCards.size()) / 5.0f;
+    // 150..219: 10 ordered Orb slots x 7 floats [slot_active, lightning, frost, dark, plasma, passive/20, evoke/20]
+    for (int oi = 0; oi < Player::MAX_ORB_SLOTS; ++oi) {
+        float *of = pf + 150 + oi * 7;
+        if (oi < p.orbSlots) {
+            of[0] = 1.0f;
+            if (oi < p.orbCount) {
+                const auto &orb = p.orbs[oi];
+                if (orb.type == Orb::LIGHTNING) of[1] = 1.0f;
+                else if (orb.type == Orb::FROST) of[2] = 1.0f;
+                else if (orb.type == Orb::DARK) of[3] = 1.0f;
+                else if (orb.type == Orb::FUSION) of[4] = 1.0f;
+                of[5] = static_cast<float>(orb.passiveAmount(p.focus)) / 20.0f;
+                of[6] = static_cast<float>(orb.evokeAmount(p.focus)) / 20.0f;
+            }
+        }
     }
 
     // Hand cards (OBS-1015.4: per-instance base damage/block/specialData/modifiers!)

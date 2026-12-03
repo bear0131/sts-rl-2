@@ -36,6 +36,10 @@ class ModelConfig:
     # Learned Adaptive Search-Budget Controller tiers (total sims = worlds * sims_per_world)
     budget_tiers: tuple[tuple[int, int], ...] = ((0, 0), (4, 8), (8, 16))
 
+    # Observation dimensions (None -> use live C.PLAYER_FLT_DIM / C.SELECT_TASK_VOCAB; legacy v21 ckpts load with 120 / 22)
+    player_flt_dim: int | None = None
+    select_task_vocab: int | None = None
+
 
 @dataclass
 class SearchConfig:
@@ -97,6 +101,7 @@ class RewardSettings:
 
 @dataclass
 class TrainConfig:
+    character: str = "ironclad"
     ascension: int = 20
     num_envs: int = 128
     horizon: int = 512            # 65,536 steps/rank -> 262,144 global steps/round on 4 ranks

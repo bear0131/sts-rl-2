@@ -1497,6 +1497,27 @@ bool GameContext::obtainRelic(RelicId r) {
             break;
         }
 
+        case RelicId::RING_OF_THE_SERPENT: {
+            if (hasRelic(RelicId::RING_OF_THE_SNAKE)) {
+                loseRelic(RelicId::RING_OF_THE_SNAKE);
+            }
+            break;
+        }
+
+        case RelicId::FROZEN_CORE: {
+            if (hasRelic(RelicId::CRACKED_CORE)) {
+                loseRelic(RelicId::CRACKED_CORE);
+            }
+            break;
+        }
+
+        case RelicId::HOLY_WATER: {
+            if (hasRelic(RelicId::PURE_WATER)) {
+                loseRelic(RelicId::PURE_WATER);
+            }
+            break;
+        }
+
         case RelicId::BOTTLED_FLAME: {
             opensScreen = obtainBottleHelper(*this, CardType::ATTACK);
             break;

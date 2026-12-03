@@ -204,11 +204,14 @@ inline void executeCombatAction(BattleContext &bc, std::uint16_t &pendingMultiMa
             throw std::invalid_argument("PICK_CARD outside CARD_SELECT");
         }
         if (bc.cardSelectInfo.isMultiSelection()) {
-            if (pickIdx < 0 || pickIdx >= bc.cards.cardsInHand) {
+            const int nCand = (bc.cardSelectInfo.cardSelectTask == CardSelectTask::SCRY)
+                ? std::min(bc.cardSelectInfo.data0, static_cast<int>(bc.cards.drawPile.size()))
+                : bc.cards.cardsInHand;
+            if (pickIdx < 0 || pickIdx >= nCand) {
                 throw std::invalid_argument("multi-select pick out of range");
             }
             pendingMultiMask |= static_cast<std::uint16_t>(1u << pickIdx);
-            const int maxPick = std::max(0, std::min(bc.cards.cardsInHand, bc.cardSelectInfo.pickCount));
+            const int maxPick = std::max(0, std::min(nCand, bc.cardSelectInfo.pickCount));
             int cnt = 0;
             for (int i = 0; i < 10; ++i) if (pendingMultiMask & (1u << i)) ++cnt;
             if (cnt >= maxPick) {
@@ -295,9 +298,11 @@ inline GameInventory gameInventory(const EnvSlot &s) {
 
 class VecStsEnv {
 public:
-    VecStsEnv(int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads, RewardConfig cfg = {})
+    VecStsEnv(int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads,
+              RewardConfig cfg = {}, CharacterClass cc = CharacterClass::IRONCLAD)
         : numEnvs_(numEnvs),
           ascension_(ascension),
+          cc_(cc),
           cfg_(cfg),
           pool_(numThreads),
           slots_(numEnvs),
@@ -309,6 +314,7 @@ public:
     }
 
     int numEnvs() const { return numEnvs_; }
+    CharacterClass characterClass() const { return cc_; }
     void enableInventory() { lastInventories_.resize(numEnvs_); }
     const std::optional<GameInventory> &lastInventory(int i) const { return lastInventories_.at(i); }
     const std::vector<std::int32_t> &actionHistory(int i) const { return slotActionHistory_.at(i); }
@@ -328,7 +334,7 @@ public:
         const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
         s.episodeStartSeed = seed;
         slotActionHistory_[idx].clear();
-        s.gc = GameContext(CharacterClass::IRONCLAD, seed, ascension_);
+        s.gc = GameContext(cc_, seed, ascension_);
         s.bc = BattleContext{};
         s.cursor = {};
         s.pendingMultiMask = 0;
@@ -923,6 +929,7 @@ private:
 
     int numEnvs_;
     int ascension_;
+    CharacterClass cc_;
     RewardConfig cfg_;
     ThreadPool pool_;
     std::vector<EnvSlot> slots_;

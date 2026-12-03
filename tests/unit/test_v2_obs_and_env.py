@@ -1055,6 +1055,62 @@ class TestV2ObsAndEnv(unittest.TestCase):
         for k in obs_after_1:
             np.testing.assert_array_equal(obs_after_1[k], obs_after_2[k], err_msg=f"mismatch on {k}")
 
+    def test_v2_multichar_foundations_and_v21_checkpoint_compat(self) -> None:
+        import torch
+        from sts2.v2.config import ModelConfig
+        from sts2.v2.model import AgentV2
+        from sts2.v2.rollout import _to_device_dict
+
+        self.assertEqual(C.OBS_VERSION, 22)
+        self.assertEqual(C.PLAYER_FLT_DIM, 220)
+        self.assertEqual(C.SELECT_TASK_VOCAB, 28)
+
+        jw = C.encounter_id_by_name("JAW_WORM")
+        expected = [
+            ("ironclad", 1, 0.0),
+            ("silent", 2, 0.0),
+            ("defect", 3, 0.3),
+            ("watcher", 4, 0.0),
+        ]
+        for cname, cc_code, orb_slots_norm in expected:
+            env = C.VecStsEnv(1, ascension=20, base_seed=42, num_threads=1, character=cname)
+            self.assertEqual(env.character, cname)
+            env.test_enter_battle(0, jw)
+            pref = env.encode_static_prefixes(_slot_arr(0))
+            cb = env.encode_combat_batch(_slot_arr(0))
+            self.assertEqual(int(pref["run_int"][0, 1]), cc_code)
+            self.assertAlmostEqual(float(cb["player_flt"][0, 141]), orb_slots_norm, places=5)
+            # Neutral stance one-hot at index 130
+            self.assertAlmostEqual(float(cb["player_flt"][0, 130]), 1.0, places=5)
+            # Replay state carries character and rejects mismatch
+            rep = env.get_replay_state()
+            self.assertEqual(rep["character"], cname)
+            other = "silent" if cname == "ironclad" else "ironclad"
+            env_other = C.VecStsEnv(1, ascension=20, base_seed=42, num_threads=1, character=other)
+            with self.assertRaises(ValueError):
+                env_other.load_replay_state(rep)
+
+        # Legacy v21 Ironclad model (player_flt_dim=120, select_task_vocab=22) must run cleanly on v22 obs!
+        dev = torch.device("cpu")
+        mcfg_v21 = ModelConfig(
+            d_model=64, n_layers=1, n_heads=4, ffn_dim=128,
+            student_d=32, student_layers=1, student_heads=2, student_ffn=64,
+            clean_arch_init=True, player_flt_dim=120, select_task_vocab=22,
+        )
+        ag_v21 = AgentV2(mcfg_v21).to(dev).eval()
+        env_ic = C.VecStsEnv(1, ascension=20, base_seed=7, num_threads=1, character="ironclad")
+        env_ic.test_enter_battle(0, jw)
+        p_t = _to_device_dict(env_ic.encode_static_prefixes(_slot_arr(0)), dev)
+        cb_t = _to_device_dict(env_ic.encode_combat_batch(_slot_arr(0)), dev)
+        self.assertEqual(cb_t["player_flt"].shape[-1], 220)
+        with torch.no_grad():
+            tp = ag_v21.teacher.encode_prefix(p_t)
+            out_t = ag_v21.teacher.forward_combat_prior(tp, cb_t)
+            sp = ag_v21.student.project_static_kv(tp)
+            out_s = ag_v21.student(sp, cb_t)
+        self.assertTrue(torch.isfinite(out_t["value"]).all())
+        self.assertTrue(torch.isfinite(out_s["value"]).all())
+
 
 if __name__ == "__main__":
     unittest.main()

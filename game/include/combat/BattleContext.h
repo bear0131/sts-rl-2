@@ -261,11 +261,22 @@ namespace sts {
         void chooseHeadbuttCard(int discardIdx);
         void chooseRecycleCard(int handIdx);
         void chooseWarcryCard(int handIdx);
+        void chooseDiscardOneCard(int handIdx);
+        void chooseNightmareCard(int handIdx);
+        void chooseSetupCard(int handIdx);
+        bool chooseSeekCard(int drawIdx);
+        bool chooseMeditateCard(int discardIdx);
+        void chooseStanceChoice(int choiceIdx);
+        void chooseWishChoice(int choiceIdx);
+        void chooseOmniscienceCard(int drawIdx);
 
         // multi card helpers
         void chooseDrawToHandCards(const int *idxs, int cardCount);
         void chooseExhaustCards(const fixed_list<int,10> &idxs);
         void chooseGambleCards(const fixed_list<int,10> &idxs);
+        void chooseDiscardCards(const fixed_list<int,10> &idxs);
+        void chooseRetainCards(const fixed_list<int,10> &idxs);
+        void chooseScryCards(const fixed_list<int,10> &idxs);
 
     };
 

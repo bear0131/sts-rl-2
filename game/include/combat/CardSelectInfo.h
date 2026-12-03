@@ -36,6 +36,14 @@ namespace sts {
         SEEK,
         SETUP,
         WARCRY,
+        // Multi-character additions (appended after WARCRY=20 to preserve legacy v21 obs indices 0..20)
+        DISCARD_ONE,
+        DISCARD_MANY,
+        RETAIN,
+        SCRY,
+        STANCE_CHOICE,
+        WISH,
+        OMNISCIENCE,
     };
 
     static constexpr const char* cardSelectTaskStrings[] = {
@@ -60,6 +68,13 @@ namespace sts {
             "SEEK",
             "SETUP",
             "WARCRY",
+            "DISCARD_ONE",
+            "DISCARD_MANY",
+            "RETAIN",
+            "SCRY",
+            "STANCE_CHOICE",
+            "WISH",
+            "OMNISCIENCE",
     };
 
     struct CardSelectInfo {
@@ -92,6 +107,9 @@ namespace sts {
         bool isMultiSelection() const {
             return cardSelectTask == CardSelectTask::EXHAUST_MANY ||
                 cardSelectTask == CardSelectTask::GAMBLE ||
+                cardSelectTask == CardSelectTask::DISCARD_MANY ||
+                cardSelectTask == CardSelectTask::RETAIN ||
+                cardSelectTask == CardSelectTask::SCRY ||
                 (cardSelectTask == CardSelectTask::FORETHOUGHT && canPickAnyNumber);
         }
 

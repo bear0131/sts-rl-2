@@ -33,6 +33,10 @@ inline CardInstance combatChoiceCard(const BattleContext &bc, int zone, int inde
         case 3: return bc.cards.discardPile[index];
         case 4: return bc.cards.exhaustPile[index];
         case 5: return bc.makeCardCopy(bc.cardSelectInfo.cards[index]);
+        case 6: {
+            const int drawSize = static_cast<int>(bc.cards.drawPile.size());
+            return bc.cards.drawPile[drawSize - 1 - index];
+        }
         default: throw std::invalid_argument("combat choice has no card zone");
     }
 }
@@ -41,19 +45,25 @@ inline std::vector<CardInstance> combatSelectedCards(const BattleContext &bc) {
     std::vector<CardInstance> result;
     if (bc.inputState != InputState::CARD_SELECT) return result;
     const auto &info = bc.cardSelectInfo;
+    const bool validGridTask =
+        info.cardSelectTask == CardSelectTask::LIQUID_MEMORIES_POTION ||
+        info.cardSelectTask == CardSelectTask::MEDITATE ||
+        info.cardSelectTask == CardSelectTask::SEEK;
     if (info.selectedCount < 0 || info.selectedCount > CardSelectInfo::GRID_PICK_CAPACITY ||
-        (info.selectedCount && (info.cardSelectTask != CardSelectTask::LIQUID_MEMORIES_POTION ||
+        (info.selectedCount && (!validGridTask ||
             info.selectedCount >= info.pickCount || info.pickCount > CardSelectInfo::GRID_PICK_CAPACITY)))
         throw std::logic_error("invalid pending combat GRID selection");
+    const auto &pile = (info.cardSelectTask == CardSelectTask::SEEK)
+        ? bc.cards.drawPile : bc.cards.discardPile;
     for (int i = 0; i < info.selectedCount; ++i) {
         const auto uid = info.selectedUids[i];
         if (uid < 0 || std::count(info.selectedUids.begin(), info.selectedUids.begin() + i, uid) ||
-            std::count_if(bc.cards.discardPile.begin(), bc.cards.discardPile.end(),
+            std::count_if(pile.begin(), pile.end(),
                 [uid](const CardInstance &card) { return card.uniqueId == uid; }) != 1)
             throw std::logic_error("pending combat GRID identity is missing or duplicated");
-        const auto it = std::find_if(bc.cards.discardPile.begin(), bc.cards.discardPile.end(),
+        const auto it = std::find_if(pile.begin(), pile.end(),
             [uid](const CardInstance &card) { return card.uniqueId == uid; });
-        if (it == bc.cards.discardPile.end())
+        if (it == pile.end())
             throw std::logic_error("pending combat GRID card is absent from source pile");
         result.push_back(*it);
     }
@@ -68,15 +78,21 @@ inline CombatChoices combatChoices(const BattleContext &bc,
     switch (task) {
         case CardSelectTask::SECRET_TECHNIQUE:
         case CardSelectTask::SECRET_WEAPON:
-        case CardSelectTask::SEEK: result.zone = 2; break;
+        case CardSelectTask::SEEK:
+        case CardSelectTask::OMNISCIENCE: result.zone = 2; break;
         case CardSelectTask::HEADBUTT:
         case CardSelectTask::HOLOGRAM:
         case CardSelectTask::LIQUID_MEMORIES_POTION:
         case CardSelectTask::MEDITATE: result.zone = 3; break;
         case CardSelectTask::EXHUME: result.zone = 4; break;
         case CardSelectTask::CODEX:
-        case CardSelectTask::DISCOVERY: result.zone = 5; break;
+        case CardSelectTask::DISCOVERY:
+        case CardSelectTask::STANCE_CHOICE:
+        case CardSelectTask::WISH: result.zone = 5; break;
+        case CardSelectTask::SCRY: result.zone = 6; break;
         case CardSelectTask::ARMAMENTS:
+        case CardSelectTask::DISCARD_ONE:
+        case CardSelectTask::DISCARD_MANY:
         case CardSelectTask::DUAL_WIELD:
         case CardSelectTask::EXHAUST_ONE:
         case CardSelectTask::EXHAUST_MANY:
@@ -84,6 +100,7 @@ inline CombatChoices combatChoices(const BattleContext &bc,
         case CardSelectTask::GAMBLE:
         case CardSelectTask::NIGHTMARE:
         case CardSelectTask::RECYCLE:
+        case CardSelectTask::RETAIN:
         case CardSelectTask::SETUP:
         case CardSelectTask::WARCRY: result.zone = 1; break;
         default: throw std::runtime_error("unsupported combat selection context");
@@ -101,7 +118,10 @@ inline CombatChoices combatChoices(const BattleContext &bc,
                                card.freeToPlayOnce ? 0 : card.costForTurn, false});
     };
     if (bc.cardSelectInfo.isMultiSelection()) {
-        for (int i = 0; i < bc.cards.cardsInHand; ++i) append(i);
+        const int nCand = (task == CardSelectTask::SCRY)
+            ? std::min(bc.cardSelectInfo.data0, static_cast<int>(bc.cards.drawPile.size()))
+            : bc.cards.cardsInHand;
+        for (int i = 0; i < nCand; ++i) append(i);
     } else {
         for (const auto &action : Action::enumerateCardSelectActions(bc)) {
             if (action.getActionType() == ActionType::SINGLE_CARD_SELECT)

@@ -39,15 +39,25 @@ def evaluate_checkpoint(
     upper_lookahead: bool = False,
     upper_lookahead_blend: float = 0.5,
     override_upper_slot_invariant: bool | None = None,
+    character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
 ) -> dict:
     device = torch.device(device_str)
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    char = character or str(ckpt.get("config", {}).get("character", "ironclad"))
     m_raw = dict(ckpt["config"]["model"])
     if "budget_tiers" in m_raw:
         m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
     m_raw = {k: v for k, v in m_raw.items() if k in ModelConfig.__dataclass_fields__}
+    sd = ckpt["agent"]
+    if m_raw.get("select_task_vocab") is None and "teacher.select_task_emb.weight" in sd:
+        m_raw["select_task_vocab"] = int(sd["teacher.select_task_emb.weight"].shape[0])
+    if m_raw.get("player_flt_dim") is None:
+        if "teacher.player_proj.flt_proj.weight" in sd:
+            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
+        elif "teacher.player_proj.weight" in sd:
+            m_raw["player_flt_dim"] = int(sd["teacher.player_proj.weight"].shape[1]) - 35
     if override_upper_slot_invariant is not None:
         m_raw["upper_slot_invariant"] = bool(override_upper_slot_invariant)
     mcfg = ModelConfig(**m_raw)
@@ -71,9 +81,9 @@ def evaluate_checkpoint(
                 setattr(rc, fld, float(r_raw[fld]))
 
     B = min(slots, games)
-    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc)
-    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
-    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc) if upper_lookahead else None
+    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
+    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
+    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_game_seed = seed + B
@@ -245,7 +255,7 @@ def evaluate_checkpoint(
 
     elapsed = time.perf_counter() - t0
     beh = env.drain_behavior_counters()
-    probes = run_resource_value_probes(agent, device, use_bf16=use_bf16, n_seeds=32)
+    probes = run_resource_value_probes(agent, device, use_bf16=use_bf16, n_seeds=32, character=char)
 
     completed = completed[:games]
     n_g = max(1, len(completed))
@@ -265,6 +275,7 @@ def evaluate_checkpoint(
     }
     return {
         "checkpoint": str(ckpt_path),
+        "character": char,
         "round": int(ckpt["round"]),
         "ascension": ascension,
         "mode": mode,
@@ -324,6 +335,7 @@ def main() -> None:
     p.add_argument("--upper-lookahead", action="store_true")
     p.add_argument("--upper-lookahead-blend", type=float, default=0.5)
     p.add_argument("--override-upper-slot-invariant", action="store_true")
+    p.add_argument("--character", choices=["ironclad", "silent", "defect", "watcher"], default=None)
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
@@ -351,6 +363,7 @@ def main() -> None:
             upper_lookahead=args.upper_lookahead,
             upper_lookahead_blend=args.upper_lookahead_blend,
             override_upper_slot_invariant=True if args.override_upper_slot_invariant else None,
+            character=args.character,
             num_threads=args.num_threads,
         )
         results.append(res)

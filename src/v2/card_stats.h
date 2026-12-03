@@ -23,6 +23,10 @@ inline int cardInstanceBaseDamage(const CardInstance &c) {
             return 8 + static_cast<int>(c.specialData);
         case CardId::RITUAL_DAGGER:
             return static_cast<int>(c.specialData);
+        case CardId::GLASS_KNIFE:
+            return std::max(0, (up ? 12 : 8) - static_cast<int>(c.specialData));
+        case CardId::WINDMILL_STRIKE:
+            return (up ? 10 : 7) + static_cast<int>(c.specialData);
         case CardId::SEARING_BLOW: {
             const int n = std::max(0, c.getUpgradeCount());
             return 12 + (n * (n + 7)) / 2;
@@ -383,6 +387,9 @@ inline PostCombatPreview previewPostCombatResources(const GameContext &gc, const
     };
 
     if (survived) {
+        if (bc.player.hasStatus<PlayerStatus::SELF_REPAIR>()) {
+            heal(bc.player.getStatus<PlayerStatus::SELF_REPAIR>());
+        }
         if (gc.hasRelic(RelicId::MEAT_ON_THE_BONE) && hp <= maxHp / 2) {
             heal(12);
         }
