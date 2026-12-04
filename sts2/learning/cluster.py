@@ -10,7 +10,7 @@ import time
 import numpy as np
 import torch
 
-from .ring import SshRingAllReduce, ParallelRingAllReduce
+from .ring import ParallelRingAllReduce, SshRingAllReduce, TcpRingAllReduce
 
 
 def wait_for_listener(command, timeout=120):
@@ -41,40 +41,93 @@ class Cluster:
             raise ValueError(f"unsupported grad_codec: {self.grad_codec!r}")
         if self.world_size < 2 or self.rank not in range(self.world_size):
             raise ValueError("invalid rank")
+        transport = str(args.get("transport", "ssh"))
+        if transport not in ("ssh", "tcp"):
+            raise ValueError(f"unsupported cluster transport: {transport!r}")
+        self.transport = transport
         peer = args["next"]
-        key = Path(args["key"])
         links = []
         self.markers = []
         try:
-            for i in range(args.get("streams", 4)):
-                port = int(args["port"]) + i
-
-                def ready():
-                    prefix = f"/tmp/sts2-{token}-{port}-"
-                    marker = Path(prefix + str(self.rank))
-                    marker.touch(exist_ok=False)
-                    self.markers.append(marker)
-                    target = prefix + str((self.rank + 1) % self.world_size)
-                    wait_for_listener([
-                        "ssh", "-i", str(key), "-o", "BatchMode=yes",
-                        "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=6",
-                        "-p", str(peer["port"]), f"{peer['user']}@{peer['host']}",
-                        f"test -f {target}",
-                    ])
-
-                links.append(
-                    SshRingAllReduce(
-                        rank=self.rank,
-                        world_size=self.world_size,
-                        next_host=peer["host"],
-                        next_port=peer["port"],
-                        next_user=peer["user"],
-                        ssh_key=key,
-                        listen_port=port,
-                        timeout=300,
-                        ready_barrier=ready,
-                    )
+            if transport == "tcp":
+                raw_streams = args.get("streams", 1)
+                if type(raw_streams) is not int or raw_streams not in (1, 2, 4, 8):
+                    raise ValueError(f"unsupported TCP ring stream count: {raw_streams!r}")
+                streams = raw_streams
+                raw_timeout = args.get("timeout", 300.0)
+                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or raw_timeout <= 0:
+                    raise ValueError(f"invalid TCP ring timeout: {raw_timeout!r}")
+                timeout = float(raw_timeout)
+                listen_host = str(args.get("listen_host", "127.0.0.1"))
+                next_host = str(peer.get("host", "127.0.0.1"))
+                listen_base = args["port"]
+                next_base = peer["port"]
+                if type(listen_base) is not int or type(next_base) is not int:
+                    raise ValueError("TCP ring ports must be integers")
+                if not (1 <= listen_base <= 65535 - streams + 1):
+                    raise ValueError(f"invalid TCP listen port range [{listen_base}, {listen_base + streams})")
+                if not (1 <= next_base <= 65535 - streams + 1):
+                    raise ValueError(f"invalid TCP next port range [{next_base}, {next_base + streams})")
+                local_aliases = {"127.0.0.1", "localhost", "0.0.0.0"}
+                same_host = (
+                    listen_host == next_host
+                    or (listen_host in local_aliases and next_host in local_aliases)
                 )
+                if same_host and not (
+                    listen_base + streams <= next_base
+                    or next_base + streams <= listen_base
+                ):
+                    raise ValueError(
+                        f"listen ports [{listen_base}, {listen_base + streams}) overlap "
+                        f"next ports [{next_base}, {next_base + streams}) on {listen_host}"
+                    )
+                for i in range(streams):
+                    links.append(
+                        TcpRingAllReduce(
+                            rank=self.rank,
+                            world_size=self.world_size,
+                            listen_host=listen_host,
+                            listen_port=listen_base + i,
+                            next_host=next_host,
+                            next_port=next_base + i,
+                            timeout=timeout,
+                            stream_idx=i,
+                            streams=streams,
+                            grad_codec=self.grad_codec,
+                            token=token,
+                        )
+                    )
+            else:
+                key = Path(args["key"])
+                for i in range(args.get("streams", 4)):
+                    port = int(args["port"]) + i
+
+                    def ready(port=port):
+                        prefix = f"/tmp/sts2-{token}-{port}-"
+                        marker = Path(prefix + str(self.rank))
+                        marker.touch(exist_ok=False)
+                        self.markers.append(marker)
+                        target = prefix + str((self.rank + 1) % self.world_size)
+                        wait_for_listener([
+                            "ssh", "-i", str(key), "-o", "BatchMode=yes",
+                            "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=6",
+                            "-p", str(peer["port"]), f"{peer['user']}@{peer['host']}",
+                            f"test -f {target}",
+                        ])
+
+                    links.append(
+                        SshRingAllReduce(
+                            rank=self.rank,
+                            world_size=self.world_size,
+                            next_host=peer["host"],
+                            next_port=peer["port"],
+                            next_user=peer["user"],
+                            ssh_key=key,
+                            listen_port=port,
+                            timeout=300,
+                            ready_barrier=ready,
+                        )
+                    )
             self.ring = ParallelRingAllReduce(links) if len(links) > 1 else links[0]
             self.link = links[0]
             self._grad_pool = ThreadPoolExecutor(

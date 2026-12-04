@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import socket
 import hashlib
 import json
+import socket
+import struct
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -418,3 +420,214 @@ class SshRingAllReduce(RingAllReduce):
         except subprocess.TimeoutExpired:
             self._tunnel.kill()
             self._tunnel.wait(timeout=5)
+
+
+_TCP_RING_MAGIC = b"STS2"
+# magic(4s), rank(H), world_size(H), stream_idx(H), streams(H), codec_id(H), token_digest(16s) = 30 bytes
+_TCP_RING_HANDSHAKE = struct.Struct("!4sHHHHH16s")
+_TCP_CODEC_TO_ID = {name: idx for idx, name in enumerate(_VALID_GRAD_CODECS)}
+
+
+def _recv_n_bytes(sock: socket.socket, n: int, deadline: float) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out during TCP ring handshake")
+        sock.settimeout(remaining)
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("ring peer closed the connection during handshake")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class TcpRingAllReduce(RingAllReduce):
+    """Direct TCP ring connection (no SSH tunnel), suited for single-node or LAN multi-GPU."""
+
+    def __init__(
+        self,
+        *,
+        rank: int,
+        world_size: int,
+        listen_host: str,
+        listen_port: int,
+        next_host: str,
+        next_port: int,
+        timeout: float,
+        stream_idx: int = 0,
+        streams: int = 1,
+        grad_codec: str = "fp32",
+        token: str = "",
+        socket_buf_bytes: int = 4 * 1024 * 1024,
+    ) -> None:
+        if world_size < 2 or rank not in range(world_size):
+            raise ValueError(f"invalid rank {rank} for world_size {world_size}")
+        if grad_codec not in _TCP_CODEC_TO_ID:
+            raise ValueError(f"unsupported grad_codec: {grad_codec!r}")
+        if timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {timeout}")
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((listen_host, listen_port))
+        server.listen(max(4, world_size))
+        server.settimeout(0.2)
+
+        deadline = time.monotonic() + timeout
+        stop_accept = threading.Event()
+        accepted: list[socket.socket | None] = [None]
+        accept_err: list[BaseException | None] = [None]
+
+        def _accept_loop() -> None:
+            while not stop_accept.is_set() and time.monotonic() < deadline:
+                try:
+                    conn, _addr = server.accept()
+                    accepted[0] = conn
+                    return
+                except socket.timeout:
+                    continue
+                except OSError as exc:
+                    if not stop_accept.is_set():
+                        accept_err[0] = exc
+                    return
+
+        accept_thread = threading.Thread(
+            target=_accept_loop, name=f"tcp-ring-accept-{rank}-{stream_idx}", daemon=True
+        )
+        accept_thread.start()
+
+        outgoing = incoming = None
+        try:
+            last_error: OSError | None = None
+            while time.monotonic() < deadline and outgoing is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    outgoing = socket.create_connection(
+                        (next_host, next_port), timeout=min(1.0, remaining)
+                    )
+                    break
+                except OSError as exc:
+                    last_error = exc
+                    sleep_for = min(0.05, max(0.0, deadline - time.monotonic()))
+                    if sleep_for > 0:
+                        time.sleep(sleep_for)
+
+            if outgoing is None:
+                if last_error is not None:
+                    raise TimeoutError(
+                        f"timed out connecting to TCP ring peer {next_host}:{next_port}: {last_error}"
+                    ) from last_error
+                raise TimeoutError(
+                    f"timed out connecting to TCP ring peer {next_host}:{next_port}"
+                )
+
+            accept_thread.join(timeout=max(0.05, deadline - time.monotonic()))
+            if accepted[0] is None:
+                if accept_err[0] is not None:
+                    raise accept_err[0]
+                raise TimeoutError(
+                    f"timed out waiting for TCP ring predecessor on {listen_host}:{listen_port}"
+                )
+            incoming = accepted[0]
+            accepted[0] = None
+
+            for sock in (outgoing, incoming):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                if socket_buf_bytes > 0:
+                    for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                        try:
+                            sock.setsockopt(socket.SOL_SOCKET, opt, socket_buf_bytes)
+                        except OSError:
+                            pass
+
+            # Bidirectional handshake: verify predecessor identity, stream, codec, and run token.
+            token_digest = hashlib.sha256(token.encode("utf-8")).digest()[:16]
+            codec_id = _TCP_CODEC_TO_ID[grad_codec]
+            hello = _TCP_RING_HANDSHAKE.pack(
+                _TCP_RING_MAGIC, rank, world_size, stream_idx, streams, codec_id, token_digest
+            )
+
+            send_err: list[BaseException | None] = [None]
+
+            def _send_hello() -> None:
+                try:
+                    outgoing.settimeout(max(0.05, deadline - time.monotonic()))
+                    outgoing.sendall(hello)
+                except BaseException as exc:
+                    send_err[0] = exc
+
+            send_thread = threading.Thread(target=_send_hello, daemon=True)
+            send_thread.start()
+
+            peer_bytes = _recv_n_bytes(incoming, _TCP_RING_HANDSHAKE.size, deadline)
+            send_thread.join(timeout=max(0.05, deadline - time.monotonic()))
+            if send_err[0] is not None:
+                raise send_err[0]
+
+            magic, prev_rank, prev_world, prev_sidx, prev_streams, prev_codec, prev_tok = (
+                _TCP_RING_HANDSHAKE.unpack(peer_bytes)
+            )
+            expected_prev = (rank - 1) % world_size
+            mismatch_reason = None
+            if magic != _TCP_RING_MAGIC:
+                mismatch_reason = f"bad magic {magic!r}"
+            elif prev_world != world_size or prev_rank != expected_prev:
+                mismatch_reason = (
+                    f"got rank {prev_rank}/{prev_world}, expected {expected_prev}/{world_size}"
+                )
+            elif prev_sidx != stream_idx or prev_streams != streams:
+                mismatch_reason = (
+                    f"stream mismatch got {prev_sidx}/{prev_streams}, expected {stream_idx}/{streams}"
+                )
+            elif prev_codec != codec_id:
+                mismatch_reason = f"grad_codec mismatch got id={prev_codec}, expected id={codec_id}"
+            elif prev_tok != token_digest:
+                mismatch_reason = "run token mismatch"
+
+            # Reply with 1-byte ACK on incoming, and read 1-byte ACK from outgoing so all
+            # peers fail deterministically if any rank rejects its predecessor.
+            ack_byte = b"O" if mismatch_reason is None else b"E"
+            try:
+                incoming.settimeout(max(0.05, deadline - time.monotonic()))
+                incoming.sendall(ack_byte)
+            except OSError:
+                pass
+            if mismatch_reason is not None:
+                raise ValueError(
+                    f"TCP ring handshake failed on rank {rank} stream {stream_idx}: {mismatch_reason}"
+                )
+            succ_ack = _recv_n_bytes(outgoing, 1, deadline)
+            if succ_ack != b"O":
+                raise ValueError(
+                    f"TCP ring successor rejected handshake from rank {rank} stream {stream_idx}"
+                )
+        except BaseException:
+            stop_accept.set()
+            try:
+                server.close()
+            except OSError:
+                pass
+            accept_thread.join(timeout=1.0)
+            for sock in (outgoing, incoming, accepted[0]):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+            raise
+        else:
+            stop_accept.set()
+            server.close()
+            accept_thread.join(timeout=1.0)
+
+        super().__init__(
+            rank=rank,
+            world_size=world_size,
+            outgoing=outgoing,
+            incoming=incoming,
+            timeout=timeout,
+        )
