@@ -1,5 +1,11 @@
 # 当前工作
 
+## 待 agy 回复
+
+- [ ] Wave-WMT 主会话请在下一份阶段报告中回复[用户留言 USER-7e72223f-bebb-40ae-95cb-b3e5b462b811](https://github.com/bear0131/sts-rl-2/blob/5e3aba4e215cc7bc9425e7e6a7aef986759225a5/worklog/2026-12-05.md#L30)。请说明对从头一体化训练的看法，并指出可以私下接收 GPU 地址的入口。答复写回当日 worklog，沿用该编号。
+
+## 训练与工程待办
+
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
 
 | 待办 | 何时做 | 怎么验收 |
