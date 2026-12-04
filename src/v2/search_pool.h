@@ -325,14 +325,20 @@ public:
             int worldId = -1;
             int rootActionSlot = -1;
             int depth = 0;
-            bool needRedetWorld = false;
-            std::uint64_t worldNonce = 0;
             std::int16_t actionId = -1;
         };
+        struct NewWorldInit {
+            int slotId = -1;
+            int worldId = -1;
+            std::uint64_t worldNonce = 0;
+        };
         std::vector<WorkItem> items(Q);
+        std::vector<NewWorldInit> newWorldsToInit;
+        std::vector<int> waveNewWorld(numEnvs_, -1);
 
-        // Phase 1: deterministic O(Q) slot/world/node reservation on main thread
-        // (slots_[sid].nodes has pre-reserved capacity maxNodes_, so no reallocation occurs!)
+        // Phase 1: deterministic O(Q) slot/world/node reservation on main thread.
+        // Multiple open_new_world=1 queries for the SAME slot in the SAME wave share ONE
+        // freshly allocated CRN paired world `waveNewWorld[sid]`!
         for (int q = 0; q < Q; ++q) {
             const int sid = slotIds[q];
             if (sid < 0 || sid >= numEnvs_) continue;
@@ -354,13 +360,17 @@ public:
 
             if (pIdx == 0) {
                 if (openNewWorld[q]) {
-                    if (sp.nWorlds >= maxWorlds_) continue;
-                    const int wid = sp.nWorlds++;
-                    sp.rootEdgeExpanded[wid].assign(pNode.nLegal, 0);
+                    int wid = waveNewWorld[sid];
+                    if (wid < 0) {
+                        if (sp.nWorlds >= maxWorlds_) continue;
+                        wid = sp.nWorlds++;
+                        waveNewWorld[sid] = wid;
+                        sp.rootEdgeExpanded[wid].assign(pNode.nLegal, 0);
+                        newWorldsToInit.push_back(NewWorldInit{sid, wid, worldNonces[q]});
+                    }
+                    if (sp.rootEdgeExpanded[wid][lIdx]) continue; // duplicate edge blocked!
                     sp.rootEdgeExpanded[wid][lIdx] = 1;
                     wi.worldId = wid;
-                    wi.needRedetWorld = true;
-                    wi.worldNonce = worldNonces[q];
                 } else {
                     const int wid = worldIds[q];
                     if (wid < 0 || wid >= sp.nWorlds) continue;
@@ -396,7 +406,18 @@ public:
             items[q] = wi;
         }
 
-        // Phase 2: parallel C++ combat simulation & obs encoding (100% disjoint writes!)
+        // Phase 1.5: initialize all newly opened CRN worlds ONCE before Phase 2 starts
+        // (100% disjoint (slotId, worldId) writes -> zero read/write race in Phase 2!).
+        if (!newWorldsToInit.empty()) {
+            env.pool().parallelFor(static_cast<int>(newWorldsToInit.size()), [&](int i, int) {
+                const auto &nw = newWorldsToInit[i];
+                auto &sp = slots_[nw.slotId];
+                sp.worldRoots[nw.worldId] = sp.rootBc;
+                redeterminizePreserveKnown(sp.worldRoots[nw.worldId], nw.worldNonce);
+            });
+        }
+
+        // Phase 2: parallel C++ combat simulation & obs encoding (100% read-only on worldRoots!)
         std::vector<CombatBoardObs> perQueryMidObs(Q);
         std::vector<ResourcesObs> perQueryExitObs(Q);
         std::vector<std::uint8_t> perQueryKind(Q, 0); // 1=mid, 2=exit, 3=loss
@@ -409,10 +430,6 @@ public:
             auto &child = sp.nodes[wi.childNode];
 
             if (wi.parentNode == 0) {
-                if (wi.needRedetWorld) {
-                    sp.worldRoots[wi.worldId] = sp.rootBc;
-                    redeterminizePreserveKnown(sp.worldRoots[wi.worldId], wi.worldNonce);
-                }
                 child.bc = sp.worldRoots[wi.worldId];
                 child.pendingMultiMask = sp.rootPendingMask;
             } else {

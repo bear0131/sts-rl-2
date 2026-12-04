@@ -400,18 +400,14 @@ def run_wave_wmt_batch(
         edge_prior_lp_t = torch.from_numpy(edge_prior_lp_np).to(device=device)
 
         if open_loop:
-            # Prior-guided open-loop control: expand top-prior root actions across paired worlds
-            # (deterministic at eval when deterministic=True!)
-            is_root_e = (ke_node == 0)
-            ol_score = edge_prior_lp_np.copy()
-            # In open-loop prior_4x2 mode, focus on root actions in world 0 (wave 0) and world 1 (wave 1)
-            ol_score = np.where(is_root_e, ol_score, ol_score - 10.0)
-            if w == 0:
-                ol_score = np.where(ke_nw == 0, ol_score, ol_score - 10.0)
-            elif w == 1:
-                # Wave 1 opens world 1 for top root action first, then compares competing root actions in world 1
-                ol_score = np.where((ke_wid == 1) | (ke_nw == 1), ol_score, ol_score - 10.0)
-            edge_logits_flat = torch.from_numpy(ol_score).to(device=device)
+            # Strict CRN open-loop schedule:
+            # Wave 0 expands top-K root actions in world 0 (ke_nw == 0).
+            # Wave >= 1 expands top-K root actions into ONE shared CRN new world per wave (ke_nw == 1).
+            ol_valid_np = (ke_node == 0) & (ke_nw == (0 if w == 0 else 1))
+            edge_logits_flat = torch.from_numpy(
+                np.where(ol_valid_np, edge_prior_lp_np, -1e30).astype(np.float32)
+            ).to(device=device)
+            edge_valid_flat = torch.from_numpy(ol_valid_np).to(device=device, dtype=torch.bool)
         else:
             eb_t = torch.from_numpy(ke_loc).to(device=device, dtype=torch.long)
             en_t = torch.from_numpy(ke_node).to(device=device, dtype=torch.long)
@@ -419,6 +415,7 @@ def run_wave_wmt_batch(
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 delta_e = ctrl.head.forward_ragged_edge_logits(z, eb_t, en_t, edge_act_emb_t, enw_t).float()
             edge_logits_flat = edge_prior_lp_t + delta_e
+            edge_valid_flat = torch.ones(E_t, dtype=torch.bool, device=device)
 
         # Scatter ragged edge scores into [Bt, M_max] for exact Plackett-Luce Top-K sampling
         # Note: avail edges are grouped sequentially by slot_pos!
@@ -434,10 +431,12 @@ def run_wave_wmt_batch(
         tpos_t = torch.from_numpy(ke_tpos).to(device=device, dtype=torch.long)
         col_t = torch.from_numpy(col_idx).to(device=device, dtype=torch.long)
         e_logits_pad[tpos_t, col_t] = edge_logits_flat
-        e_valid_pad[tpos_t, col_t] = True
+        e_valid_pad[tpos_t, col_t] = edge_valid_flat
 
         # Cap K per slot by remaining node room (n_max - node_counts)
-        if deterministic:
+        # In open_loop mode, always take deterministic Top-K root actions so World 0 & World 1
+        # evaluate the EXACT same paired action set during both training and evaluation!
+        if deterministic or open_loop:
             k_eff = min(k_wave, M_max)
             _, topk_idx = torch.topk(e_logits_pad, k=k_eff, dim=-1, sorted=True)
             pos = torch.arange(k_eff, device=device).unsqueeze(0)
@@ -487,6 +486,8 @@ def run_wave_wmt_batch(
             sid = int(slot_ids_m[m_i])
             off = int(offsets_t[ti])
             cnt = 0
+            # CRN contract: all open_new_world=1 queries for the same (slot, wave) share ONE world & nonce!
+            wave_nw_nonce: int | None = None
             for j in range(k_wave):
                 if not chosen_valid_np[ti, j]:
                     continue
@@ -501,9 +502,11 @@ def run_wave_wmt_batch(
                 is_nw = int(ke_nw[g_e])
                 q_nws.append(is_nw)
                 if is_nw:
-                    nc_val = nonce_counter[0]
-                    nonce_counter[0] += 1
-                    q_nonces.append(((nc_val * 6364136223846793005 + 1442695040888963407) & mask64))
+                    if wave_nw_nonce is None:
+                        nc_val = nonce_counter[0]
+                        nonce_counter[0] += 1
+                        wave_nw_nonce = ((nc_val * 6364136223846793005 + 1442695040888963407) & mask64)
+                    q_nonces.append(wave_nw_nonce)
                 else:
                     q_nonces.append(0)
                 q_in_embs.append(node_act_embs[m_i][p_ni][l_li])
@@ -1484,6 +1487,10 @@ def main() -> None:
     ap.add_argument("--open-loop", action="store_true", help="Equal-budget open-loop query control")
     ap.add_argument("--open-loop-waves", type=int, default=2)
     ap.add_argument("--combat-exit-anchor", action="store_true", default=False, help="Optional A/B: anchor combat GAE at PHASE_EXIT_ANCHOR V_exit (default False = original whole-game GAE)")
+    ap.add_argument("--ent-coef-commit", type=float, default=0.0, help="Entropy bonus on COMMIT logits (default 0.0 to avoid entropy-flattening bias on frozen base prior)")
+    ap.add_argument("--ent-coef-gate", type=float, default=0.015, help="Entropy bonus on STOP/THINK gate")
+    ap.add_argument("--ent-coef-edge", type=float, default=0.01, help="Entropy bonus on Plackett-Luce edge pointer")
+    ap.add_argument("--eval-only-ckpt", type=str, default="", help="Load a saved wmt_rXXX.pt and run whole-game eval on --eval-seed then exit")
     ap.add_argument("--probe-ceiling", action="store_true", help="Run zero-training 8/16-node realizable-gain ceiling probe on 256 seeds and exit")
     ap.add_argument("--d-wmt", type=int, default=256)
     ap.add_argument("--l-wmt", type=int, default=2)
@@ -1506,7 +1513,42 @@ def main() -> None:
     opt = torch.optim.AdamW(ctrl.parameters(), lr=args.lr, weight_decay=1e-4)
 
     n_params = sum(p.numel() for p in ctrl.parameters())
-    print(f"[Wave-WMT Stage1] loaded frozen base {args.checkpoint} | WMT params={n_params:,} | open_loop={args.open_loop} | W_max={args.w_max} K={args.k_wave} B={args.target_budget}", flush=True)
+    print(
+        f"[Wave-WMT Stage1] loaded frozen base {args.checkpoint} | WMT params={n_params:,} | "
+        f"open_loop={args.open_loop} | W_max={args.w_max} K={args.k_wave} B={args.target_budget} | "
+        f"ent_commit={args.ent_coef_commit} ent_gate={args.ent_coef_gate} ent_edge={args.ent_coef_edge}",
+        flush=True,
+    )
+
+    if args.eval_only_ckpt:
+        ckpt_wmt = torch.load(args.eval_only_ckpt, map_location=device, weights_only=False)
+        ctrl.load_state_dict(ckpt_wmt["ctrl"])
+        eval_eta = float(ckpt_wmt.get("eta", args.eta_init))
+        ev = evaluate_wmt_whole_game(
+            agent, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+            ascension=20, w_max=args.w_max, k_wave=args.k_wave, eta=eval_eta,
+            device=device, use_bf16=use_bf16, open_loop=args.open_loop,
+            fixed_waves=(args.open_loop_waves if args.open_loop else None),
+            num_threads=args.num_threads,
+        )
+        ev["ckpt"] = args.eval_only_ckpt
+        ev["eval_seed"] = args.eval_seed
+        ab = ev["act_breakdown"]
+        act_str = " ".join(
+            f"A{k}:{ab[f'act{k}']['avg_nodes']:.1f}n/{ab[f'act{k}']['pct_zero']:.0f}%z"
+            for k in (1, 2, 3, 4) if ab[f"act{k}"]["roots"] > 0
+        )
+        print(
+            f"[EVAL-ONLY seed={args.eval_seed}] HW={ev['heart_wins']}/{ev['games']} ({100*ev['heart_wins']/ev['games']:.2f}%) "
+            f"A3={ev['act3_clears']} A2={ev['act2_clears']} fl={ev['avg_floor']:.2f} p50={ev['floor_p50']:.0f} "
+            f"rew={ev['avg_reward']:.4f} | nodes={ev['avg_sim_nodes_per_root']:.2f} worlds={ev['avg_worlds_per_root']:.2f} "
+            f"zero={ev['pct_zero_search']:.1f}% flip={ev['commit_flip_rate_pct']:.1f}% wall={ev['wall_s']:.1f}s | {act_str}",
+            flush=True,
+        )
+        out_path = os.path.join(args.out_dir, f"eval_seed{args.eval_seed}.json")
+        with open(out_path, "w") as f:
+            json.dump(ev, f, indent=2)
+        return
 
     # 0. Baseline eval at Round 0 (exact COMMIT@0 = frozen R1038 no-search!)
     base_eval = evaluate_wmt_whole_game(
@@ -1698,7 +1740,11 @@ def main() -> None:
         upd = ppo_update_wmt(
             ctrl, opt, all_records,
             eta=cur_eta, k_wave=args.k_wave, device=device, use_bf16=use_bf16,
-            open_loop=args.open_loop, verify_logp_replay=(r == 1),
+            open_loop=args.open_loop,
+            ent_coef_gate=args.ent_coef_gate,
+            ent_coef_commit=args.ent_coef_commit,
+            ent_coef_edge=args.ent_coef_edge,
+            verify_logp_replay=(r == 1),
         )
         if r == 1 and upd["max_replay_err"] > 0.03:
             raise RuntimeError(f"Log-prob replay check FAILED: max_replay_err={upd['max_replay_err']:.4f} > 0.03")
@@ -1706,6 +1752,7 @@ def main() -> None:
 
         mr = max(r_stats["multi_roots"], 1)
         avg_nodes = r_stats["total_sim_nodes"] / mr
+        avg_worlds = r_stats["total_worlds"] / mr
         pct_z = 100.0 * r_stats["zero_search_roots"] / mr
         avg_w = r_stats["total_waves"] / mr
         flip_r = 100.0 * r_stats["commit_flips_on_searched"] / max(r_stats["searched_roots"], 1)
@@ -1721,14 +1768,14 @@ def main() -> None:
 
         row = {
             "round": r, "col_s": t_col, "upd_s": t_upd, "roots": len(all_records),
-            "avg_nodes": avg_nodes, "avg_waves": avg_w, "pct_zero": pct_z,
+            "avg_nodes": avg_nodes, "avg_worlds": avg_worlds, "avg_waves": avg_w, "pct_zero": pct_z,
             "flip_pct": flip_r, "eta": cur_eta, "ep_n": len(eps), "ep_hw": ep_hw,
             "ep_a3": ep_a3, "ep_fl": ep_fl, **upd,
         }
         history["rounds"].append(row)
         print(
             f"[R{r:03d}] col={t_col:.1f}s upd={t_upd:.1f}s roots={len(all_records)} | "
-            f"nodes={avg_nodes:.2f} waves={avg_w:.2f} zero={pct_z:.1f}% flip={flip_r:.1f}% eta={cur_eta:.5f} | "
+            f"nodes={avg_nodes:.2f} worlds={avg_worlds:.2f} waves={avg_w:.2f} zero={pct_z:.1f}% flip={flip_r:.1f}% eta={cur_eta:.5f} | "
             f"ep={len(eps)} hw={ep_hw} a3={ep_a3} fl={ep_fl:.1f} | "
             f"vf={upd['vf_loss']:.3f} qf={upd['qf_loss']:.3f} qs={upd['q_gain_scale']:+.3f} kl={upd['approx_kl']:.4f}"
             + (f" replay_err={upd['max_replay_err']:.2e}" if r == 1 else ""),
@@ -1755,8 +1802,8 @@ def main() -> None:
             print(
                 f"  >>> [EVAL R{r:03d}] HW={ev['heart_wins']}/{ev['games']} ({100*ev['heart_wins']/ev['games']:.2f}%) "
                 f"A3={ev['act3_clears']} A2={ev['act2_clears']} fl={ev['avg_floor']:.2f} p50={ev['floor_p50']:.0f} "
-                f"rew={ev['avg_reward']:.4f} | nodes={ev['avg_sim_nodes_per_root']:.2f} zero={ev['pct_zero_search']:.1f}% "
-                f"flip={ev['commit_flip_rate_pct']:.1f}% wall={ev['wall_s']:.1f}s | "
+                f"rew={ev['avg_reward']:.4f} | nodes={ev['avg_sim_nodes_per_root']:.2f} worlds={ev['avg_worlds_per_root']:.2f} "
+                f"zero={ev['pct_zero_search']:.1f}% flip={ev['commit_flip_rate_pct']:.1f}% wall={ev['wall_s']:.1f}s | "
                 f"CAUSAL flip={ci['argmax_flip_pct']:.1f}% L1={ci['mean_prob_l1']:.3f} | {act_str}",
                 flush=True,
             )

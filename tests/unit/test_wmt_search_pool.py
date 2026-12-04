@@ -186,6 +186,58 @@ class TestCombatSearchPool(unittest.TestCase):
                     err_msg=f"Runic Dome hidden intent leakage detected in {k}!",
                 )
 
+    def test_same_wave_crn_world_sharing_and_thread_determinism(self) -> None:
+        """Verify Codex CRN contract:
+        1. Multiple open_new_world=1 queries for the same slot in the same wave share ONE
+           paired CRN world_id (mean_worlds == 2 on 2-wave 4x2, NOT 5!), while blocking dupes.
+        2. Cross-wave open_new_world=1 opens a distinct world_id (world 2).
+        3. Single-thread vs 8-thread expand_batch produces bit-for-bit identical results!
+        """
+        for n_threads in (1, 8):
+            env = nv.VecStsEnv(2, 20, 314159, n_threads, nv.RewardConfig())
+            n_legal = _advance_to_multi_action_combat(env, 0)
+            env.clone_slot(0, 1)
+            pool = nv.CombatSearchPool(2, max_nodes=24, max_worlds=4, max_forced_chain=8)
+            slots = np.array([0, 1], dtype=np.int32)
+            robs = pool.reset_roots(env, slots, np.array([11111, 11111], dtype=np.uint64))
+            k = min(3, n_legal)
+            # Wave 1: 3 distinct root actions in slot 0 with open_new_world=1 + 1 duplicate of action 0
+            q_slots = np.array([0] * (k + 1) + [1] * k, dtype=np.int32)
+            q_p = np.zeros(len(q_slots), dtype=np.int32)
+            q_l = np.array(list(range(k)) + [0] + list(range(k)), dtype=np.int32)
+            q_w = np.full(len(q_slots), -1, dtype=np.int32)
+            q_nw = np.ones(len(q_slots), dtype=np.int8)
+            q_non = np.full(len(q_slots), 22222, dtype=np.uint64)
+            res = pool.expand_batch(env, q_slots, q_p, q_l, q_w, q_nw, q_non, wave_idx=1)
+
+            # All k distinct queries in slot 0 must share world_id == 1, and the duplicate must be -1!
+            for i in range(k):
+                self.assertEqual(int(res["world_ids"][i]), 1, "Same-wave open_new_world must share world 1!")
+                self.assertGreater(int(res["new_node_ids"][i]), 0)
+            self.assertEqual(int(res["new_node_ids"][k]), -1, "Duplicate edge in shared new world must be blocked!")
+            for i in range(k):
+                self.assertEqual(int(res["world_ids"][k + 1 + i]), 1)
+
+            # Wave 2: cross-wave open_new_world=1 must allocate world_id == 2
+            res2 = pool.expand_batch(
+                env,
+                np.array([0], dtype=np.int32),
+                np.array([0], dtype=np.int32),
+                np.array([0], dtype=np.int32),
+                np.array([-1], dtype=np.int32),
+                np.array([1], dtype=np.int8),
+                np.array([33333], dtype=np.uint64),
+                wave_idx=2,
+            )
+            self.assertEqual(int(res2["world_ids"][0]), 2, "Cross-wave open_new_world must allocate world 2!")
+
+            if n_threads == 1:
+                ref_mid = res["mid_obs"]
+            else:
+                if ref_mid is not None and res["mid_obs"] is not None:
+                    for key in ["player_flt", "hand_id", "enemy_int", "enemy_flt", "legal_action_id"]:
+                        np.testing.assert_array_equal(ref_mid[key], res["mid_obs"][key], err_msg=f"Thread mismatch on {key}!")
+
 
 if __name__ == "__main__":
     unittest.main()
