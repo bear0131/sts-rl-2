@@ -749,6 +749,7 @@ def ppo_update_wmt(
     ent_coef_gate: float = 0.015,
     ent_coef_commit: float = 0.004,
     ent_coef_edge: float = 0.01,
+    q_real_weight: float = 0.0,
     verify_logp_replay: bool = False,
 ) -> dict[str, float]:
     """Node-once, wave-batched PPO update over full-suffix real-outcome advantages."""
@@ -1047,11 +1048,17 @@ def ppo_update_wmt(
             if wave_count_total == 0:
                 continue
 
-            # Independent denominators for PG (per-root), VF (per-wave), Q_real (0.25x), and Q_tree (1.0x)
+            # Independent denominators for PG (per-root), VF (per-wave), Q_real (optional), and Q_tree (1.0x)
             vf_term = vf_sum / float(max(vf_count_total, 1))
             qfr_term = qfr_sum / float(qfr_count_total) if qfr_count_total > 0 else torch.zeros((), device=device)
             qft_term = qft_sum / float(qft_count_total) if qft_count_total > 0 else torch.zeros((), device=device)
-            loss = (pg_sum / float(B)) + value_coef * vf_term + 0.25 * qfr_term + 1.0 * qft_term - (ent_sum / float(B))
+            loss = (
+                (pg_sum / float(B))
+                + value_coef * vf_term
+                + float(q_real_weight) * qfr_term
+                + 1.0 * qft_term
+                - (ent_sum / float(B))
+            )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(ctrl.parameters(), 1.0)
@@ -1513,6 +1520,8 @@ def main() -> None:
     ap.add_argument("--ent-coef-commit", type=float, default=0.0, help="Entropy bonus on COMMIT logits (default 0.0 to avoid entropy-flattening bias on frozen base prior)")
     ap.add_argument("--ent-coef-gate", type=float, default=0.015, help="Entropy bonus on STOP/THINK gate")
     ap.add_argument("--ent-coef-edge", type=float, default=0.01, help="Entropy bonus on Plackett-Luce edge pointer")
+    ap.add_argument("--s-adv-init", type=float, default=10.0, help="Initial non-negative COMMIT readout temperature s_adv")
+    ap.add_argument("--q-real-weight", type=float, default=0.0, help="Weight on noisy G_real - V_root MSE vs clean tree backup MSE (default 0.0)")
     ap.add_argument("--eval-only-ckpt", type=str, default="", help="Load a saved wmt_rXXX.pt and run whole-game eval on --eval-seed then exit")
     ap.add_argument("--probe-ceiling", action="store_true", help="Run zero-training 8/16-node realizable-gain ceiling probe on 256 seeds and exit")
     ap.add_argument("--d-wmt", type=int, default=256)
@@ -1532,8 +1541,15 @@ def main() -> None:
         p.requires_grad_(False)
 
     wcfg = WMTConfig(d_model=args.d_wmt, n_layers=args.l_wmt, n_heads=8, ffn_dim=int(args.d_wmt * 2.65))
-    ctrl = WaveWMTController(wcfg).to(device)
-    opt = torch.optim.AdamW(ctrl.parameters(), lr=args.lr, weight_decay=1e-4)
+    ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
+    scale_params = [ctrl.head.q_gain_scale]
+    other_params = [p for p in ctrl.parameters() if p is not ctrl.head.q_gain_scale]
+    opt = torch.optim.AdamW(
+        [
+            {"params": other_params, "lr": args.lr, "weight_decay": 1e-4},
+            {"params": scale_params, "lr": args.lr * 10.0, "weight_decay": 0.0},
+        ]
+    )
 
     n_params = sum(p.numel() for p in ctrl.parameters())
     print(
@@ -1767,6 +1783,7 @@ def main() -> None:
             ent_coef_gate=args.ent_coef_gate,
             ent_coef_commit=args.ent_coef_commit,
             ent_coef_edge=args.ent_coef_edge,
+            q_real_weight=args.q_real_weight,
             verify_logp_replay=(r == 1),
         )
         if r == 1 and upd["max_replay_err"] > 0.03:
