@@ -33,6 +33,7 @@ from sts2.v2.wmt import (
     WaveWMTHead,
     WorkingMemoryTransformer,
     compute_anchored_tree_backup,
+    compute_kl_tree_backup,
     compute_wave_suffix_advantages,
     plackett_luce_logprob,
     plackett_luce_sample,
@@ -317,6 +318,44 @@ class TestWaveWMTMathAndPOMDP(unittest.TestCase):
         d_full[0, 1].backward()
         self.assertIsNotNone(head.global_delta_head.weight.grad)
         self.assertIsNone(head.adv_head.weight.grad)
+
+    def test_kl_tree_backup_eliminates_max_optimism_while_keeping_lethal_and_trap(self) -> None:
+        # 1. Exact lethal capture + fully-expanded trap exposure + equal-world mean
+        #    act 0: d1=0.62 -> d2 NODE_WIN_EXIT=0.85 -> exact physical reachability >= 0.85
+        #    act 1: d1=0.68 (n_legal=1) -> d2 End Turn MID=0.45 (prob=1.0) -> fully expanded -> 0.45
+        #    act 2: 2 worlds leaf (0.90, 0.30) -> equal-world mean 0.60
+        parent_id = [-1, 0, 1, 0, 3, 0, 0]
+        root_act_id = [-1, 0, 0, 1, 1, 2, 2]
+        depth = [0, 1, 2, 1, 2, 1, 1]
+        node_type = [NODE_ROOT, NODE_MID_COMBAT, NODE_WIN_EXIT, NODE_MID_COMBAT, NODE_MID_COMBAT, NODE_MID_COMBAT, NODE_MID_COMBAT]
+        v_est = [0.60, 0.62, 0.85, 0.68, 0.45, 0.90, 0.30]
+        n_leg = [3, 3, 0, 1, 0, 0, 0]
+        in_p = [1.0, 0.3, 0.2, 0.5, 1.0, 0.2, 0.2]
+        dv = compute_kl_tree_backup(7, 3, parent_id, root_act_id, depth, node_type, v_est, n_leg, in_p, beta=10.0)
+        self.assertAlmostEqual(dv[0], 0.85 - 0.60, places=6)
+        self.assertAlmostEqual(dv[1], 0.45 - 0.60, places=6)
+        self.assertAlmostEqual(dv[2], 0.60 - 0.60, places=6)
+
+        # 2. Monte-Carlo noise optimism bias test: 6 noisy MID_COMBAT children (true mean 0.60, std 0.015)
+        #    Hard max inflates by ~+0.019; kl_prior suppresses optimism bias by > 10x!
+        rng = torch.Generator().manual_seed(42)
+        max_biases, kl_biases = [], []
+        for _ in range(400):
+            eps = (torch.randn(6, generator=rng) * 0.015).tolist()
+            p_id = [-1, 0, 1, 1, 1, 1, 1, 1]
+            r_id = [-1, 0, 0, 0, 0, 0, 0, 0]
+            dp = [0, 1, 2, 2, 2, 2, 2, 2]
+            nt = [NODE_ROOT] + [NODE_MID_COMBAT] * 7
+            ve = [0.60, 0.60] + [0.60 + e for e in eps]
+            nl = [2, 8, 0, 0, 0, 0, 0, 0]
+            ip = [1.0, 0.5] + [1.0 / 8.0] * 6
+            max_biases.append(compute_anchored_tree_backup(8, 2, p_id, r_id, dp, ve, nl)[0])
+            kl_biases.append(compute_kl_tree_backup(8, 2, p_id, r_id, dp, nt, ve, nl, ip, beta=10.0)[0])
+        mean_max = sum(max_biases) / len(max_biases)
+        mean_kl = sum(kl_biases) / len(kl_biases)
+        self.assertGreater(mean_max, 0.015, f"Sanity: hard max optimism bias={mean_max:.4f}")
+        self.assertLess(abs(mean_kl), 0.0025, f"kl_prior must crush optimism bias, got {mean_kl:.4f}")
+        self.assertGreater(mean_max / max(abs(mean_kl), 1e-6), 8.0)
 
 
 if __name__ == "__main__":

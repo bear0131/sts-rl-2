@@ -45,6 +45,7 @@ from .wmt import (
     WaveWMTHead,
     WorkingMemoryTransformer,
     compute_anchored_tree_backup,
+    compute_kl_tree_backup,
     compute_wave_suffix_advantages,
     plackett_luce_logprob,
     plackett_luce_sample,
@@ -114,6 +115,7 @@ class RootSearchRecord:
     parent_id: np.ndarray           # [N] int16
     root_act_id: np.ndarray         # [N] int16
     world_id: np.ndarray            # [N] int8
+    in_prior_prob: np.ndarray       # [N] float32 frozen prior pi_0(a_in | parent)
     # Root legal action embeddings & frozen prior logits
     root_act_emb: torch.Tensor      # [A, 384] fp16 CPU
     root_prior_logits: np.ndarray   # [A] float32
@@ -214,6 +216,7 @@ def run_wave_wmt_batch(
     parent_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
     root_act_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
     world_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
+    in_prior_prob = np.ones((Bm, n_max), dtype=np.float32)
 
     mi_t = torch.from_numpy(multi_idx).to(device=device, dtype=torch.long)
     node_h[:, 0] = root_h_all[mi_t]
@@ -482,6 +485,7 @@ def run_wave_wmt_batch(
         q_nws = []
         q_nonces = []
         q_in_embs = []
+        q_in_probs = []
         per_t_qcount = np.zeros(Bt, dtype=np.int32)
 
         for ti in range(Bt):
@@ -514,6 +518,7 @@ def run_wave_wmt_batch(
                 else:
                     q_nonces.append(0)
                 q_in_embs.append(node_act_embs[m_i][p_ni][l_li])
+                q_in_probs.append(math.exp(float(node_act_lps[m_i][p_ni][l_li])))
                 cnt += 1
             per_t_qcount[ti] = cnt
 
@@ -595,6 +600,7 @@ def run_wave_wmt_batch(
             parent_id[m_i, nid] = int(new_pids[q_i])
             root_act_id[m_i, nid] = int(new_rslots[q_i])
             world_id[m_i, nid] = int(new_wids[q_i])
+            in_prior_prob[m_i, nid] = q_in_probs[q_i]
             world_max[m_i] = max(world_max[m_i], int(new_wids[q_i]) + 1)
             astep_norm = min(float(new_asteps[q_i]) / 8.0, 2.0)
 
@@ -722,6 +728,7 @@ def run_wave_wmt_batch(
                     parent_id=pid_cpu[m_i, :nn_i].astype(np.int16).copy(),
                     root_act_id=rid_cpu[m_i, :nn_i].astype(np.int16).copy(),
                     world_id=wid_cpu[m_i, :nn_i].astype(np.int8).copy(),
+                    in_prior_prob=in_prior_prob[m_i, :nn_i].copy(),
                     root_act_emb=ract_cpu[m_i, :nl_i].clone(),
                     root_prior_logits=rprior_cpu[m_i, :nl_i].copy(),
                     node_act_embs=act_list_cpu,
@@ -750,6 +757,8 @@ def ppo_update_wmt(
     ent_coef_commit: float = 0.004,
     ent_coef_edge: float = 0.01,
     q_real_weight: float = 0.0,
+    backup_mode: str = "kl_prior",
+    kl_backup_beta: float = 10.0,
     verify_logp_replay: bool = False,
 ) -> dict[str, float]:
     """Node-once, wave-batched PPO update over full-suffix real-outcome advantages."""
@@ -953,15 +962,29 @@ def ppo_update_wmt(
                             (int(t.shape[0]) if t is not None else 0)
                             for t in rec_i.node_act_embs[:n_i]
                         ]
-                        dv_map = compute_anchored_tree_backup(
-                            n_i,
-                            rec_i.n_root_legal,
-                            rec_i.parent_id[:n_i],
-                            rec_i.root_act_id[:n_i],
-                            rec_i.depth[:n_i],
-                            rec_i.meta_flt[:n_i, 0],
-                            n_leg_nodes,
-                        )
+                        if backup_mode == "kl_prior":
+                            dv_map = compute_kl_tree_backup(
+                                n_i,
+                                rec_i.n_root_legal,
+                                rec_i.parent_id[:n_i],
+                                rec_i.root_act_id[:n_i],
+                                rec_i.depth[:n_i],
+                                rec_i.node_type[:n_i],
+                                rec_i.meta_flt[:n_i, 0],
+                                n_leg_nodes,
+                                rec_i.in_prior_prob[:n_i],
+                                beta=kl_backup_beta,
+                            )
+                        else:
+                            dv_map = compute_anchored_tree_backup(
+                                n_i,
+                                rec_i.n_root_legal,
+                                rec_i.parent_id[:n_i],
+                                rec_i.root_act_id[:n_i],
+                                rec_i.depth[:n_i],
+                                rec_i.meta_flt[:n_i, 0],
+                                n_leg_nodes,
+                            )
                         for ra_i, dv_val in dv_map.items():
                             qt_row.append(si)
                             qt_act.append(ra_i)
@@ -1522,6 +1545,8 @@ def main() -> None:
     ap.add_argument("--ent-coef-edge", type=float, default=0.01, help="Entropy bonus on Plackett-Luce edge pointer")
     ap.add_argument("--s-adv-init", type=float, default=10.0, help="Initial non-negative COMMIT readout temperature s_adv")
     ap.add_argument("--q-real-weight", type=float, default=0.0, help="Weight on noisy G_real - V_root MSE vs clean tree backup MSE (default 0.0)")
+    ap.add_argument("--backup-mode", type=str, default="kl_prior", choices=["kl_prior", "anchored_max"], help="Multi-ply tree backup operator (default kl_prior)")
+    ap.add_argument("--kl-backup-beta", type=float, default=10.0, help="Soft-Bellman inverse temperature beta for kl_prior backup")
     ap.add_argument("--global-memory-readout", action="store_true", default=False, help="Enable 1468bf8 cross-branch global working-memory readout (zero-mean, empty-tree gated)")
     ap.add_argument("--eval-only-ckpt", type=str, default="", help="Load a saved wmt_rXXX.pt and run whole-game eval on --eval-seed then exit")
     ap.add_argument("--probe-ceiling", action="store_true", help="Run zero-training 8/16-node realizable-gain ceiling probe on 256 seeds and exit")
@@ -1793,6 +1818,8 @@ def main() -> None:
             ent_coef_commit=args.ent_coef_commit,
             ent_coef_edge=args.ent_coef_edge,
             q_real_weight=args.q_real_weight,
+            backup_mode=args.backup_mode,
+            kl_backup_beta=args.kl_backup_beta,
             verify_logp_replay=(r == 1),
         )
         if r == 1 and upd["max_replay_err"] > 0.03:
