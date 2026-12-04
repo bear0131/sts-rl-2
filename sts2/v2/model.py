@@ -413,6 +413,7 @@ class TeacherV2(nn.Module):
 
         # Static S encoders
         self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
+        self.student_nonlinear_entity_heads = bool(getattr(cfg, "student_nonlinear_entity_heads", False))
         self.phase_emb = nn.Embedding(4, 16)
         self.char_emb = nn.Embedding(6, 16)
         self.screen_emb = nn.Embedding(12, 24)
@@ -1402,6 +1403,7 @@ class SearchNetV2(nn.Module):
 
         # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
         self.clean_arch_init = bool(getattr(cfg, "clean_arch_init", False))
+        self.student_nonlinear_entity_heads = bool(getattr(cfg, "student_nonlinear_entity_heads", False))
         if self.clean_arch_init:
             self.select_zone_emb = nn.Embedding(8, 8)
             self.player_proj = SplitTokenProj(16 + 8, self.player_flt_dim + 3, ds)
@@ -1413,6 +1415,10 @@ class SearchNetV2(nn.Module):
         self.rcounter_proj = SplitTokenProj(32, C.RCOUNTER_FLT_DIM, ds) if self.clean_arch_init else nn.Linear(32 + C.RCOUNTER_FLT_DIM, ds)
         self.potion_sum_proj = nn.Linear(32, ds)
         self.pile_entry_proj = SplitTokenProj(64, C.PILE_FLT_DIM, ds, upg_idx=1) if self.clean_arch_init else nn.Linear(64 + C.PILE_FLT_DIM, ds)
+        if self.student_nonlinear_entity_heads:
+            # Per-entity nonlinear binding before additive reduction (fixes V2-MRI-STURELICDROP & V2-MRI-STUPILEDROP)
+            self.rcounter_act = nn.Sequential(FastRMSNorm(ds), nn.SiLU(), nn.Linear(ds, ds))
+            self.pile_entry_act = nn.Sequential(FastRMSNorm(ds), nn.SiLU(), nn.Linear(ds, ds))
         self.hand_proj = SplitTokenProj(64, C.HAND_FLT_DIM, ds, upg_idx=0) if self.clean_arch_init else nn.Linear(64 + C.HAND_FLT_DIM, ds)
         self.enemy_slot_emb = nn.Embedding(5, ds)
         s_en_emb = 32 + 24 * 3 + 8
@@ -1460,6 +1466,9 @@ class SearchNetV2(nn.Module):
             if self.clean_arch_init
             else nn.Linear(32 + ds, ds)
         )
+        if self.student_nonlinear_entity_heads:
+            # State x Potion nonlinear interaction before linear potion heads (fixes V2-MRI-STUPOT)
+            self.pot_act_mlp = nn.Sequential(FastRMSNorm(ds), nn.SiLU(), nn.Linear(ds, ds))
         self.pot_untargeted_head = nn.Linear(ds, 1)
         self.pot_src_head = nn.Linear(ds, 1)
         self.pot_tgt_head = nn.Linear(ds, 1)
@@ -1751,6 +1760,8 @@ class SearchNetV2(nn.Module):
         rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
         if self.use_flt_adapters:
             rc_e = rc_e + self.rcounter_flt_adapter(rc_flt, rc_re)
+        if self.student_nonlinear_entity_heads:
+            rc_e = self.rcounter_act(rc_e)
         rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
         pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
@@ -1841,6 +1852,8 @@ class SearchNetV2(nn.Module):
         rc_e = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1))
         if self.use_flt_adapters:
             rc_e = rc_e + self.rcounter_flt_adapter(rc_flt, rc_re)
+        if self.student_nonlinear_entity_heads:
+            rc_e = self.rcounter_act(rc_e)
         rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
         # Additive summary over sorted held potions (OBS-1015.6 invariant!)
@@ -1854,6 +1867,8 @@ class SearchNetV2(nn.Module):
         pe_z = obs["pile_zone"].long().clamp(0, 2)
         pe_valid = self._fast_idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
         pe_emb = self.pile_entry_proj(torch.cat([self.card_emb(pe_id), obs["pile_flt"].float()], dim=-1))
+        if self.student_nonlinear_entity_heads:
+            pe_emb = self.pile_entry_act(pe_emb)
         z_oh = F.one_hot(pe_z, 3).to(dtype=pe_emb.dtype) * pe_valid.unsqueeze(-1).to(dtype=pe_emb.dtype)
         pile_sum3 = torch.bmm(z_oh.transpose(1, 2), pe_emb) + self.role_emb.weight[6:9].unsqueeze(0)
 
@@ -2000,6 +2015,8 @@ class SearchNetV2(nn.Module):
         P_slots = pot_ids.shape[1]
         p_slot = src.clamp(0, max(0, P_slots - 1))
         p_feat_s = self.pot_act_enc(torch.cat([self.potion_emb(pot_ids), p_out.unsqueeze(1).expand(B, P_slots, ds)], dim=-1))
+        if self.student_nonlinear_entity_heads:
+            p_feat_s = self.pot_act_mlp(p_feat_s)
         pot_u_s = self.pot_untargeted_head(p_feat_s).squeeze(-1).float()  # [B, P_slots]
         pot_src_s = self.pot_src_head(p_feat_s).squeeze(-1).float()       # [B, P_slots]
         pot_tgt_e = self.pot_tgt_head(e_out).squeeze(-1).float()          # [B, E]

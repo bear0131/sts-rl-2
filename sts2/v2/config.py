@@ -20,6 +20,7 @@ class ModelConfig:
     bind_map_action_dag: bool = False   # Zero-init residual binding from MapDAGEncoderV2[nextY, col] directly into MAP action tokens
     bind_card_select_task: bool = False # Zero-init residual binding of selectScreenType directly onto CARD_SELECT (kind==16) objects/actions
     clean_arch_init: bool = False       # V2-ARCH-INIT: 0.02 embeddings, SplitTokenProj (zero-bias matched float+emb + is_upgraded), no_decay for Emb/Norm/Bias
+    student_nonlinear_entity_heads: bool = False  # Fix V2-MRI-STUPOT / STUPILEDROP / STURELICDROP via per-entity nonlinear binding before sum/scoring
 
     # HL-Gauss Distributional Critic
     value_bins: int = 64

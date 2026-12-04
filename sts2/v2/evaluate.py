@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import time
 import numpy as np
@@ -15,6 +16,38 @@ from .config import ModelConfig, RewardSettings, SearchConfig, TrainConfig
 from .model import AgentV2, load_v2_checkpoint_agent
 from .probes import run_resource_value_probes
 from .rollout import RoomPrefixBank, _to_device_dict, run_batched_mcts, score_upper_lookahead_batch
+
+
+def _make_vec_env(
+    num_envs: int,
+    *,
+    ascension: int,
+    base_seed: int,
+    num_threads: int,
+    reward_config,
+    character: str,
+):
+    try:
+        return C.VecStsEnv(
+            num_envs,
+            ascension=ascension,
+            base_seed=base_seed,
+            num_threads=num_threads,
+            reward_config=reward_config,
+            character=character,
+        )
+    except TypeError:
+        if character != "ironclad":
+            raise RuntimeError(
+                f"Loaded sts_v2_native extension does not support character={character!r}; rebuild v22 native extension."
+            )
+        return C.VecStsEnv(
+            num_envs,
+            ascension=ascension,
+            base_seed=base_seed,
+            num_threads=num_threads,
+            reward_config=reward_config,
+        )
 
 
 @torch.no_grad()
@@ -31,7 +64,9 @@ def evaluate_checkpoint(
     boss_worlds: int = 8,
     boss_sims: int = 20,
     adaptive_t1: float = 0.35,  # P(search) threshold for Tier 1 (quick)
-    adaptive_t2: float = 0.43,  # P(search) threshold for Tier 2 (deep)
+    adaptive_t2: float = 0.43,  # Tier 2 threshold (on P(search) for legacy, P(t2) for p2_thresh)
+    adaptive_rule: str = "legacy",  # "legacy" | "argmax" | "p2_thresh"
+    vl_batch: int | None = None,
     temperature: float = 0.0,   # 0.0 = argmax greedy
     use_teacher_exit: bool = False,
     robust_q_norm: bool = False,
@@ -50,7 +85,27 @@ def evaluate_checkpoint(
         character=character,
         override_upper_slot_invariant=override_upper_slot_invariant,
     )
+    if adaptive_rule not in ("legacy", "argmax", "p2_thresh"):
+        raise ValueError(f"unsupported adaptive_rule: {adaptive_rule!r}")
+    if mode == "adaptive":
+        if adaptive_rule in ("legacy", "p2_thresh"):
+            if len(mcfg.budget_tiers) < 3:
+                raise ValueError(
+                    f"adaptive_rule={adaptive_rule!r} requires at least 3 budget tiers, got {len(mcfg.budget_tiers)}"
+                )
+            for name, val in (("adaptive_t1", adaptive_t1), ("adaptive_t2", adaptive_t2)):
+                if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+                    raise ValueError(f"{name} must be finite in [0, 1], got {val!r}")
+    if int(agent.teacher.player_flt_dim) > int(C.PLAYER_FLT_DIM):
+        raise RuntimeError(
+            f"Checkpoint requires player_flt_dim={agent.teacher.player_flt_dim}, "
+            f"but loaded sts_v2_native only provides C.PLAYER_FLT_DIM={C.PLAYER_FLT_DIM}; rebuild native extension."
+        )
     scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit)
+    if vl_batch is not None:
+        if type(vl_batch) is not int or vl_batch < 1:
+            raise ValueError(f"vl_batch must be a positive integer, got {vl_batch!r}")
+        scfg.vl_batch = vl_batch
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=(device.type == "cuda"))
 
     rc = C.RewardConfig()
@@ -66,9 +121,9 @@ def evaluate_checkpoint(
                 setattr(rc, fld, float(r_raw[fld]))
 
     B = min(slots, games)
-    env = C.VecStsEnv(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
-    scratch_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
-    cs_env = C.VecStsEnv(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
+    env = _make_vec_env(B, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rc, character=char)
+    scratch_env = _make_vec_env(256, ascension=ascension, base_seed=seed + 500001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
+    cs_env = _make_vec_env(256, ascension=ascension, base_seed=seed + 600001, num_threads=num_threads, reward_config=rc, character=char) if upper_lookahead else None
     for i in range(B):
         env.reset_slot(i, seed + i)
     next_game_seed = seed + B
@@ -93,7 +148,7 @@ def evaluate_checkpoint(
     tot_exit_evals = 0
     upper_la_calls = 0
     upper_la_changed = 0
-    tier_counts = [0, 0, 0]
+    tier_counts = [0] * max(3, len(mcfg.budget_tiers))
     t0 = time.perf_counter()
 
     while len(completed) < games:
@@ -179,15 +234,27 @@ def evaluate_checkpoint(
                     )
                     b_probs = F.softmax(b_logits.float(), dim=-1).cpu().numpy()
                     p_search = 1.0 - b_probs[:, 0]
+                    p_t2 = b_probs[:, 2] if adaptive_rule == "p2_thresh" else None
                     for k in range(B_c):
                         if not multi[k]:
                             continue
-                        if p_search[k] >= adaptive_t2:
-                            ti = 2
-                        elif p_search[k] >= adaptive_t1:
-                            ti = 1
+                        if adaptive_rule == "argmax":
+                            ti = int(np.argmax(b_probs[k]))
+                        elif adaptive_rule == "p2_thresh":
+                            assert p_t2 is not None
+                            if p_t2[k] >= adaptive_t2:
+                                ti = 2
+                            elif p_search[k] >= adaptive_t1:
+                                ti = 1
+                            else:
+                                ti = 0
                         else:
-                            ti = 0
+                            if p_search[k] >= adaptive_t2:
+                                ti = 2
+                            elif p_search[k] >= adaptive_t1:
+                                ti = 1
+                            else:
+                                ti = 0
                         tier_counts[ti] += 1
                         worlds[k], sims[k] = mcfg.budget_tiers[ti]
                 else:
@@ -289,6 +356,10 @@ def evaluate_checkpoint(
         "combat_roots": tot_combat_roots,
         "avg_evals_per_root": (tot_mid_evals + tot_exit_evals) / max(1, tot_combat_roots),
         "budget_tier_counts": tier_counts,
+        "adaptive_rule": adaptive_rule if mode == "adaptive" else None,
+        "adaptive_t1": adaptive_t1 if mode == "adaptive" else None,
+        "adaptive_t2": adaptive_t2 if mode == "adaptive" else None,
+        "vl_batch": scfg.vl_batch,
         "upper_lookahead": upper_lookahead,
         "upper_lookahead_blend": upper_lookahead_blend if upper_lookahead else 0.0,
         "upper_lookahead_calls": upper_la_calls,
@@ -313,6 +384,8 @@ def main() -> None:
     p.add_argument("--boss-sims", type=int, default=20)
     p.add_argument("--adaptive-t1", type=float, default=0.35)
     p.add_argument("--adaptive-t2", type=float, default=0.43)
+    p.add_argument("--adaptive-rule", choices=["legacy", "argmax", "p2_thresh"], default="legacy")
+    p.add_argument("--vl-batch", type=int, default=None)
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
     p.add_argument("--robust-q-norm", action="store_true")
@@ -341,6 +414,8 @@ def main() -> None:
             boss_sims=args.boss_sims,
             adaptive_t1=args.adaptive_t1,
             adaptive_t2=args.adaptive_t2,
+            adaptive_rule=args.adaptive_rule,
+            vl_batch=args.vl_batch,
             temperature=args.temperature,
             use_teacher_exit=args.use_teacher_exit,
             robust_q_norm=args.robust_q_norm,

@@ -297,6 +297,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--bind-map-action-dag", action="store_true")
     p.add_argument("--bind-card-select-task", action="store_true")
     p.add_argument("--clean-arch-init", action="store_true")
+    p.add_argument("--student-nonlinear-entity-heads", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -424,6 +425,7 @@ def main() -> None:
             bind_map_action_dag=args.bind_map_action_dag,
             bind_card_select_task=args.bind_card_select_task,
             clean_arch_init=args.clean_arch_init,
+            student_nonlinear_entity_heads=args.student_nonlinear_entity_heads,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,
@@ -478,6 +480,19 @@ def main() -> None:
                 cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
             elif "teacher.player_proj.weight" in sd_ckpt:
                 cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.weight"].shape[1]) - 35
+            ckpt_has_nonlinear = bool(
+                ckpt.get("config", {}).get("model", {}).get("student_nonlinear_entity_heads", False)
+            ) or any(
+                k.startswith(("student.rcounter_act.", "student.pile_entry_act.", "student.pot_act_mlp."))
+                for k in sd_ckpt
+            )
+            if ckpt_has_nonlinear:
+                cfg.model.student_nonlinear_entity_heads = True
+            elif cfg.model.student_nonlinear_entity_heads:
+                raise ValueError(
+                    "Checkpoint was trained with student_nonlinear_entity_heads=False; "
+                    "cannot hot-attach --student-nonlinear-entity-heads on resume."
+                )
 
         agent = AgentV2(cfg.model).to(device)
         adam, muon = build_optimizers(agent, cfg)

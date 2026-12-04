@@ -23,6 +23,17 @@ _STARTER_STRIKE_BY_CHAR = {
 }
 
 
+def _make_probe_env(num_envs: int, *, ascension: int, base_seed: int, num_threads: int, character: str):
+    try:
+        return C.VecStsEnv(num_envs, ascension=ascension, base_seed=base_seed, num_threads=num_threads, character=character)
+    except TypeError:
+        if character != "ironclad":
+            raise RuntimeError(
+                f"Loaded sts_v2_native extension does not support character={character!r}; rebuild v22 native extension."
+            )
+        return C.VecStsEnv(num_envs, ascension=ascension, base_seed=base_seed, num_threads=num_threads)
+
+
 @torch.no_grad()
 def run_resource_value_probes(
     agent: AgentV2,
@@ -35,7 +46,7 @@ def run_resource_value_probes(
     value sensitivity on A20 combat exit anchors (ZERO artificial resource rewards!).
     """
     agent.eval()
-    env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=777001, num_threads=4, character=character)
+    env = _make_probe_env(n_seeds * 2, ascension=20, base_seed=777001, num_threads=4, character=character)
     jw = C.encounter_id_by_name("JAW_WORM")
     fire = C.potion_id_by_name("Fire Potion")
     pen = C.relic_id_by_name("PEN_NIB")
@@ -187,7 +198,7 @@ def run_value_economics_probes(
         return t_v.float().cpu().numpy(), s_v.float().cpu().numpy()
 
     def build_act_env(act: int, enc_id: int, hp: int, gold: int, add_midgame_deck: bool) -> C.VecStsEnv:
-        env = C.VecStsEnv(n_seeds * 2, ascension=20, base_seed=778001 + act * 1000, num_threads=4, character=char)
+        env = _make_probe_env(n_seeds * 2, ascension=20, base_seed=778001 + act * 1000, num_threads=4, character=char)
         for i in range(n_seeds):
             if act >= 2:
                 env.test_transition_act(i, act)
@@ -373,7 +384,7 @@ def run_indist_act2_value_economics(
     char = character.lower()
     collector_agent.eval()
     n_col = min(64, max(16, n_snaps * 2))
-    env = C.VecStsEnv(n_col + n_snaps * 3, ascension=20, base_seed=base_seed, num_threads=8, character=char)
+    env = _make_probe_env(n_col + n_snaps * 3, ascension=20, base_seed=base_seed, num_threads=8, character=char)
     for i in range(n_col):
         env.reset_slot(i, base_seed + i)
 
