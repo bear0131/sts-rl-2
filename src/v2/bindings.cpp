@@ -11,6 +11,7 @@
 #include "v2/card_stats.h"
 #include "v2/mcts.h"
 #include "v2/obs_v21.h"
+#include "v2/search_pool.h"
 #include "v2/upper_obs_v21.h"
 #include "v2/vec_env.h"
 
@@ -1384,4 +1385,123 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def("extract_root_stats", &PyMctsWrapper::extractRootStats,
              py::arg("env"), py::arg("max_legal_cols") = kMaxCombatLegal)
         .def_property_readonly("total_trees", &PyMctsWrapper::totalTrees);
+
+    py::class_<CombatSearchPool>(m, "CombatSearchPool")
+        .def(py::init<int, int, int, int>(),
+             py::arg("num_envs"),
+             py::arg("max_nodes") = 36,
+             py::arg("max_worlds") = 6,
+             py::arg("max_forced_chain") = 8)
+        .def_property_readonly("num_envs", &CombatSearchPool::numEnvs)
+        .def_property_readonly("max_nodes", &CombatSearchPool::maxNodes)
+        .def_property_readonly("max_worlds", &CombatSearchPool::maxWorlds)
+        .def("reset_roots", [](
+                CombatSearchPool &pool,
+                VecStsEnv &env,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds,
+                py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> world0Nonces) {
+            const int B = static_cast<int>(slotIds.size());
+            if (static_cast<int>(world0Nonces.size()) != B) {
+                throw std::invalid_argument("reset_roots: world0_nonces length mismatch");
+            }
+            std::vector<CombatBoardObs> rootObs;
+            {
+                py::gil_scoped_release rel;
+                pool.resetRoots(env, slotIds.data(), world0Nonces.data(), B, rootObs);
+            }
+            return packCombatBoardBatch(rootObs, B, &env.pool());
+        }, py::arg("env"), py::arg("slot_ids"), py::arg("world0_nonces"))
+        .def("get_available_edges", [](
+                const CombatSearchPool &pool,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds,
+                bool allowNewWorld) {
+            const int B = static_cast<int>(slotIds.size());
+            AvailableEdgesResult res;
+            {
+                py::gil_scoped_release rel;
+                pool.getAvailableEdges(slotIds.data(), B, allowNewWorld, res);
+            }
+            const int E = static_cast<int>(res.slotPos.size());
+            auto slotPos = makeArr<std::int32_t>({E});
+            auto nodeIdx = makeArr<std::int32_t>({E});
+            auto legalIdx = makeArr<std::int32_t>({E});
+            auto actionId = makeArr<std::int16_t>({E});
+            auto worldId = makeArr<std::int32_t>({E});
+            auto isNewWorld = makeArr<std::int8_t>({E});
+            if (E > 0) {
+                std::memcpy(slotPos.mutable_data(), res.slotPos.data(), E * sizeof(std::int32_t));
+                std::memcpy(nodeIdx.mutable_data(), res.nodeIdx.data(), E * sizeof(std::int32_t));
+                std::memcpy(legalIdx.mutable_data(), res.legalIdx.data(), E * sizeof(std::int32_t));
+                std::memcpy(actionId.mutable_data(), res.actionId.data(), E * sizeof(std::int16_t));
+                std::memcpy(worldId.mutable_data(), res.worldId.data(), E * sizeof(std::int32_t));
+                std::memcpy(isNewWorld.mutable_data(), res.isNewWorld.data(), E * sizeof(std::int8_t));
+            }
+            py::dict d;
+            d["slot_pos"] = slotPos;
+            d["node_idx"] = nodeIdx;
+            d["legal_idx"] = legalIdx;
+            d["action_id"] = actionId;
+            d["world_id"] = worldId;
+            d["is_new_world"] = isNewWorld;
+            return d;
+        }, py::arg("slot_ids"), py::arg("allow_new_world") = true)
+        .def("expand_batch", [](
+                CombatSearchPool &pool,
+                VecStsEnv &env,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> slotIds,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> parentNodes,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> legalIndices,
+                py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> worldIds,
+                py::array_t<std::int8_t, py::array::c_style | py::array::forcecast> openNewWorld,
+                py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> worldNonces,
+                int waveIdx) {
+            const int Q = static_cast<int>(slotIds.size());
+            if (parentNodes.size() != Q || legalIndices.size() != Q || worldIds.size() != Q ||
+                openNewWorld.size() != Q || worldNonces.size() != Q) {
+                throw std::invalid_argument("expand_batch: input array length mismatch");
+            }
+            SearchExpandResult res;
+            {
+                py::gil_scoped_release rel;
+                pool.expandBatch(
+                    env, slotIds.data(), parentNodes.data(), legalIndices.data(),
+                    worldIds.data(), openNewWorld.data(), worldNonces.data(), Q, waveIdx, res
+                );
+            }
+            auto toArr32 = [](const std::vector<std::int32_t> &v) {
+                auto a = makeArr<std::int32_t>({static_cast<py::ssize_t>(v.size())});
+                if (!v.empty()) std::memcpy(a.mutable_data(), v.data(), v.size() * sizeof(std::int32_t));
+                return a;
+            };
+            py::dict d;
+            d["new_node_ids"] = toArr32(res.newNodeIds);
+            d["node_types"] = toArr32(res.nodeTypes);
+            d["parent_nodes"] = toArr32(res.parentNodes);
+            d["world_ids"] = toArr32(res.worldIds);
+            d["root_action_slots"] = toArr32(res.rootActionSlots);
+            d["depths"] = toArr32(res.depths);
+            d["atomic_steps"] = toArr32(res.atomicSteps);
+            d["mid_query_idx"] = toArr32(res.midQueryIdx);
+            d["mid_slots"] = toArr32(res.midSlots);
+            d["exit_query_idx"] = toArr32(res.exitQueryIdx);
+            d["exit_slots"] = toArr32(res.exitSlots);
+            if (!res.midObs.empty()) {
+                d["mid_obs"] = packCombatBoardBatch(res.midObs, static_cast<int>(res.midObs.size()), &env.pool());
+            } else {
+                d["mid_obs"] = py::none();
+            }
+            if (!res.exitObs.empty()) {
+                d["exit_obs"] = packResourcesBatch(
+                    static_cast<int>(res.exitObs.size()),
+                    [&](int i) -> const ResourcesObs & { return res.exitObs[i]; },
+                    &env.pool()
+                );
+            } else {
+                d["exit_obs"] = py::none();
+            }
+            return d;
+        }, py::arg("env"), py::arg("slot_ids"), py::arg("parent_nodes"), py::arg("legal_indices"),
+           py::arg("world_ids"), py::arg("open_new_world"), py::arg("world_nonces"), py::arg("wave_idx"))
+        .def("match_subtree_after_commit", &CombatSearchPool::matchSubtreeAfterCommit,
+             py::arg("env"), py::arg("slot_id"), py::arg("committed_root_action_slot"));
 }

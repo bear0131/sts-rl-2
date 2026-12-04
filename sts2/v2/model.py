@@ -748,7 +748,8 @@ class TeacherV2(nn.Module):
         self,
         prefix: PrefixCache,
         res_obs: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return_hidden: bool = False,
+    ) -> tuple[torch.Tensor, ...]:
         """Evaluate post-combat exit anchor value reusing cached Static S KV."""
         r_tok, r_valid = self._build_resource_tokens(res_obs)
         B, R, D = r_tok.shape
@@ -771,6 +772,8 @@ class TeacherV2(nn.Module):
         h_val = self.final_norm(x[:, -1])
         v_logits = self.value_head.forward_logits(h_val)
         v_mean, v_std = self.value_head.expectation_and_std(v_logits)
+        if return_hidden:
+            return v_logits, v_mean, v_std, h_val
         return v_logits, v_mean, v_std
 
     def _build_upper_objects(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
