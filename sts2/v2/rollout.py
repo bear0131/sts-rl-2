@@ -67,16 +67,6 @@ class RoomPrefixBank:
         self.versions.fill(0)
 
     def release_gpu_cache(self) -> None:
-        """Free GPU KV prefix buffers before PPO backward (`reset_round_store` re-encodes every round anyway)."""
-        self.t_hidden = None
-        self.t_kv = None
-        self.s_kv = None
-        self.s_valid = None
-        self.s_cap = 0
-        self.versions.fill(0)
-        self.prefix_ref.fill(-1)
-
-    def release_gpu_cache(self) -> None:
         """Free GPU KV cache buffers between rollout and PPO update to maximize training VRAM headroom."""
         self.t_hidden = None
         self.t_kv = None
@@ -932,8 +922,9 @@ def collect_rollout(
                     tiers = cfg.model.budget_tiers
                     if scfg.deterministic_rollout_budget:
                         p_search = (1.0 - b_probs[:, 0]).cpu().numpy()
+                        p_t2 = b_probs[:, -1].cpu().numpy() if len(tiers) >= 3 else p_search
                         b_choice = np.where(
-                            p_search >= scfg.adaptive_t2,
+                            (len(tiers) >= 3) & (p_t2 >= scfg.adaptive_t2),
                             len(tiers) - 1,
                             np.where(p_search >= scfg.adaptive_t1, min(1, len(tiers) - 1), 0),
                         )
