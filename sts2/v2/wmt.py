@@ -289,20 +289,28 @@ class WaveWMTHead(nn.Module):
             nn.Linear(D, 2),  # index 0 = STOP, index 1 = THINK
         )
 
-        # 2. Tree-Informed Root COMMIT Readout
-        # Each root action a attends to all memory nodes belonging to root_act_id == a
+        # 2. Tree-Informed Root COMMIT Readout + Tree-Conditioned Action-Value Head Q(M_w, a)
+        # Each root action a attends to all memory nodes belonging to root_act_id == a.
+        # STRICT EMPTY-BRANCH ZERO-GATING: whenever a root action has NO simulated tree
+        # evidence (has_branch == False, including wave w=0), its tree correction is
+        # identically 0.0 — making it mathematically impossible to perturb base policy
+        # without genuine search evidence!
         self.root_act_proj = nn.Linear(cfg.d_act_in, D, bias=False)
         self.branch_q_proj = nn.Linear(D, D, bias=False)
         self.branch_k_proj = nn.Linear(D, D, bias=False)
         self.branch_v_proj = nn.Linear(D, D, bias=False)
-        self.commit_fuse = nn.Sequential(
+        self.branch_trunk = nn.Sequential(
             FastRMSNorm(3 * D),
             nn.SiLU(),
             nn.Linear(3 * D, D, bias=False),
             FastRMSNorm(D),
             nn.SiLU(),
-            nn.Linear(D, 1),
         )
+        self.commit_delta_head = nn.Linear(D, 1)
+        # Distributional action-value critic Q_theta(M_w, a) sharing branch_trunk!
+        self.q_head = HLGaussHead(D, D, n_bins=cfg.hl_bins, sigma_ratio=cfg.hl_sigma_ratio)
+        # Learnable scale on tree Q-gain: Q(M_w, a) - Q(M_0, a) (zero-init for safe residual start!)
+        self.q_gain_scale = nn.Parameter(torch.zeros(1))
 
         # 3. Ragged Frontier Edge Pointer (node z_i + edge action emb + new_world flag)
         self.edge_act_proj = nn.Linear(cfg.d_act_in, D, bias=False)
@@ -346,27 +354,21 @@ class WaveWMTHead(nn.Module):
         val_scalar, _ = self.value_head.expectation_and_std(val_logits)
         return gate_logits, val_logits, val_scalar
 
-    def forward_commit_logits(
+    def forward_commit_and_q(
         self,
         z: torch.Tensor,
         node_mask: torch.Tensor,
         root_act_id: torch.Tensor,
         root_act_emb: torch.Tensor,
         root_legal_mask: torch.Tensor,
-    ) -> torch.Tensor:
-        """Score every legal root action a in [0..A-1] using tree-informed branch pooling.
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute strictly tree-gated COMMIT delta logits and per-action Q(M_w, a).
 
-        At wave w=0 (only v_0 present, no child has root_act_id >= 0), branch_ctx is 0
-        so this cleanly reduces to zero-search intuition!
-
-        Args:
-            z: [B, N, D]
-            node_mask: [B, N] bool
-            root_act_id: [B, N] long (-1 for root, 0..A-1 for descendants)
-            root_act_emb: [B, A, d_act_in]
-            root_legal_mask: [B, A] bool
         Returns:
-            commit_logits: [B, A] float (-1e9 on illegal actions)
+            delta_logits: [B, A] float (IDENTICALLY 0.0 on unexplored actions & empty tree; -1e9 on illegal)
+            q_logits: [B, A, hl_bins] float (distributional action-value critic for every root action)
+            q_scalar: [B, A] float expected Q_theta(M_w, a)
+            has_branch: [B, A] bool indicating which root actions have simulated tree evidence
         """
         B, N, D = z.shape
         A = root_act_emb.shape[1]
@@ -379,21 +381,51 @@ class WaveWMTHead(nn.Module):
         v = self.branch_v_proj(z)  # [B, N, D]
         scores = torch.bmm(q, k.transpose(1, 2)) * (D ** -0.5)  # [B, A, N]
 
-        # Match mask: [B, A, N]
         a_arange = torch.arange(A, device=z.device).view(1, A, 1)
         match = (root_act_id.unsqueeze(1) == a_arange) & node_mask.unsqueeze(1)
-        has_branch = match.any(dim=-1, keepdim=True)  # [B, A, 1]
+        has_branch_3d = match.any(dim=-1, keepdim=True)  # [B, A, 1]
+        has_branch = has_branch_3d.squeeze(-1)  # [B, A]
 
         safe_scores = scores.masked_fill(~match, -1e9)
         attn = torch.softmax(safe_scores, dim=-1)
-        attn = torch.where(has_branch, attn, torch.zeros_like(attn))
+        attn = torch.where(has_branch_3d, attn, torch.zeros_like(attn))
         branch_ctx = torch.bmm(attn, v)  # [B, A, D]
 
         z0_exp = z0.unsqueeze(1).expand(B, A, D)
-        fused = torch.cat([z0_exp, a_h, branch_ctx], dim=-1)  # [B, A, 3*D]
-        logits = self.commit_fuse(fused).squeeze(-1)  # [B, A]
-        logits = logits.masked_fill(~root_legal_mask, -1e9)
-        return logits
+        h_tree = self.branch_trunk(torch.cat([z0_exp, a_h, branch_ctx], dim=-1))  # [B, A, D]
+        # Empty-branch counterfactual reference (branch_ctx = 0) for exact same-action diff!
+        h_empty = self.branch_trunk(torch.cat([z0_exp, a_h, torch.zeros_like(branch_ctx)], dim=-1))
+
+        q_logits = self.q_head.forward_logits(h_tree.reshape(B * A, D)).view(B, A, -1)
+        q_scalar, _ = self.q_head.expectation_and_std(q_logits)
+        with torch.no_grad():
+            q0_logits = self.q_head.forward_logits(h_empty.reshape(B * A, D)).view(B, A, -1)
+            q0_scalar, _ = self.q_head.expectation_and_std(q0_logits)
+
+        raw_delta = self.commit_delta_head(h_tree).squeeze(-1).float()
+        raw_delta_empty = self.commit_delta_head(h_empty).squeeze(-1).float()
+        # Same-action tree diff + bounded unit-scaled Q-gain diff (zero-init at q_gain_scale=0,
+        # bounded in [-20, +20] to match logit vs return scale without ever overwhelming base policy!),
+        # strictly zeroed whenever has_branch is False!
+        q_scale = 20.0 * torch.tanh(self.q_gain_scale.float())
+        tree_diff = (raw_delta - raw_delta_empty) + q_scale * (q_scalar - q0_scalar).detach()
+        delta_logits = torch.where(has_branch, tree_diff, torch.zeros_like(tree_diff))
+        delta_logits = delta_logits.masked_fill(~root_legal_mask, -1e9)
+        return delta_logits, q_logits, q_scalar, has_branch
+
+    def forward_commit_logits(
+        self,
+        z: torch.Tensor,
+        node_mask: torch.Tensor,
+        root_act_id: torch.Tensor,
+        root_act_emb: torch.Tensor,
+        root_legal_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Backwards-compatible wrapper returning strictly tree-gated COMMIT delta logits."""
+        delta_logits, _, _, _ = self.forward_commit_and_q(
+            z, node_mask, root_act_id, root_act_emb, root_legal_mask
+        )
+        return delta_logits
 
     def forward_ragged_edge_logits(
         self,

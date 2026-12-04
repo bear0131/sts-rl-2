@@ -124,20 +124,24 @@ class TestWaveWMTMathAndPOMDP(unittest.TestCase):
             self.assertLess((vs1 - vs2).abs().max().item(), 1e-6)
             self.assertLess((c1 - c2).abs().max().item(), 1e-6)
 
-            # Causal sensitivity: flipping node 2 from WIN_EXIT to LOSS must change COMMIT logits!
+            # Causal sensitivity: flipping node 2 from WIN_EXIT to LOSS (type + v_est) must change COMMIT logits!
             node_type_flip = node_type.clone()
             node_type_flip[:, 2] = NODE_LOSS
-            z_flip = wmt(node_h, in_edge, node_type_flip, depth, birth_wave, meta_flt, parent_id, root_act_id, world_id, node_mask)
+            meta_flt_flip = meta_flt.clone()
+            meta_flt_flip[:, 2, 0] = -1.0
+            z_flip = wmt(node_h, in_edge, node_type_flip, depth, birth_wave, meta_flt_flip, parent_id, root_act_id, world_id, node_mask)
             c_flip = head.forward_commit_logits(z_flip, node_mask, root_act_id, root_act_emb, root_legal)
             self.assertGreater((c1[:, :3] - c_flip[:, :3]).abs().max().item(), 1e-3, "COMMIT ignored tree evidence!")
 
-            # Wave 0 (only v_0 active) produces clean finite logits with illegal masked
+            # Wave 0 (only v_0 active) produces IDENTICALLY 0.0 delta on legal actions (strict empty-branch zero-gating!)
             mask_w0 = torch.zeros_like(node_mask)
             mask_w0[:, 0] = True
             z_w0 = wmt(node_h, in_edge, node_type, depth, birth_wave, meta_flt, parent_id, root_act_id, world_id, mask_w0)
             c_w0 = head.forward_commit_logits(z_w0, mask_w0, root_act_id, root_act_emb, root_legal)
-            self.assertTrue(torch.isfinite(c_w0[:, :3]).all())
+            self.assertLess(c_w0[:, :3].abs().max().item(), 1e-7, "Empty tree must have identically 0.0 delta_commit!")
             self.assertLess(c_w0[0, 3].item(), -1e8)
+            # Also verify unexplored action 2 in non-empty tree (only actions 0 and 1 have nodes!) has delta == 0.0
+            self.assertLess(c1[:, 2].abs().max().item(), 1e-7, "Unexplored action must have identically 0.0 delta_commit!")
 
     def test_lucky_world_cherry_picking_immunity(self) -> None:
         """Codex Kill #1 counterexample:
