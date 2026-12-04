@@ -1,0 +1,1424 @@
+"""Stage 1 Frozen-Base Wave-WMT Real-Combat Training, Evaluation & Causal Intervention Prototype.
+
+Freezes a trained V2 TeacherV2 (e.g., R1038 Ironclad A20+Heart champion) for:
+  - Upper-game decisions (fixed across all compared search algorithms, per TODO.md)
+  - Leak-free RoomPrefixBank Static-KV node encoding (MID_COMBAT + WIN_EXIT)
+  - Wave-0 residual prior anchor (`commit_logits = prior_logits.detach() + delta_commit`)
+
+Trains ONLY the lightweight Graph-Aware WorkingMemoryTransformer + WaveWMTHead (~1.8M params)
+via exact full-suffix real-outcome PPO (lambda_think = 1.0, immune to lucky-world cherry-picking)
+and stall-free dual compute price eta (E[sim_nodes] / E[real_combat_decisions] <= target_budget).
+
+Supports:
+  - Closed-loop Wave-WMT (learned STOP/THINK + learned Plackett-Luce Top-K frontier + FORK_WORLD)
+  - Open-loop equal-budget control (`--open-loop`: uniform/prior query schedule + learned WMT readout)
+  - Built-in pre-update log-prob replay verification
+  - Exact 256-seed held-out vanilla A20 whole-game evaluation + Act 1..4 compute allocation telemetry
+  - Causal evidence intervention test (flipping tree leaves verifies genuine evidence-driven COMMIT)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import sts_v2_native as C
+from .evaluate import _make_vec_env, load_v2_checkpoint_agent
+from .rollout import RoomPrefixBank, _to_device_dict
+from .wmt import (
+    NODE_LOSS,
+    NODE_MID_COMBAT,
+    NODE_ROOT,
+    NODE_WIN_EXIT,
+    WMTConfig,
+    WaveWMTHead,
+    WorkingMemoryTransformer,
+    compute_wave_suffix_advantages,
+    plackett_luce_logprob,
+    plackett_luce_sample,
+    update_budget_dual,
+)
+
+
+class WaveWMTController(nn.Module):
+    """Wraps WorkingMemoryTransformer + WaveWMTHead with near-zero init on commit residual."""
+
+    def __init__(self, cfg: WMTConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.wmt = WorkingMemoryTransformer(cfg)
+        self.head = WaveWMTHead(cfg)
+        # Small residual init on final commit linear so Round 0 starts near frozen Teacher prior
+        nn.init.normal_(self.head.commit_fuse[-1].weight, std=0.01)
+        nn.init.zeros_(self.head.commit_fuse[-1].bias)
+        # Slight positive bias on THINK initially so warmup + early free thinking explores cleanly
+        with torch.no_grad():
+            self.head.stop_head[-1].bias.copy_(torch.tensor([0.0, 0.3], dtype=torch.float32))
+
+
+@dataclass
+class WaveStepRecord:
+    """Compact CPU/FP16 snapshot of one thinking/commit wave for exact node-once PPO replay."""
+    n_nodes: int
+    budget_ctx: np.ndarray          # [3] float32
+    can_think: bool
+    gate_forced: bool
+    chose_think: bool
+    v_old: float
+    old_logp: float
+    wave_cost: float
+    # If STOP:
+    chosen_root_act_slot: int = -1
+    # If THINK: ragged edge list visible at this wave + chosen Plackett-Luce indices
+    edge_node_idx: np.ndarray | None = None      # [M] int16
+    edge_legal_idx: np.ndarray | None = None     # [M] int16
+    edge_is_new_world: np.ndarray | None = None  # [M] int8
+    chosen_edge_pos: np.ndarray | None = None    # [K] int32 (-1 padded)
+    chosen_edge_valid: np.ndarray | None = None  # [K] bool
+
+
+@dataclass
+class RootSearchRecord:
+    """Compact frozen-encoder record of one real multi-action combat root's full search tree."""
+    step_t: int
+    slot_id: int
+    n_nodes: int
+    n_root_legal: int
+    # Unique nodes created for this root (encoded ONCE by frozen TeacherV2)
+    node_h: torch.Tensor            # [N, 384] fp16 CPU
+    in_edge_emb: torch.Tensor       # [N, 384] fp16 CPU
+    node_type: np.ndarray           # [N] int8
+    depth: np.ndarray               # [N] int8
+    birth_wave: np.ndarray          # [N] int8
+    meta_flt: np.ndarray            # [N, 4] float32
+    parent_id: np.ndarray           # [N] int16
+    root_act_id: np.ndarray         # [N] int16
+    world_id: np.ndarray            # [N] int8
+    # Root legal action embeddings & frozen prior logits
+    root_act_emb: torch.Tensor      # [A, 384] fp16 CPU
+    root_prior_logits: np.ndarray   # [A] float32
+    # Compact per-node action embeddings for nodes that had THINK queries
+    node_act_embs: list[torch.Tensor | None]  # len N, each [n_legal_i, 384] fp16 CPU or None
+    waves: list[WaveStepRecord] = field(default_factory=list)
+    g_real: float = 0.0             # filled after outer real-game GAE!
+
+
+@torch.no_grad()
+def run_wave_wmt_batch(
+    env: C.VecStsEnv,
+    pool: C.CombatSearchPool,
+    prefix_bank: RoomPrefixBank,
+    agent: nn.Module,
+    ctrl: WaveWMTController,
+    slot_ids: np.ndarray,
+    *,
+    w_max: int,
+    k_wave: int,
+    eta: float,
+    nonce_counter: list[int],
+    device: torch.device,
+    use_bf16: bool,
+    deterministic: bool = False,
+    open_loop: bool = False,
+    w_min_arr: np.ndarray | None = None,
+    record_traces: bool = False,
+    step_t: int = 0,
+    eval_stats: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray, list[RootSearchRecord]]:
+    """Run Wave-WMT search on a batch of active combat slots.
+
+    Returns:
+        chosen_action_ids: [B] int32 real combat action IDs to execute in `env`
+        root_v_prior: [B] float32 frozen TeacherV2 root value (for stable outer GAE)
+        records: list of RootSearchRecord (non-empty only when record_traces=True and n_legal >= 2)
+    """
+    B = len(slot_ids)
+    n_max = pool.max_nodes
+    D_enc = 384
+    chosen_action_ids = np.zeros(B, dtype=np.int32)
+    records: list[RootSearchRecord] = []
+
+    # Generate independent fresh world-0 nonces (pure 64-bit unsigned LCG, zero numpy overflow warnings)
+    base_n = nonce_counter[0]
+    nonce_counter[0] += B + 1
+    mask64 = (1 << 64) - 1
+    w0_nonces = np.array(
+        [((base_n + i) * 6364136223846793005 + 1442695040888963407) & mask64 for i in range(B)],
+        dtype=np.uint64,
+    )
+
+    root_obs_np = pool.reset_roots(env, slot_ids, w0_nonces)
+    root_n_legal = root_obs_np["n_legal"].astype(np.int32)
+    root_legal_ids = root_obs_np["legal_action_id"].astype(np.int32)
+
+    prefix_t = prefix_bank.gather_teacher(slot_ids)
+    root_obs_t = _to_device_dict(root_obs_np, device)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        t_out = agent.teacher.forward_combat_prior(prefix_t, root_obs_t)
+        # True zero-search V2 policy uses forward_combat_fusion with zero search_feats!
+        sf_zero = torch.zeros(
+            (B, t_out["action_hidden"].shape[1], C.SEARCH_FEAT_DIM),
+            dtype=t_out["action_hidden"].dtype,
+            device=device,
+        )
+        root_base_logits = agent.teacher.forward_combat_fusion(
+            t_out["action_hidden"], t_out["prior_logits"], t_out["root_summary"], sf_zero, t_out["legal_mask"]
+        )
+
+    root_h_all = t_out["root_summary"].to(dtype=torch.bfloat16)     # [B, 384]
+    root_act_all = t_out["action_hidden"].to(dtype=torch.bfloat16)  # [B, A_max, 384]
+    root_prior_all = root_base_logits.float()                       # [B, A_max]
+    root_v_all = t_out["value"].float()                             # [B]
+    root_v_np = root_v_all.cpu().numpy()
+
+    # Fast-path 1-legal-action roots (zero search!)
+    multi_mask = root_n_legal >= 2
+    for b in range(B):
+        if not multi_mask[b]:
+            chosen_action_ids[b] = int(root_legal_ids[b, 0]) if root_n_legal[b] > 0 else 0
+
+    if not multi_mask.any():
+        return chosen_action_ids, root_v_np, records
+
+    multi_idx = np.nonzero(multi_mask)[0]
+    Bm = len(multi_idx)
+    A_max = root_act_all.shape[1]
+
+    # Allocate working-memory buffers ONLY for multi-action roots [Bm, n_max, ...]
+    node_h = torch.zeros((Bm, n_max, D_enc), dtype=torch.bfloat16, device=device)
+    in_edge = torch.zeros((Bm, n_max, D_enc), dtype=torch.bfloat16, device=device)
+    node_type = torch.zeros((Bm, n_max), dtype=torch.long, device=device)
+    depth = torch.zeros((Bm, n_max), dtype=torch.long, device=device)
+    birth_wave = torch.zeros((Bm, n_max), dtype=torch.long, device=device)
+    meta_flt = torch.zeros((Bm, n_max, 4), dtype=torch.bfloat16, device=device)
+    parent_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
+    root_act_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
+    world_id = torch.full((Bm, n_max), -1, dtype=torch.long, device=device)
+
+    mi_t = torch.from_numpy(multi_idx).to(device=device, dtype=torch.long)
+    node_h[:, 0] = root_h_all[mi_t]
+    node_type[:, 0] = NODE_ROOT
+    meta_flt[:, 0, 0] = root_v_all[mi_t].to(torch.bfloat16)
+
+    root_act_m = root_act_all[mi_t]       # [Bm, A_max, 384]
+    root_prior_m = root_prior_all[mi_t]   # [Bm, A_max]
+    root_n_legal_m = root_n_legal[multi_idx]
+    root_legal_ids_m = root_legal_ids[multi_idx]
+    root_legal_mask_m = (
+        torch.arange(A_max, device=device).unsqueeze(0)
+        < torch.from_numpy(root_n_legal_m).to(device=device).unsqueeze(1)
+    )
+    slot_ids_m = slot_ids[multi_idx]
+
+    # Per-root compact action embeddings list: node_act_embs[m][ni] -> Tensor[n_leg, 384] on GPU
+    node_act_embs: list[list[torch.Tensor | None]] = [
+        [root_act_m[m, : int(root_n_legal_m[m])].clone()] for m in range(Bm)
+    ]
+    node_counts = np.ones(Bm, dtype=np.int32)
+    world_max = np.zeros(Bm, dtype=np.int32)
+    done_m = np.zeros(Bm, dtype=bool)
+    waves_taken = np.zeros(Bm, dtype=np.int32)
+    nodes_expanded = np.zeros(Bm, dtype=np.int32)
+    committed_slot_m = np.full(Bm, -1, dtype=np.int32)
+
+    wave_records_m: list[list[WaveStepRecord]] = [[] for _ in range(Bm)] if record_traces else []
+    log_eta_val = math.log(max(eta, 1e-6))
+
+    for w in range(w_max + 1):
+        act_m = np.nonzero(~done_m)[0]
+        if len(act_m) == 0:
+            break
+        Ba = len(act_m)
+        act_t = torch.from_numpy(act_m).to(device=device, dtype=torch.long)
+        n_cur = int(node_counts[act_m].max())
+
+        # Build node_mask [Ba, n_cur]
+        nc_t = torch.from_numpy(node_counts[act_m]).to(device=device)
+        nmask = torch.arange(n_cur, device=device).unsqueeze(0) < nc_t.unsqueeze(1)
+
+        # Fetch available unexpanded edges from C++ pool for active slots
+        act_slots = slot_ids_m[act_m]
+        avail = pool.get_available_edges(act_slots, allow_new_world=True)
+        e_slot_pos = avail["slot_pos"]
+        e_node_idx = avail["node_idx"]
+        e_legal_idx = avail["legal_idx"]
+        e_world_id = avail["world_id"]
+        e_is_nw = avail["is_new_world"]
+
+        # Count available edges per active slot
+        edge_counts = np.bincount(e_slot_pos, minlength=Ba) if len(e_slot_pos) > 0 else np.zeros(Ba, dtype=np.int64)
+        can_think_np = (w < w_max) & (edge_counts > 0) & (node_counts[act_m] < n_max)
+        can_think_t = torch.from_numpy(can_think_np).to(device=device, dtype=torch.bool)
+
+        bctx = torch.empty((Ba, 3), dtype=torch.float32, device=device)
+        bctx[:, 0] = float(w) / max(float(w_max), 1.0)
+        bctx[:, 1] = nc_t.float() / float(n_max)
+        bctx[:, 2] = log_eta_val
+
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            z = ctrl.wmt(
+                node_h[act_t, :n_cur],
+                in_edge[act_t, :n_cur],
+                node_type[act_t, :n_cur],
+                depth[act_t, :n_cur],
+                birth_wave[act_t, :n_cur],
+                meta_flt[act_t, :n_cur],
+                parent_id[act_t, :n_cur],
+                root_act_id[act_t, :n_cur],
+                world_id[act_t, :n_cur],
+                nmask,
+            )
+            gate_logits, _, val_scalar = ctrl.head.forward_stop_and_value(z, bctx.to(torch.bfloat16), can_think_t)
+            delta_commit = ctrl.head.forward_commit_logits(
+                z, nmask, root_act_id[act_t, :n_cur], root_act_m[act_t], root_legal_mask_m[act_t]
+            )
+        gate_logits_f = gate_logits.float()
+        commit_logits_f = (root_prior_m[act_t] + delta_commit.float()).masked_fill(~root_legal_mask_m[act_t], -1e9)
+        val_np = val_scalar.float().cpu().numpy()
+
+        # Decide STOP vs THINK for each active slot
+        gate_logp_all = F.log_softmax(gate_logits_f, dim=-1)
+        gate_forced_np = np.zeros(Ba, dtype=bool)
+        if open_loop:
+            # Open-loop control: fixed wave count = w_min_arr (or w_max if none), no adaptive stopping
+            target_w = w_min_arr[multi_idx[act_m]] if w_min_arr is not None else np.full(Ba, w_max, dtype=np.int32)
+            chose_think_np = can_think_np & (w < target_w)
+            gate_forced_np[:] = True
+        else:
+            if deterministic:
+                chose_think_t = (gate_logits_f[:, 1] > gate_logits_f[:, 0]) & can_think_t
+            else:
+                gate_probs = F.softmax(gate_logits_f, dim=-1)
+                chose_think_t = (torch.rand(Ba, device=device) < gate_probs[:, 1]) & can_think_t
+            chose_think_np = chose_think_t.cpu().numpy()
+            # Apply uniform warmup minimum wave floor (global across all multi-action combat roots)
+            if w_min_arr is not None and not deterministic:
+                wmin_a = w_min_arr[multi_idx[act_m]]
+                force_t = can_think_np & (w < wmin_a)
+                chose_think_np = np.where(force_t, True, chose_think_np)
+                gate_forced_np = force_t
+
+        # 1. Handle STOP slots
+        stop_local = np.nonzero(~chose_think_np)[0]
+        if len(stop_local) > 0:
+            sl_t = torch.from_numpy(stop_local).to(device=device, dtype=torch.long)
+            cl_stop = commit_logits_f[sl_t]
+            c_logp_all = F.log_softmax(cl_stop, dim=-1)
+            if deterministic:
+                act_choice = cl_stop.argmax(dim=-1)
+            else:
+                act_choice = torch.distributions.Categorical(logits=cl_stop).sample()
+            lp_c = c_logp_all[torch.arange(len(stop_local), device=device), act_choice]
+            lp_g_stop = torch.where(
+                can_think_t[sl_t] & (~torch.from_numpy(gate_forced_np[stop_local]).to(device=device)),
+                gate_logp_all[sl_t, 0],
+                torch.zeros_like(lp_c),
+            )
+            joint_lp_stop = (lp_g_stop + lp_c).cpu().numpy()
+            act_choice_np = act_choice.cpu().numpy()
+
+            for k_i, loc_i in enumerate(stop_local):
+                m_i = int(act_m[loc_i])
+                a_slot = int(act_choice_np[k_i])
+                committed_slot_m[m_i] = a_slot
+                chosen_action_ids[multi_idx[m_i]] = int(root_legal_ids_m[m_i, a_slot])
+                done_m[m_i] = True
+                waves_taken[m_i] = w
+                if record_traces:
+                    wave_records_m[m_i].append(
+                        WaveStepRecord(
+                            n_nodes=int(node_counts[m_i]),
+                            budget_ctx=bctx[loc_i].cpu().numpy(),
+                            can_think=bool(can_think_np[loc_i]),
+                            gate_forced=bool(gate_forced_np[loc_i]),
+                            chose_think=False,
+                            v_old=float(val_np[loc_i]),
+                            old_logp=float(joint_lp_stop[k_i]),
+                            wave_cost=0.0,
+                            chosen_root_act_slot=a_slot,
+                        )
+                    )
+
+        # 2. Handle THINK slots (Plackett-Luce Top-K frontier expansion)
+        think_local = np.nonzero(chose_think_np)[0]
+        if len(think_local) == 0:
+            break
+
+        Bt = len(think_local)
+        # Map active slot_pos -> [0..Bt-1]
+        loc_to_t = np.full(Ba, -1, dtype=np.int32)
+        loc_to_t[think_local] = np.arange(Bt, dtype=np.int32)
+
+        # Filter ragged edges to thinking slots
+        keep_e = loc_to_t[e_slot_pos] >= 0
+        ke_idx = np.nonzero(keep_e)[0]
+        if len(ke_idx) == 0:
+            break
+
+        ke_tpos = loc_to_t[e_slot_pos[ke_idx]]   # [E_t] in 0..Bt-1
+        ke_loc = e_slot_pos[ke_idx]              # [E_t] in 0..Ba-1
+        ke_node = e_node_idx[ke_idx]             # [E_t]
+        ke_leg = e_legal_idx[ke_idx]             # [E_t]
+        ke_wid = e_world_id[ke_idx]              # [E_t]
+        ke_nw = e_is_nw[ke_idx]                  # [E_t]
+
+        # Build packed edge action embeddings [E_t, 384]
+        E_t = len(ke_idx)
+        edge_embs_list = [node_act_embs[int(act_m[ke_loc[j]])][int(ke_node[j])][int(ke_leg[j])] for j in range(E_t)]
+        edge_act_emb_t = torch.stack(edge_embs_list, dim=0)  # [E_t, 384]
+
+        if open_loop:
+            # Open-loop control: score edges uniformly (0.0) so sampling is purely non-adaptive
+            edge_logits_flat = torch.zeros(E_t, dtype=torch.float32, device=device)
+        else:
+            eb_t = torch.from_numpy(ke_loc).to(device=device, dtype=torch.long)
+            en_t = torch.from_numpy(ke_node).to(device=device, dtype=torch.long)
+            enw_t = torch.from_numpy(ke_nw).to(device=device, dtype=torch.long)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                edge_logits_flat = ctrl.head.forward_ragged_edge_logits(z, eb_t, en_t, edge_act_emb_t, enw_t).float()
+
+        # Scatter ragged edge scores into [Bt, M_max] for exact Plackett-Luce Top-K sampling
+        # Note: avail edges are grouped sequentially by slot_pos!
+        counts_t = np.bincount(ke_tpos, minlength=Bt)
+        offsets_t = np.zeros(Bt + 1, dtype=np.int64)
+        np.cumsum(counts_t, out=offsets_t[1:])
+        M_max = int(counts_t.max())
+
+        e_logits_pad = torch.full((Bt, M_max), -1e30, dtype=torch.float32, device=device)
+        e_valid_pad = torch.zeros((Bt, M_max), dtype=torch.bool, device=device)
+        # Compute local column index within each thinking slot
+        col_idx = np.arange(E_t, dtype=np.int64) - offsets_t[ke_tpos]
+        tpos_t = torch.from_numpy(ke_tpos).to(device=device, dtype=torch.long)
+        col_t = torch.from_numpy(col_idx).to(device=device, dtype=torch.long)
+        e_logits_pad[tpos_t, col_t] = edge_logits_flat
+        e_valid_pad[tpos_t, col_t] = True
+
+        # Cap K per slot by remaining node room (n_max - node_counts)
+        if deterministic and not open_loop:
+            k_eff = min(k_wave, M_max)
+            _, topk_idx = torch.topk(e_logits_pad, k=k_eff, dim=-1, sorted=True)
+            pos = torch.arange(k_eff, device=device).unsqueeze(0)
+            valid_cnt = e_valid_pad.sum(dim=-1, keepdim=True)
+            chosen_valid = pos < valid_cnt
+            chosen_pos = torch.where(chosen_valid, topk_idx, torch.full_like(topk_idx, -1))
+            if k_eff < k_wave:
+                chosen_pos = torch.cat([chosen_pos, torch.full((Bt, k_wave - k_eff), -1, dtype=torch.long, device=device)], dim=-1)
+                chosen_valid = torch.cat([chosen_valid, torch.zeros((Bt, k_wave - k_eff), dtype=torch.bool, device=device)], dim=-1)
+            lp_edges = plackett_luce_logprob(e_logits_pad, e_valid_pad, chosen_pos, chosen_valid)
+        else:
+            chosen_pos, chosen_valid, lp_edges = plackett_luce_sample(e_logits_pad, e_valid_pad, k_wave)
+
+        # Also enforce room limit `node_counts + j < n_max` cleanly
+        room_t = torch.from_numpy(n_max - node_counts[act_m[think_local]]).to(device=device).unsqueeze(1)
+        pos_k = torch.arange(k_wave, device=device).unsqueeze(0)
+        chosen_valid = chosen_valid & (pos_k < room_t)
+        chosen_pos = torch.where(chosen_valid, chosen_pos, torch.full_like(chosen_pos, -1))
+        if not open_loop:
+            lp_edges = plackett_luce_logprob(e_logits_pad, e_valid_pad, chosen_pos, chosen_valid)
+
+        tl_t = torch.from_numpy(think_local).to(device=device, dtype=torch.long)
+        lp_g_think = torch.where(
+            ~torch.from_numpy(gate_forced_np[think_local]).to(device=device),
+            gate_logp_all[tl_t, 1],
+            torch.zeros_like(lp_edges),
+        )
+        joint_lp_think = (lp_g_think + (torch.zeros_like(lp_edges) if open_loop else lp_edges)).cpu().numpy()
+
+        chosen_pos_np = chosen_pos.cpu().numpy()
+        chosen_valid_np = chosen_valid.cpu().numpy()
+
+        # Build flat C++ expand_batch query arrays
+        q_slots = []
+        q_m_idx = []
+        q_parents = []
+        q_legals = []
+        q_wids = []
+        q_nws = []
+        q_nonces = []
+        q_in_embs = []
+        per_t_qcount = np.zeros(Bt, dtype=np.int32)
+
+        for ti in range(Bt):
+            loc_i = int(think_local[ti])
+            m_i = int(act_m[loc_i])
+            sid = int(slot_ids_m[m_i])
+            off = int(offsets_t[ti])
+            cnt = 0
+            for j in range(k_wave):
+                if not chosen_valid_np[ti, j]:
+                    continue
+                g_e = off + int(chosen_pos_np[ti, j])
+                q_slots.append(sid)
+                q_m_idx.append(m_i)
+                p_ni = int(ke_node[g_e])
+                l_li = int(ke_leg[g_e])
+                q_parents.append(p_ni)
+                q_legals.append(l_li)
+                q_wids.append(int(ke_wid[g_e]))
+                is_nw = int(ke_nw[g_e])
+                q_nws.append(is_nw)
+                if is_nw:
+                    nc_val = nonce_counter[0]
+                    nonce_counter[0] += 1
+                    q_nonces.append(((nc_val * 6364136223846793005 + 1442695040888963407) & mask64))
+                else:
+                    q_nonces.append(0)
+                q_in_embs.append(node_act_embs[m_i][p_ni][l_li])
+                cnt += 1
+            per_t_qcount[ti] = cnt
+
+        Q = len(q_slots)
+        if Q == 0:
+            break
+
+        exp_res = pool.expand_batch(
+            env,
+            slot_ids=np.array(q_slots, dtype=np.int32),
+            parent_nodes=np.array(q_parents, dtype=np.int32),
+            legal_indices=np.array(q_legals, dtype=np.int32),
+            world_ids=np.array(q_wids, dtype=np.int32),
+            open_new_world=np.array(q_nws, dtype=np.int8),
+            world_nonces=np.array(q_nonces, dtype=np.uint64),
+            wave_idx=w + 1,
+        )
+
+        # Encode newly created MID_COMBAT nodes in 1 batched TeacherV2 call
+        mid_q_idx = exp_res["mid_query_idx"]
+        mid_h_map: dict[int, tuple[torch.Tensor, torch.Tensor, float, int]] = {}
+        if len(mid_q_idx) > 0:
+            mid_slots = exp_res["mid_slots"]
+            mid_pref = prefix_bank.gather_teacher(mid_slots)
+            mid_obs_t = _to_device_dict(exp_res["mid_obs"], device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                m_out = agent.teacher.forward_combat_prior(mid_pref, mid_obs_t)
+            m_sum = m_out["root_summary"].to(torch.bfloat16)
+            m_act = m_out["action_hidden"].to(torch.bfloat16)
+            m_val = m_out["value"].float().cpu().numpy()
+            m_nleg = exp_res["mid_obs"]["n_legal"]
+            for idx_k, q_i in enumerate(mid_q_idx):
+                nl = int(m_nleg[idx_k])
+                mid_h_map[int(q_i)] = (m_sum[idx_k], m_act[idx_k, :nl].clone(), float(m_val[idx_k]), nl)
+
+        # Encode newly created WIN_EXIT nodes in 1 batched TeacherV2.forward_exit call
+        exit_q_idx = exp_res["exit_query_idx"]
+        exit_h_map: dict[int, tuple[torch.Tensor, float]] = {}
+        if len(exit_q_idx) > 0:
+            exit_slots = exp_res["exit_slots"]
+            exit_pref = prefix_bank.gather_teacher(exit_slots)
+            exit_obs_t = _to_device_dict(exp_res["exit_obs"], device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                _, e_vmean, _, e_hval = agent.teacher.forward_exit(exit_pref, exit_obs_t, return_hidden=True)
+            e_hval_bf = e_hval.to(torch.bfloat16)
+            e_v_np = e_vmean.float().cpu().numpy()
+            for idx_k, q_i in enumerate(exit_q_idx):
+                exit_h_map[int(q_i)] = (e_hval_bf[idx_k], float(e_v_np[idx_k]))
+
+        # Insert new nodes into working memory tensors
+        new_nids = exp_res["new_node_ids"]
+        new_types = exp_res["node_types"]
+        new_pids = exp_res["parent_nodes"]
+        new_wids = exp_res["world_ids"]
+        new_rslots = exp_res["root_action_slots"]
+        new_depths = exp_res["depths"]
+        new_asteps = exp_res["atomic_steps"]
+
+        actual_added_m = np.zeros(Bm, dtype=np.int32)
+        for q_i in range(Q):
+            nid = int(new_nids[q_i])
+            if nid < 0 or nid >= n_max:
+                continue
+            m_i = q_m_idx[q_i]
+            nt = int(new_types[q_i])
+            in_edge[m_i, nid] = q_in_embs[q_i]
+            node_type[m_i, nid] = nt
+            depth[m_i, nid] = int(new_depths[q_i])
+            birth_wave[m_i, nid] = w + 1
+            parent_id[m_i, nid] = int(new_pids[q_i])
+            root_act_id[m_i, nid] = int(new_rslots[q_i])
+            world_id[m_i, nid] = int(new_wids[q_i])
+            world_max[m_i] = max(world_max[m_i], int(new_wids[q_i]) + 1)
+            astep_norm = min(float(new_asteps[q_i]) / 8.0, 2.0)
+
+            # NOTE: meta_flt must remain strictly immutable after node birth so PPO wave
+            # replay never leaks future-wave mutations! (Child presence is already seen via
+            # Graph-Topology `is_child` attention bias dynamically at every wave!)
+
+            if nt == NODE_MID_COMBAT and q_i in mid_h_map:
+                h_v, act_v, v_est, _ = mid_h_map[q_i]
+                node_h[m_i, nid] = h_v
+                meta_flt[m_i, nid, 0] = v_est
+                meta_flt[m_i, nid, 2] = 0.0
+                meta_flt[m_i, nid, 3] = astep_norm
+                while len(node_act_embs[m_i]) <= nid:
+                    node_act_embs[m_i].append(None)
+                node_act_embs[m_i][nid] = act_v
+            elif nt == NODE_WIN_EXIT and q_i in exit_h_map:
+                h_v, v_est = exit_h_map[q_i]
+                node_h[m_i, nid] = h_v
+                meta_flt[m_i, nid, 0] = v_est
+                meta_flt[m_i, nid, 2] = 1.0
+                meta_flt[m_i, nid, 3] = astep_norm
+                while len(node_act_embs[m_i]) <= nid:
+                    node_act_embs[m_i].append(None)
+            else:
+                # NODE_LOSS
+                node_h[m_i, nid] = 0.0
+                meta_flt[m_i, nid, 0] = 0.0
+                meta_flt[m_i, nid, 2] = 1.0
+                meta_flt[m_i, nid, 3] = astep_norm
+                while len(node_act_embs[m_i]) <= nid:
+                    node_act_embs[m_i].append(None)
+
+            node_counts[m_i] = max(node_counts[m_i], nid + 1)
+            actual_added_m[m_i] += 1
+            nodes_expanded[m_i] += 1
+
+        # Record THINK wave steps AFTER knowing actual_added_m (honest cost accounting!)
+        if record_traces:
+            for ti in range(Bt):
+                loc_i = int(think_local[ti])
+                m_i = int(act_m[loc_i])
+                off = int(offsets_t[ti])
+                cnt_e = int(counts_t[ti])
+                wave_records_m[m_i].append(
+                    WaveStepRecord(
+                        n_nodes=int(node_counts[m_i] - actual_added_m[m_i]),
+                        budget_ctx=bctx[loc_i].cpu().numpy(),
+                        can_think=True,
+                        gate_forced=bool(gate_forced_np[loc_i]),
+                        chose_think=True,
+                        v_old=float(val_np[loc_i]),
+                        old_logp=float(joint_lp_think[ti]),
+                        wave_cost=float(actual_added_m[m_i]),
+                        edge_node_idx=ke_node[off : off + cnt_e].astype(np.int16).copy(),
+                        edge_legal_idx=ke_leg[off : off + cnt_e].astype(np.int16).copy(),
+                        edge_is_new_world=ke_nw[off : off + cnt_e].astype(np.int8).copy(),
+                        chosen_edge_pos=chosen_pos_np[ti].astype(np.int32).copy(),
+                        chosen_edge_valid=chosen_valid_np[ti].copy(),
+                    )
+                )
+
+    # Telemetry tracking (including per-Act compute allocation ramp!)
+    if eval_stats is not None:
+        prior_arg = root_prior_m.argmax(dim=-1).cpu().numpy()
+        eval_stats["multi_roots"] += Bm
+        eval_stats["zero_search_roots"] += int((waves_taken == 0).sum())
+        eval_stats["total_waves"] += int(waves_taken.sum())
+        eval_stats["total_sim_nodes"] += int(nodes_expanded.sum())
+        eval_stats["total_worlds"] += int(np.maximum(world_max, 1).sum())
+        searched = waves_taken > 0
+        eval_stats["searched_roots"] += int(searched.sum())
+        if searched.any():
+            eval_stats["commit_flips_on_searched"] += int((committed_slot_m[searched] != prior_arg[searched]).sum())
+        if "act_roots" in eval_stats:
+            for m_i in range(Bm):
+                info = env.slot_info(int(slot_ids_m[m_i]))
+                act_k = max(1, min(4, int(info.get("act", 1))))
+                eval_stats["act_roots"][act_k] += 1
+                eval_stats["act_nodes"][act_k] += int(nodes_expanded[m_i])
+                if waves_taken[m_i] == 0:
+                    eval_stats["act_zero"][act_k] += 1
+
+    # Pack RootSearchRecords to compact CPU BF16 for exact rollout/PPO log-prob parity
+    if record_traces:
+        node_h_cpu = node_h.cpu()
+        in_edge_cpu = in_edge.cpu()
+        ntype_cpu = node_type.cpu().numpy()
+        depth_cpu = depth.cpu().numpy()
+        bwave_cpu = birth_wave.cpu().numpy()
+        mflt_cpu = meta_flt.float().cpu().numpy()
+        pid_cpu = parent_id.cpu().numpy()
+        rid_cpu = root_act_id.cpu().numpy()
+        wid_cpu = world_id.cpu().numpy()
+        ract_cpu = root_act_m.cpu()
+        rprior_cpu = root_prior_m.cpu().numpy()
+
+        for m_i in range(Bm):
+            nn_i = int(node_counts[m_i])
+            nl_i = int(root_n_legal_m[m_i])
+            act_list_cpu = [
+                (t.cpu() if t is not None else None)
+                for t in node_act_embs[m_i][:nn_i]
+            ]
+            records.append(
+                RootSearchRecord(
+                    step_t=step_t,
+                    slot_id=int(slot_ids_m[m_i]),
+                    n_nodes=nn_i,
+                    n_root_legal=nl_i,
+                    node_h=node_h_cpu[m_i, :nn_i].clone(),
+                    in_edge_emb=in_edge_cpu[m_i, :nn_i].clone(),
+                    node_type=ntype_cpu[m_i, :nn_i].astype(np.int8).copy(),
+                    depth=depth_cpu[m_i, :nn_i].astype(np.int8).copy(),
+                    birth_wave=bwave_cpu[m_i, :nn_i].astype(np.int8).copy(),
+                    meta_flt=mflt_cpu[m_i, :nn_i].copy(),
+                    parent_id=pid_cpu[m_i, :nn_i].astype(np.int16).copy(),
+                    root_act_id=rid_cpu[m_i, :nn_i].astype(np.int16).copy(),
+                    world_id=wid_cpu[m_i, :nn_i].astype(np.int8).copy(),
+                    root_act_emb=ract_cpu[m_i, :nl_i].clone(),
+                    root_prior_logits=rprior_cpu[m_i, :nl_i].copy(),
+                    node_act_embs=act_list_cpu,
+                    waves=wave_records_m[m_i],
+                )
+            )
+
+    return chosen_action_ids, root_v_np, records
+
+
+def ppo_update_wmt(
+    ctrl: WaveWMTController,
+    optimizer: torch.optim.Optimizer,
+    records: list[RootSearchRecord],
+    *,
+    eta: float,
+    k_wave: int,
+    device: torch.device,
+    use_bf16: bool,
+    open_loop: bool = False,
+    epochs: int = 3,
+    minibatch_roots: int = 256,
+    clip_eps: float = 0.2,
+    value_coef: float = 1.0,
+    ent_coef_gate: float = 0.015,
+    ent_coef_commit: float = 0.004,
+    ent_coef_edge: float = 0.01,
+    verify_logp_replay: bool = False,
+) -> dict[str, float]:
+    """Node-once, wave-batched PPO update over full-suffix real-outcome advantages."""
+    R = len(records)
+    if R == 0:
+        return {"roots": 0}
+
+    # 1. Precompute exact full-suffix real-outcome returns & advantages per root
+    # (lambda_think = 1.0, zero lucky-world local-TD leakage!)
+    all_advs = []
+    root_suffix_rets: list[np.ndarray] = []
+    root_advs: list[np.ndarray] = []
+    for rec in records:
+        T_w = len(rec.waves)
+        costs = torch.tensor([[ws.wave_cost for ws in rec.waves]], dtype=torch.float32)
+        v_old = torch.tensor([[ws.v_old for ws in rec.waves]], dtype=torch.float32)
+        wmask = torch.ones((1, T_w), dtype=torch.bool)
+        g_t = torch.tensor([rec.g_real], dtype=torch.float32)
+        sret, adv = compute_wave_suffix_advantages(g_t, costs, v_old, wmask, eta=eta)
+        sret_np = sret[0].numpy()
+        adv_np = adv[0].numpy()
+        root_suffix_rets.append(sret_np)
+        root_advs.append(adv_np)
+        all_advs.append(adv_np)
+
+    flat_adv = np.concatenate(all_advs, axis=0)
+    adv_mean = float(flat_adv.mean())
+    adv_std = float(flat_adv.std()) + 1e-6
+
+    ctrl.train()
+    rng = np.random.default_rng(12345)
+    tot_pg, tot_vf, tot_ent, tot_kl, n_mb = 0.0, 0.0, 0.0, 0.0, 0
+    max_replay_err = 0.0
+
+    for ep in range(epochs):
+        perm = rng.permutation(R)
+        for start in range(0, R, minibatch_roots):
+            mb_idx = perm[start : start + minibatch_roots]
+            B = len(mb_idx)
+            if B < 8:
+                continue
+
+            # Find max dimensions in this minibatch
+            N_max = max(records[i].n_nodes for i in mb_idx)
+            A_max = max(records[i].n_root_legal for i in mb_idx)
+            W_max_mb = max(len(records[i].waves) for i in mb_idx)
+
+            # Pack node tensors ONCE per minibatch -> GPU
+            node_h = torch.zeros((B, N_max, 384), dtype=torch.bfloat16 if use_bf16 else torch.float32)
+            in_edge = torch.zeros((B, N_max, 384), dtype=node_h.dtype)
+            ntype = torch.zeros((B, N_max), dtype=torch.long)
+            depth = torch.zeros((B, N_max), dtype=torch.long)
+            bwave = torch.zeros((B, N_max), dtype=torch.long)
+            mflt = torch.zeros((B, N_max, 4), dtype=node_h.dtype)
+            pid = torch.full((B, N_max), -1, dtype=torch.long)
+            rid = torch.full((B, N_max), -1, dtype=torch.long)
+            wid = torch.full((B, N_max), -1, dtype=torch.long)
+            ract_emb = torch.zeros((B, A_max, 384), dtype=node_h.dtype)
+            rprior = torch.full((B, A_max), -1e9, dtype=torch.float32)
+            rleg_mask = torch.zeros((B, A_max), dtype=torch.bool)
+
+            for b, ri in enumerate(mb_idx):
+                rec = records[ri]
+                n = rec.n_nodes
+                a = rec.n_root_legal
+                node_h[b, :n] = rec.node_h.to(node_h.dtype)
+                in_edge[b, :n] = rec.in_edge_emb.to(node_h.dtype)
+                ntype[b, :n] = torch.from_numpy(rec.node_type.astype(np.int64))
+                depth[b, :n] = torch.from_numpy(rec.depth.astype(np.int64))
+                bwave[b, :n] = torch.from_numpy(rec.birth_wave.astype(np.int64))
+                mflt[b, :n] = torch.from_numpy(rec.meta_flt).to(node_h.dtype)
+                pid[b, :n] = torch.from_numpy(rec.parent_id.astype(np.int64))
+                rid[b, :n] = torch.from_numpy(rec.root_act_id.astype(np.int64))
+                wid[b, :n] = torch.from_numpy(rec.world_id.astype(np.int64))
+                ract_emb[b, :a] = rec.root_act_emb.to(node_h.dtype)
+                rprior[b, :a] = torch.from_numpy(rec.root_prior_logits)
+                rleg_mask[b, :a] = True
+
+            node_h = node_h.to(device)
+            in_edge = in_edge.to(device)
+            ntype = ntype.to(device)
+            depth = depth.to(device)
+            bwave = bwave.to(device)
+            mflt = mflt.to(device)
+            pid = pid.to(device)
+            rid = rid.to(device)
+            wid = wid.to(device)
+            ract_emb = ract_emb.to(device)
+            rprior = rprior.to(device)
+            rleg_mask = rleg_mask.to(device)
+
+            # Accumulate per-root normalized loss across waves 0..W_max_mb-1
+            pg_sum = torch.zeros((), dtype=torch.float32, device=device)
+            vf_sum = torch.zeros((), dtype=torch.float32, device=device)
+            ent_sum = torch.zeros((), dtype=torch.float32, device=device)
+            kl_sum = torch.zeros((), dtype=torch.float32, device=device)
+            wave_count_total = 0
+
+            for w in range(W_max_mb):
+                # Select roots that executed wave w
+                active_b = [b for b, ri in enumerate(mb_idx) if w < len(records[ri].waves)]
+                if not active_b:
+                    continue
+                Ba = len(active_b)
+                ab_t = torch.tensor(active_b, dtype=torch.long, device=device)
+                ws_list = [records[mb_idx[b]].waves[w] for b in active_b]
+                nw_arr = [ws.n_nodes for ws in ws_list]
+                n_cur = max(nw_arr)
+
+                nc_t = torch.tensor(nw_arr, dtype=torch.long, device=device)
+                nmask = torch.arange(n_cur, device=device).unsqueeze(0) < nc_t.unsqueeze(1)
+                bctx = torch.from_numpy(np.stack([ws.budget_ctx for ws in ws_list], axis=0)).to(device=device, dtype=node_h.dtype)
+                can_think_t = torch.tensor([ws.can_think for ws in ws_list], dtype=torch.bool, device=device)
+                gate_forced_t = torch.tensor([ws.gate_forced for ws in ws_list], dtype=torch.bool, device=device)
+                chose_think_t = torch.tensor([ws.chose_think for ws in ws_list], dtype=torch.bool, device=device)
+                old_lp_t = torch.tensor([ws.old_logp for ws in ws_list], dtype=torch.float32, device=device)
+                ret_t = torch.tensor([float(root_suffix_rets[mb_idx[b]][w]) for b in active_b], dtype=torch.float32, device=device)
+                adv_t = torch.tensor(
+                    [(float(root_advs[mb_idx[b]][w]) - adv_mean) / adv_std for b in active_b],
+                    dtype=torch.float32,
+                    device=device,
+                )
+
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    z = ctrl.wmt(
+                        node_h[ab_t, :n_cur],
+                        in_edge[ab_t, :n_cur],
+                        ntype[ab_t, :n_cur],
+                        depth[ab_t, :n_cur],
+                        bwave[ab_t, :n_cur],
+                        mflt[ab_t, :n_cur],
+                        pid[ab_t, :n_cur],
+                        rid[ab_t, :n_cur],
+                        wid[ab_t, :n_cur],
+                        nmask,
+                    )
+                    gate_logits, val_logits, _ = ctrl.head.forward_stop_and_value(z, bctx, can_think_t)
+
+                # Value loss (dense supervision straight through WMT attention heads!)
+                vf_loss_w = ctrl.head.value_head.loss(val_logits, ret_t)
+                vf_sum = vf_sum + vf_loss_w.sum()
+
+                gate_lp_all = F.log_softmax(gate_logits.float(), dim=-1)
+                gate_p_all = gate_lp_all.exp()
+                gate_ent = -(gate_p_all * gate_lp_all).sum(dim=-1)
+
+                new_lp_w = torch.zeros(Ba, dtype=torch.float32, device=device)
+                ent_w = torch.zeros(Ba, dtype=torch.float32, device=device)
+
+                # STOP subset
+                stop_pos = [i for i, ws in enumerate(ws_list) if not ws.chose_think]
+                if stop_pos:
+                    sp_t = torch.tensor(stop_pos, dtype=torch.long, device=device)
+                    ab_stop = ab_t[sp_t]
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        d_commit = ctrl.head.forward_commit_logits(
+                            z[sp_t], nmask[sp_t], rid[ab_stop, :n_cur], ract_emb[ab_stop], rleg_mask[ab_stop]
+                        )
+                    c_logits = (rprior[ab_stop] + d_commit.float()).masked_fill(~rleg_mask[ab_stop], -1e9)
+                    c_lp_all = F.log_softmax(c_logits, dim=-1)
+                    c_p_all = c_lp_all.exp()
+                    c_ent = -(c_p_all * torch.where(rleg_mask[ab_stop], c_lp_all, torch.zeros_like(c_lp_all))).sum(dim=-1)
+                    chosen_a = torch.tensor([ws_list[i].chosen_root_act_slot for i in stop_pos], dtype=torch.long, device=device)
+                    lp_c = c_lp_all[torch.arange(len(stop_pos), device=device), chosen_a]
+                    use_gate = can_think_t[sp_t] & (~gate_forced_t[sp_t]) & (not open_loop)
+                    lp_g = torch.where(use_gate, gate_lp_all[sp_t, 0], torch.zeros_like(lp_c))
+                    new_lp_w[sp_t] = lp_g + lp_c
+                    ent_w[sp_t] = ent_coef_commit * c_ent + torch.where(use_gate, ent_coef_gate * gate_ent[sp_t], torch.zeros_like(c_ent))
+
+                # THINK subset (only in closed-loop mode)
+                think_pos = [i for i, ws in enumerate(ws_list) if ws.chose_think]
+                if think_pos and not open_loop:
+                    tp_t = torch.tensor(think_pos, dtype=torch.long, device=device)
+                    Bt = len(think_pos)
+                    # Build packed ragged edges for thinking roots in this wave
+                    eb_list, en_list, enw_list, eemb_list = [], [], [], []
+                    counts_e = []
+                    for ti, loc_i in enumerate(think_pos):
+                        ws = ws_list[loc_i]
+                        rec = records[mb_idx[active_b[loc_i]]]
+                        assert ws.edge_node_idx is not None and ws.edge_legal_idx is not None and ws.edge_is_new_world is not None
+                        M_i = len(ws.edge_node_idx)
+                        counts_e.append(M_i)
+                        eb_list.append(np.full(M_i, loc_i, dtype=np.int64))
+                        en_list.append(ws.edge_node_idx.astype(np.int64))
+                        enw_list.append(ws.edge_is_new_world.astype(np.int64))
+                        for j in range(M_i):
+                            emb_j = rec.node_act_embs[int(ws.edge_node_idx[j])]
+                            assert emb_j is not None
+                            eemb_list.append(emb_j[int(ws.edge_legal_idx[j])])
+
+                    eb_t = torch.from_numpy(np.concatenate(eb_list)).to(device=device, dtype=torch.long)
+                    en_t = torch.from_numpy(np.concatenate(en_list)).to(device=device, dtype=torch.long)
+                    enw_t = torch.from_numpy(np.concatenate(enw_list)).to(device=device, dtype=torch.long)
+                    eemb_t = torch.stack(eemb_list, dim=0).to(device=device, dtype=node_h.dtype)
+
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        e_logits_flat = ctrl.head.forward_ragged_edge_logits(z, eb_t, en_t, eemb_t, enw_t).float()
+
+                    M_max = max(counts_e)
+                    e_pad = torch.full((Bt, M_max), -1e30, dtype=torch.float32, device=device)
+                    ev_pad = torch.zeros((Bt, M_max), dtype=torch.bool, device=device)
+                    pos_off = 0
+                    for ti, M_i in enumerate(counts_e):
+                        e_pad[ti, :M_i] = e_logits_flat[pos_off : pos_off + M_i]
+                        ev_pad[ti, :M_i] = True
+                        pos_off += M_i
+
+                    cpos_t = torch.from_numpy(np.stack([ws_list[i].chosen_edge_pos for i in think_pos])).to(device=device, dtype=torch.long)
+                    cval_t = torch.from_numpy(np.stack([ws_list[i].chosen_edge_valid for i in think_pos])).to(device=device, dtype=torch.bool)
+                    lp_e = plackett_luce_logprob(e_pad, ev_pad, cpos_t, cval_t)
+
+                    # Edge policy entropy (first-pick entropy as clean regularizer)
+                    e_lp1 = F.log_softmax(e_pad, dim=-1)
+                    e_p1 = e_lp1.exp()
+                    e_ent = -(e_p1 * torch.where(ev_pad, e_lp1, torch.zeros_like(e_lp1))).sum(dim=-1)
+
+                    use_gate = ~gate_forced_t[tp_t]
+                    lp_g = torch.where(use_gate, gate_lp_all[tp_t, 1], torch.zeros_like(lp_e))
+                    new_lp_w[tp_t] = lp_g + lp_e
+                    ent_w[tp_t] = ent_coef_edge * e_ent + torch.where(use_gate, ent_coef_gate * gate_ent[tp_t], torch.zeros_like(e_ent))
+
+                # Skip policy gradient on open-loop THINK waves (only STOP/COMMIT & Critic train in open-loop)
+                pg_mask = (~chose_think_t) if open_loop else torch.ones(Ba, dtype=torch.bool, device=device)
+                if pg_mask.any():
+                    diff_lp = (new_lp_w - old_lp_t)[pg_mask]
+                    if verify_logp_replay and ep == 0 and start == 0:
+                        max_replay_err = max(max_replay_err, float(diff_lp.abs().max().item()))
+                    ratio = diff_lp.clamp(-10.0, 10.0).exp()
+                    adv_m = adv_t[pg_mask]
+                    surr1 = ratio * adv_m
+                    surr2 = ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_m
+                    pg_sum = pg_sum - torch.minimum(surr1, surr2).sum()
+                    ent_sum = ent_sum + ent_w[pg_mask].sum()
+                    kl_sum = kl_sum + ((ratio - 1.0) - diff_lp).sum().detach()
+                    wave_count_total += int(pg_mask.sum().item())
+
+            if wave_count_total == 0:
+                continue
+
+            # Per-root normalization (eliminates length-bias weight drift!)
+            loss = (pg_sum / float(B)) + value_coef * (vf_sum / float(max(wave_count_total, B))) - (ent_sum / float(B))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(ctrl.parameters(), 1.0)
+            optimizer.step()
+
+            tot_pg += float((pg_sum / float(B)).item())
+            tot_vf += float((vf_sum / float(max(wave_count_total, B))).item())
+            tot_ent += float((ent_sum / float(B)).item())
+            tot_kl += float((kl_sum / float(max(wave_count_total, 1))).item())
+            n_mb += 1
+
+    ctrl.eval()
+    return {
+        "roots": R,
+        "pg_loss": tot_pg / max(n_mb, 1),
+        "vf_loss": tot_vf / max(n_mb, 1),
+        "ent": tot_ent / max(n_mb, 1),
+        "approx_kl": tot_kl / max(n_mb, 1),
+        "max_replay_err": max_replay_err,
+    }
+
+
+@torch.no_grad()
+def evaluate_wmt_whole_game(
+    agent: nn.Module,
+    ctrl: WaveWMTController,
+    *,
+    games: int,
+    slots: int,
+    seed: int,
+    ascension: int,
+    w_max: int,
+    k_wave: int,
+    eta: float,
+    device: torch.device,
+    use_bf16: bool,
+    open_loop: bool = False,
+    fixed_waves: int | None = None,
+    num_threads: int = 16,
+) -> dict[str, Any]:
+    """Strict vanilla A20 whole-game evaluation on frozen held-out seeds with frozen upper policy."""
+    t0 = time.perf_counter()
+    rcfg = C.RewardConfig()
+    rcfg.enable_act4 = True
+    rcfg.force_last_chance_keys = True
+    rcfg.heavenly_punishment = False  # ALWAYS strict vanilla rules on eval!
+
+    slots = min(int(slots), int(games))
+    env = _make_vec_env(slots, ascension=ascension, base_seed=seed, num_threads=num_threads, reward_config=rcfg, character="ironclad")
+    pool = C.CombatSearchPool(slots, max_nodes=1 + max(w_max, 1) * k_wave + 2, max_worlds=6, max_forced_chain=8)
+    prefix_bank = RoomPrefixBank(slots, device)
+
+    next_seed = seed + slots
+    active_mask = np.ones(slots, dtype=bool)
+    done_records = []
+    nonce_counter = [987654321]
+    stats = {
+        "multi_roots": 0,
+        "zero_search_roots": 0,
+        "searched_roots": 0,
+        "total_waves": 0,
+        "total_sim_nodes": 0,
+        "total_worlds": 0,
+        "commit_flips_on_searched": 0,
+        "act_roots": {1: 0, 2: 0, 3: 0, 4: 0},
+        "act_nodes": {1: 0, 2: 0, 3: 0, 4: 0},
+        "act_zero": {1: 0, 2: 0, 3: 0, 4: 0},
+    }
+    w_min_eval = np.full(slots, fixed_waves, dtype=np.int32) if fixed_waves is not None else None
+
+    while len(done_records) < games:
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        actions = np.full(slots, -1, dtype=np.int32)
+        actions[active_mask & (phases == C.PHASE_EXIT_ANCHOR)] = 0
+
+        upper_slots = np.nonzero((phases == C.PHASE_UPPER) & active_mask)[0].astype(np.int32)
+        combat_slots = np.nonzero((phases == C.PHASE_COMBAT) & active_mask)[0].astype(np.int32)
+
+        if len(upper_slots) > 0:
+            u_obs = env.encode_upper_batch(upper_slots)
+            u_t = _to_device_dict(u_obs, device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                u_out = agent.teacher.forward_upper(u_t)
+            u_choice = u_out["logits"].float().argmax(dim=-1).cpu().numpy()
+            for k, sid in enumerate(upper_slots):
+                actions[sid] = int(u_obs["legal_action_id"][k, int(u_choice[k])])
+
+        if len(combat_slots) > 0:
+            prefix_bank.sync_slots(env, agent, combat_slots, versions, use_bf16)
+            c_acts, _, _ = run_wave_wmt_batch(
+                env, pool, prefix_bank, agent, ctrl, combat_slots,
+                w_max=w_max, k_wave=k_wave, eta=eta, nonce_counter=nonce_counter,
+                device=device, use_bf16=use_bf16, deterministic=True,
+                open_loop=open_loop, w_min_arr=w_min_eval, record_traces=False,
+                eval_stats=stats,
+            )
+            actions[combat_slots] = c_acts
+
+        _, dones, truncs, _, _ = env.step_all(actions, False)
+        ended = np.nonzero(active_mask & ((dones != 0) | (truncs != 0)))[0]
+        if len(ended) > 0:
+            completed = env.drain_completed()
+            for ep in completed:
+                if len(done_records) < games:
+                    done_records.append(ep)
+            for s in ended:
+                if next_seed < seed + games:
+                    env.reset_slot(int(s), next_seed)
+                    next_seed += 1
+                else:
+                    active_mask[s] = False
+
+    wall_s = time.perf_counter() - t0
+    done_records = done_records[:games]
+    floors = np.array([e["end_floor"] for e in done_records], dtype=np.float32)
+    rews = np.array([e["total_reward"] for e in done_records], dtype=np.float32)
+    mr = max(stats["multi_roots"], 1)
+    sr = max(stats["searched_roots"], 1)
+    act_breakdown = {}
+    for a_k in (1, 2, 3, 4):
+        ar = max(stats["act_roots"][a_k], 1)
+        act_breakdown[f"act{a_k}"] = {
+            "roots": stats["act_roots"][a_k],
+            "avg_nodes": stats["act_nodes"][a_k] / ar,
+            "pct_zero": 100.0 * stats["act_zero"][a_k] / ar,
+        }
+    return {
+        "games": len(done_records),
+        "heart_wins": int(sum(e["heart_win"] for e in done_records)),
+        "act3_clears": int(sum(e["act3_clear"] for e in done_records)),
+        "act2_clears": int(sum(1 for e in done_records if e["end_act"] >= 3)),
+        "act1_clears": int(sum(1 for e in done_records if e["end_act"] >= 2)),
+        "avg_floor": float(floors.mean()),
+        "floor_p50": float(np.median(floors)),
+        "avg_reward": float(rews.mean()),
+        "multi_roots": stats["multi_roots"],
+        "pct_zero_search": 100.0 * stats["zero_search_roots"] / mr,
+        "avg_waves_per_root": stats["total_waves"] / mr,
+        "avg_sim_nodes_per_root": stats["total_sim_nodes"] / mr,
+        "avg_worlds_per_root": stats["total_worlds"] / mr,
+        "commit_flip_rate_pct": 100.0 * stats["commit_flips_on_searched"] / sr,
+        "act_breakdown": act_breakdown,
+        "wall_s": wall_s,
+    }
+
+
+@torch.no_grad()
+def run_causal_intervention_check(
+    ctrl: WaveWMTController,
+    records: list[RootSearchRecord],
+    device: torch.device,
+    use_bf16: bool,
+    max_samples: int = 256,
+) -> dict[str, float]:
+    """Perturb leaf outcomes (flip node_type WIN_EXIT<->LOSS & v_est 0.9<->0.0) on real trees
+    and verify that Wave-WMT genuinely changes its COMMIT decision in response to search evidence."""
+    cands = [r for r in records if r.n_nodes >= 2][:max_samples]
+    if not cands:
+        return {"n_tested": 0, "argmax_flip_pct": 0.0, "mean_prob_l1": 0.0}
+
+    flips = 0
+    l1_sum = 0.0
+    ctrl.eval()
+    for rec in cands:
+        n = rec.n_nodes
+        a = rec.n_root_legal
+        nh = rec.node_h.unsqueeze(0).to(device=device, dtype=torch.bfloat16 if use_bf16 else torch.float32)
+        ie = rec.in_edge_emb.unsqueeze(0).to(device=device, dtype=nh.dtype)
+        nt = torch.from_numpy(rec.node_type.astype(np.int64)).unsqueeze(0).to(device)
+        dp = torch.from_numpy(rec.depth.astype(np.int64)).unsqueeze(0).to(device)
+        bw = torch.from_numpy(rec.birth_wave.astype(np.int64)).unsqueeze(0).to(device)
+        mf = torch.from_numpy(rec.meta_flt).unsqueeze(0).to(device=device, dtype=nh.dtype)
+        pi = torch.from_numpy(rec.parent_id.astype(np.int64)).unsqueeze(0).to(device)
+        ri = torch.from_numpy(rec.root_act_id.astype(np.int64)).unsqueeze(0).to(device)
+        wi = torch.from_numpy(rec.world_id.astype(np.int64)).unsqueeze(0).to(device)
+        nm = torch.ones((1, n), dtype=torch.bool, device=device)
+        ra = rec.root_act_emb.unsqueeze(0).to(device=device, dtype=nh.dtype)
+        rp = torch.from_numpy(rec.root_prior_logits).unsqueeze(0).to(device)
+        rl = torch.ones((1, a), dtype=torch.bool, device=device)
+
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            z1 = ctrl.wmt(nh, ie, nt, dp, bw, mf, pi, ri, wi, nm)
+            c1 = rp + ctrl.head.forward_commit_logits(z1, nm, ri, ra, rl).float()
+        p1 = F.softmax(c1, dim=-1)
+        top_a = int(c1.argmax(dim=-1).item())
+
+        # Counterfactual: poison all nodes under `top_a` to LOSS (v_est=0) and boost another branch to WIN_EXIT (v_est=1.2)
+        nt2 = nt.clone()
+        mf2 = mf.clone()
+        nh2 = nh.clone()
+        for ni in range(1, n):
+            if int(rec.root_act_id[ni]) == top_a:
+                nt2[0, ni] = NODE_LOSS
+                mf2[0, ni, 0] = 0.0
+                mf2[0, ni, 2] = 1.0
+                nh2[0, ni] = 0.0
+            else:
+                nt2[0, ni] = NODE_WIN_EXIT
+                mf2[0, ni, 0] = 1.2
+                mf2[0, ni, 2] = 1.0
+
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            z2 = ctrl.wmt(nh2, ie, nt2, dp, bw, mf2, pi, ri, wi, nm)
+            c2 = rp + ctrl.head.forward_commit_logits(z2, nm, ri, ra, rl).float()
+        p2 = F.softmax(c2, dim=-1)
+        if int(c2.argmax(dim=-1).item()) != top_a:
+            flips += 1
+        l1_sum += float((p1 - p2).abs().sum().item())
+
+    return {
+        "n_tested": len(cands),
+        "argmax_flip_pct": 100.0 * flips / len(cands),
+        "mean_prob_l1": l1_sum / len(cands),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Stage 1 Frozen-Base Wave-WMT Training & Evaluation")
+    ap.add_argument("checkpoint", help="Frozen base V2 checkpoint (e.g. R1038)")
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--rounds", type=int, default=30)
+    ap.add_argument("--warmup-rounds", type=int, default=8)
+    ap.add_argument("--num-envs", type=int, default=128)
+    ap.add_argument("--horizon", type=int, default=256)
+    ap.add_argument("--num-threads", type=int, default=16)
+    ap.add_argument("--w-max", type=int, default=4)
+    ap.add_argument("--k-wave", type=int, default=4)
+    ap.add_argument("--target-budget", type=float, default=6.0, help="Target avg sim nodes per multi-action combat root")
+    ap.add_argument("--eta-init", type=float, default=0.0005)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--seed", type=int, default=100000)
+    ap.add_argument("--eval-games", type=int, default=256)
+    ap.add_argument("--eval-seed", type=int, default=20261201)
+    ap.add_argument("--eval-every", type=int, default=15)
+    ap.add_argument("--open-loop", action="store_true", help="Equal-budget open-loop query control")
+    ap.add_argument("--open-loop-waves", type=int, default=2)
+    ap.add_argument("--d-wmt", type=int, default=256)
+    ap.add_argument("--l-wmt", type=int, default=2)
+    args = ap.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda"
+    torch.backends.cuda.matmul.allow_tf32 = True
+
+    agent, ckpt_meta, _, _ = load_v2_checkpoint_agent(Path(args.checkpoint), device)
+    agent.eval()
+    for p in agent.parameters():
+        p.requires_grad_(False)
+
+    wcfg = WMTConfig(d_model=args.d_wmt, n_layers=args.l_wmt, n_heads=8, ffn_dim=int(args.d_wmt * 2.65))
+    ctrl = WaveWMTController(wcfg).to(device)
+    opt = torch.optim.AdamW(ctrl.parameters(), lr=args.lr, weight_decay=1e-4)
+
+    n_params = sum(p.numel() for p in ctrl.parameters())
+    print(f"[Wave-WMT Stage1] loaded frozen base {args.checkpoint} | WMT params={n_params:,} | open_loop={args.open_loop} | W_max={args.w_max} K={args.k_wave} B={args.target_budget}", flush=True)
+
+    # 0. Baseline eval at Round 0 (exact COMMIT@0 = frozen R1038 no-search!)
+    base_eval = evaluate_wmt_whole_game(
+        agent, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+        ascension=20, w_max=0, k_wave=args.k_wave, eta=0.0, device=device,
+        use_bf16=use_bf16, num_threads=args.num_threads,
+    )
+    print(f"[EVAL BASE COMMIT@0] HW={base_eval['heart_wins']}/{base_eval['games']} A3={base_eval['act3_clears']} A2={base_eval['act2_clears']} fl={base_eval['avg_floor']:.2f} p50={base_eval['floor_p50']:.0f} rew={base_eval['avg_reward']:.4f} wall={base_eval['wall_s']:.1f}s", flush=True)
+
+    # Training env (completely disjoint seeds from eval_seed=20261201!)
+    rcfg = C.RewardConfig()
+    rcfg.enable_act4 = True
+    rcfg.force_last_chance_keys = True
+    rcfg.heavenly_punishment = True
+    env = _make_vec_env(args.num_envs, ascension=20, base_seed=args.seed, num_threads=args.num_threads, reward_config=rcfg, character="ironclad")
+    pool = C.CombatSearchPool(args.num_envs, max_nodes=1 + args.w_max * args.k_wave + 2, max_worlds=6, max_forced_chain=8)
+    prefix_bank = RoomPrefixBank(args.num_envs, device)
+
+    # Fast staggered no-search pre-roll so training slots immediately span Act 1..4 from Round 1!
+    t_pre0 = time.perf_counter()
+    stagger_steps = np.array([(i * 11) % 320 for i in range(args.num_envs)], dtype=np.int32)
+    max_stag = int(stagger_steps.max())
+    for st_i in range(max_stag):
+        act_pre = stagger_steps > st_i
+        phases_p, vers_p, _, _, _ = env.get_phases_and_versions()
+        acts_p = np.full(args.num_envs, -1, dtype=np.int32)
+        acts_p[act_pre & (phases_p == C.PHASE_EXIT_ANCHOR)] = 0
+        u_p = np.nonzero(act_pre & (phases_p == C.PHASE_UPPER))[0].astype(np.int32)
+        c_p = np.nonzero(act_pre & (phases_p == C.PHASE_COMBAT))[0].astype(np.int32)
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            if len(u_p) > 0:
+                uo = env.encode_upper_batch(u_p)
+                uc = agent.teacher.forward_upper(_to_device_dict(uo, device))["logits"].float().argmax(dim=-1).cpu().numpy()
+                for k_u, sid_u in enumerate(u_p):
+                    acts_p[sid_u] = int(uo["legal_action_id"][k_u, int(uc[k_u])])
+            if len(c_p) > 0:
+                prefix_bank.sync_slots(env, agent, c_p, vers_p, use_bf16)
+                co = env.encode_combat_batch(c_p)
+                po = agent.teacher.forward_combat_prior(prefix_bank.gather_teacher(c_p), _to_device_dict(co, device))
+                sfz = torch.zeros((len(c_p), po["action_hidden"].shape[1], C.SEARCH_FEAT_DIM), dtype=po["action_hidden"].dtype, device=device)
+                cl = agent.teacher.forward_combat_fusion(po["action_hidden"], po["prior_logits"], po["root_summary"], sfz, po["legal_mask"])
+                cc = cl.float().argmax(dim=-1).cpu().numpy()
+                for k_c, sid_c in enumerate(c_p):
+                    acts_p[sid_c] = int(co["legal_action_id"][k_c, int(cc[k_c])])
+        env.step_all(acts_p, True)
+    env.drain_completed()
+    print(f"[Wave-WMT Stage1] staggered pre-roll ({max_stag} steps) done in {time.perf_counter() - t_pre0:.1f}s", flush=True)
+
+    eta = float(args.eta_init)
+    nonce_counter = [1234567]
+    rng_np = np.random.default_rng(args.seed + 7)
+    history = {"base_eval": base_eval, "rounds": [], "evals": []}
+
+    for r in range(1, args.rounds + 1):
+        t_r0 = time.perf_counter()
+        B = args.num_envs
+        H = args.horizon
+
+        rew_buf = np.zeros((H, B), dtype=np.float32)
+        done_buf = np.zeros((H, B), dtype=bool)
+        val_buf = np.zeros((H, B), dtype=np.float32)
+        all_records: list[RootSearchRecord] = []
+        r_stats = {
+            "multi_roots": 0, "zero_search_roots": 0, "searched_roots": 0,
+            "total_waves": 0, "total_sim_nodes": 0, "total_worlds": 0,
+            "commit_flips_on_searched": 0,
+        }
+        cur_eta = 0.0 if r <= args.warmup_rounds else eta
+        ctrl.eval()
+
+        for t in range(H):
+            phases, versions, _, _, _ = env.get_phases_and_versions()
+            actions = np.zeros(B, dtype=np.int32)
+            v_step = np.zeros(B, dtype=np.float32)
+
+            upper_slots = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+            combat_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+            exit_slots = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+
+            if len(upper_slots) > 0:
+                u_obs = env.encode_upper_batch(upper_slots)
+                u_t = _to_device_dict(u_obs, device)
+                with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    u_out = agent.teacher.forward_upper(u_t)
+                u_choice = u_out["logits"].float().argmax(dim=-1).cpu().numpy()
+                for k, sid in enumerate(upper_slots):
+                    actions[sid] = int(u_obs["legal_action_id"][k, int(u_choice[k])])
+                v_step[upper_slots] = u_out["value"].float().cpu().numpy()
+
+            if len(exit_slots) > 0:
+                prefix_bank.sync_slots(env, agent, exit_slots, versions, use_bf16)
+                e_pref = prefix_bank.gather_teacher(exit_slots)
+                e_obs = _to_device_dict(env.encode_exit_batch(exit_slots), device)
+                with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, e_v, _ = agent.teacher.forward_exit(e_pref, e_obs)
+                v_step[exit_slots] = e_v.float().cpu().numpy()
+
+            if len(combat_slots) > 0:
+                prefix_bank.sync_slots(env, agent, combat_slots, versions, use_bf16)
+                if args.open_loop:
+                    w_min_arr = np.full(B, args.open_loop_waves, dtype=np.int32)
+                elif r <= args.warmup_rounds:
+                    # Global uniform minimum wave floor across all multi-action combat roots
+                    w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32)
+                else:
+                    w_min_arr = None
+
+                c_acts, c_v, recs = run_wave_wmt_batch(
+                    env, pool, prefix_bank, agent, ctrl, combat_slots,
+                    w_max=args.w_max, k_wave=args.k_wave, eta=cur_eta,
+                    nonce_counter=nonce_counter, device=device, use_bf16=use_bf16,
+                    deterministic=False, open_loop=args.open_loop,
+                    w_min_arr=w_min_arr, record_traces=True, step_t=t,
+                    eval_stats=r_stats,
+                )
+                actions[combat_slots] = c_acts
+                v_step[combat_slots] = c_v
+                all_records.extend(recs)
+
+            rews, dones, truncs, _, _ = env.step_all(actions, True)
+            rew_buf[t] = rews
+            done_buf[t] = (dones != 0) | (truncs != 0)
+            val_buf[t] = v_step
+
+        # Bootstrap final value for outer GAE
+        phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
+        v_next = np.zeros(B, dtype=np.float32)
+        u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
+        c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            if len(u_end) > 0:
+                v_next[u_end] = agent.teacher.forward_upper(_to_device_dict(env.encode_upper_batch(u_end), device))["value"].float().cpu().numpy()
+            if len(c_end) > 0:
+                prefix_bank.sync_slots(env, agent, c_end, versions_end, use_bf16)
+                v_next[c_end] = agent.teacher.forward_combat_prior(prefix_bank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))["value"].float().cpu().numpy()
+            if len(e_end) > 0:
+                prefix_bank.sync_slots(env, agent, e_end, versions_end, use_bf16)
+                _, ev_end, _ = agent.teacher.forward_exit(prefix_bank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
+                v_next[e_end] = ev_end.float().cpu().numpy()
+
+        # Outer real-game GAE returns (gamma=1.0, lambda=0.985, untouched reward!)
+        gae_lam = 0.985
+        g_real_buf = np.zeros((H, B), dtype=np.float32)
+        last_gae = np.zeros(B, dtype=np.float32)
+        for t in range(H - 1, -1, -1):
+            not_done = (~done_buf[t]).astype(np.float32)
+            nv_t = v_next if t == H - 1 else val_buf[t + 1]
+            delta = rew_buf[t] + not_done * nv_t - val_buf[t]
+            last_gae = delta + gae_lam * not_done * last_gae
+            g_real_buf[t] = last_gae + val_buf[t]
+
+        for rec in all_records:
+            rec.g_real = float(g_real_buf[rec.step_t, rec.slot_id])
+
+        t_col = time.perf_counter() - t_r0
+        t_u0 = time.perf_counter()
+        upd = ppo_update_wmt(
+            ctrl, opt, all_records,
+            eta=cur_eta, k_wave=args.k_wave, device=device, use_bf16=use_bf16,
+            open_loop=args.open_loop, verify_logp_replay=(r == 1),
+        )
+        if r == 1 and upd["max_replay_err"] > 0.03:
+            raise RuntimeError(f"Log-prob replay check FAILED: max_replay_err={upd['max_replay_err']:.4f} > 0.03")
+        t_upd = time.perf_counter() - t_u0
+
+        mr = max(r_stats["multi_roots"], 1)
+        avg_nodes = r_stats["total_sim_nodes"] / mr
+        pct_z = 100.0 * r_stats["zero_search_roots"] / mr
+        avg_w = r_stats["total_waves"] / mr
+        flip_r = 100.0 * r_stats["commit_flips_on_searched"] / max(r_stats["searched_roots"], 1)
+
+        # Stall-free dual budget update AFTER warmup!
+        if r > args.warmup_rounds and not args.open_loop:
+            eta = update_budget_dual(eta, avg_nodes, args.target_budget, lr=0.10, eta_min=1e-5, eta_max=0.05)
+
+        eps = env.drain_completed()
+        ep_hw = sum(e["heart_win"] for e in eps)
+        ep_a3 = sum(e["act3_clear"] for e in eps)
+        ep_fl = float(np.mean([e["end_floor"] for e in eps])) if eps else 0.0
+
+        row = {
+            "round": r, "col_s": t_col, "upd_s": t_upd, "roots": len(all_records),
+            "avg_nodes": avg_nodes, "avg_waves": avg_w, "pct_zero": pct_z,
+            "flip_pct": flip_r, "eta": cur_eta, "ep_n": len(eps), "ep_hw": ep_hw,
+            "ep_a3": ep_a3, "ep_fl": ep_fl, **upd,
+        }
+        history["rounds"].append(row)
+        print(
+            f"[R{r:03d}] col={t_col:.1f}s upd={t_upd:.1f}s roots={len(all_records)} | "
+            f"nodes={avg_nodes:.2f} waves={avg_w:.2f} zero={pct_z:.1f}% flip={flip_r:.1f}% eta={cur_eta:.5f} | "
+            f"ep={len(eps)} hw={ep_hw} a3={ep_a3} fl={ep_fl:.1f} | "
+            f"vf={upd['vf_loss']:.3f} kl={upd['approx_kl']:.4f}"
+            + (f" replay_err={upd['max_replay_err']:.2e}" if r == 1 else ""),
+            flush=True,
+        )
+
+        if r % args.eval_every == 0 or r == args.rounds:
+            ev = evaluate_wmt_whole_game(
+                agent, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+                ascension=20, w_max=args.w_max, k_wave=args.k_wave, eta=eta,
+                device=device, use_bf16=use_bf16, open_loop=args.open_loop,
+                fixed_waves=(args.open_loop_waves if args.open_loop else None),
+                num_threads=args.num_threads,
+            )
+            ci = run_causal_intervention_check(ctrl, all_records, device, use_bf16)
+            ev["round"] = r
+            ev["causal_intervention"] = ci
+            history["evals"].append(ev)
+            ab = ev["act_breakdown"]
+            act_str = " ".join(
+                f"A{k}:{ab[f'act{k}']['avg_nodes']:.1f}n/{ab[f'act{k}']['pct_zero']:.0f}%z"
+                for k in (1, 2, 3, 4) if ab[f"act{k}"]["roots"] > 0
+            )
+            print(
+                f"  >>> [EVAL R{r:03d}] HW={ev['heart_wins']}/{ev['games']} ({100*ev['heart_wins']/ev['games']:.2f}%) "
+                f"A3={ev['act3_clears']} A2={ev['act2_clears']} fl={ev['avg_floor']:.2f} p50={ev['floor_p50']:.0f} "
+                f"rew={ev['avg_reward']:.4f} | nodes={ev['avg_sim_nodes_per_root']:.2f} zero={ev['pct_zero_search']:.1f}% "
+                f"flip={ev['commit_flip_rate_pct']:.1f}% wall={ev['wall_s']:.1f}s | "
+                f"CAUSAL flip={ci['argmax_flip_pct']:.1f}% L1={ci['mean_prob_l1']:.3f} | {act_str}",
+                flush=True,
+            )
+            torch.save({"round": r, "wcfg": wcfg.__dict__, "ctrl": ctrl.state_dict(), "eta": eta}, os.path.join(args.out_dir, f"wmt_r{r:03d}.pt"))
+            with open(os.path.join(args.out_dir, "history.json"), "w") as f:
+                json.dump(history, f, indent=2)
+
+
+if __name__ == "__main__":
+    main()
