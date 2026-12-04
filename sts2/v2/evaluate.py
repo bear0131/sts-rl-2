@@ -66,6 +66,7 @@ def evaluate_checkpoint(
     adaptive_t1: float = 0.35,  # P(search) threshold for Tier 1 (quick)
     adaptive_t2: float = 0.43,  # Tier 2 threshold (on P(search) for legacy, P(t2) for p2_thresh)
     adaptive_rule: str = "legacy",  # "legacy" | "argmax" | "p2_thresh"
+    budget_tiers_override: tuple[tuple[int, int], ...] | None = None,
     vl_batch: int | None = None,
     temperature: float = 0.0,   # 0.0 = argmax greedy
     use_teacher_exit: bool = False,
@@ -85,13 +86,18 @@ def evaluate_checkpoint(
         character=character,
         override_upper_slot_invariant=override_upper_slot_invariant,
     )
+    tiers = budget_tiers_override if budget_tiers_override is not None else mcfg.budget_tiers
     if adaptive_rule not in ("legacy", "argmax", "p2_thresh"):
         raise ValueError(f"unsupported adaptive_rule: {adaptive_rule!r}")
     if mode == "adaptive":
+        if len(tiers) != len(mcfg.budget_tiers):
+            raise ValueError(
+                f"budget_tiers_override length ({len(tiers)}) must match checkpoint budget_tiers ({len(mcfg.budget_tiers)})"
+            )
         if adaptive_rule in ("legacy", "p2_thresh"):
-            if len(mcfg.budget_tiers) < 3:
+            if len(tiers) < 3:
                 raise ValueError(
-                    f"adaptive_rule={adaptive_rule!r} requires at least 3 budget tiers, got {len(mcfg.budget_tiers)}"
+                    f"adaptive_rule={adaptive_rule!r} requires at least 3 budget tiers, got {len(tiers)}"
                 )
             for name, val in (("adaptive_t1", adaptive_t1), ("adaptive_t2", adaptive_t2)):
                 if not math.isfinite(val) or not (0.0 <= val <= 1.0):
@@ -256,7 +262,7 @@ def evaluate_checkpoint(
                             else:
                                 ti = 0
                         tier_counts[ti] += 1
-                        worlds[k], sims[k] = mcfg.budget_tiers[ti]
+                        worlds[k], sims[k] = tiers[ti]
                 else:
                     for k in range(B_c):
                         if not multi[k]:
@@ -359,6 +365,7 @@ def evaluate_checkpoint(
         "adaptive_rule": adaptive_rule if mode == "adaptive" else None,
         "adaptive_t1": adaptive_t1 if mode == "adaptive" else None,
         "adaptive_t2": adaptive_t2 if mode == "adaptive" else None,
+        "budget_tiers": [list(t) for t in tiers] if mode == "adaptive" else None,
         "vl_batch": scfg.vl_batch,
         "upper_lookahead": upper_lookahead,
         "upper_lookahead_blend": upper_lookahead_blend if upper_lookahead else 0.0,
@@ -385,6 +392,7 @@ def main() -> None:
     p.add_argument("--adaptive-t1", type=float, default=0.35)
     p.add_argument("--adaptive-t2", type=float, default=0.43)
     p.add_argument("--adaptive-rule", choices=["legacy", "argmax", "p2_thresh"], default="legacy")
+    p.add_argument("--budget-tiers", type=str, default=None, help="Override adaptive tiers, e.g. '0x0,2x16,4x32'")
     p.add_argument("--vl-batch", type=int, default=None)
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--use-teacher-exit", action="store_true")
@@ -397,6 +405,17 @@ def main() -> None:
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
     args = p.parse_args()
+
+    tiers_override = None
+    if args.budget_tiers is not None:
+        parsed: list[tuple[int, int]] = []
+        for tok in args.budget_tiers.split(","):
+            w_s, s_s = tok.strip().lower().split("x", 1)
+            w_i, s_i = int(w_s), int(s_s)
+            if w_i < 0 or s_i < 0:
+                raise ValueError(f"invalid budget tier {tok!r}")
+            parsed.append((w_i, s_i))
+        tiers_override = tuple(parsed)
 
     modes = ["no-search", "fixed-mcts", "adaptive"] if args.mode == "all" else [args.mode]
     results = []
@@ -415,6 +434,7 @@ def main() -> None:
             adaptive_t1=args.adaptive_t1,
             adaptive_t2=args.adaptive_t2,
             adaptive_rule=args.adaptive_rule,
+            budget_tiers_override=tiers_override,
             vl_batch=args.vl_batch,
             temperature=args.temperature,
             use_teacher_exit=args.use_teacher_exit,
