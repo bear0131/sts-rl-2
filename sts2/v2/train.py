@@ -20,6 +20,38 @@ from .probes import run_resource_value_probes
 from .rollout import RoomPrefixBank, collect_rollout
 
 
+def _make_vec_env(
+    num_envs: int,
+    *,
+    ascension: int,
+    base_seed: int,
+    num_threads: int,
+    reward_config,
+    character: str,
+):
+    try:
+        return C.VecStsEnv(
+            num_envs,
+            ascension=ascension,
+            base_seed=base_seed,
+            num_threads=num_threads,
+            reward_config=reward_config,
+            character=character,
+        )
+    except TypeError:
+        if character != "ironclad":
+            raise RuntimeError(
+                f"Loaded sts_v2_native extension does not support character={character!r}; rebuild v22 native extension."
+            )
+        return C.VecStsEnv(
+            num_envs,
+            ascension=ascension,
+            base_seed=base_seed,
+            num_threads=num_threads,
+            reward_config=reward_config,
+        )
+
+
 def _make_reward_cfg(r: RewardSettings) -> C.RewardConfig:
     rc = C.RewardConfig()
     rc.floor_reward = r.floor_reward
@@ -552,7 +584,7 @@ def main() -> None:
             agent.student.enable_compiled_training()
             print(f"[rank{rank}] enabled modular torch.compile(dynamic=True) on MapDAG + TeacherV2/SearchNetV2 training blocks", flush=True)
 
-        env = C.VecStsEnv(
+        env = _make_vec_env(
             cfg.num_envs,
             ascension=cfg.ascension,
             base_seed=cfg.base_seed + rank * 1000000007 + start_round * 131071,
@@ -584,7 +616,7 @@ def main() -> None:
         cs_env = None
         if cfg.search.upper_lookahead_prob > 0.0:
             sc_cap = max(32, int(cfg.search.upper_lookahead_scratch))
-            scratch_env = C.VecStsEnv(
+            scratch_env = _make_vec_env(
                 sc_cap,
                 ascension=cfg.ascension,
                 base_seed=cfg.base_seed + 900001 + rank * 7919,
@@ -592,7 +624,7 @@ def main() -> None:
                 reward_config=_make_reward_cfg(cfg.reward),
                 character=cfg.character,
             )
-            cs_env = C.VecStsEnv(
+            cs_env = _make_vec_env(
                 sc_cap,
                 ascension=cfg.ascension,
                 base_seed=cfg.base_seed + 950001 + rank * 7919,
