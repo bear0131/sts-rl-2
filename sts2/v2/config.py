@@ -75,7 +75,9 @@ class SearchConfig:
     adaptive_compute_cost: float = 8e-6     # calibrated on R75 empirical VoI (~50% T0, 29% T1, 21% T2)
     deterministic_rollout_budget: bool = False  # Use deterministic P(search) thresholds on non-probe roots (matches evaluate.py)
     adaptive_t1: float = 0.35               # P(search) threshold for Tier 1 when deterministic_rollout_budget=True
-    adaptive_t2: float = 0.43               # P(search) threshold for Tier 2 when deterministic_rollout_budget=True
+    adaptive_t2: float = 0.43               # P(t2) threshold for Tier 2 when deterministic_rollout_budget=True
+    true_tier_voi_probe: bool = False       # Run true Tier-1 (4x8) & Tier-2 (8x16) trees on ~15% probe roots (fixes V2-MRI-BUDGETSNAP)
+    mcts_overlap: bool = False              # Double-buffer C++ MCTS expansion with GPU inference during rollout
     # Universal leak-free 1-step Upper Lookahead Distillation (Wish 3, location-agnostic)
     upper_lookahead_prob: float = 0.0       # 0.0 = disabled; >0 runs identically on all K>=2 upper states
     upper_lookahead_mode: str = "mirror"    # "mirror" (prior-weighted) or "boltzmann" (confidence-gated scale-aware)

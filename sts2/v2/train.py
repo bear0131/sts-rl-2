@@ -38,11 +38,14 @@ def _make_vec_env(
             reward_config=reward_config,
             character=character,
         )
-    except TypeError:
+    except TypeError as exc:
+        msg = str(exc)
+        if "character" not in msg and "incompatible constructor arguments" not in msg:
+            raise
         if character != "ironclad":
             raise RuntimeError(
                 f"Loaded sts_v2_native extension does not support character={character!r}; rebuild v22 native extension."
-            )
+            ) from exc
         return C.VecStsEnv(
             num_envs,
             ascension=ascension,
@@ -351,6 +354,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--deterministic-rollout-budget", action="store_true")
     p.add_argument("--adaptive-t1", type=float, default=0.35)
     p.add_argument("--adaptive-t2", type=float, default=0.43)
+    p.add_argument("--true-tier-voi-probe", action="store_true")
+    p.add_argument("--mcts-overlap", action="store_true")
+    p.add_argument("--allow-env-reset", action="store_true", help="Allow resetting in-flight envs when resuming without matching env_replay")
     p.add_argument("--upper-lookahead-prob", type=float, default=0.0)
     p.add_argument("--upper-lookahead-mode", choices=["mirror", "boltzmann"], default="mirror")
     p.add_argument("--upper-lookahead-tau", type=float, default=0.003)
@@ -485,6 +491,8 @@ def main() -> None:
             deterministic_rollout_budget=args.deterministic_rollout_budget,
             adaptive_t1=args.adaptive_t1,
             adaptive_t2=args.adaptive_t2,
+            true_tier_voi_probe=args.true_tier_voi_probe,
+            mcts_overlap=args.mcts_overlap,
             upper_lookahead_prob=args.upper_lookahead_prob,
             upper_lookahead_mode=args.upper_lookahead_mode,
             upper_lookahead_tau=args.upper_lookahead_tau,
@@ -592,18 +600,29 @@ def main() -> None:
             reward_config=_make_reward_cfg(cfg.reward),
             character=cfg.character,
         )
-        if (
-            loaded_env_replay is not None
-            and hasattr(env, "load_replay_state")
-            and int(loaded_env_replay.get("num_envs", -1)) == cfg.num_envs
-            and int(loaded_env_replay.get("ascension", -1)) == cfg.ascension
-        ):
-            env.load_replay_state(loaded_env_replay)
-            mean_hist = float(len(loaded_env_replay["action_history"])) / max(1, cfg.num_envs)
-            print(
-                f"[rank{rank}] restored {cfg.num_envs} in-flight env states from checkpoint (mean_actions={mean_hist:.1f})",
-                flush=True,
+        if ckpt is not None and not args.weights_only:
+            can_restore = (
+                loaded_env_replay is not None
+                and hasattr(env, "load_replay_state")
+                and int(loaded_env_replay.get("num_envs", -1)) == cfg.num_envs
+                and int(loaded_env_replay.get("ascension", -1)) == cfg.ascension
             )
+            if can_restore:
+                env.load_replay_state(loaded_env_replay)
+                mean_hist = float(len(loaded_env_replay["action_history"])) / max(1, cfg.num_envs)
+                print(
+                    f"[rank{rank}] restored {cfg.num_envs} in-flight env states from checkpoint (mean_actions={mean_hist:.1f})",
+                    flush=True,
+                )
+            elif not args.allow_env_reset:
+                got_n = None if loaded_env_replay is None else loaded_env_replay.get("num_envs")
+                got_a = None if loaded_env_replay is None else loaded_env_replay.get("ascension")
+                raise RuntimeError(
+                    f"Refusing silent env reset on resume (ckpt={ckpt_path}): "
+                    f"has_replay={loaded_env_replay is not None}, has_loader={hasattr(env, 'load_replay_state')}, "
+                    f"replay=(num_envs={got_n}, ascension={got_a}) vs cfg=(num_envs={cfg.num_envs}, ascension={cfg.ascension}). "
+                    f"Pass --allow-env-reset or --weights-only to override intentionally."
+                )
         inventories = (run_dir / "monitor-inventories.enabled").is_file()
         if inventories and not hasattr(env, "enable_inventory"):
             logging.error("Inventory capture requires the matching sts_v2_native release")
@@ -643,6 +662,7 @@ def main() -> None:
             batch = collect_rollout(
                 env, mcts, agent, prefix_bank, cfg, round_idx, rng_rollout, device,
                 scratch_env=scratch_env, cs_env=cs_env,
+                mcts_overlap=cfg.search.mcts_overlap,
             )
             prefix_bank.release_gpu_cache()
             upd = update_agent(agent, adam, muon, batch, cfg, round_idx, exchange, rng_update, device)

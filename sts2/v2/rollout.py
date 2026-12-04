@@ -958,23 +958,34 @@ def collect_rollout(
                             worlds[k], sims[k] = scfg.quick_worlds, scfg.quick_sims
                             tier_counts[1] += 1
                         else:
-                            if is_boss_np[k]:
-                                worlds[k], sims[k] = scfg.boss_worlds, scfg.boss_sims
-                            elif is_elite_np[k]:
-                                worlds[k], sims[k] = scfg.elite_worlds, scfg.elite_sims
-                            else:
-                                worlds[k], sims[k] = scfg.normal_worlds, scfg.normal_sims
-                            tier_counts[2] += 1
                             # Collect free VoI supervision on a fraction of deep roots even pre-adaptive!
                             if rng.random() < scfg.adaptive_probe_prob:
                                 is_probe[k] = True
+                                if scfg.true_tier_voi_probe:
+                                    # Align curriculum probe roots to exact Tier-2 (8x16) semantics from day 1
+                                    worlds[k], sims[k] = cfg.model.budget_tiers[-1]
+                                else:
+                                    if is_boss_np[k]:
+                                        worlds[k], sims[k] = scfg.boss_worlds, scfg.boss_sims
+                                    elif is_elite_np[k]:
+                                        worlds[k], sims[k] = scfg.elite_worlds, scfg.elite_sims
+                                    else:
+                                        worlds[k], sims[k] = scfg.normal_worlds, scfg.normal_sims
+                            else:
+                                if is_boss_np[k]:
+                                    worlds[k], sims[k] = scfg.boss_worlds, scfg.boss_sims
+                                elif is_elite_np[k]:
+                                    worlds[k], sims[k] = scfg.elite_worlds, scfg.elite_sims
+                                else:
+                                    worlds[k], sims[k] = scfg.normal_worlds, scfg.normal_sims
+                            tier_counts[2] += 1
 
                 active_search_idx = np.where((worlds > 0) & (sims > 0))[0]
                 if len(active_search_idx) > 0:
                     tot_searched_roots += len(active_search_idx)
                     t0 = time.perf_counter()
-                    # Snapshot near Tier-1 total sim budget (~32 sims) for accurate VoI comparison!
-                    if is_probe.any():
+                    if is_probe.any() and not scfg.true_tier_voi_probe:
+                        # Legacy snapshot near Tier-1 total sim budget (~32 sims)
                         max_pw = max(1, int(worlds[is_probe].max()))
                         snap_sims = max(1, (scfg.quick_worlds * scfg.quick_sims + max_pw - 1) // max_pw)
                     else:
@@ -986,6 +997,23 @@ def collect_rollout(
                         cfg=cfg, device=device, snapshot_sims=snap_sims,
                         overlap=mcts_overlap,
                     )
+                    if is_probe.any() and scfg.true_tier_voi_probe:
+                        # Run true Tier-1 tree (e.g. 4x8) on the ~15% probe subset for exact VoI labels!
+                        t1_w, t1_m = cfg.model.budget_tiers[min(1, len(cfg.model.budget_tiers) - 1)]
+                        probe_w = np.where(is_probe, t1_w, 0).astype(np.int32)
+                        probe_m = np.where(is_probe, t1_m, 0).astype(np.int32)
+                        snap_feats_np, _, snap_n_np, _, _, pm_counts = run_batched_mcts(
+                            env, mcts, agent, prefix_bank,
+                            combat_ids, prior_out, probe_w, probe_m,
+                            seed_nonce=int(rng.integers(1, 2**62)),
+                            cfg=cfg, device=device, snapshot_sims=None,
+                            overlap=mcts_overlap,
+                        )
+                        tot_mcts_waves += int(pm_counts["mcts_waves"])
+                        tot_mid_evals += int(pm_counts["mcts_mid_evals"])
+                        tot_exit_evals += int(pm_counts["mcts_exit_evals"])
+                        t_mcts_cpp += float(pm_counts["mcts_cpp_sec"])
+                        t_mcts_gpu += float(pm_counts["mcts_gpu_sec"])
                     t_mcts += time.perf_counter() - t0
                     search_feats_np = feats_np
                     tot_mcts_waves += int(m_counts["mcts_waves"])
