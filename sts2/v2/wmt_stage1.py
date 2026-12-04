@@ -1522,6 +1522,7 @@ def main() -> None:
     ap.add_argument("--ent-coef-edge", type=float, default=0.01, help="Entropy bonus on Plackett-Luce edge pointer")
     ap.add_argument("--s-adv-init", type=float, default=10.0, help="Initial non-negative COMMIT readout temperature s_adv")
     ap.add_argument("--q-real-weight", type=float, default=0.0, help="Weight on noisy G_real - V_root MSE vs clean tree backup MSE (default 0.0)")
+    ap.add_argument("--global-memory-readout", action="store_true", default=False, help="Enable 1468bf8 cross-branch global working-memory readout (zero-mean, empty-tree gated)")
     ap.add_argument("--eval-only-ckpt", type=str, default="", help="Load a saved wmt_rXXX.pt and run whole-game eval on --eval-seed then exit")
     ap.add_argument("--probe-ceiling", action="store_true", help="Run zero-training 8/16-node realizable-gain ceiling probe on 256 seeds and exit")
     ap.add_argument("--d-wmt", type=int, default=256)
@@ -1540,7 +1541,14 @@ def main() -> None:
     for p in agent.parameters():
         p.requires_grad_(False)
 
-    wcfg = WMTConfig(d_model=args.d_wmt, n_layers=args.l_wmt, n_heads=8, ffn_dim=int(args.d_wmt * 2.65))
+    wcfg = WMTConfig(
+        d_model=args.d_wmt,
+        n_layers=args.l_wmt,
+        n_heads=8,
+        ffn_dim=int(args.d_wmt * 2.65),
+        max_nodes=1 + args.w_max * args.k_wave + 2,
+        global_memory_readout=bool(args.global_memory_readout),
+    )
     ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
     scale_params = [ctrl.head.q_gain_scale]
     other_params = [p for p in ctrl.parameters() if p is not ctrl.head.q_gain_scale]
@@ -1561,6 +1569,7 @@ def main() -> None:
 
     if args.eval_only_ckpt:
         ckpt_wmt = torch.load(args.eval_only_ckpt, map_location=device, weights_only=False)
+        ctrl = WaveWMTController(WMTConfig(**ckpt_wmt["wcfg"]), s_adv_init=args.s_adv_init).to(device)
         ctrl.load_state_dict(ckpt_wmt["ctrl"])
         eval_eta = float(ckpt_wmt.get("eta", args.eta_init))
         ev = evaluate_wmt_whole_game(
@@ -1799,7 +1808,7 @@ def main() -> None:
 
         # Stall-free dual budget update AFTER warmup!
         if r > args.warmup_rounds and not args.open_loop:
-            eta = update_budget_dual(eta, avg_nodes, args.target_budget, lr=0.10, eta_min=1e-5, eta_max=0.05)
+            eta = update_budget_dual(eta, avg_nodes, args.target_budget, lr=0.12, eta_min=1e-6, eta_max=0.05)
 
         eps = env.drain_completed()
         ep_hw = sum(e["heart_win"] for e in eps)

@@ -281,6 +281,43 @@ class TestWaveWMTMathAndPOMDP(unittest.TestCase):
         self.assertEqual(float(delta[0, 2].item()), 0.0)
         self.assertEqual(float(adv_pred[0, 2].item()), 0.0)
 
+    def test_global_memory_readout_1468bf8(self) -> None:
+        torch.manual_seed(19)
+        cfg = WMTConfig(
+            d_model=32, n_layers=1, n_heads=4, ffn_dim=64,
+            d_node_in=16, d_act_in=16, global_memory_readout=True,
+        )
+        head = WaveWMTHead(cfg)
+        # Non-trivial weights on global_delta_head to verify cross-branch sensitivity & zero-mean
+        torch.nn.init.normal_(head.global_delta_head.weight, std=0.2)
+        z = torch.randn(1, 3, 32, requires_grad=True)
+        ra = torch.randn(1, 4, 16)
+        rl = torch.tensor([[True, True, True, False]])
+
+        # 1. Empty tree (only root active) -> IDENTICALLY 0.0 on all legal actions!
+        nm_empty = torch.tensor([[True, False, False]])
+        rid = torch.tensor([[-1, 0, 0]])  # only action 0 expanded when non-empty
+        d_empty, _, _ = head.forward_commit_and_q(z, nm_empty, rid, ra, rl)
+        self.assertLess(d_empty[0, :3].abs().max().item(), 1e-7)
+        self.assertLess(d_empty[0, 3].item(), -1e8)
+
+        # 2. Non-empty tree where ONLY action 0 was expanded: unexplored actions 1 & 2 MUST respond
+        #    to sibling branch 0 evidence, with zero-mean centering across legal actions on global residual!
+        nm_full = torch.tensor([[True, True, True]])
+        with torch.no_grad():
+            head.adv_head.weight.zero_()
+            head.adv_head.bias.zero_()
+        d_full, _, hb = head.forward_commit_and_q(z, nm_full, rid, ra, rl)
+        self.assertFalse(bool(hb[0, 1].item()))
+        self.assertFalse(bool(hb[0, 2].item()))
+        self.assertGreater(d_full[0, 1:3].abs().max().item(), 1e-4, "Unexplored actions must read global memory!")
+        self.assertLess(abs(float(d_full[0, :3].mean().item())), 1e-5, "Global residual must be zero-mean across legal actions!")
+
+        # 3. Verify gradient flows to global_delta_head but still NEVER into adv_head!
+        d_full[0, 1].backward()
+        self.assertIsNotNone(head.global_delta_head.weight.grad)
+        self.assertIsNone(head.adv_head.weight.grad)
+
 
 if __name__ == "__main__":
     unittest.main()

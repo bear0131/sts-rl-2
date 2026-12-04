@@ -46,6 +46,7 @@ class WMTConfig:
     max_wave_emb: int = 16
     hl_bins: int = 51
     hl_sigma_ratio: float = 0.75
+    global_memory_readout: bool = False
 
 
 def compute_graph_relation_bias_ids(
@@ -328,6 +329,23 @@ class WaveWMTHead(nn.Module):
         # Init ~3.98 -> softplus(3.98) ~= 4.0 so calibrated ΔQ immediately provides meaningful signed gain.
         self.q_gain_scale = nn.Parameter(torch.tensor(3.98))
 
+        # Optional 1468bf8 cross-branch global working-memory readout (zero-mean across legal actions,
+        # strictly 0.0 when tree is empty, allowing evidence on branch A to lift/suppress unexplored action B!)
+        if cfg.global_memory_readout:
+            self.global_q_proj = nn.Linear(D, D, bias=False)
+            self.global_k_proj = nn.Linear(D, D, bias=False)
+            self.global_v_proj = nn.Linear(D, D, bias=False)
+            self.global_trunk = nn.Sequential(
+                FastRMSNorm(3 * D),
+                nn.SiLU(),
+                nn.Linear(3 * D, D, bias=False),
+                FastRMSNorm(D),
+                nn.SiLU(),
+            )
+            self.global_delta_head = nn.Linear(D, 1)
+            nn.init.normal_(self.global_delta_head.weight, std=0.01)
+            nn.init.zeros_(self.global_delta_head.bias)
+
         # 3. Ragged Frontier Edge Pointer (node z_i + edge action emb + new_world flag)
         self.edge_act_proj = nn.Linear(cfg.d_act_in, D, bias=False)
         self.new_world_emb = nn.Embedding(2, D)
@@ -417,6 +435,29 @@ class WaveWMTHead(nn.Module):
         # Detach adv_pred in COMMIT so MSE cleanly calibrates unbiased ΔQ while PPO fits s_adv >= 0!
         s_adv = F.softplus(self.q_gain_scale.float())
         delta_logits = torch.where(has_branch, s_adv * adv_pred.detach(), torch.zeros_like(adv_pred))
+
+        if self.cfg.global_memory_readout:
+            # 1468bf8 cross-branch global readout: every legal action attends over ALL simulated nodes (N > 1),
+            # strictly zeroed on empty tree (M_0) and zero-mean centered across legal actions (zero coverage bias!).
+            sim_mask = node_mask.clone()
+            sim_mask[:, 0] = False
+            has_tree = sim_mask.any(dim=-1, keepdim=True)  # [B, 1]
+            gq = self.global_q_proj(a_h + z0.unsqueeze(1))  # [B, A, D]
+            gk = self.global_k_proj(z)                      # [B, N, D]
+            gv = self.global_v_proj(z)                      # [B, N, D]
+            gscores = torch.bmm(gq, gk.transpose(1, 2)) * (D ** -0.5)
+            gscores = gscores.masked_fill(~sim_mask.unsqueeze(1), -1e9)
+            gattn = torch.softmax(gscores, dim=-1)
+            gattn = torch.where(has_tree.unsqueeze(-1), gattn, torch.zeros_like(gattn))
+            gctx = torch.bmm(gattn, gv)
+            h_glob = self.global_trunk(torch.cat([z0_exp, a_h, gctx], dim=-1))
+            g_raw = self.global_delta_head(h_glob).squeeze(-1).float()
+            # Zero-mean center across legal actions so global residual can ONLY shift relative preferences
+            leg_f = root_legal_mask.float()
+            g_mean = (g_raw * leg_f).sum(dim=-1, keepdim=True) / leg_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
+            g_centered = torch.where(has_tree, g_raw - g_mean, torch.zeros_like(g_raw))
+            delta_logits = delta_logits + g_centered
+
         delta_logits = delta_logits.masked_fill(~root_legal_mask, -1e9)
         return delta_logits, adv_pred, has_branch
 
