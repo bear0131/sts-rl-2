@@ -189,8 +189,16 @@ class WorkingMemoryTransformer(nn.Module):
         self.node_type_emb = nn.Embedding(NUM_NODE_TYPES, D)
         self.depth_emb = nn.Embedding(cfg.max_depth_emb, D)
         self.wave_emb = nn.Embedding(cfg.max_wave_emb, D)
-        # Optional scalar value/prior summary per node (e.g. [v_prior, has_children, is_new_world_root])
+        # Optional scalar value/prior summary per node: [v_est, v_est - v_root, is_terminal, atomic_steps_norm]
         self.meta_flt_proj = nn.Linear(4, D, bias=False)
+        # Dedicated high-resolution projection + learnable gain for standardized node dv = v_est - v_root
+        # so tiny +/-0.008 action-value deltas are never drowned by 384-d node_h (~norm 20)!
+        self.dv_proj = nn.Sequential(
+            nn.Linear(4, D),
+            nn.SiLU(),
+            nn.Linear(D, D, bias=False),
+        )
+        self.dv_gain = nn.Parameter(torch.tensor(1.0))
         self.in_norm = FastRMSNorm(D)
 
         # Learned additive per-head graph topology biases
@@ -240,6 +248,12 @@ class WorkingMemoryTransformer(nn.Module):
             z: [B, N, d_model] updated working-memory node representations
         """
         B, N, _ = node_h.shape
+        dv = node_meta_flt[..., 1:2].float()
+        is_term = node_meta_flt[..., 2:3].float()
+        dv_feats = torch.cat(
+            [dv * 20.0, torch.tanh(dv * 20.0), (dv * 100.0).clamp(-5.0, 5.0), is_term],
+            dim=-1,
+        ).to(node_meta_flt.dtype)
         x = (
             self.node_in_proj(node_h)
             + self.edge_in_proj(in_edge_emb)
@@ -247,6 +261,7 @@ class WorkingMemoryTransformer(nn.Module):
             + self.depth_emb(depth.clamp(0, self.cfg.max_depth_emb - 1))
             + self.wave_emb(birth_wave.clamp(0, self.cfg.max_wave_emb - 1))
             + self.meta_flt_proj(node_meta_flt)
+            + self.dv_gain.to(node_h.dtype) * self.dv_proj(dv_feats)
         )
         x = self.in_norm(x)
         x = x * node_mask.unsqueeze(-1).to(x.dtype)
@@ -306,11 +321,12 @@ class WaveWMTHead(nn.Module):
             FastRMSNorm(D),
             nn.SiLU(),
         )
-        self.commit_delta_head = nn.Linear(D, 1)
-        # Distributional action-value critic Q_theta(M_w, a) sharing branch_trunk!
-        self.q_head = HLGaussHead(D, D, n_bins=cfg.hl_bins, sigma_ratio=cfg.hl_sigma_ratio)
-        # Learnable scale on tree Q-gain: Q(M_w, a) - Q(M_0, a) (zero-init for safe residual start!)
-        self.q_gain_scale = nn.Parameter(torch.zeros(1))
+        # Precision continuous scalar tree-advantage residual head: predicts ΔQ(M_w, a) = Q(M_w, a) - V_root.
+        # Zero bin-quantization error, zero OOD q0_scalar subtraction, zero coverage bias!
+        self.adv_head = nn.Linear(D, 1)
+        # Learnable non-negative readout temperature s_adv = F.softplus(q_gain_scale) >= 0.
+        # Init ~3.98 -> softplus(3.98) ~= 4.0 so calibrated ΔQ immediately provides meaningful signed gain.
+        self.q_gain_scale = nn.Parameter(torch.tensor(3.98))
 
         # 3. Ragged Frontier Edge Pointer (node z_i + edge action emb + new_world flag)
         self.edge_act_proj = nn.Linear(cfg.d_act_in, D, bias=False)
@@ -361,13 +377,12 @@ class WaveWMTHead(nn.Module):
         root_act_id: torch.Tensor,
         root_act_emb: torch.Tensor,
         root_legal_mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Compute strictly tree-gated COMMIT delta logits and per-action Q(M_w, a).
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute coverage-unbiased, strictly tree-gated COMMIT delta logits and ΔQ_theta(M_w, a).
 
         Returns:
             delta_logits: [B, A] float (IDENTICALLY 0.0 on unexplored actions & empty tree; -1e9 on illegal)
-            q_logits: [B, A, hl_bins] float (distributional action-value critic for every root action)
-            q_scalar: [B, A] float expected Q_theta(M_w, a)
+            adv_pred: [B, A] float continuous tree-advantage residual ΔQ_theta(M_w, a) = Q(M_w, a) - V_root
             has_branch: [B, A] bool indicating which root actions have simulated tree evidence
         """
         B, N, D = z.shape
@@ -393,25 +408,17 @@ class WaveWMTHead(nn.Module):
 
         z0_exp = z0.unsqueeze(1).expand(B, A, D)
         h_tree = self.branch_trunk(torch.cat([z0_exp, a_h, branch_ctx], dim=-1))  # [B, A, D]
-        # Empty-branch counterfactual reference (branch_ctx = 0) for exact same-action diff!
-        h_empty = self.branch_trunk(torch.cat([z0_exp, a_h, torch.zeros_like(branch_ctx)], dim=-1))
 
-        q_logits = self.q_head.forward_logits(h_tree.reshape(B * A, D)).view(B, A, -1)
-        q_scalar, _ = self.q_head.expectation_and_std(q_logits)
-        with torch.no_grad():
-            q0_logits = self.q_head.forward_logits(h_empty.reshape(B * A, D)).view(B, A, -1)
-            q0_scalar, _ = self.q_head.expectation_and_std(q0_logits)
+        # Continuous scalar tree-advantage residual ΔQ_theta(M_w, a) = Q(M_w, a) - V_root
+        adv_pred = self.adv_head(h_tree).squeeze(-1).float()
+        adv_pred = torch.where(has_branch, adv_pred, torch.zeros_like(adv_pred))
 
-        raw_delta = self.commit_delta_head(h_tree).squeeze(-1).float()
-        raw_delta_empty = self.commit_delta_head(h_empty).squeeze(-1).float()
-        # Same-action tree diff + bounded unit-scaled Q-gain diff (zero-init at q_gain_scale=0,
-        # bounded in [-20, +20] to match logit vs return scale without ever overwhelming base policy!),
-        # strictly zeroed whenever has_branch is False!
-        q_scale = 20.0 * torch.tanh(self.q_gain_scale.float())
-        tree_diff = (raw_delta - raw_delta_empty) + q_scale * (q_scalar - q0_scalar).detach()
-        delta_logits = torch.where(has_branch, tree_diff, torch.zeros_like(tree_diff))
+        # Pure signed calibrated readout (Codex Peer Review #A):
+        # Detach adv_pred in COMMIT so MSE cleanly calibrates unbiased ΔQ while PPO fits s_adv >= 0!
+        s_adv = F.softplus(self.q_gain_scale.float())
+        delta_logits = torch.where(has_branch, s_adv * adv_pred.detach(), torch.zeros_like(adv_pred))
         delta_logits = delta_logits.masked_fill(~root_legal_mask, -1e9)
-        return delta_logits, q_logits, q_scalar, has_branch
+        return delta_logits, adv_pred, has_branch
 
     def forward_commit_logits(
         self,
@@ -422,7 +429,7 @@ class WaveWMTHead(nn.Module):
         root_legal_mask: torch.Tensor,
     ) -> torch.Tensor:
         """Backwards-compatible wrapper returning strictly tree-gated COMMIT delta logits."""
-        delta_logits, _, _, _ = self.forward_commit_and_q(
+        delta_logits, _, _ = self.forward_commit_and_q(
             z, node_mask, root_act_id, root_act_emb, root_legal_mask
         )
         return delta_logits
@@ -589,3 +596,59 @@ def update_budget_dual(
     err = float(mean_cost_per_combat_decision) - float(target_budget)
     new_eta = float(eta) * math.exp(lr * max(-2.0, min(2.0, err / max(target_budget, 1e-3))))
     return max(eta_min, min(eta_max, new_eta))
+
+
+def compute_anchored_tree_backup(
+    n_nodes: int,
+    n_root_legal: int,
+    parent_id,
+    root_act_id,
+    depth,
+    node_v_est,
+    node_n_legal,
+) -> dict[int, float]:
+    """Bottom-up anchored multi-ply tree backup returning per-action advantage ΔQ_tree(a) = V_backed(a) - V_root.
+
+    Rules:
+      1. Leaf node u (no expanded children): v_backed[u] = v_est[u] (WIN_EXIT uses V_exit, LOSS uses 0.0).
+      2. Fully-expanded internal node u (len(children) >= n_legal[u] > 0, e.g. 0-energy End Turn only):
+         v_backed[u] = max_{c in children(u)} v_backed[c] (truthfully exposes traps/damage taken).
+      3. Partially-expanded internal node u (0 < len(children) < n_legal[u]):
+         v_backed[u] = max(v_est[u], max_{c in children(u)} v_backed[c]) — captures deeper proven wins/lethals
+         without underestimating u when only a suboptimal subset of children was expanded.
+      4. Root aggregation across worlds for each root action a:
+         STRICT equal-weight mean over all depth-1 world children (parent == 0, root_act == a). Never max across worlds!
+      5. Degenerates identically to mean_w(v_leaf(a, w)) - v_root for 1-ply trees.
+    """
+    if n_nodes <= 1:
+        return {}
+    v_root = float(node_v_est[0])
+    children: list[list[int]] = [[] for _ in range(n_nodes)]
+    for ni in range(1, n_nodes):
+        p = int(parent_id[ni])
+        if 0 <= p < n_nodes:
+            children[p].append(ni)
+
+    v_backed = [float(node_v_est[ni]) for ni in range(n_nodes)]
+    order = sorted(range(1, n_nodes), key=lambda i: int(depth[i]), reverse=True)
+    for ni in order:
+        ch = children[ni]
+        if not ch:
+            continue
+        c_max = max(v_backed[c] for c in ch)
+        nl = int(node_n_legal[ni]) if ni < len(node_n_legal) else 0
+        if nl > 0 and len(ch) >= nl:
+            v_backed[ni] = c_max
+        else:
+            v_backed[ni] = max(v_backed[ni], c_max)
+
+    worlds_by_act: dict[int, list[float]] = {}
+    for ni in children[0]:
+        ra = int(root_act_id[ni])
+        if 0 <= ra < n_root_legal:
+            worlds_by_act.setdefault(ra, []).append(v_backed[ni])
+
+    return {
+        ra: (sum(vals) / float(len(vals))) - v_root
+        for ra, vals in worlds_by_act.items()
+    }

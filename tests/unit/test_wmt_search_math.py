@@ -32,6 +32,7 @@ from sts2.v2.wmt import (
     WMTConfig,
     WaveWMTHead,
     WorkingMemoryTransformer,
+    compute_anchored_tree_backup,
     compute_wave_suffix_advantages,
     plackett_luce_logprob,
     plackett_luce_sample,
@@ -246,6 +247,39 @@ class TestWaveWMTMathAndPOMDP(unittest.TestCase):
         eta_dn = update_budget_dual(eta, mean_cost_per_combat_decision=4.0, target_budget=8.0)
         self.assertGreater(eta_up, eta)
         self.assertLess(eta_dn, eta)
+
+    def test_anchored_tree_backup_and_detached_commit_gradient(self) -> None:
+        # Tree with root (v=0.60) and 3 root actions:
+        #   act 0 ('Wild Strike' d1=0.62, n_legal=3 -> d2 'Twin Strike WIN_EXIT'=0.85): partial expand captures d2 lethal -> 0.85
+        #   act 1 ('Carnage' d1=0.68, n_legal=1 -> d2 'End Turn'=0.45): fully expanded trap exposed -> 0.45
+        #   act 2 ('Risky Draw' across 2 worlds: w0 d1=0.90 [partial child=0.30, n_legal=4 -> anchored at 0.90], w1 d1=0.30 leaf):
+        #         equal-world mean = (0.90 + 0.30) / 2 = 0.60 (never max across worlds!)
+        parent_id = [-1, 0, 1, 0, 3, 0, 5, 0]
+        root_act_id = [-1, 0, 0, 1, 1, 2, 2, 2]
+        depth = [0, 1, 2, 1, 2, 1, 2, 1]
+        node_v_est = [0.60, 0.62, 0.85, 0.68, 0.45, 0.90, 0.30, 0.30]
+        node_n_legal = [4, 3, 0, 1, 0, 4, 0, 0]
+        dv = compute_anchored_tree_backup(8, 4, parent_id, root_act_id, depth, node_v_est, node_n_legal)
+        self.assertAlmostEqual(dv[0], 0.85 - 0.60, places=6)
+        self.assertAlmostEqual(dv[1], 0.45 - 0.60, places=6)
+        self.assertAlmostEqual(dv[2], 0.60 - 0.60, places=6)
+        self.assertNotIn(3, dv)
+
+        # Verify COMMIT delta_logits strictly detaches adv_pred (PPO only tunes s_adv, cannot corrupt ΔQ calibration!)
+        cfg = WMTConfig(d_model=32, n_layers=1, n_heads=4, ffn_dim=64, d_node_in=16, d_act_in=16)
+        wmt = WorkingMemoryTransformer(cfg)
+        head = WaveWMTHead(cfg)
+        z = torch.randn(1, 3, 32, requires_grad=True)
+        nm = torch.tensor([[True, True, True]])
+        rid = torch.tensor([[-1, 0, 1]])
+        ra = torch.randn(1, 3, 16)
+        rl = torch.tensor([[True, True, True]])
+        delta, adv_pred, hb = head.forward_commit_and_q(z, nm, rid, ra, rl)
+        delta[:, :2].sum().backward()
+        self.assertIsNotNone(head.q_gain_scale.grad)
+        self.assertIsNone(head.adv_head.weight.grad, "COMMIT PG must NOT leak into adv_head!")
+        self.assertEqual(float(delta[0, 2].item()), 0.0)
+        self.assertEqual(float(adv_pred[0, 2].item()), 0.0)
 
 
 if __name__ == "__main__":

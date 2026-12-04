@@ -44,6 +44,7 @@ from .wmt import (
     WMTConfig,
     WaveWMTHead,
     WorkingMemoryTransformer,
+    compute_anchored_tree_backup,
     compute_wave_suffix_advantages,
     plackett_luce_logprob,
     plackett_luce_sample,
@@ -52,18 +53,21 @@ from .wmt import (
 
 
 class WaveWMTController(nn.Module):
-    """Wraps WorkingMemoryTransformer + WaveWMTHead with strict zero-init residual on tree diff."""
+    """Wraps WorkingMemoryTransformer + WaveWMTHead with near-zero initial ΔQ residual."""
 
-    def __init__(self, cfg: WMTConfig):
+    def __init__(self, cfg: WMTConfig, s_adv_init: float = 4.0):
         super().__init__()
         self.cfg = cfg
         self.wmt = WorkingMemoryTransformer(cfg)
         self.head = WaveWMTHead(cfg)
-        # Near-zero residual init on commit_delta_head & q_gain_scale=0 so Round 0 starts
-        # identically at frozen Teacher base policy (and empty branches are strictly 0.0!)
-        nn.init.normal_(self.head.commit_delta_head.weight, std=0.01)
-        nn.init.zeros_(self.head.commit_delta_head.bias)
-        nn.init.zeros_(self.head.q_gain_scale)
+        # Near-zero residual init on adv_head so Round 0 starts identically at frozen Teacher base policy
+        # (and empty branches are strictly 0.0!)
+        nn.init.normal_(self.head.adv_head.weight, std=0.01)
+        nn.init.zeros_(self.head.adv_head.bias)
+        # Initialize raw q_gain_scale so softplus(q_gain_scale) == s_adv_init
+        raw_s = math.log(math.expm1(max(float(s_adv_init), 1e-3)))
+        with torch.no_grad():
+            self.head.q_gain_scale.fill_(raw_s)
         # Small near-zero init on edge_score_mlp final layer so prior log_prob guides wave 0 cleanly
         nn.init.normal_(self.head.edge_score_mlp[-1].weight, std=0.01)
         nn.init.zeros_(self.head.edge_score_mlp[-1].bias)
@@ -779,7 +783,7 @@ def ppo_update_wmt(
 
     ctrl.train()
     rng = np.random.default_rng(12345)
-    tot_pg, tot_vf, tot_qf, tot_ent, tot_kl, n_mb = 0.0, 0.0, 0.0, 0.0, 0.0, 0
+    tot_pg, tot_vf, tot_qfr, tot_qft, tot_ent, tot_kl, n_mb = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
     max_replay_err = 0.0
 
     for ep in range(epochs):
@@ -839,15 +843,17 @@ def ppo_update_wmt(
             rprior = rprior.to(device)
             rleg_mask = rleg_mask.to(device)
 
-            # Accumulate losses with independent denominators (Codex Catch #2!)
+            # Accumulate losses with independent denominators (Codex Catch #2 + v2.2 separate real/tree MSE!)
             pg_sum = torch.zeros((), dtype=torch.float32, device=device)
             vf_sum = torch.zeros((), dtype=torch.float32, device=device)
-            qf_sum = torch.zeros((), dtype=torch.float32, device=device)
+            qfr_sum = torch.zeros((), dtype=torch.float32, device=device)
+            qft_sum = torch.zeros((), dtype=torch.float32, device=device)
             ent_sum = torch.zeros((), dtype=torch.float32, device=device)
             kl_sum = torch.zeros((), dtype=torch.float32, device=device)
             wave_count_total = 0
             vf_count_total = 0
-            qf_count_total = 0
+            qfr_count_total = 0
+            qft_count_total = 0
 
             for w in range(W_max_mb):
                 # Select roots that executed wave w
@@ -907,7 +913,7 @@ def ppo_update_wmt(
                     sp_t = torch.tensor(stop_pos, dtype=torch.long, device=device)
                     ab_stop = ab_t[sp_t]
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        d_commit, q_logits, _, _ = ctrl.head.forward_commit_and_q(
+                        d_commit, adv_pred, has_branch = ctrl.head.forward_commit_and_q(
                             z[sp_t], nmask[sp_t], rid[ab_stop, :n_cur], ract_emb[ab_stop], rleg_mask[ab_stop]
                         )
                     c_logits = (rprior[ab_stop] + d_commit.float()).masked_fill(~rleg_mask[ab_stop], -1e9)
@@ -922,39 +928,50 @@ def ppo_update_wmt(
                     new_lp_w[sp_t] = lp_g + lp_c
                     ent_w[sp_t] = ent_coef_commit * c_ent + torch.where(use_gate, ent_coef_gate * gate_ent[sp_t], torch.zeros_like(c_ent))
 
-                    # Action-Value Critic Q_theta(M_W, a) training (100% strategy-fusion-free!):
-                    # (1) Real-outcome unbiased anchor on executed action a_chosen vs real G_real
-                    g_stop = torch.tensor([records[mb_idx[active_b[i]]].g_real for i in stop_pos], dtype=torch.float32, device=device)
-                    q_chosen_logits = q_logits[s_arange, chosen_a]
-                    qf_real = ctrl.head.q_head.loss(q_chosen_logits, g_stop)
-                    qf_sum = qf_sum + qf_real.sum()
-                    qf_count_total += len(stop_pos)
+                    # Precision ΔQ(M_W, a) = Q(M_W, a) - V_root MSE supervision (v2.2, scaled 10x -> MSE*100):
+                    # (1) Real-outcome unbiased anchor on executed action a_chosen (only if it has_branch!)
+                    dv_real_list = [
+                        float(records[mb_idx[active_b[i]]].g_real) - float(records[mb_idx[active_b[i]]].meta_flt[0, 0])
+                        for i in stop_pos
+                    ]
+                    dv_real_t = torch.tensor(dv_real_list, dtype=torch.float32, device=device)
+                    hb_chosen = has_branch[s_arange, chosen_a]
+                    if hb_chosen.any():
+                        err_real = 10.0 * (adv_pred[s_arange, chosen_a][hb_chosen] - dv_real_t[hb_chosen])
+                        qfr_sum = qfr_sum + (err_real * err_real).sum()
+                        qfr_count_total += int(hb_chosen.sum().item())
 
-                    # (2) 1-ply unbiased equal-world-mean leaf target on direct depth-1 children (parent==0, NO post-draw max!)
-                    q1_row, q1_act, q1_tgt = [], [], []
+                    # (2) Multi-ply anchored tree backup (equal-world mean at root, bottom-up per-node backup!)
+                    qt_row, qt_act, qt_tgt = [], [], []
                     for si, loc_i in enumerate(stop_pos):
                         rec_i = records[mb_idx[active_b[loc_i]]]
                         n_i = ws_list[loc_i].n_nodes
                         if n_i <= 1:
                             continue
-                        # Group direct depth-1 children by root_act_id (each is 1 world sample of that root action)
-                        sums_a: dict[int, list[float]] = {}
-                        for ni in range(1, n_i):
-                            if int(rec_i.parent_id[ni]) == 0:
-                                ra_i = int(rec_i.root_act_id[ni])
-                                if 0 <= ra_i < rec_i.n_root_legal:
-                                    sums_a.setdefault(ra_i, []).append(float(rec_i.meta_flt[ni, 0]))
-                        for ra_i, vals in sums_a.items():
-                            q1_row.append(si)
-                            q1_act.append(ra_i)
-                            q1_tgt.append(sum(vals) / len(vals))
-                    if q1_row:
-                        qr_t = torch.tensor(q1_row, dtype=torch.long, device=device)
-                        qa_t = torch.tensor(q1_act, dtype=torch.long, device=device)
-                        qt_t = torch.tensor(q1_tgt, dtype=torch.float32, device=device)
-                        qf_1ply = ctrl.head.q_head.loss(q_logits[qr_t, qa_t], qt_t)
-                        qf_sum = qf_sum + 0.5 * qf_1ply.sum()
-                        qf_count_total += len(q1_row)
+                        n_leg_nodes = [
+                            (int(t.shape[0]) if t is not None else 0)
+                            for t in rec_i.node_act_embs[:n_i]
+                        ]
+                        dv_map = compute_anchored_tree_backup(
+                            n_i,
+                            rec_i.n_root_legal,
+                            rec_i.parent_id[:n_i],
+                            rec_i.root_act_id[:n_i],
+                            rec_i.depth[:n_i],
+                            rec_i.meta_flt[:n_i, 0],
+                            n_leg_nodes,
+                        )
+                        for ra_i, dv_val in dv_map.items():
+                            qt_row.append(si)
+                            qt_act.append(ra_i)
+                            qt_tgt.append(dv_val)
+                    if qt_row:
+                        qr_t = torch.tensor(qt_row, dtype=torch.long, device=device)
+                        qa_t = torch.tensor(qt_act, dtype=torch.long, device=device)
+                        qt_t = torch.tensor(qt_tgt, dtype=torch.float32, device=device)
+                        err_tree = 10.0 * (adv_pred[qr_t, qa_t] - qt_t)
+                        qft_sum = qft_sum + (err_tree * err_tree).sum()
+                        qft_count_total += len(qt_row)
 
                 # THINK subset (only in closed-loop mode)
                 think_pos = [i for i, ws in enumerate(ws_list) if ws.chose_think]
@@ -1030,10 +1047,11 @@ def ppo_update_wmt(
             if wave_count_total == 0:
                 continue
 
-            # Independent denominators for PG (per-root), VF (per-evaluated-wave), and QF (per-action-Q)
+            # Independent denominators for PG (per-root), VF (per-wave), Q_real (0.25x), and Q_tree (1.0x)
             vf_term = vf_sum / float(max(vf_count_total, 1))
-            qf_term = qf_sum / float(max(qf_count_total, 1)) if qf_count_total > 0 else torch.zeros((), device=device)
-            loss = (pg_sum / float(B)) + value_coef * vf_term + 0.5 * qf_term - (ent_sum / float(B))
+            qfr_term = qfr_sum / float(qfr_count_total) if qfr_count_total > 0 else torch.zeros((), device=device)
+            qft_term = qft_sum / float(qft_count_total) if qft_count_total > 0 else torch.zeros((), device=device)
+            loss = (pg_sum / float(B)) + value_coef * vf_term + 0.25 * qfr_term + 1.0 * qft_term - (ent_sum / float(B))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(ctrl.parameters(), 1.0)
@@ -1041,7 +1059,8 @@ def ppo_update_wmt(
 
             tot_pg += float((pg_sum / float(B)).item())
             tot_vf += float(vf_term.item())
-            tot_qf += float(qf_term.item())
+            tot_qfr += float(qfr_term.item())
+            tot_qft += float(qft_term.item())
             tot_ent += float((ent_sum / float(B)).item())
             tot_kl += float((kl_sum / float(max(wave_count_total, 1))).item())
             n_mb += 1
@@ -1051,8 +1070,9 @@ def ppo_update_wmt(
         "roots": R,
         "pg_loss": tot_pg / max(n_mb, 1),
         "vf_loss": tot_vf / max(n_mb, 1),
-        "qf_loss": tot_qf / max(n_mb, 1),
-        "q_gain_scale": float(20.0 * math.tanh(ctrl.head.q_gain_scale.item())),
+        "qf_real_loss": tot_qfr / max(n_mb, 1),
+        "qf_tree_loss": tot_qft / max(n_mb, 1),
+        "s_adv": float(F.softplus(ctrl.head.q_gain_scale.float()).item()),
         "ent": tot_ent / max(n_mb, 1),
         "approx_kl": tot_kl / max(n_mb, 1),
         "max_replay_err": max_replay_err,
@@ -1231,15 +1251,18 @@ def run_causal_intervention_check(
         nt2 = nt.clone()
         mf2 = mf.clone()
         nh2 = nh.clone()
+        v_root_0 = float(rec.meta_flt[0, 0])
         for ni in range(1, n):
             if int(rec.root_act_id[ni]) == top_a:
                 nt2[0, ni] = NODE_LOSS
                 mf2[0, ni, 0] = 0.0
+                mf2[0, ni, 1] = -v_root_0
                 mf2[0, ni, 2] = 1.0
                 nh2[0, ni] = 0.0
             else:
                 nt2[0, ni] = NODE_WIN_EXIT
                 mf2[0, ni, 0] = 1.2
+                mf2[0, ni, 1] = 1.2 - v_root_0
                 mf2[0, ni, 2] = 1.0
 
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -1777,7 +1800,7 @@ def main() -> None:
             f"[R{r:03d}] col={t_col:.1f}s upd={t_upd:.1f}s roots={len(all_records)} | "
             f"nodes={avg_nodes:.2f} worlds={avg_worlds:.2f} waves={avg_w:.2f} zero={pct_z:.1f}% flip={flip_r:.1f}% eta={cur_eta:.5f} | "
             f"ep={len(eps)} hw={ep_hw} a3={ep_a3} fl={ep_fl:.1f} | "
-            f"vf={upd['vf_loss']:.3f} qf={upd['qf_loss']:.3f} qs={upd['q_gain_scale']:+.3f} kl={upd['approx_kl']:.4f}"
+            f"vf={upd['vf_loss']:.3f} qfr={upd['qf_real_loss']:.3f} qft={upd['qf_tree_loss']:.4f} s_adv={upd['s_adv']:.2f} kl={upd['approx_kl']:.4f}"
             + (f" replay_err={upd['max_replay_err']:.2e}" if r == 1 else ""),
             flush=True,
         )
