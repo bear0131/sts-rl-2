@@ -697,15 +697,17 @@ def run_stage2_combat_batch(
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             t_out = teacher.forward_combat_prior(prefix_t, root_obs_t)
         root_prior_all = t_out["prior_logits"].float()
-        root_v_np = t_out["value"].float().cpu().numpy()
         prior_lp_all = F.log_softmax(root_prior_all, dim=-1)
         if deterministic:
             a_slots = root_prior_all.argmax(dim=-1)
         else:
             a_slots = torch.distributions.Categorical(logits=root_prior_all).sample()
-        lp_sel = prior_lp_all[torch.arange(B, device=device), a_slots]
-        chosen_action_slots = a_slots.cpu().numpy().astype(np.int32)
-        prior_action_logps = lp_sel.cpu().numpy().astype(np.float32)
+        lp_sel = prior_lp_all.gather(1, a_slots.unsqueeze(-1)).squeeze(-1)
+        # Single coalesced D2H transfer for (value, logp, action_slot) instead of 3 separate syncs
+        packed = torch.stack([t_out["value"].float(), lp_sel, a_slots.float()], dim=0).cpu().numpy()
+        root_v_np = packed[0].astype(np.float32, copy=False)
+        prior_action_logps = packed[1].astype(np.float32, copy=False)
+        chosen_action_slots = packed[2].astype(np.int32, copy=False)
         behavior_action_logps = prior_action_logps.copy()
         row_arange = np.arange(B)
         chosen_action_ids = np.where(
@@ -1279,6 +1281,8 @@ def ppo_update_teacher_stage2(
     - Globally normalizes upper/combat advantages and globally reduces all logged metrics across DDP ranks.
     """
     t_flat0 = time.perf_counter()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     upper_n = sum(len(rec["slots"]) for rec in upper_records)
     combat_n = sum(len(rec["slots"]) for rec in combat_records)
     exit_n = sum(len(rec["slots"]) for rec in exit_records)
@@ -1670,6 +1674,8 @@ def ppo_update_teacher_stage2(
             n_steps += 1
 
     teacher.eval()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     vec = torch.stack([m_gpu[k] for k in _mkeys])
     if world_size > 1:
         dist.all_reduce(vec, op=dist.ReduceOp.SUM)
@@ -2305,7 +2311,7 @@ def main() -> None:
             teacher.eval()
             ctrl.eval()
 
-            c_enc_s = c_gpu_s = c_step_s = 0.0
+            c_enc_s = c_u_s = c_c_s = c_e_s = c_pref_s = c_step_s = 0.0
             for t in range(H):
                 phases, versions, _, _, _ = env.get_phases_and_versions()
                 phases_buf[t] = phases
@@ -2315,6 +2321,13 @@ def main() -> None:
                 u_slots = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
                 c_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
                 e_slots = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+
+                # Single coalesced prefix sync for all combat + exit slots this step
+                if len(c_slots) > 0 or len(e_slots) > 0:
+                    t0 = time.perf_counter()
+                    ce_slots = c_slots if len(e_slots) == 0 else (e_slots if len(c_slots) == 0 else np.concatenate([e_slots, c_slots]))
+                    pbank.sync_slots(env, teacher, ce_slots, versions, use_bf16, store_cpu=True)
+                    c_pref_s += time.perf_counter() - t0
 
                 if len(u_slots) > 0:
                     t0 = time.perf_counter()
@@ -2327,10 +2340,12 @@ def main() -> None:
                     u_logits = u_out["logits"].float()
                     u_lp_all = F.log_softmax(u_logits, dim=-1)
                     u_choice = torch.distributions.Categorical(logits=u_logits).sample()
-                    u_lp = u_lp_all[torch.arange(len(u_slots), device=device), u_choice].cpu().numpy().astype(np.float32)
-                    u_choice_np = u_choice.cpu().numpy().astype(np.int32)
-                    u_val_np = u_out["value"].float().cpu().numpy().astype(np.float32)
-                    c_gpu_s += time.perf_counter() - t0
+                    u_lp_t = u_lp_all.gather(1, u_choice.unsqueeze(-1)).squeeze(-1)
+                    u_pack = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0).cpu().numpy()
+                    u_val_np = u_pack[0].astype(np.float32, copy=False)
+                    u_lp = u_pack[1].astype(np.float32, copy=False)
+                    u_choice_np = u_pack[2].astype(np.int32, copy=False)
+                    c_u_s += time.perf_counter() - t0
                     actions[u_slots] = uo["legal_action_id"][np.arange(len(u_slots)), u_choice_np]
                     v_step[u_slots] = u_val_np
                     upper_multi_buf[t, u_slots] = uo["n_legal"] >= 2
@@ -2340,12 +2355,11 @@ def main() -> None:
 
                 if len(e_slots) > 0:
                     t0 = time.perf_counter()
-                    pbank.sync_slots(env, teacher, e_slots, versions, use_bf16, store_cpu=True)
                     e_obs_np = env.encode_exit_batch(e_slots)
                     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         _, e_v, _ = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
                     e_v_np = e_v.float().cpu().numpy().astype(np.float32)
-                    c_gpu_s += time.perf_counter() - t0
+                    c_e_s += time.perf_counter() - t0
                     v_step[e_slots] = e_v_np
                     exit_records.append({
                         "t": t, "slots": e_slots, "pref_refs": pbank.prefix_ref[e_slots].copy(), "obs": e_obs_np,
@@ -2353,7 +2367,6 @@ def main() -> None:
 
                 if len(c_slots) > 0:
                     t0 = time.perf_counter()
-                    pbank.sync_slots(env, teacher, c_slots, versions, use_bf16, store_cpu=True)
                     w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32) if in_wmt_warmup else None
                     cres = run_stage2_combat_batch(
                         env, pool, pbank, teacher, ctrl, c_slots,
@@ -2363,7 +2376,7 @@ def main() -> None:
                         w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
                         eval_stats=(r_stats if use_search_now else None),
                     )
-                    c_gpu_s += time.perf_counter() - t0
+                    c_c_s += time.perf_counter() - t0
                     actions[c_slots] = cres["chosen_action_ids"]
                     v_step[c_slots] = cres["root_v_np"]
                     wmt_records.extend(cres["records"])
@@ -2387,6 +2400,7 @@ def main() -> None:
                 term_buf[t] = dones != 0
                 trunc_buf[t] = truncs != 0
                 val_buf[t] = v_step
+            c_gpu_s = c_u_s + c_c_s + c_e_s + c_pref_s
 
             # Bootstrap final values for untouched whole-game GAE (gamma=1.0)
             phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
@@ -2585,7 +2599,7 @@ def main() -> None:
                         line += f" replay_err={w_upd['max_replay_err']:.2e}"
                 if args.profile_timing:
                     line += (
-                        f" | prof: col(enc={c_enc_s:.1f} gpu={c_gpu_s:.1f} step={c_step_s:.1f}) "
+                        f" | prof: col(enc={c_enc_s:.1f} pref={c_pref_s:.1f} u={c_u_s:.1f} c={c_c_s:.1f} e={c_e_s:.1f} step={c_step_s:.1f}) "
                         f"upd(flat={t_upd['flat_s']:.1f} u={t_upd['upper_s']:.1f} c={t_upd['combat_s']:.1f} "
                         f"e={t_upd['exit_s']:.1f} sync={t_upd['sync_s']:.1f} opt={t_upd['opt_s']:.1f})"
                     )

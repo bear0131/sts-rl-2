@@ -657,14 +657,25 @@ class TeacherV2(nn.Module):
         map_room = obs["map_room"].long().clamp(0, C.ROOM_VOCAB - 1)
         map_flt = obs["map_flt"].float()
         if self.use_map_dag:
-            comp_dag = self.__dict__.get("_compiled_train_map_dag") if (self.training and B >= 2) else None
+            if B >= 2:
+                if self.training:
+                    comp_dag = self.__dict__.get("_compiled_train_map_dag")
+                    warmed = self.__dict__.get("_compiled_train_warmed")
+                    wkey = "_compiled_train_map_dag"
+                else:
+                    comp_dag = self.__dict__.get("_compiled_map_dag")
+                    warmed = self.__dict__.get("_compiled_warmed")
+                    wkey = "_compiled_map_dag"
+            else:
+                comp_dag = None
+                warmed = None
+                wkey = ""
             if comp_dag is not None:
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                if warmed is not None and "_compiled_train_map_dag" not in warmed:
+                if warmed is not None and wkey not in warmed:
                     import torch._dynamo as _dynamo
                     _dynamo.mark_dynamic(map_room, 0)
                     _dynamo.mark_dynamic(map_flt, 0)
-                    warmed.add("_compiled_train_map_dag")
+                    warmed.add(wkey)
                 map_tok_full = comp_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
             else:
                 map_tok_full = self.map_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
@@ -717,16 +728,27 @@ class TeacherV2(nn.Module):
         # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
         allow = _make_safe_key_mask(s_valid)
 
-        comp_pb = self.__dict__.get("_compiled_train_prefix_blocks") if (self.training and x.shape[0] >= 2) else None
+        if x.shape[0] >= 2:
+            if self.training:
+                comp_pb = self.__dict__.get("_compiled_train_prefix_blocks")
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                wkey = "_compiled_train_prefix_blocks"
+            else:
+                comp_pb = self.__dict__.get("_compiled_prefix_blocks")
+                warmed = self.__dict__.get("_compiled_warmed")
+                wkey = "_compiled_prefix_blocks"
+        else:
+            comp_pb = None
+            warmed = None
+            wkey = ""
         if comp_pb is not None:
-            warmed = self.__dict__.get("_compiled_train_warmed")
-            if warmed is not None and "_compiled_train_prefix_blocks" not in warmed:
+            if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
                 _dynamo.mark_dynamic(x, 0)
                 _dynamo.mark_dynamic(x, 1)
                 _dynamo.mark_dynamic(allow, 0)
                 _dynamo.mark_dynamic(allow, 3)
-                warmed.add("_compiled_train_prefix_blocks")
+                warmed.add(wkey)
             out = comp_pb(x, allow)
             n = len(self.blocks)
             return PrefixCache(
@@ -1250,6 +1272,15 @@ class TeacherV2(nn.Module):
         comp_opts = {"shape_padding": False}
         n = len(self.blocks)
 
+        def _prefix_blocks(x: torch.Tensor, allow: torch.Tensor):
+            ks: list[torch.Tensor] = []
+            vs: list[torch.Tensor] = []
+            for blk in self.blocks:
+                x, k, v = blk(x, attn_mask=allow, return_kv=True)
+                ks.append(k)
+                vs.append(v)
+            return (x, *ks, *vs)
+
         def _upper_blocks(x: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
             for blk in self.blocks:
                 x = blk(x, attn_mask=allow)
@@ -1265,12 +1296,17 @@ class TeacherV2(nn.Module):
                 seq = blk(seq, attn_mask=allow)
             return seq
 
+        if self.use_map_dag:
+            self.__dict__["_compiled_map_dag"] = torch.compile(self.map_dag, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_prefix_blocks"] = torch.compile(_prefix_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_upper_blocks"] = torch.compile(_upper_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_combat_blocks"] = torch.compile(_combat_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_fusion_blocks"] = torch.compile(_fusion_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_warmed"] = set()
 
     def disable_compiled_inference(self) -> None:
+        self.__dict__.pop("_compiled_map_dag", None)
+        self.__dict__.pop("_compiled_prefix_blocks", None)
         self.__dict__.pop("_compiled_upper_blocks", None)
         self.__dict__.pop("_compiled_combat_blocks", None)
         self.__dict__.pop("_compiled_fusion_blocks", None)
