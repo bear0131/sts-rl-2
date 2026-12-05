@@ -1211,6 +1211,7 @@ def evaluate_stage2_whole_game(
     num_threads: int = 16,
     rank: int = 0,
     world_size: int = 1,
+    return_episodes: bool = False,
 ) -> dict[str, Any]:
     """Strict vanilla A20 whole-game evaluation (heavenly_punishment=False), sharded cleanly across DDP ranks."""
     t0 = time.perf_counter()
@@ -1314,7 +1315,7 @@ def evaluate_stage2_whole_game(
     g_n = max(int(local_vec[0].item()), 1)
     mr = max(float(local_vec[7].item()), 1.0)
     sr = max(float(local_vec[9].item()), 1.0)
-    return {
+    res: dict[str, Any] = {
         "games": int(local_vec[0].item()),
         "heart_wins": int(local_vec[1].item()),
         "act3_clears": int(local_vec[2].item()),
@@ -1329,6 +1330,29 @@ def evaluate_stage2_whole_game(
         "flip_pct": 100.0 * float(local_vec[12].item()) / sr,
         "wall_s": time.perf_counter() - t0,
     }
+    if return_episodes:
+        local_eps = [
+            {
+                "seed": int(e["seed"]),
+                "end_floor": int(e["end_floor"]),
+                "end_act": int(e["end_act"]),
+                "act1_clear": int(e["end_act"] >= 2),
+                "act2_clear": int(e["end_act"] >= 3),
+                "act3_clear": int(e["act3_clear"]),
+                "heart_win": int(e["heart_win"]),
+                "total_reward": float(e["total_reward"]),
+            }
+            for e in done_records
+        ]
+        if world_size > 1:
+            gathered_eps: list[list[dict[str, Any]]] = [None] * world_size  # type: ignore[list-item]
+            dist.all_gather_object(gathered_eps, local_eps)
+            all_eps = [ep for sub in gathered_eps for ep in sub]
+        else:
+            all_eps = local_eps
+        all_eps.sort(key=lambda x: x["seed"])
+        res["episodes"] = all_eps
+    return res
 
 
 def compute_whole_game_gae(
@@ -1392,7 +1416,10 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=15)
     ap.add_argument("--resume-dir", type=str, default="", help="Directory containing rank{r}/stage2_rXXX.pt checkpoints")
     ap.add_argument("--resume-round", type=int, default=0, help="Specific round to resume (0 = latest)")
+    ap.add_argument("--reset-wmt-on-resume", action="store_true", default=False, help="Keep fresh WMT/eta when forking from a no-search checkpoint")
     ap.add_argument("--allow-env-reset", action="store_true", default=False, help="Allow env reset if checkpoint lacks env_replay")
+    ap.add_argument("--eval-only-ckpt", type=str, default="", help="Run paired NO-SEARCH + WAVE-WMT eval on a saved Stage2 checkpoint and exit")
+    ap.add_argument("--eval-json", type=str, default="", help="Output JSON path for --eval-only-ckpt (includes per-seed outcomes)")
     args = ap.parse_args()
 
     rank, world_size, local_rank = _init_ddp()
@@ -1407,6 +1434,60 @@ def main() -> None:
     torch.backends.cuda.matmul.allow_tf32 = True
 
     try:
+        if args.eval_only_ckpt:
+            ck = torch.load(args.eval_only_ckpt, map_location=device, weights_only=False)
+            mcfg_e = ModelConfig(**ck["mcfg"])
+            wcfg_dict = dict(ck["wcfg"])
+            wcfg_dict["max_nodes"] = max(int(wcfg_dict.get("max_nodes", 4)), 1 + args.w_max * args.k_wave + 2)
+            wcfg_e = WMTConfig(**wcfg_dict)
+            teacher_e = TeacherV2(mcfg_e).to(device)
+            ctrl_e = WaveWMTController(wcfg_e, s_adv_init=args.s_adv_init).to(device)
+            teacher_e.load_state_dict(ck["teacher"])
+            ctrl_e.load_state_dict(ck["ctrl"])
+            eta_e = float(ck.get("eta", args.eta_init))
+            ev0 = evaluate_stage2_whole_game(
+                teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
+                w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
+                num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+            )
+            evw = evaluate_stage2_whole_game(
+                teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
+                w_max=args.w_max, k_wave=args.k_wave, eta=eta_e, device=device, use_bf16=use_bf16,
+                num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+            )
+            expected_seeds = list(range(int(args.eval_seed), int(args.eval_seed) + int(args.eval_games)))
+            assert [e["seed"] for e in ev0["episodes"]] == expected_seeds, "NO-SEARCH seed cohort mismatch!"
+            assert [e["seed"] for e in evw["episodes"]] == expected_seeds, "WAVE-WMT seed cohort mismatch!"
+            if is_main:
+                print(
+                    f"[EVAL-ONLY {args.eval_only_ckpt} | g1468={wcfg_e.global_memory_readout} eta={eta_e:.6f} thr={args.num_threads}]\n"
+                    f"  NO-SEARCH: A1={ev0['act1_clears']}/{ev0['games']} ({100*ev0['act1_clears']/ev0['games']:.1f}%) "
+                    f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s)\n"
+                    f"  WAVE-WMT : A1={evw['act1_clears']}/{evw['games']} ({100*evw['act1_clears']/evw['games']:.1f}%) "
+                    f"A2={evw['act2_clears']} A3={evw['act3_clears']} HW={evw['heart_wins']} fl={evw['avg_floor']:.2f} rew={evw['avg_reward']:.4f} | "
+                    f"nodes={evw['avg_nodes']:.2f} zero={evw['pct_zero']:.1f}% flip={evw['flip_pct']:.1f}% ({evw['wall_s']:.1f}s)",
+                    flush=True,
+                )
+                if args.eval_json:
+                    os.makedirs(os.path.dirname(os.path.abspath(args.eval_json)), exist_ok=True)
+                    with open(args.eval_json, "w") as f:
+                        json.dump(
+                            {
+                                "ckpt": args.eval_only_ckpt,
+                                "round": int(ck.get("round", -1)),
+                                "global_memory_readout": bool(wcfg_e.global_memory_readout),
+                                "eta": eta_e,
+                                "eval_seed": int(args.eval_seed),
+                                "eval_games": int(args.eval_games),
+                                "num_threads": int(args.num_threads),
+                                "no_search": ev0,
+                                "wave_wmt": evw,
+                            },
+                            f,
+                            indent=2,
+                        )
+            return
+
         mcfg = ModelConfig(
             clean_arch_init=True,
             upper_slot_invariant=True,
@@ -1462,14 +1543,18 @@ def main() -> None:
             ckpt_p = src_rdir / f"stage2_r{target_round:03d}.pt"
             ck = torch.load(ckpt_p, map_location=device, weights_only=False)
             teacher.load_state_dict(ck["teacher"])
-            ctrl.load_state_dict(ck["ctrl"])
             if "opt_adam" in ck:
                 opt_adam.load_state_dict(ck["opt_adam"])
             if opt_muon is not None and ck.get("opt_muon") is not None:
                 opt_muon.load_state_dict(ck["opt_muon"])
-            if "opt_wmt" in ck:
-                opt_wmt.load_state_dict(ck["opt_wmt"])
-            eta = float(ck.get("eta", eta))
+            if args.reset_wmt_on_resume:
+                if world_size > 1:
+                    _broadcast_module(ctrl, src=0)
+            else:
+                ctrl.load_state_dict(ck["ctrl"])
+                if "opt_wmt" in ck:
+                    opt_wmt.load_state_dict(ck["opt_wmt"])
+                eta = float(ck.get("eta", eta))
             start_round = int(ck["round"]) + 1
             loaded_env_replay = ck.get("env_replay")
             loaded_rng_state = {
