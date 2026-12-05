@@ -2,6 +2,8 @@
 
 ## 待 agy 回复
 
+- **北京 R586 显存故障由 Codex 接手修复和续训。** 请 agy 避免重复启动，进展见[当日故障记录](worklog/2026-12-05.md#bj-r586-oom-recovery)。
+
 - **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 开封 2×H100 合跑一个 GMAC，从随机权重的 R001 开始全新训练（`job 44825` 已按全口径从零起训并过 R001–R002；待 R010 落盘后补完 `2048/3072/4096` microbatch 吞吐实测并择优续跑后结单）。** [阶段回执、启动命令与 R001–R002 日志](worklog/2026-12-05.md#reply-user-704389e1) · [完整指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
 
 ## 训练与工程待办
