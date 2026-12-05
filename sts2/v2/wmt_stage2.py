@@ -364,6 +364,7 @@ def run_stage2_combat_batch(
     chosen_action_ids = np.zeros(B, dtype=np.int32)
     chosen_action_slots = np.zeros(B, dtype=np.int32)
     prior_action_logps = np.zeros(B, dtype=np.float32)
+    behavior_action_logps = np.zeros(B, dtype=np.float32)
     searched_flags = np.zeros(B, dtype=bool)
     records: list[RootSearchRecord] = []
 
@@ -403,6 +404,7 @@ def run_stage2_combat_batch(
         lp_sel = prior_lp_all[torch.arange(B, device=device), a_slots]
         chosen_action_slots = a_slots.cpu().numpy().astype(np.int32)
         prior_action_logps = lp_sel.cpu().numpy().astype(np.float32)
+        behavior_action_logps = prior_action_logps.copy()
         for b in range(B):
             chosen_action_ids[b] = int(root_legal_ids[b, chosen_action_slots[b]]) if root_n_legal[b] > 0 else 0
         return {
@@ -410,6 +412,7 @@ def run_stage2_combat_batch(
             "chosen_action_ids": chosen_action_ids,
             "chosen_action_slots": chosen_action_slots,
             "prior_action_logps": prior_action_logps,
+            "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
             "commit_probs_all": commit_probs_all,
             "searched_flags": searched_flags,
@@ -429,6 +432,7 @@ def run_stage2_combat_batch(
             "chosen_action_ids": chosen_action_ids,
             "chosen_action_slots": chosen_action_slots,
             "prior_action_logps": prior_action_logps,
+            "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
             "commit_probs_all": commit_probs_all,
             "searched_flags": searched_flags,
@@ -553,6 +557,7 @@ def run_stage2_combat_batch(
                 torch.zeros_like(lp_c),
             )
             joint_lp_stop = (lp_g_stop + lp_c).cpu().numpy()
+            lp_c_np = lp_c.cpu().numpy()
             act_choice_np = act_choice.cpu().numpy()
 
             for k_i, loc_i in enumerate(stop_local):
@@ -563,6 +568,7 @@ def run_stage2_combat_batch(
                 chosen_action_slots[b_i] = a_slot
                 chosen_action_ids[b_i] = int(root_legal_ids_m[m_i, a_slot])
                 prior_action_logps[b_i] = float(root_lp_m[m_i, a_slot])
+                behavior_action_logps[b_i] = float(lp_c_np[k_i])
                 commit_probs_all[b_i] = c_prob_all[k_i]
                 searched_flags[b_i] = (w > 0)
                 done_m[m_i] = True
@@ -876,11 +882,27 @@ def run_stage2_combat_batch(
         "chosen_action_ids": chosen_action_ids,
         "chosen_action_slots": chosen_action_slots,
         "prior_action_logps": prior_action_logps,
+        "behavior_action_logps": behavior_action_logps,
         "root_v_np": root_v_np,
         "commit_probs_all": commit_probs_all,
         "searched_flags": searched_flags,
         "records": records,
     }
+
+
+def _bounded_is_ppo_loss(
+    new_lp: torch.Tensor,
+    beh_lp: torch.Tensor,
+    adv: torch.Tensor,
+    clip_eps: float = 0.2,
+    is_ratio_cap: float = 2.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Bounded importance-sampled PPO loss (caps off-policy IS weight on negative advantages)."""
+    ratio = (new_lp - beh_lp).clamp(-10.0, 10.0).exp()
+    r_cap = ratio.clamp(max=is_ratio_cap)
+    surr1 = r_cap * adv
+    surr2 = ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv
+    return -torch.minimum(surr1, surr2), ratio
 
 
 def ppo_update_teacher_stage2(
@@ -902,18 +924,22 @@ def ppo_update_teacher_stage2(
     upper_policy_weight: float = 1.5,
     ent_coef: float = 0.012,
     prior_distill_coef: float = 0.25,
+    is_ppo_on_searched: bool = False,
+    is_ratio_cap: float = 2.0,
     rng_seed: int = 2026,
 ) -> dict[str, float]:
     """Unified macro-batch PPO + HL-Gauss Value + Search Posterior KL Self-Distillation for TeacherV2.
 
     Matches R1038 (sts2/v2/ppo.py) design:
-    - Separate advantage normalization for upper vs unsearched combat;
+    - Separate advantage normalization for upper vs combat;
     - Random mixing of upper + combat + exit into large unified macro-batches (e.g. 8 steps/round)
       so shared Transformer layers never get clobbered by sequential single-phase passes;
-    - Multi-legal masking (K>=2) on policy gradient, entropy, and universal log-floor.
+    - Multi-legal masking (K>=2) on policy gradient, entropy, and universal log-floor;
+    - Optional bounded importance-sampled PPO on searched roots (`is_ppo_on_searched=True`) so
+      early from-scratch search never starves the combat prior when ΔQ spread is still tiny.
     """
     u_advs = [s["adv"] for s in upper_samples]
-    c_advs = [s["adv"] for s in combat_samples if not s["searched"]]
+    c_advs = [s["adv"] for s in combat_samples if (is_ppo_on_searched or not s["searched"])]
     if u_advs:
         ua = np.array(u_advs, dtype=np.float32)
         u_mean, u_std = float(ua.mean()), float(ua.std()) + 1e-6
@@ -996,7 +1022,14 @@ def ppo_update_teacher_stage2(
                 pref_t = _collate_obs_dicts(prefs, device)
                 obs_t = _collate_obs_dicts([combat_samples[i]["obs"] for i in idx], device)
                 act_t = torch.tensor([combat_samples[i]["act"] for i in idx], dtype=torch.long, device=device)
-                old_lp = torch.tensor([combat_samples[i]["old_lp"] for i in idx], dtype=torch.float32, device=device)
+                old_lp = torch.tensor(
+                    [
+                        combat_samples[i]["beh_lp"] if is_ppo_on_searched else combat_samples[i]["old_lp"]
+                        for i in idx
+                    ],
+                    dtype=torch.float32,
+                    device=device,
+                )
                 adv_t = torch.tensor([(combat_samples[i]["adv"] - c_mean) / c_std for i in idx], dtype=torch.float32, device=device)
                 ret_t = torch.tensor([combat_samples[i]["ret"] for i in idx], dtype=torch.float32, device=device)
                 searched_t = torch.tensor([combat_samples[i]["searched"] for i in idx], dtype=torch.bool, device=device)
@@ -1013,15 +1046,18 @@ def ppo_update_teacher_stage2(
                 fl_loss = _universal_log_floor_loss(lp_all, lmask)
 
                 p_loss = lp_all.new_zeros(len(idx))
-                unsearched = (~searched_t) & (lmask.sum(dim=-1) >= 2)
-                if unsearched.any():
-                    u_idx = torch.nonzero(unsearched, as_tuple=True)[0]
+                pg_elig = (lmask.sum(dim=-1) >= 2) if is_ppo_on_searched else ((~searched_t) & (lmask.sum(dim=-1) >= 2))
+                if pg_elig.any():
+                    u_idx = torch.nonzero(pg_elig, as_tuple=True)[0]
                     new_lp = lp_all[u_idx, act_t[u_idx]]
-                    ratio = (new_lp - old_lp[u_idx]).clamp(-10.0, 10.0).exp()
-                    p_u = -torch.minimum(
-                        ratio * adv_t[u_idx],
-                        ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t[u_idx],
-                    )
+                    if is_ppo_on_searched:
+                        p_u, ratio = _bounded_is_ppo_loss(new_lp, old_lp[u_idx], adv_t[u_idx], clip_eps=clip_eps, is_ratio_cap=is_ratio_cap)
+                    else:
+                        ratio = (new_lp - old_lp[u_idx]).clamp(-10.0, 10.0).exp()
+                        p_u = -torch.minimum(
+                            ratio * adv_t[u_idx],
+                            ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t[u_idx],
+                        )
                     p_loss[u_idx] = p_u
                     with torch.no_grad():
                         tot_kl += float((old_lp[u_idx] - new_lp).sum().item())
@@ -1233,6 +1269,8 @@ def main() -> None:
     ap.add_argument("--backup-mode", type=str, default="kl_prior", choices=["kl_prior", "anchored_max"])
     ap.add_argument("--kl-backup-beta", type=float, default=10.0)
     ap.add_argument("--global-memory-readout", action="store_true", default=False)
+    ap.add_argument("--is-ppo-on-searched", action="store_true", default=False, help="Run bounded IS-PPO on searched combat roots in addition to KL posterior distill")
+    ap.add_argument("--is-ratio-cap", type=float, default=2.0)
     ap.add_argument("--lr-teacher", type=float, default=2.5e-4)
     ap.add_argument("--muon-lr", type=float, default=1.0e-3)
     ap.add_argument("--no-muon", action="store_true", default=False)
@@ -1396,6 +1434,7 @@ def main() -> None:
                         "obs": {kk: vv[k].copy() for kk, vv in ro.items()},
                         "act": int(cres["chosen_action_slots"][k]),
                         "old_lp": float(cres["prior_action_logps"][k]),
+                        "beh_lp": float(cres["behavior_action_logps"][k]),
                         "searched": bool(cres["searched_flags"][k]),
                         "target_probs": cres["commit_probs_all"][k].copy() if cres["searched_flags"][k] else None,
                     })
@@ -1452,6 +1491,8 @@ def main() -> None:
             micro_batch=args.micro_batch,
             ent_coef=cur_ent,
             prior_distill_coef=args.prior_distill_coef,
+            is_ppo_on_searched=args.is_ppo_on_searched,
+            is_ratio_cap=args.is_ratio_cap,
             rng_seed=args.seed + r * 997,
         )
 

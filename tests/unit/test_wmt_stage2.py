@@ -11,6 +11,7 @@ from sts2.v2.model import PrefixCache
 from sts2.v2.wmt_stage2 import (
     PureFloat32Muon,
     TeacherPrefixBank,
+    _bounded_is_ppo_loss,
     _universal_log_floor_loss,
     compute_whole_game_gae,
 )
@@ -119,3 +120,18 @@ def test_universal_log_floor_loss_masks_single_legal_and_penalizes_collapsed_act
     assert float(loss[0].item()) == 0.0
     assert float(loss[1].item()) == 0.0
     assert float(loss[2].item()) > 0.0
+
+
+def test_bounded_is_ppo_caps_off_policy_negative_advantage() -> None:
+    # Off-policy ratio = exp(log(0.5) - log(0.02)) = 25.0 with adv = -1.0 must be capped at is_ratio_cap=2.0
+    new_lp = torch.tensor([math.log(0.5), math.log(0.5), math.log(0.1)], dtype=torch.float32)
+    beh_lp = torch.tensor([math.log(0.02), math.log(0.5), math.log(0.8)], dtype=torch.float32)
+    adv = torch.tensor([-1.0, 1.0, 1.0], dtype=torch.float32)
+    loss, ratio = _bounded_is_ppo_loss(new_lp, beh_lp, adv, clip_eps=0.2, is_ratio_cap=2.0)
+    assert abs(float(ratio[0].item()) - 25.0) < 1e-4
+    # Capped loss = -min(2.0 * -1.0, 1.2 * -1.0) = +2.0 (NOT +25.0!)
+    assert abs(float(loss[0].item()) - 2.0) < 1e-5
+    # On-policy sample (ratio=1.0, adv=1.0) -> -1.0
+    assert abs(float(loss[1].item()) - (-1.0)) < 1e-5
+    # Under-weighted positive sample (ratio=0.125, adv=1.0) -> -0.125
+    assert abs(float(loss[2].item()) - (-0.125)) < 1e-5
