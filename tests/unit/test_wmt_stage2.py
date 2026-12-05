@@ -16,6 +16,7 @@ from sts2.v2.wmt_stage2 import (
     PureFloat32Muon,
     TeacherPrefixBank,
     _bounded_is_ppo_loss,
+    _chunk_combat_indices,
     _build_room_grouped_splits,
     _flatten_obs_dicts,
     _gather_flat_obs_np,
@@ -25,6 +26,18 @@ from sts2.v2.wmt_stage2 import (
     compute_whole_game_gae,
     scheduled_stage2_lr_scale,
 )
+
+
+def test_combat_microbatch_caps_workspace_without_losing_macro_batch_rows() -> None:
+    rows = list(range(2501))
+    refs = [0] * len(rows)
+    for global_micro, extra_cap, length, expected in [
+        (1280, None, 64, 1280), (1280, 512, 64, 512),
+        (1280, 900, 140, 640), (384, 512, 140, 384),
+    ]:
+        chunks = _chunk_combat_indices(rows, refs, [length], global_micro, extra_cap)
+        assert max(map(len, chunks)) == expected
+        assert [r for chunk in chunks for r in chunk] == rows
 
 
 def test_pure_float32_muon_wide_tall_direction_and_momentum() -> None:

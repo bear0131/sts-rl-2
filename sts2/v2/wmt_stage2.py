@@ -317,11 +317,15 @@ def _chunk_combat_indices(
     combat_pref_arr: list[int],
     prefix_s_lens: list[int],
     mb_size: int,
+    combat_micro_batch: int | None = None,
 ) -> list[list[int]]:
+    if combat_micro_batch is not None and combat_micro_batch < 1:
+        raise ValueError("combat_micro_batch must be positive")
+    row_cap = mb_size if combat_micro_batch is None else min(mb_size, combat_micro_batch)
     if not g_combat:
         return []
-    if mb_size <= 768:
-        return [g_combat[s0 : s0 + mb_size] for s0 in range(0, len(g_combat), mb_size)]
+    if mb_size <= 768 or row_cap <= 640:
+        return [g_combat[s0 : s0 + row_cap] for s0 in range(0, len(g_combat), row_cap)]
     chunks: list[list[int]] = []
     cur: list[int] = []
     cur_u = 0
@@ -333,7 +337,7 @@ def _chunk_combat_indices(
         next_u = cur_u + (1 if pref != last_pref else 0)
         next_s = s_len if s_len > cur_max_s else cur_max_s
         eff_cap = 640 if next_s > 125 else (768 if (next_s > 105 or next_u > 220) else mb_size)
-        if cur and len(cur) >= eff_cap:
+        if cur and len(cur) >= min(eff_cap, row_cap):
             chunks.append(cur)
             cur = [row_i]
             cur_u = 1
@@ -1274,6 +1278,7 @@ def ppo_update_teacher_stage2(
     epochs: int = 1,
     macro_batch: int = 4096,
     micro_batch: int = 512,
+    combat_micro_batch: int | None = None,
     clip_eps: float = 0.2,
     value_coef: float = 1.0,
     upper_policy_weight: float = 1.5,
@@ -1599,7 +1604,7 @@ def ppo_update_teacher_stage2(
                         srch_np, flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False), tp_np,
                     )
 
-                c_chunks = _chunk_combat_indices(g_combat, combat_pref_arr, prefix_s_lens, micro_batch)
+                c_chunks = _chunk_combat_indices(g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch)
                 c_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(c_chunks) > 1) else None
                 c_fut = c_pool.submit(_prep_combat, c_chunks[0]) if c_pool is not None else None
                 for ci, chunk in enumerate(c_chunks):
@@ -2231,6 +2236,7 @@ def main() -> None:
     ap.add_argument("--ppo-epochs", type=int, default=1)
     ap.add_argument("--macro-batch", type=int, default=4096)
     ap.add_argument("--micro-batch", type=int, default=512)
+    ap.add_argument("--combat-micro-batch", type=int, help="Additional row cap for combat PPO microbatches within each optimizer update")
     ap.add_argument("--upper-policy-weight", type=float, default=1.5)
     ap.add_argument("--ent-start", type=float, default=0.012)
     ap.add_argument("--ent-end", type=float, default=0.002)
@@ -2261,6 +2267,8 @@ def main() -> None:
     ap.add_argument("--eval-only-ckpt", type=str, default="", help="Run paired NO-SEARCH + WAVE-WMT eval on a saved Stage2 checkpoint and exit")
     ap.add_argument("--eval-json", type=str, default="", help="Output JSON path for --eval-only-ckpt (includes per-seed outcomes)")
     args = ap.parse_args()
+    if args.combat_micro_batch is not None and args.combat_micro_batch < 1:
+        ap.error("--combat-micro-batch must be positive")
 
     rank, world_size, local_rank = _init_ddp()
     is_main = rank == 0
@@ -2772,6 +2780,7 @@ def main() -> None:
                 epochs=args.ppo_epochs,
                 macro_batch=args.macro_batch,
                 micro_batch=args.micro_batch,
+                combat_micro_batch=args.combat_micro_batch,
                 upper_policy_weight=args.upper_policy_weight,
                 ent_coef=cur_ent,
                 prior_distill_coef=args.prior_distill_coef,
