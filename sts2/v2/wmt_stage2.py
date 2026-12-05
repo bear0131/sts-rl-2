@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -54,6 +55,73 @@ from .wmt_stage1 import (
     ppo_update_wmt,
     run_causal_intervention_check,
 )
+
+
+def _init_ddp() -> tuple[int, int, int]:
+    """Initialize torch.distributed when launched via torchrun; no-op for single process."""
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    if world_size <= 1:
+        return 0, 1, 0
+    rank = int(os.environ["RANK"])
+    local_rank = int(os.environ.get("LOCAL_RANK", str(rank)))
+    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+    dist.init_process_group(backend=backend)
+    return rank, world_size, local_rank
+
+
+@torch.no_grad()
+def _broadcast_module(mod: nn.Module, src: int = 0) -> None:
+    if not (dist.is_available() and dist.is_initialized()):
+        return
+    for p in mod.parameters():
+        dist.broadcast(p.data, src=src)
+    for b in mod.buffers():
+        dist.broadcast(b.data, src=src)
+
+
+@torch.no_grad()
+def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) -> None:
+    """Coalesced FP32 gradient averaging across DDP ranks (safe for partially-unused params)."""
+    if world_size <= 1:
+        return
+    params = [p for p in mod.parameters() if p.requires_grad]
+    if not params:
+        return
+    present = torch.tensor([1 if p.grad is not None else 0 for p in params], device=device, dtype=torch.int32)
+    dist.all_reduce(present, op=dist.ReduceOp.MAX)
+    present_np = present.cpu().numpy()
+    active: list[torch.nn.Parameter] = []
+    for p, has_g in zip(params, present_np):
+        if has_g:
+            if p.grad is None:
+                p.grad = torch.zeros_like(p)
+            active.append(p)
+    if not active:
+        return
+    grads_fp32 = [p.grad.detach().float() for p in active]
+    flat = torch._utils._flatten_dense_tensors(grads_fp32)
+    dist.all_reduce(flat, op=dist.ReduceOp.AVG)
+    for p, g_avg in zip(active, torch._utils._unflatten_dense_tensors(flat, grads_fp32)):
+        p.grad.copy_(g_avg.to(dtype=p.grad.dtype))
+
+
+def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) -> tuple[float, float]:
+    """Compute exact global (mean, std + 1e-6) across DDP ranks."""
+    arr = vals.astype(np.float64)
+    s1 = float(arr.sum()) if arr.size > 0 else 0.0
+    s2 = float((arr * arr).sum()) if arr.size > 0 else 0.0
+    cnt = float(arr.size)
+    if world_size > 1:
+        t = torch.tensor([s1, s2, cnt], dtype=torch.float64, device=device)
+        dist.all_reduce(t, op=dist.ReduceOp.SUM)
+        s1, s2, cnt = float(t[0].item()), float(t[1].item()), float(t[2].item())
+    if cnt <= 0.0:
+        return 0.0, 1.0
+    mean = s1 / cnt
+    var = max(0.0, (s2 / cnt) - mean * mean)
+    return mean, math.sqrt(var) + 1e-6
 
 
 def _masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.Tensor:
@@ -927,29 +995,22 @@ def ppo_update_teacher_stage2(
     is_ppo_on_searched: bool = False,
     is_ratio_cap: float = 2.0,
     rng_seed: int = 2026,
+    world_size: int = 1,
 ) -> dict[str, float]:
     """Unified macro-batch PPO + HL-Gauss Value + Search Posterior KL Self-Distillation for TeacherV2.
 
     Matches R1038 (sts2/v2/ppo.py) design:
-    - Separate advantage normalization for upper vs combat;
+    - Separate global advantage normalization for upper vs combat across all DDP ranks;
     - Random mixing of upper + combat + exit into large unified macro-batches (e.g. 8 steps/round)
       so shared Transformer layers never get clobbered by sequential single-phase passes;
     - Multi-legal masking (K>=2) on policy gradient, entropy, and universal log-floor;
     - Optional bounded importance-sampled PPO on searched roots (`is_ppo_on_searched=True`) so
       early from-scratch search never starves the combat prior when ΔQ spread is still tiny.
     """
-    u_advs = [s["adv"] for s in upper_samples]
-    c_advs = [s["adv"] for s in combat_samples if (is_ppo_on_searched or not s["searched"])]
-    if u_advs:
-        ua = np.array(u_advs, dtype=np.float32)
-        u_mean, u_std = float(ua.mean()), float(ua.std()) + 1e-6
-    else:
-        u_mean, u_std = 0.0, 1.0
-    if c_advs:
-        ca = np.array(c_advs, dtype=np.float32)
-        c_mean, c_std = float(ca.mean()), float(ca.std()) + 1e-6
-    else:
-        c_mean, c_std = 0.0, 1.0
+    u_advs = np.array([s["adv"] for s in upper_samples], dtype=np.float32)
+    c_advs = np.array([s["adv"] for s in combat_samples if (is_ppo_on_searched or not s["searched"])], dtype=np.float32)
+    u_mean, u_std = _global_mean_std(u_advs, device, world_size)
+    c_mean, c_std = _global_mean_std(c_advs, device, world_size)
 
     all_items: list[tuple[int, int]] = (
         [(0, i) for i in range(len(upper_samples))]
@@ -957,7 +1018,12 @@ def ppo_update_teacher_stage2(
         + [(2, i) for i in range(len(exit_samples))]
     )
     total_rows = len(all_items)
-    if total_rows == 0:
+    n_groups = max(1, (total_rows + macro_batch - 1) // macro_batch) if total_rows > 0 else 0
+    if world_size > 1:
+        ng_t = torch.tensor([n_groups], dtype=torch.int64, device=device)
+        dist.all_reduce(ng_t, op=dist.ReduceOp.MIN)
+        n_groups = int(ng_t.item())
+    if n_groups == 0:
         return {"u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0, "approx_kl": 0.0, "clip_frac": 0.0, "n_steps": 0.0}
 
     teacher.train()
@@ -965,8 +1031,6 @@ def ppo_update_teacher_stage2(
     tot_u_pg = tot_u_vf = tot_c_pg = tot_c_vf = tot_c_kl = tot_e_vf = 0.0
     tot_kl = tot_clip = 0.0
     cnt_u = cnt_c = cnt_c_dist = cnt_e = cnt_pg_multi = n_steps = 0
-
-    n_groups = max(1, (total_rows + macro_batch - 1) // macro_batch)
 
     for _ in range(epochs):
         perm = rng.permutation(total_rows)
@@ -1109,6 +1173,8 @@ def ppo_update_teacher_stage2(
                     tot_e_vf += float(vf_e.sum().item())
                     cnt_e += len(idx)
 
+            if world_size > 1:
+                _sync_module_grads(teacher, device, world_size)
             torch.nn.utils.clip_grad_norm_(teacher.parameters(), 1.0)
             opt_adam.step()
             if opt_muon is not None:
@@ -1143,85 +1209,124 @@ def evaluate_stage2_whole_game(
     device: torch.device,
     use_bf16: bool,
     num_threads: int = 16,
+    rank: int = 0,
+    world_size: int = 1,
 ) -> dict[str, Any]:
-    """Strict vanilla A20 whole-game evaluation (heavenly_punishment=False) for Stage 2 unified model."""
+    """Strict vanilla A20 whole-game evaluation (heavenly_punishment=False), sharded cleanly across DDP ranks."""
     t0 = time.perf_counter()
     teacher.eval()
     ctrl.eval()
-    rcfg = C.RewardConfig()
-    rcfg.enable_act4 = True
-    rcfg.force_last_chance_keys = True
-    rcfg.heavenly_punishment = False
 
-    slots = min(int(slots), int(games))
-    env = _make_vec_env(slots, ascension=20, base_seed=seed, num_threads=num_threads, reward_config=rcfg, character="ironclad")
-    pool = C.CombatSearchPool(slots, max_nodes=max(4, 1 + w_max * k_wave + 2), max_worlds=6, max_forced_chain=8)
-    pbank = TeacherPrefixBank(slots, device)
+    base_g = int(games) // world_size
+    rem_g = int(games) % world_size
+    local_games = base_g + (1 if rank < rem_g else 0)
+    local_seed = int(seed) + rank * base_g + min(rank, rem_g)
 
-    next_seed = seed + slots
-    active_mask = np.ones(slots, dtype=bool)
     done_records: list[dict[str, Any]] = []
-    nonce_counter = [987654321]
     stats = {
         "multi_roots": 0, "zero_search_roots": 0, "searched_roots": 0,
         "total_waves": 0, "total_sim_nodes": 0, "total_worlds": 0,
         "commit_flips_on_searched": 0,
     }
+    if local_games > 0:
+        rcfg = C.RewardConfig()
+        rcfg.enable_act4 = True
+        rcfg.force_last_chance_keys = True
+        rcfg.heavenly_punishment = False
 
-    while len(done_records) < games:
-        phases, versions, _, _, _ = env.get_phases_and_versions()
-        actions = np.full(slots, -1, dtype=np.int32)
-        actions[active_mask & (phases == C.PHASE_EXIT_ANCHOR)] = 0
+        local_slots = min(int(slots), local_games)
+        env = _make_vec_env(local_slots, ascension=20, base_seed=local_seed, num_threads=num_threads, reward_config=rcfg, character="ironclad")
+        for i in range(local_slots):
+            env.reset_slot(i, int(local_seed + i))
+        pool = C.CombatSearchPool(local_slots, max_nodes=max(4, 1 + w_max * k_wave + 2), max_worlds=6, max_forced_chain=8)
+        pbank = TeacherPrefixBank(local_slots, device)
 
-        u_slots = np.nonzero((phases == C.PHASE_UPPER) & active_mask)[0].astype(np.int32)
-        c_slots = np.nonzero((phases == C.PHASE_COMBAT) & active_mask)[0].astype(np.int32)
+        next_seed = local_seed + local_slots
+        active_mask = np.ones(local_slots, dtype=bool)
+        nonce_counter = [987654321 + rank * 1000003]
 
-        if len(u_slots) > 0:
-            uo = env.encode_upper_batch(u_slots)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                uc = teacher.forward_upper(_to_device_dict(uo, device))["logits"].float().argmax(dim=-1).cpu().numpy()
-            for k, sid in enumerate(u_slots):
-                actions[sid] = int(uo["legal_action_id"][k, int(uc[k])])
+        while len(done_records) < local_games:
+            phases, versions, _, _, _ = env.get_phases_and_versions()
+            actions = np.full(local_slots, -1, dtype=np.int32)
+            actions[active_mask & (phases == C.PHASE_EXIT_ANCHOR)] = 0
 
-        if len(c_slots) > 0:
-            pbank.sync_slots(env, teacher, c_slots, versions, use_bf16, store_cpu=False)
-            cres = run_stage2_combat_batch(
-                env, pool, pbank, teacher, ctrl, c_slots,
-                w_max=w_max, k_wave=k_wave, eta=eta,
-                nonce_counter=nonce_counter, device=device, use_bf16=use_bf16,
-                deterministic=True, record_traces=False, eval_stats=stats,
-            )
-            actions[c_slots] = cres["chosen_action_ids"]
+            u_slots = np.nonzero((phases == C.PHASE_UPPER) & active_mask)[0].astype(np.int32)
+            c_slots = np.nonzero((phases == C.PHASE_COMBAT) & active_mask)[0].astype(np.int32)
 
-        _, dones, truncs, _, _ = env.step_all(actions, False)
-        finished_slots = np.nonzero(((dones != 0) | (truncs != 0)) & active_mask)[0]
-        if len(finished_slots) > 0:
-            done_records.extend(env.drain_completed())
-            for sid in finished_slots:
-                if next_seed < seed + games:
-                    env.reset_slot(int(sid), int(next_seed))
-                    next_seed += 1
-                else:
-                    active_mask[sid] = False
+            if len(u_slots) > 0:
+                uo = env.encode_upper_batch(u_slots)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    uc = teacher.forward_upper(_to_device_dict(uo, device))["logits"].float().argmax(dim=-1).cpu().numpy()
+                for k, sid in enumerate(u_slots):
+                    actions[sid] = int(uo["legal_action_id"][k, int(uc[k])])
 
-    done_records = done_records[:games]
-    floors = np.array([e["end_floor"] for e in done_records], dtype=np.float32)
-    rews = np.array([e["total_reward"] for e in done_records], dtype=np.float32)
-    mr = max(stats["multi_roots"], 1)
-    sr = max(stats["searched_roots"], 1)
+            if len(c_slots) > 0:
+                pbank.sync_slots(env, teacher, c_slots, versions, use_bf16, store_cpu=False)
+                cres = run_stage2_combat_batch(
+                    env, pool, pbank, teacher, ctrl, c_slots,
+                    w_max=w_max, k_wave=k_wave, eta=eta,
+                    nonce_counter=nonce_counter, device=device, use_bf16=use_bf16,
+                    deterministic=True, record_traces=False, eval_stats=stats,
+                )
+                actions[c_slots] = cres["chosen_action_ids"]
+
+            _, dones, truncs, _, _ = env.step_all(actions, False)
+            finished_slots = np.nonzero(((dones != 0) | (truncs != 0)) & active_mask)[0]
+            if len(finished_slots) > 0:
+                done_records.extend(env.drain_completed())
+                for sid in finished_slots:
+                    if next_seed < local_seed + local_games:
+                        env.reset_slot(int(sid), int(next_seed))
+                        next_seed += 1
+                    else:
+                        active_mask[sid] = False
+
+        done_records = done_records[:local_games]
+
+    local_floors = [float(e["end_floor"]) for e in done_records]
+    local_vec = torch.tensor(
+        [
+            float(len(done_records)),
+            float(sum(e["heart_win"] for e in done_records)),
+            float(sum(e["act3_clear"] for e in done_records)),
+            float(sum(1 for e in done_records if e["end_act"] >= 3)),
+            float(sum(1 for e in done_records if e["end_act"] >= 2)),
+            float(sum(local_floors)),
+            float(sum(float(e["total_reward"]) for e in done_records)),
+            float(stats["multi_roots"]),
+            float(stats["zero_search_roots"]),
+            float(stats["searched_roots"]),
+            float(stats["total_sim_nodes"]),
+            float(stats["total_worlds"]),
+            float(stats["commit_flips_on_searched"]),
+        ],
+        dtype=torch.float64,
+        device=device,
+    )
+    if world_size > 1:
+        dist.all_reduce(local_vec, op=dist.ReduceOp.SUM)
+        gathered_floors: list[list[float]] = [None] * world_size  # type: ignore[list-item]
+        dist.all_gather_object(gathered_floors, local_floors)
+        all_floors = [f for sub in gathered_floors for f in sub]
+    else:
+        all_floors = local_floors
+
+    g_n = max(int(local_vec[0].item()), 1)
+    mr = max(float(local_vec[7].item()), 1.0)
+    sr = max(float(local_vec[9].item()), 1.0)
     return {
-        "games": len(done_records),
-        "heart_wins": int(sum(e["heart_win"] for e in done_records)),
-        "act3_clears": int(sum(e["act3_clear"] for e in done_records)),
-        "act2_clears": int(sum(1 for e in done_records if e["end_act"] >= 3)),
-        "act1_clears": int(sum(1 for e in done_records if e["end_act"] >= 2)),
-        "avg_floor": float(floors.mean()),
-        "floor_p50": float(np.median(floors)),
-        "avg_reward": float(rews.mean()),
-        "avg_nodes": stats["total_sim_nodes"] / mr,
-        "avg_worlds": stats["total_worlds"] / mr,
-        "pct_zero": 100.0 * stats["zero_search_roots"] / mr,
-        "flip_pct": 100.0 * stats["commit_flips_on_searched"] / sr,
+        "games": int(local_vec[0].item()),
+        "heart_wins": int(local_vec[1].item()),
+        "act3_clears": int(local_vec[2].item()),
+        "act2_clears": int(local_vec[3].item()),
+        "act1_clears": int(local_vec[4].item()),
+        "avg_floor": float(local_vec[5].item()) / g_n,
+        "floor_p50": float(np.median(np.array(all_floors, dtype=np.float32))) if all_floors else 0.0,
+        "avg_reward": float(local_vec[6].item()) / g_n,
+        "avg_nodes": float(local_vec[10].item()) / mr,
+        "avg_worlds": float(local_vec[11].item()) / mr,
+        "pct_zero": 100.0 * float(local_vec[8].item()) / mr,
+        "flip_pct": 100.0 * float(local_vec[12].item()) / sr,
         "wall_s": time.perf_counter() - t0,
     }
 
@@ -1285,283 +1390,455 @@ def main() -> None:
     ap.add_argument("--eval-games", type=int, default=256)
     ap.add_argument("--eval-seed", type=int, default=20261201)
     ap.add_argument("--eval-every", type=int, default=15)
+    ap.add_argument("--resume-dir", type=str, default="", help="Directory containing rank{r}/stage2_rXXX.pt checkpoints")
+    ap.add_argument("--resume-round", type=int, default=0, help="Specific round to resume (0 = latest)")
+    ap.add_argument("--allow-env-reset", action="store_true", default=False, help="Allow env reset if checkpoint lacks env_replay")
     args = ap.parse_args()
 
+    rank, world_size, local_rank = _init_ddp()
+    is_main = rank == 0
     os.makedirs(args.out_dir, exist_ok=True)
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rank_dir = os.path.join(args.out_dir, f"rank{rank}")
+    os.makedirs(rank_dir, exist_ok=True)
+    torch.manual_seed(args.seed + rank * 1009)
+    np.random.seed(args.seed + rank * 1009)
+    device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda"
     torch.backends.cuda.matmul.allow_tf32 = True
 
-    mcfg = ModelConfig(
-        clean_arch_init=True,
-        upper_slot_invariant=True,
-        bind_map_action_dag=True,
-        bind_card_select_task=True,
-        use_map_dag=True,
-    )
-    wcfg = WMTConfig(
-        d_model=256,
-        n_layers=2,
-        n_heads=8,
-        ffn_dim=680,
-        d_node_in=mcfg.d_model,
-        d_act_in=mcfg.d_model,
-        max_nodes=max(4, 1 + args.w_max * args.k_wave + 2),
-        global_memory_readout=bool(args.global_memory_readout),
-    )
-    teacher = TeacherV2(mcfg).to(device)
-    ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
-    opt_adam, opt_muon, opt_wmt = build_stage2_optimizers(
-        teacher,
-        ctrl,
-        lr_teacher=args.lr_teacher,
-        muon_lr=args.muon_lr,
-        lr_wmt=args.lr_wmt,
-        weight_decay=args.weight_decay,
-        use_muon=not args.no_muon,
-    )
-
-    nt_p = sum(p.numel() for p in teacher.parameters())
-    nw_p = sum(p.numel() for p in ctrl.parameters())
-    print(
-        f"[Wave-WMT Stage2 v2 From-Scratch] TeacherV2={nt_p:,} + WMT={nw_p:,} (NO Student, NO MCTS!) | "
-        f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch} wd={args.weight_decay:.0e} | "
-        f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} search_start={args.search_start_round} "
-        f"backup={args.backup_mode} global1468={args.global_memory_readout}",
-        flush=True,
-    )
-
-    rcfg = C.RewardConfig()
-    rcfg.enable_act4 = True
-    rcfg.force_last_chance_keys = True
-    rcfg.heavenly_punishment = True
-    env = _make_vec_env(args.num_envs, ascension=20, base_seed=args.seed, num_threads=args.num_threads, reward_config=rcfg, character="ironclad")
-    pool = C.CombatSearchPool(args.num_envs, max_nodes=max(4, 1 + args.w_max * args.k_wave + 2), max_worlds=6, max_forced_chain=8)
-    pbank = TeacherPrefixBank(args.num_envs, device)
-
-    eta = float(args.eta_init)
-    nonce_counter = [24681357]
-    rng_np = np.random.default_rng(args.seed + 13)
-    history: dict[str, Any] = {"args": vars(args), "rounds": [], "evals": []}
-
-    for r in range(1, args.rounds + 1):
-        t_r0 = time.perf_counter()
-        B, H = args.num_envs, args.horizon
-        rew_buf = np.zeros((H, B), dtype=np.float32)
-        term_buf = np.zeros((H, B), dtype=bool)
-        trunc_buf = np.zeros((H, B), dtype=bool)
-        val_buf = np.zeros((H, B), dtype=np.float32)
-
-        upper_buf: list[dict[str, Any]] = []
-        combat_buf: list[dict[str, Any]] = []
-        exit_buf: list[dict[str, Any]] = []
-        wmt_records: list[RootSearchRecord] = []
-        r_stats = {
-            "multi_roots": 0, "zero_search_roots": 0, "searched_roots": 0,
-            "total_waves": 0, "total_sim_nodes": 0, "total_worlds": 0,
-            "commit_flips_on_searched": 0,
-        }
-
-        use_search_now = (args.w_max > 0) and (r >= args.search_start_round)
-        in_wmt_warmup = use_search_now and (r < args.search_start_round + args.wmt_warmup_rounds)
-        cur_eta = 0.0 if in_wmt_warmup else eta
-
-        pbank.reset_round_store()
-        teacher.eval()
-        ctrl.eval()
-
-        for t in range(H):
-            phases, versions, _, _, _ = env.get_phases_and_versions()
-            actions = np.zeros(B, dtype=np.int32)
-            v_step = np.zeros(B, dtype=np.float32)
-
-            u_slots = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
-            c_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
-            e_slots = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
-
-            if len(u_slots) > 0:
-                uo = env.encode_upper_batch(u_slots)
-                with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    u_out = teacher.forward_upper(_to_device_dict(uo, device))
-                u_logits = u_out["logits"].float()
-                u_lp_all = F.log_softmax(u_logits, dim=-1)
-                u_choice = torch.distributions.Categorical(logits=u_logits).sample()
-                u_lp = u_lp_all[torch.arange(len(u_slots), device=device), u_choice].cpu().numpy()
-                u_choice_np = u_choice.cpu().numpy()
-                u_val_np = u_out["value"].float().cpu().numpy()
-                for k, sid in enumerate(u_slots):
-                    a_slot = int(u_choice_np[k])
-                    actions[sid] = int(uo["legal_action_id"][k, a_slot])
-                    v_step[sid] = float(u_val_np[k])
-                    upper_buf.append({
-                        "t": t, "sid": int(sid), "obs": {kk: vv[k].copy() for kk, vv in uo.items()},
-                        "act": a_slot, "old_lp": float(u_lp[k]),
-                    })
-
-            if len(e_slots) > 0:
-                pbank.sync_slots(env, teacher, e_slots, versions, use_bf16, store_cpu=True)
-                e_obs_np = env.encode_exit_batch(e_slots)
-                with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, e_v, _ = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
-                e_v_np = e_v.float().cpu().numpy()
-                for k, sid in enumerate(e_slots):
-                    v_step[sid] = float(e_v_np[k])
-                    exit_buf.append({
-                        "t": t, "sid": int(sid), "pref_ref": int(pbank.prefix_ref[sid]),
-                        "obs": {kk: vv[k].copy() for kk, vv in e_obs_np.items()},
-                    })
-
-            if len(c_slots) > 0:
-                pbank.sync_slots(env, teacher, c_slots, versions, use_bf16, store_cpu=True)
-                w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32) if in_wmt_warmup else None
-                cres = run_stage2_combat_batch(
-                    env, pool, pbank, teacher, ctrl, c_slots,
-                    w_max=(args.w_max if use_search_now else 0),
-                    k_wave=args.k_wave, eta=cur_eta, nonce_counter=nonce_counter,
-                    device=device, use_bf16=use_bf16, deterministic=False,
-                    w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
-                    eval_stats=(r_stats if use_search_now else None),
-                )
-                actions[c_slots] = cres["chosen_action_ids"]
-                v_step[c_slots] = cres["root_v_np"]
-                wmt_records.extend(cres["records"])
-                ro = cres["root_obs_np"]
-                for k, sid in enumerate(c_slots):
-                    combat_buf.append({
-                        "t": t, "sid": int(sid), "pref_ref": int(pbank.prefix_ref[sid]),
-                        "obs": {kk: vv[k].copy() for kk, vv in ro.items()},
-                        "act": int(cres["chosen_action_slots"][k]),
-                        "old_lp": float(cres["prior_action_logps"][k]),
-                        "beh_lp": float(cres["behavior_action_logps"][k]),
-                        "searched": bool(cres["searched_flags"][k]),
-                        "target_probs": cres["commit_probs_all"][k].copy() if cres["searched_flags"][k] else None,
-                    })
-
-            rews, dones, truncs, _, _ = env.step_all(actions, True)
-            rew_buf[t] = rews
-            term_buf[t] = dones != 0
-            trunc_buf[t] = truncs != 0
-            val_buf[t] = v_step
-
-        # Bootstrap final values for untouched original whole-game GAE (lambda=0.985)
-        phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
-        v_next = np.zeros(B, dtype=np.float32)
-        u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
-        c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
-        e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
-        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            if len(u_end) > 0:
-                v_next[u_end] = teacher.forward_upper(_to_device_dict(env.encode_upper_batch(u_end), device))["value"].float().cpu().numpy()
-            if len(c_end) > 0:
-                pbank.sync_slots(env, teacher, c_end, versions_end, use_bf16, store_cpu=False)
-                v_next[c_end] = teacher.forward_combat_prior(pbank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))["value"].float().cpu().numpy()
-            if len(e_end) > 0:
-                pbank.sync_slots(env, teacher, e_end, versions_end, use_bf16, store_cpu=False)
-                _, ev_end, _ = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
-                v_next[e_end] = ev_end.float().cpu().numpy()
-
-        g_real_buf, adv_buf = compute_whole_game_gae(rew_buf, val_buf, v_next, term_buf, trunc_buf, gae_lam=0.985)
-
-        for s in upper_buf:
-            s["adv"] = float(adv_buf[s["t"], s["sid"]])
-            s["ret"] = float(g_real_buf[s["t"], s["sid"]])
-        for s in combat_buf:
-            s["adv"] = float(adv_buf[s["t"], s["sid"]])
-            s["ret"] = float(g_real_buf[s["t"], s["sid"]])
-        for s in exit_buf:
-            s["ret"] = float(g_real_buf[s["t"], s["sid"]])
-        for rec in wmt_records:
-            rec.g_real = float(g_real_buf[rec.step_t, rec.slot_id])
-
-        t_col = time.perf_counter() - t_r0
-        t_u0 = time.perf_counter()
-        pbank.release_gpu_cache()
-
-        prog_ent = min(1.0, float(max(0, r - 1)) / max(1, args.rounds))
-        cur_ent = args.ent_start + (args.ent_end - args.ent_start) * prog_ent
-        t_upd = ppo_update_teacher_stage2(
-            teacher, opt_adam, opt_muon,
-            round_prefixes=pbank.round_prefixes,
-            upper_samples=upper_buf, combat_samples=combat_buf, exit_samples=exit_buf,
-            device=device, use_bf16=use_bf16,
-            epochs=args.ppo_epochs,
-            macro_batch=args.macro_batch,
-            micro_batch=args.micro_batch,
-            ent_coef=cur_ent,
-            prior_distill_coef=args.prior_distill_coef,
-            is_ppo_on_searched=args.is_ppo_on_searched,
-            is_ratio_cap=args.is_ratio_cap,
-            rng_seed=args.seed + r * 997,
+    try:
+        mcfg = ModelConfig(
+            clean_arch_init=True,
+            upper_slot_invariant=True,
+            bind_map_action_dag=True,
+            bind_card_select_task=True,
+            use_map_dag=True,
+        )
+        wcfg = WMTConfig(
+            d_model=256,
+            n_layers=2,
+            n_heads=8,
+            ffn_dim=680,
+            d_node_in=mcfg.d_model,
+            d_act_in=mcfg.d_model,
+            max_nodes=max(4, 1 + args.w_max * args.k_wave + 2),
+            global_memory_readout=bool(args.global_memory_readout),
+        )
+        teacher = TeacherV2(mcfg).to(device)
+        ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
+        opt_adam, opt_muon, opt_wmt = build_stage2_optimizers(
+            teacher,
+            ctrl,
+            lr_teacher=args.lr_teacher,
+            muon_lr=args.muon_lr,
+            lr_wmt=args.lr_wmt,
+            weight_decay=args.weight_decay,
+            use_muon=not args.no_muon,
         )
 
-        w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
-        if use_search_now and wmt_records:
-            w_upd = ppo_update_wmt(
-                ctrl, opt_wmt, wmt_records,
-                eta=cur_eta, k_wave=args.k_wave, device=device, use_bf16=use_bf16,
-                open_loop=False, ent_coef_commit=0.0,
-                q_real_weight=0.0, backup_mode=args.backup_mode, kl_backup_beta=args.kl_backup_beta,
-                verify_logp_replay=(r == args.search_start_round),
-            )
-            if r == args.search_start_round and w_upd["max_replay_err"] > 0.03:
-                raise RuntimeError(f"Stage2 WMT log-prob replay check FAILED: {w_upd['max_replay_err']:.4f}")
-        t_upd_s = time.perf_counter() - t_u0
+        eta = float(args.eta_init)
+        start_round = 1
+        loaded_env_replay: dict[str, Any] | None = None
+        loaded_rng_state: dict[str, Any] | None = None
+        if args.resume_dir:
+            src_root = Path(args.resume_dir)
+            src_rdir = src_root / f"rank{rank}"
+            if args.resume_round > 0:
+                target_round = int(args.resume_round)
+            else:
+                manifest_p = src_root / "latest_committed.json"
+                if manifest_p.exists():
+                    man = json.loads(manifest_p.read_text())
+                    if int(man.get("world_size", world_size)) != world_size:
+                        raise RuntimeError(
+                            f"DDP resume world_size mismatch: checkpoint has {man.get('world_size')}, current is {world_size}"
+                        )
+                    target_round = int(man["round"])
+                else:
+                    cands = sorted(src_rdir.glob("stage2_r*.pt"))
+                    if not cands:
+                        raise FileNotFoundError(f"No stage2_r*.pt checkpoints found in {src_rdir}")
+                    target_round = int(cands[-1].stem.split("_r")[-1])
+            ckpt_p = src_rdir / f"stage2_r{target_round:03d}.pt"
+            ck = torch.load(ckpt_p, map_location=device, weights_only=False)
+            teacher.load_state_dict(ck["teacher"])
+            ctrl.load_state_dict(ck["ctrl"])
+            if "opt_adam" in ck:
+                opt_adam.load_state_dict(ck["opt_adam"])
+            if opt_muon is not None and ck.get("opt_muon") is not None:
+                opt_muon.load_state_dict(ck["opt_muon"])
+            if "opt_wmt" in ck:
+                opt_wmt.load_state_dict(ck["opt_wmt"])
+            eta = float(ck.get("eta", eta))
+            start_round = int(ck["round"]) + 1
+            loaded_env_replay = ck.get("env_replay")
+            loaded_rng_state = {
+                "torch_rng": ck.get("torch_rng"),
+                "cuda_rng": ck.get("cuda_rng"),
+                "np_rng": ck.get("np_rng"),
+                "nonce_counter": ck.get("nonce_counter"),
+            }
+            if is_main:
+                print(f"[Wave-WMT Stage2 DDP] resumed from {ckpt_p} -> start_round={start_round} eta={eta:.6f}", flush=True)
+        elif world_size > 1:
+            _broadcast_module(teacher, src=0)
+            _broadcast_module(ctrl, src=0)
 
-        mr = max(r_stats["multi_roots"], 1)
-        avg_nodes = r_stats["total_sim_nodes"] / mr if use_search_now else 0.0
-        pct_z = 100.0 * r_stats["zero_search_roots"] / mr if use_search_now else 100.0
-        if use_search_now and not in_wmt_warmup:
-            eta = update_budget_dual(eta, avg_nodes, args.target_budget, lr=0.12, eta_min=1e-6, eta_max=0.05)
-
-        eps = env.drain_completed()
-        ep_fl = float(np.mean([e["end_floor"] for e in eps])) if eps else 0.0
-        ep_a2 = sum(1 for e in eps if e["end_act"] >= 3)
-        ep_a3 = sum(e["act3_clear"] for e in eps)
-
-        row = {"round": r, "col_s": t_col, "upd_s": t_upd_s, "nodes": avg_nodes, "pct_zero": pct_z, "eta": cur_eta, "ep_n": len(eps), "ep_fl": ep_fl, "ep_a2": ep_a2, "ep_a3": ep_a3, **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"]}
-        history["rounds"].append(row)
-        print(
-            f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | ep={len(eps)} fl={ep_fl:.1f} a2={ep_a2} a3={ep_a3} | "
-            f"u_vf={t_upd['u_vf']:.2f} c_vf={t_upd['c_vf']:.2f} c_kl={t_upd['c_dist']:.3f} e_vf={t_upd['e_vf']:.2f} kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} | "
-            f"nodes={avg_nodes:.2f} zero={pct_z:.0f}% eta={cur_eta:.5f} qft={w_upd['qf_tree_loss']:.4f} s_adv={w_upd['s_adv']:.2f}"
-            + (f" replay_err={w_upd['max_replay_err']:.2e}" if use_search_now and r == args.search_start_round else ""),
-            flush=True,
-        )
-
-        if r % args.eval_every == 0 or r == args.rounds:
-            ev0 = evaluate_stage2_whole_game(
-                teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
-                w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16, num_threads=args.num_threads,
-            )
-            ev_rec: dict[str, Any] = {"round": r, "no_search": ev0}
+        nt_p = sum(p.numel() for p in teacher.parameters())
+        nw_p = sum(p.numel() for p in ctrl.parameters())
+        if is_main:
             print(
-                f"  >>> [EVAL R{r:03d} NO-SEARCH] A1={ev0['act1_clears']}/{ev0['games']} ({100*ev0['act1_clears']/ev0['games']:.1f}%) "
-                f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} p50={ev0['floor_p50']:.0f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s)",
+                f"[Wave-WMT Stage2 v2 From-Scratch | world={world_size}] TeacherV2={nt_p:,} + WMT={nw_p:,} (NO Student, NO MCTS!) | "
+                f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} wd={args.weight_decay:.0e} | "
+                f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round} "
+                f"backup={args.backup_mode} global1468={args.global_memory_readout} is_ppo={args.is_ppo_on_searched}",
                 flush=True,
             )
+
+        rcfg = C.RewardConfig()
+        rcfg.enable_act4 = True
+        rcfg.force_last_chance_keys = True
+        rcfg.heavenly_punishment = True
+        env = _make_vec_env(
+            args.num_envs,
+            ascension=20,
+            base_seed=args.seed + rank * 1000000007,
+            num_threads=args.num_threads,
+            reward_config=rcfg,
+            character="ironclad",
+        )
+        if args.resume_dir:
+            if loaded_env_replay is not None and hasattr(env, "load_replay_state"):
+                env.load_replay_state(loaded_env_replay)
+                if is_main:
+                    print(f"[Wave-WMT Stage2 DDP] restored in-flight env_replay on all {world_size} ranks", flush=True)
+            elif not args.allow_env_reset:
+                raise RuntimeError("Resume checkpoint missing env_replay; pass --allow-env-reset to reset in-flight envs.")
+        pool = C.CombatSearchPool(args.num_envs, max_nodes=max(4, 1 + args.w_max * args.k_wave + 2), max_worlds=6, max_forced_chain=8)
+        pbank = TeacherPrefixBank(args.num_envs, device)
+
+        nonce_counter = [24681357 + rank * 10000019]
+        rng_np = np.random.default_rng(args.seed + 13 + rank * 997)
+        if loaded_rng_state is not None:
+            if loaded_rng_state["torch_rng"] is not None:
+                torch.set_rng_state(loaded_rng_state["torch_rng"].cpu())
+            if device.type == "cuda" and loaded_rng_state["cuda_rng"] is not None:
+                torch.cuda.set_rng_state(loaded_rng_state["cuda_rng"].cpu(), device=device)
+            if loaded_rng_state["np_rng"] is not None:
+                rng_np.bit_generator.state = loaded_rng_state["np_rng"]
+            if loaded_rng_state["nonce_counter"] is not None:
+                nonce_counter[0] = int(loaded_rng_state["nonce_counter"])
+        history: dict[str, Any] = {"args": vars(args), "world_size": world_size, "rounds": [], "evals": []}
+        hist_path = os.path.join(args.out_dir, "history.json")
+        if is_main and args.resume_dir and os.path.exists(hist_path):
+            with open(hist_path) as f:
+                history = json.load(f)
+
+        for r in range(start_round, args.rounds + 1):
+            t_r0 = time.perf_counter()
+            B, H = args.num_envs, args.horizon
+            rew_buf = np.zeros((H, B), dtype=np.float32)
+            term_buf = np.zeros((H, B), dtype=bool)
+            trunc_buf = np.zeros((H, B), dtype=bool)
+            val_buf = np.zeros((H, B), dtype=np.float32)
+
+            upper_buf: list[dict[str, Any]] = []
+            combat_buf: list[dict[str, Any]] = []
+            exit_buf: list[dict[str, Any]] = []
+            wmt_records: list[RootSearchRecord] = []
+            r_stats = {
+                "multi_roots": 0, "zero_search_roots": 0, "searched_roots": 0,
+                "total_waves": 0, "total_sim_nodes": 0, "total_worlds": 0,
+                "commit_flips_on_searched": 0,
+            }
+
+            use_search_now = (args.w_max > 0) and (r >= args.search_start_round)
+            in_wmt_warmup = use_search_now and (r < args.search_start_round + args.wmt_warmup_rounds)
+            cur_eta = 0.0 if in_wmt_warmup else eta
+
+            pbank.reset_round_store()
+            teacher.eval()
+            ctrl.eval()
+
+            for t in range(H):
+                phases, versions, _, _, _ = env.get_phases_and_versions()
+                actions = np.zeros(B, dtype=np.int32)
+                v_step = np.zeros(B, dtype=np.float32)
+
+                u_slots = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+                c_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+                e_slots = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+
+                if len(u_slots) > 0:
+                    uo = env.encode_upper_batch(u_slots)
+                    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        u_out = teacher.forward_upper(_to_device_dict(uo, device))
+                    u_logits = u_out["logits"].float()
+                    u_lp_all = F.log_softmax(u_logits, dim=-1)
+                    u_choice = torch.distributions.Categorical(logits=u_logits).sample()
+                    u_lp = u_lp_all[torch.arange(len(u_slots), device=device), u_choice].cpu().numpy()
+                    u_choice_np = u_choice.cpu().numpy()
+                    u_val_np = u_out["value"].float().cpu().numpy()
+                    for k, sid in enumerate(u_slots):
+                        a_slot = int(u_choice_np[k])
+                        actions[sid] = int(uo["legal_action_id"][k, a_slot])
+                        v_step[sid] = float(u_val_np[k])
+                        upper_buf.append({
+                            "t": t, "sid": int(sid), "obs": {kk: vv[k].copy() for kk, vv in uo.items()},
+                            "act": a_slot, "old_lp": float(u_lp[k]),
+                        })
+
+                if len(e_slots) > 0:
+                    pbank.sync_slots(env, teacher, e_slots, versions, use_bf16, store_cpu=True)
+                    e_obs_np = env.encode_exit_batch(e_slots)
+                    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        _, e_v, _ = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
+                    e_v_np = e_v.float().cpu().numpy()
+                    for k, sid in enumerate(e_slots):
+                        v_step[sid] = float(e_v_np[k])
+                        exit_buf.append({
+                            "t": t, "sid": int(sid), "pref_ref": int(pbank.prefix_ref[sid]),
+                            "obs": {kk: vv[k].copy() for kk, vv in e_obs_np.items()},
+                        })
+
+                if len(c_slots) > 0:
+                    pbank.sync_slots(env, teacher, c_slots, versions, use_bf16, store_cpu=True)
+                    w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32) if in_wmt_warmup else None
+                    cres = run_stage2_combat_batch(
+                        env, pool, pbank, teacher, ctrl, c_slots,
+                        w_max=(args.w_max if use_search_now else 0),
+                        k_wave=args.k_wave, eta=cur_eta, nonce_counter=nonce_counter,
+                        device=device, use_bf16=use_bf16, deterministic=False,
+                        w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
+                        eval_stats=(r_stats if use_search_now else None),
+                    )
+                    actions[c_slots] = cres["chosen_action_ids"]
+                    v_step[c_slots] = cres["root_v_np"]
+                    wmt_records.extend(cres["records"])
+                    ro = cres["root_obs_np"]
+                    for k, sid in enumerate(c_slots):
+                        combat_buf.append({
+                            "t": t, "sid": int(sid), "pref_ref": int(pbank.prefix_ref[sid]),
+                            "obs": {kk: vv[k].copy() for kk, vv in ro.items()},
+                            "act": int(cres["chosen_action_slots"][k]),
+                            "old_lp": float(cres["prior_action_logps"][k]),
+                            "beh_lp": float(cres["behavior_action_logps"][k]),
+                            "searched": bool(cres["searched_flags"][k]),
+                            "target_probs": cres["commit_probs_all"][k].copy() if cres["searched_flags"][k] else None,
+                        })
+
+                rews, dones, truncs, _, _ = env.step_all(actions, True)
+                rew_buf[t] = rews
+                term_buf[t] = dones != 0
+                trunc_buf[t] = truncs != 0
+                val_buf[t] = v_step
+
+            # Bootstrap final values for untouched original whole-game GAE (lambda=0.985)
+            phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
+            v_next = np.zeros(B, dtype=np.float32)
+            u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
+            c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
+            e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                if len(u_end) > 0:
+                    v_next[u_end] = teacher.forward_upper(_to_device_dict(env.encode_upper_batch(u_end), device))["value"].float().cpu().numpy()
+                if len(c_end) > 0:
+                    pbank.sync_slots(env, teacher, c_end, versions_end, use_bf16, store_cpu=False)
+                    v_next[c_end] = teacher.forward_combat_prior(pbank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))["value"].float().cpu().numpy()
+                if len(e_end) > 0:
+                    pbank.sync_slots(env, teacher, e_end, versions_end, use_bf16, store_cpu=False)
+                    _, ev_end, _ = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
+                    v_next[e_end] = ev_end.float().cpu().numpy()
+
+            g_real_buf, adv_buf = compute_whole_game_gae(rew_buf, val_buf, v_next, term_buf, trunc_buf, gae_lam=0.985)
+
+            for s in upper_buf:
+                s["adv"] = float(adv_buf[s["t"], s["sid"]])
+                s["ret"] = float(g_real_buf[s["t"], s["sid"]])
+            for s in combat_buf:
+                s["adv"] = float(adv_buf[s["t"], s["sid"]])
+                s["ret"] = float(g_real_buf[s["t"], s["sid"]])
+            for s in exit_buf:
+                s["ret"] = float(g_real_buf[s["t"], s["sid"]])
+            for rec in wmt_records:
+                rec.g_real = float(g_real_buf[rec.step_t, rec.slot_id])
+
+            t_col = time.perf_counter() - t_r0
+            t_u0 = time.perf_counter()
+            pbank.release_gpu_cache()
+
+            prog_ent = min(1.0, float(max(0, r - 1)) / max(1, args.rounds))
+            cur_ent = args.ent_start + (args.ent_end - args.ent_start) * prog_ent
+            t_upd = ppo_update_teacher_stage2(
+                teacher, opt_adam, opt_muon,
+                round_prefixes=pbank.round_prefixes,
+                upper_samples=upper_buf, combat_samples=combat_buf, exit_samples=exit_buf,
+                device=device, use_bf16=use_bf16,
+                epochs=args.ppo_epochs,
+                macro_batch=args.macro_batch,
+                micro_batch=args.micro_batch,
+                ent_coef=cur_ent,
+                prior_distill_coef=args.prior_distill_coef,
+                is_ppo_on_searched=args.is_ppo_on_searched,
+                is_ratio_cap=args.is_ratio_cap,
+                rng_seed=args.seed + r * 997 + rank * 37,
+                world_size=world_size,
+            )
+
+            w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
             if use_search_now:
-                evw = evaluate_stage2_whole_game(
-                    teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
-                    w_max=args.w_max, k_wave=args.k_wave, eta=eta, device=device, use_bf16=use_bf16, num_threads=args.num_threads,
-                )
-                ci = run_causal_intervention_check(ctrl, wmt_records, device, use_bf16)
-                ev_rec["wave_wmt"] = evw
-                ev_rec["causal"] = ci
+                wmt_mb = 256
+                local_wmt_steps = sum(1 for st in range(0, len(wmt_records), wmt_mb) if min(wmt_mb, len(wmt_records) - st) >= 8)
+                if world_size > 1:
+                    ws_t = torch.tensor([local_wmt_steps], dtype=torch.int64, device=device)
+                    dist.all_reduce(ws_t, op=dist.ReduceOp.MIN)
+                    sync_wmt_steps = int(ws_t.item())
+                else:
+                    sync_wmt_steps = local_wmt_steps
+                if sync_wmt_steps > 0:
+                    w_upd = ppo_update_wmt(
+                        ctrl, opt_wmt, wmt_records,
+                        eta=cur_eta, k_wave=args.k_wave, device=device, use_bf16=use_bf16,
+                        open_loop=False, ent_coef_commit=0.0,
+                        q_real_weight=0.0, backup_mode=args.backup_mode, kl_backup_beta=args.kl_backup_beta,
+                        verify_logp_replay=(r == args.search_start_round),
+                        grad_sync_fn=(lambda m: _sync_module_grads(m, device, world_size)) if world_size > 1 else None,
+                        max_steps_per_epoch=sync_wmt_steps if world_size > 1 else None,
+                        adv_norm_fn=(lambda a: _global_mean_std(a, device, world_size)) if world_size > 1 else None,
+                        rng_seed=args.seed + r * 131 + rank * 17,
+                    )
+                    if r == args.search_start_round:
+                        err_val = float(w_upd["max_replay_err"])
+                        if world_size > 1:
+                            et = torch.tensor([err_val], dtype=torch.float64, device=device)
+                            dist.all_reduce(et, op=dist.ReduceOp.MAX)
+                            err_val = float(et.item())
+                            w_upd["max_replay_err"] = err_val
+                        if err_val > 0.05:
+                            raise RuntimeError(f"Stage2 WMT log-prob replay check FAILED: {err_val:.4f}")
+            t_upd_s = time.perf_counter() - t_u0
+
+            eps = env.drain_completed()
+            ep_cnt = len(eps)
+            ep_fl_sum = float(sum(e["end_floor"] for e in eps))
+            ep_a2 = sum(1 for e in eps if e["end_act"] >= 3)
+            ep_a3 = sum(e["act3_clear"] for e in eps)
+
+            agg_vec = torch.tensor(
+                [
+                    float(r_stats["multi_roots"]),
+                    float(r_stats["total_sim_nodes"]),
+                    float(r_stats["zero_search_roots"]),
+                    float(ep_cnt),
+                    ep_fl_sum,
+                    float(ep_a2),
+                    float(ep_a3),
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
+            if world_size > 1:
+                dist.all_reduce(agg_vec, op=dist.ReduceOp.SUM)
+
+            g_mr = max(float(agg_vec[0].item()), 1.0)
+            avg_nodes = float(agg_vec[1].item()) / g_mr if use_search_now else 0.0
+            pct_z = 100.0 * float(agg_vec[2].item()) / g_mr if use_search_now else 100.0
+            if use_search_now and not in_wmt_warmup:
+                eta = update_budget_dual(eta, avg_nodes, args.target_budget, lr=0.12, eta_min=1e-6, eta_max=0.05)
+
+            g_ep_n = int(agg_vec[3].item())
+            ep_fl = float(agg_vec[4].item()) / max(g_ep_n, 1)
+            g_ep_a2 = int(agg_vec[5].item())
+            g_ep_a3 = int(agg_vec[6].item())
+
+            if is_main:
+                row = {"round": r, "col_s": t_col, "upd_s": t_upd_s, "nodes": avg_nodes, "pct_zero": pct_z, "eta": cur_eta, "ep_n": g_ep_n, "ep_fl": ep_fl, "ep_a2": g_ep_a2, "ep_a3": g_ep_a3, **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"]}
+                history["rounds"].append(row)
                 print(
-                    f"  >>> [EVAL R{r:03d} WAVE-WMT ] A1={evw['act1_clears']}/{evw['games']} ({100*evw['act1_clears']/evw['games']:.1f}%) "
-                    f"A2={evw['act2_clears']} A3={evw['act3_clears']} HW={evw['heart_wins']} fl={evw['avg_floor']:.2f} p50={evw['floor_p50']:.0f} rew={evw['avg_reward']:.4f} | "
-                    f"nodes={evw['avg_nodes']:.2f} zero={evw['pct_zero']:.1f}% flip={evw['flip_pct']:.1f}% CAUSAL={ci['argmax_flip_pct']:.1f}% ({evw['wall_s']:.1f}s)",
+                    f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | ep={g_ep_n} fl={ep_fl:.1f} a2={g_ep_a2} a3={g_ep_a3} | "
+                    f"u_vf={t_upd['u_vf']:.2f} c_vf={t_upd['c_vf']:.2f} c_kl={t_upd['c_dist']:.3f} e_vf={t_upd['e_vf']:.2f} kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} | "
+                    f"nodes={avg_nodes:.2f} zero={pct_z:.0f}% eta={cur_eta:.5f} qft={w_upd['qf_tree_loss']:.4f} s_adv={w_upd['s_adv']:.2f}"
+                    + (f" replay_err={w_upd['max_replay_err']:.2e}" if use_search_now and r == args.search_start_round else ""),
                     flush=True,
                 )
-            history["evals"].append(ev_rec)
-            torch.save(
-                {"round": r, "mcfg": asdict(mcfg), "wcfg": asdict(wcfg), "teacher": teacher.state_dict(), "ctrl": ctrl.state_dict(), "eta": eta},
-                os.path.join(args.out_dir, f"stage2_r{r:03d}.pt"),
-            )
-            with open(os.path.join(args.out_dir, "history.json"), "w") as f:
-                json.dump(history, f, indent=2)
+
+            if r % args.eval_every == 0 or r == args.rounds:
+                ev0 = evaluate_stage2_whole_game(
+                    teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+                    w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
+                    num_threads=args.num_threads, rank=rank, world_size=world_size,
+                )
+                ev_rec: dict[str, Any] = {"round": r, "no_search": ev0}
+                if is_main:
+                    print(
+                        f"  >>> [EVAL R{r:03d} NO-SEARCH] A1={ev0['act1_clears']}/{ev0['games']} ({100*ev0['act1_clears']/ev0['games']:.1f}%) "
+                        f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} p50={ev0['floor_p50']:.0f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s)",
+                        flush=True,
+                    )
+                if use_search_now:
+                    evw = evaluate_stage2_whole_game(
+                        teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+                        w_max=args.w_max, k_wave=args.k_wave, eta=eta, device=device, use_bf16=use_bf16,
+                        num_threads=args.num_threads, rank=rank, world_size=world_size,
+                    )
+                    if is_main:
+                        ci = run_causal_intervention_check(ctrl, wmt_records, device, use_bf16)
+                        ev_rec["wave_wmt"] = evw
+                        ev_rec["causal"] = ci
+                        print(
+                            f"  >>> [EVAL R{r:03d} WAVE-WMT ] A1={evw['act1_clears']}/{evw['games']} ({100*evw['act1_clears']/evw['games']:.1f}%) "
+                            f"A2={evw['act2_clears']} A3={evw['act3_clears']} HW={evw['heart_wins']} fl={evw['avg_floor']:.2f} p50={evw['floor_p50']:.0f} rew={evw['avg_reward']:.4f} | "
+                            f"nodes={evw['avg_nodes']:.2f} zero={evw['pct_zero']:.1f}% flip={evw['flip_pct']:.1f}% CAUSAL={ci['argmax_flip_pct']:.1f}% ({evw['wall_s']:.1f}s)",
+                            flush=True,
+                        )
+                # Lossless per-rank checkpoint (includes optimizer states, RNGs, nonce, + in-flight env_replay)
+                env_replay = env.get_replay_state() if hasattr(env, "get_replay_state") else None
+                rank_ckpt_tmp = os.path.join(rank_dir, f"stage2_r{r:03d}.pt.tmp")
+                rank_ckpt = os.path.join(rank_dir, f"stage2_r{r:03d}.pt")
+                torch.save(
+                    {
+                        "round": r,
+                        "world_size": world_size,
+                        "mcfg": asdict(mcfg),
+                        "wcfg": asdict(wcfg),
+                        "teacher": teacher.state_dict(),
+                        "ctrl": ctrl.state_dict(),
+                        "opt_adam": opt_adam.state_dict(),
+                        "opt_muon": opt_muon.state_dict() if opt_muon is not None else None,
+                        "opt_wmt": opt_wmt.state_dict(),
+                        "eta": eta,
+                        "env_replay": env_replay,
+                        "torch_rng": torch.get_rng_state().cpu(),
+                        "cuda_rng": torch.cuda.get_rng_state(device).cpu() if device.type == "cuda" else None,
+                        "np_rng": rng_np.bit_generator.state,
+                        "nonce_counter": int(nonce_counter[0]),
+                    },
+                    rank_ckpt_tmp,
+                )
+                os.replace(rank_ckpt_tmp, rank_ckpt)
+                if world_size > 1:
+                    dist.barrier()
+                if is_main:
+                    history["evals"].append(ev_rec)
+                    top_tmp = os.path.join(args.out_dir, f"stage2_r{r:03d}.pt.tmp")
+                    top_ckpt = os.path.join(args.out_dir, f"stage2_r{r:03d}.pt")
+                    torch.save(
+                        {"round": r, "mcfg": asdict(mcfg), "wcfg": asdict(wcfg), "teacher": teacher.state_dict(), "ctrl": ctrl.state_dict(), "eta": eta},
+                        top_tmp,
+                    )
+                    os.replace(top_tmp, top_ckpt)
+                    with open(hist_path, "w") as f:
+                        json.dump(history, f, indent=2)
+                    man_tmp = os.path.join(args.out_dir, "latest_committed.json.tmp")
+                    man_path = os.path.join(args.out_dir, "latest_committed.json")
+                    with open(man_tmp, "w") as f:
+                        json.dump({"round": r, "world_size": world_size}, f)
+                    os.replace(man_tmp, man_path)
+                if world_size > 1:
+                    dist.barrier()
+    finally:
+        if world_size > 1 and dist.is_initialized():
+            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

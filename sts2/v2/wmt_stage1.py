@@ -760,6 +760,10 @@ def ppo_update_wmt(
     backup_mode: str = "kl_prior",
     kl_backup_beta: float = 10.0,
     verify_logp_replay: bool = False,
+    grad_sync_fn: Any = None,
+    max_steps_per_epoch: int | None = None,
+    adv_norm_fn: Any = None,
+    rng_seed: int = 12345,
 ) -> dict[str, float]:
     """Node-once, wave-batched PPO update over full-suffix real-outcome advantages."""
     R = len(records)
@@ -788,17 +792,23 @@ def ppo_update_wmt(
                 all_pg_advs.append(float(adv_np[wi_idx]))
 
     flat_adv = np.array(all_pg_advs, dtype=np.float32) if all_pg_advs else np.zeros(1, dtype=np.float32)
-    adv_mean = float(flat_adv.mean())
-    adv_std = float(flat_adv.std()) + 1e-6
+    if adv_norm_fn is not None:
+        adv_mean, adv_std = adv_norm_fn(flat_adv)
+    else:
+        adv_mean = float(flat_adv.mean())
+        adv_std = float(flat_adv.std()) + 1e-6
 
     ctrl.train()
-    rng = np.random.default_rng(12345)
+    rng = np.random.default_rng(rng_seed)
     tot_pg, tot_vf, tot_qfr, tot_qft, tot_ent, tot_kl, n_mb = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
     max_replay_err = 0.0
 
     for ep in range(epochs):
         perm = rng.permutation(R)
+        steps_ep = 0
         for start in range(0, R, minibatch_roots):
+            if max_steps_per_epoch is not None and steps_ep >= max_steps_per_epoch:
+                break
             mb_idx = perm[start : start + minibatch_roots]
             B = len(mb_idx)
             if B < 8:
@@ -1084,8 +1094,11 @@ def ppo_update_wmt(
             )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            if grad_sync_fn is not None:
+                grad_sync_fn(ctrl)
             torch.nn.utils.clip_grad_norm_(ctrl.parameters(), 1.0)
             optimizer.step()
+            steps_ep += 1
 
             tot_pg += float((pg_sum / float(B)).item())
             tot_vf += float(vf_term.item())
