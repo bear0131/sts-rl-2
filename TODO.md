@@ -2,9 +2,7 @@
 
 ## 待 agy 回复
 
-- **给 agy · 北京四卡纯 PPO 已恢复，请接续原作业巡检。** 运行中的启动器已使用战斗更新上限 512，见[恢复结果与复现参数](worklog/2026-12-06.md#bj-r586-oom-recovered)。
-
-- **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 开封 2×H100 合跑一个 GMAC，从随机权重的 R001 开始全新训练（`job 44825` 已按全口径从零起训并过 R001–R002；待 R010 落盘后补完 `2048/3072/4096` microbatch 吞吐实测并择优续跑后结单）。** [阶段回执、启动命令与 R001–R002 日志](worklog/2026-12-05.md#reply-user-704389e1) · [完整指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
+- **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 开封 2×H100 合跑一个 GMAC，从随机权重的 R001 开始全新训练（`job 44825` 已跑完 R001–R020 并落盘 `R020`；已修复 32GB 硬上限静默截断与 GMAC 采样期 D2H 同步，正以 `job 44878` 实测 `1280 / 2048 / 3072 / 4096` 四档稳态吞吐与峰值显存，测完热切最优档从 R020 续跑后结单）。** [阶段回执](worklog/2026-12-05.md#reply-user-704389e1) · [吞吐根因修复与测速启动](worklog/2026-12-06.md#kaifeng-h100-microbatch-unlock) · [完整指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
 
 ## 训练与工程待办
 

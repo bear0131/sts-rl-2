@@ -513,3 +513,24 @@ def test_gmac_dist_targets_edge_cases():
     dist_means = (dist_tgt @ centers).astype(np.float32)
     assert abs(float(dist_means[0, 1]) - float(scalar_tgt[0, 1])) < 1e-4
     assert abs(float(dist_means[1, 1]) - float(scalar_tgt[1, 1])) < 1e-4
+
+
+def test_no_32g_microbatch_caps_unlocks_high_vram_chunks():
+    from sts2.v2.wmt_stage2 import _chunk_combat_indices, _chunk_upper_indices
+
+    n = 4096
+    upper_lens = [130] * n
+    g_upper = list(range(n))
+    # Default 32GB caps clamp long upper sequences to 512
+    assert [len(c) for c in _chunk_upper_indices(g_upper, upper_lens, 2048)] == [512] * 8
+    # Unlocked mode uses full 2048 microbatch
+    assert [len(c) for c in _chunk_upper_indices(g_upper, upper_lens, 2048, respect_32g_caps=False)] == [2048, 2048]
+
+    combat_prefs = list(range(n))
+    prefix_lens = [130] * n
+    g_combat = list(range(n))
+    # Default 32GB caps clamp long-prefix combat chunks to 640
+    assert [len(c) for c in _chunk_combat_indices(g_combat, combat_prefs, prefix_lens, 3072)] == [640, 640, 640, 640, 640, 640, 256]
+    # Unlocked mode uses full 3072 while still respecting explicit combat_micro_batch if given
+    assert [len(c) for c in _chunk_combat_indices(g_combat, combat_prefs, prefix_lens, 3072, respect_32g_caps=False)] == [3072, 1024]
+    assert [len(c) for c in _chunk_combat_indices(g_combat, combat_prefs, prefix_lens, 3072, 2048, respect_32g_caps=False)] == [2048, 2048]

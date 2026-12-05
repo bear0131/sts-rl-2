@@ -287,10 +287,16 @@ def _build_room_grouped_splits(
     return [(groups_u[g], groups_c[g], groups_e[g]) for g in range(n_groups)]
 
 
-def _chunk_upper_indices(g_upper: list[int], upper_seq_lens: list[int], mb_size: int) -> list[list[int]]:
+def _chunk_upper_indices(
+    g_upper: list[int],
+    upper_seq_lens: list[int],
+    mb_size: int,
+    *,
+    respect_32g_caps: bool = True,
+) -> list[list[int]]:
     if not g_upper:
         return []
-    if mb_size <= 512:
+    if (not respect_32g_caps) or mb_size <= 512:
         return [g_upper[s0 : s0 + mb_size] for s0 in range(0, len(g_upper), mb_size)]
     max_short = min(mb_size, 1024)
     chunks: list[list[int]] = []
@@ -318,13 +324,15 @@ def _chunk_combat_indices(
     prefix_s_lens: list[int],
     mb_size: int,
     combat_micro_batch: int | None = None,
+    *,
+    respect_32g_caps: bool = True,
 ) -> list[list[int]]:
     if combat_micro_batch is not None and combat_micro_batch < 1:
         raise ValueError("combat_micro_batch must be positive")
     row_cap = mb_size if combat_micro_batch is None else min(mb_size, combat_micro_batch)
     if not g_combat:
         return []
-    if mb_size <= 768 or row_cap <= 640:
+    if (not respect_32g_caps) or mb_size <= 768 or row_cap <= 640:
         return [g_combat[s0 : s0 + row_cap] for s0 in range(0, len(g_combat), row_cap)]
     chunks: list[list[int]] = []
     cur: list[int] = []
@@ -720,8 +728,8 @@ def run_stage2_combat_batch(
             root_legal_ids[row_arange, np.clip(chosen_action_slots, 0, root_legal_ids.shape[1] - 1)],
             0,
         ).astype(np.int32)
-        root_v_probs_np = (
-            F.softmax(t_out["value_logits"].float(), dim=-1).cpu().numpy().astype(np.float32, copy=False)
+        root_v_probs_t = (
+            F.softmax(t_out["value_logits"].float(), dim=-1)
             if return_value_probs
             else None
         )
@@ -732,7 +740,7 @@ def run_stage2_combat_batch(
             "prior_action_logps": prior_action_logps,
             "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
-            "root_v_probs_np": root_v_probs_np,
+            "root_v_probs_t": root_v_probs_t,
             "commit_probs_all": None,
             "searched_flags": searched_flags,
             "records": records,
@@ -763,8 +771,8 @@ def run_stage2_combat_batch(
     root_prior_all = t_out["prior_logits"].float()
     root_v_all = t_out["value"].float()
     root_v_np = root_v_all.cpu().numpy()
-    root_v_probs_np = (
-        F.softmax(t_out["value_logits"].float(), dim=-1).cpu().numpy().astype(np.float32, copy=False)
+    root_v_probs_t = (
+        F.softmax(t_out["value_logits"].float(), dim=-1)
         if return_value_probs
         else None
     )
@@ -787,7 +795,7 @@ def run_stage2_combat_batch(
             "prior_action_logps": prior_action_logps,
             "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
-            "root_v_probs_np": root_v_probs_np,
+            "root_v_probs_t": root_v_probs_t,
             "commit_probs_all": commit_probs_all,
             "searched_flags": searched_flags,
             "records": records,
@@ -1238,7 +1246,7 @@ def run_stage2_combat_batch(
         "prior_action_logps": prior_action_logps,
         "behavior_action_logps": behavior_action_logps,
         "root_v_np": root_v_np,
-        "root_v_probs_np": root_v_probs_np,
+        "root_v_probs_t": root_v_probs_t,
         "commit_probs_all": commit_probs_all,
         "searched_flags": searched_flags,
         "records": records,
@@ -1279,6 +1287,7 @@ def ppo_update_teacher_stage2(
     macro_batch: int = 4096,
     micro_batch: int = 512,
     combat_micro_batch: int | None = None,
+    respect_32g_caps: bool = True,
     clip_eps: float = 0.2,
     value_coef: float = 1.0,
     upper_policy_weight: float = 1.5,
@@ -1536,7 +1545,9 @@ def ppo_update_teacher_stage2(
                         flat_upper_pg_valid[idx_arr].astype(np.float32, copy=False),
                     )
 
-                u_chunks = _chunk_upper_indices(g_upper, upper_seq_lens, micro_batch)
+                u_chunks = _chunk_upper_indices(
+                    g_upper, upper_seq_lens, micro_batch, respect_32g_caps=respect_32g_caps
+                )
                 u_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(u_chunks) > 1) else None
                 u_fut = u_pool.submit(_prep_upper, u_chunks[0]) if u_pool is not None else None
                 for ui, chunk in enumerate(u_chunks):
@@ -1604,7 +1615,10 @@ def ppo_update_teacher_stage2(
                         srch_np, flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False), tp_np,
                     )
 
-                c_chunks = _chunk_combat_indices(g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch)
+                c_chunks = _chunk_combat_indices(
+                    g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
+                    respect_32g_caps=respect_32g_caps,
+                )
                 c_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(c_chunks) > 1) else None
                 c_fut = c_pool.submit(_prep_combat, c_chunks[0]) if c_pool is not None else None
                 for ci, chunk in enumerate(c_chunks):
@@ -2062,8 +2076,8 @@ def _shift_probs_batch(
 def compute_dual_clock_gmac_dist_targets(
     phases_buf: np.ndarray,
     rew_buf: np.ndarray,
-    probs_buf: np.ndarray,
-    probs_next: np.ndarray,
+    probs_buf: np.ndarray | torch.Tensor,
+    probs_next: np.ndarray | torch.Tensor,
     term_buf: np.ndarray,
     trunc_buf: np.ndarray,
     *,
@@ -2095,7 +2109,11 @@ def compute_dual_clock_gmac_dist_targets(
     phases_t = torch.from_numpy(phases_buf.astype(np.int8, copy=False)).to(device=dev)
     rew_t_all = torch.from_numpy(rew_buf.astype(np.float32, copy=False)).to(device=dev)
     rew_f64_all = torch.from_numpy(rew_buf.astype(np.float64, copy=False)).to(device=dev)
-    probs_t_all = torch.from_numpy(probs_buf.astype(np.float32, copy=False)).to(device=dev)
+    probs_t_all = (
+        probs_buf.to(device=dev, dtype=torch.float32)
+        if isinstance(probs_buf, torch.Tensor)
+        else torch.from_numpy(probs_buf.astype(np.float32, copy=False)).to(device=dev)
+    )
     probs_t_all = probs_t_all / probs_t_all.sum(dim=-1, keepdim=True).clamp_min(1e-8)
     done_t_all = torch.from_numpy(term_buf.astype(np.bool_, copy=False)).to(device=dev)
     trunc_t_all = torch.from_numpy(trunc_buf.astype(np.bool_, copy=False)).to(device=dev)
@@ -2105,7 +2123,11 @@ def compute_dual_clock_gmac_dist_targets(
         else None
     )
 
-    next_probs = torch.from_numpy(probs_next.astype(np.float32, copy=False)).to(device=dev)
+    next_probs = (
+        probs_next.to(device=dev, dtype=torch.float32)
+        if isinstance(probs_next, torch.Tensor)
+        else torch.from_numpy(probs_next.astype(np.float32, copy=False)).to(device=dev)
+    )
     next_probs = next_probs / next_probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
     next_ph = (
         torch.from_numpy(next_phases.astype(np.int8, copy=False)).to(device=dev)
@@ -2237,6 +2259,7 @@ def main() -> None:
     ap.add_argument("--macro-batch", type=int, default=4096)
     ap.add_argument("--micro-batch", type=int, default=512)
     ap.add_argument("--combat-micro-batch", type=int, help="Additional row cap for combat PPO microbatches within each optimizer update")
+    ap.add_argument("--no-32g-microbatch-caps", action="store_true", default=False, help="Disable 32GB-tuned 512/768/1024 microbatch auto-caps on high-VRAM GPUs (e.g. H100 80GB)")
     ap.add_argument("--upper-policy-weight", type=float, default=1.5)
     ap.add_argument("--ent-start", type=float, default=0.012)
     ap.add_argument("--ent-end", type=float, default=0.002)
@@ -2560,7 +2583,11 @@ def main() -> None:
             trunc_buf = np.zeros((H, B), dtype=bool)
             val_buf = np.zeros((H, B), dtype=np.float32)
             use_gmac_critic = args.critic_target_mode == "gmac"
-            probs_buf = np.zeros((H, B, teacher.value_head.n_bins), dtype=np.float32) if use_gmac_critic else None
+            probs_buf_t = (
+                torch.zeros((H, B, teacher.value_head.n_bins), dtype=torch.float32, device=device)
+                if use_gmac_critic
+                else None
+            )
 
             upper_records: list[dict[str, Any]] = []
             combat_records: list[dict[str, Any]] = []
@@ -2617,8 +2644,9 @@ def main() -> None:
                     c_u_s += time.perf_counter() - t0
                     actions[u_slots] = uo["legal_action_id"][np.arange(len(u_slots)), u_choice_np]
                     v_step[u_slots] = u_val_np
-                    if probs_buf is not None:
-                        probs_buf[t, u_slots] = F.softmax(u_out["value_logits"].float(), dim=-1).cpu().numpy()
+                    if probs_buf_t is not None:
+                        u_idx_t = torch.from_numpy(u_slots).to(device=device, dtype=torch.long)
+                        probs_buf_t[t].index_copy_(0, u_idx_t, F.softmax(u_out["value_logits"].float(), dim=-1))
                     upper_multi_buf[t, u_slots] = uo["n_legal"] >= 2
                     upper_records.append({
                         "t": t, "slots": u_slots, "obs": uo, "act": u_choice_np, "old_lp": u_lp,
@@ -2632,8 +2660,9 @@ def main() -> None:
                     e_v_np = e_v.float().cpu().numpy().astype(np.float32)
                     c_e_s += time.perf_counter() - t0
                     v_step[e_slots] = e_v_np
-                    if probs_buf is not None:
-                        probs_buf[t, e_slots] = F.softmax(e_v_logits.float(), dim=-1).cpu().numpy()
+                    if probs_buf_t is not None:
+                        e_idx_t = torch.from_numpy(e_slots).to(device=device, dtype=torch.long)
+                        probs_buf_t[t].index_copy_(0, e_idx_t, F.softmax(e_v_logits.float(), dim=-1))
                     exit_records.append({
                         "t": t, "slots": e_slots, "pref_refs": pbank.prefix_ref[e_slots].copy(), "obs": e_obs_np,
                     })
@@ -2653,8 +2682,9 @@ def main() -> None:
                     c_c_s += time.perf_counter() - t0
                     actions[c_slots] = cres["chosen_action_ids"]
                     v_step[c_slots] = cres["root_v_np"]
-                    if probs_buf is not None:
-                        probs_buf[t, c_slots] = cres["root_v_probs_np"]
+                    if probs_buf_t is not None:
+                        c_idx_t = torch.from_numpy(c_slots).to(device=device, dtype=torch.long)
+                        probs_buf_t[t].index_copy_(0, c_idx_t, cres["root_v_probs_t"])
                     wmt_records.extend(cres["records"])
                     srch_f = cres["searched_flags"]
                     combat_records.append({
@@ -2681,7 +2711,11 @@ def main() -> None:
             # Bootstrap final values for untouched whole-game GAE (gamma=1.0)
             phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
             v_next = np.zeros(B, dtype=np.float32)
-            probs_next = np.zeros((B, teacher.value_head.n_bins), dtype=np.float32) if use_gmac_critic else None
+            probs_next_t = (
+                torch.zeros((B, teacher.value_head.n_bins), dtype=torch.float32, device=device)
+                if use_gmac_critic
+                else None
+            )
             u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
             c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
             e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
@@ -2690,20 +2724,29 @@ def main() -> None:
                     uo_end = env.encode_upper_batch(u_end)
                     u_end_out = teacher.forward_upper(_to_device_dict(uo_end, device), map_max_len=_map_max_len_np(uo_end))
                     v_next[u_end] = u_end_out["value"].float().cpu().numpy()
-                    if probs_next is not None:
-                        probs_next[u_end] = F.softmax(u_end_out["value_logits"].float(), dim=-1).cpu().numpy()
+                    if probs_next_t is not None:
+                        probs_next_t.index_copy_(
+                            0, torch.from_numpy(u_end).to(device=device, dtype=torch.long),
+                            F.softmax(u_end_out["value_logits"].float(), dim=-1),
+                        )
                 if len(c_end) > 0:
                     pbank.sync_slots(env, teacher, c_end, versions_end, use_bf16, store_cpu=False)
                     c_end_out = teacher.forward_combat_prior(pbank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))
                     v_next[c_end] = c_end_out["value"].float().cpu().numpy()
-                    if probs_next is not None:
-                        probs_next[c_end] = F.softmax(c_end_out["value_logits"].float(), dim=-1).cpu().numpy()
+                    if probs_next_t is not None:
+                        probs_next_t.index_copy_(
+                            0, torch.from_numpy(c_end).to(device=device, dtype=torch.long),
+                            F.softmax(c_end_out["value_logits"].float(), dim=-1),
+                        )
                 if len(e_end) > 0:
                     pbank.sync_slots(env, teacher, e_end, versions_end, use_bf16, store_cpu=False)
                     ev_end_logits, ev_end, _ = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
                     v_next[e_end] = ev_end.float().cpu().numpy()
-                    if probs_next is not None:
-                        probs_next[e_end] = F.softmax(ev_end_logits.float(), dim=-1).cpu().numpy()
+                    if probs_next_t is not None:
+                        probs_next_t.index_copy_(
+                            0, torch.from_numpy(e_end).to(device=device, dtype=torch.long),
+                            F.softmax(ev_end_logits.float(), dim=-1),
+                        )
 
             if args.gae_mode == "dual":
                 g_real_buf, adv_buf = compute_dual_clock_gae(
@@ -2720,7 +2763,7 @@ def main() -> None:
 
             g_dist_buf = (
                 compute_dual_clock_gmac_dist_targets(
-                    phases_buf, rew_buf, probs_buf, probs_next, term_buf, trunc_buf,
+                    phases_buf, rew_buf, probs_buf_t, probs_next_t, term_buf, trunc_buf,
                     value_head=teacher.value_head,
                     combat_lambda=args.combat_lambda,
                     outer_lambda=args.outer_lambda,
@@ -2733,6 +2776,8 @@ def main() -> None:
                 if use_gmac_critic
                 else None
             )
+            probs_buf_t = None
+            probs_next_t = None
 
             for rec in wmt_records:
                 rec.g_real = float(g_real_buf[rec.step_t, rec.slot_id])
@@ -2781,6 +2826,7 @@ def main() -> None:
                 macro_batch=args.macro_batch,
                 micro_batch=args.micro_batch,
                 combat_micro_batch=args.combat_micro_batch,
+                respect_32g_caps=not args.no_32g_microbatch_caps,
                 upper_policy_weight=args.upper_policy_weight,
                 ent_coef=cur_ent,
                 prior_distill_coef=args.prior_distill_coef,
