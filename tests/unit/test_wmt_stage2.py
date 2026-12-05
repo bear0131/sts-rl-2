@@ -534,3 +534,153 @@ def test_no_32g_microbatch_caps_unlocks_high_vram_chunks():
     # Unlocked mode uses full 3072 while still respecting explicit combat_micro_batch if given
     assert [len(c) for c in _chunk_combat_indices(g_combat, combat_prefs, prefix_lens, 3072, respect_32g_caps=False)] == [3072, 1024]
     assert [len(c) for c in _chunk_combat_indices(g_combat, combat_prefs, prefix_lens, 3072, 2048, respect_32g_caps=False)] == [2048, 2048]
+
+
+def test_gmac_fine_grid_eliminates_repeated_small_reward_blur_64_and_128_bins():
+    """Verify USER-c8a7d817: 30x(+0.002) matches 1x(+0.060) exactly on the 0.002-quantum fine grid,
+    eliminating coarse repeated-projection blur on both 64-bin and 128-bin HL-Gauss heads."""
+    import sts_v2_native as C
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import compute_dual_clock_gmac_dist_targets
+
+    def run_chain(head: HLGaussHead, rewards_1d: list[float], start_bin: int, shift_quantum: float) -> np.ndarray:
+        H = len(rewards_1d)
+        B, K = 1, head.n_bins
+        phases = np.full((H, B), C.PHASE_UPPER, dtype=np.int8)
+        rew = np.array(rewards_1d, dtype=np.float32).reshape(H, B)
+        term = np.zeros((H, B), dtype=bool)
+        trunc = np.zeros((H, B), dtype=bool)
+        upper_multi = np.zeros((H, B), dtype=bool)  # pure unmixed propagation (lambda_eff = 1.0)
+        probs_buf = np.full((H, B, K), 1.0 / K, dtype=np.float32)
+        probs_next = np.zeros((B, K), dtype=np.float32)
+        probs_next[0, start_bin] = 1.0
+        tgt = compute_dual_clock_gmac_dist_targets(
+            phases, rew, probs_buf, probs_next, term, trunc,
+            value_head=head,
+            combat_lambda=1.0, outer_lambda=1.0, outer_value_lambda=1.0,
+            upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+            next_phases=np.array([C.PHASE_UPPER], dtype=np.int8),
+            shift_quantum=shift_quantum,
+            device=torch.device("cpu"),
+        )
+        return tgt[0, 0]
+
+    # 64-bin head: exact Codex repro at 1-indexed 39th bin = index 38 (center 0.584786)
+    head64 = HLGaussHead(d_in=16, d_hidden=16, n_bins=64)
+    c64 = head64.centers.numpy().astype(np.float64)
+    assert abs(float(c64[38]) - 0.584786) < 1e-5
+    p64_coarse_30 = run_chain(head64, [0.002] * 30, start_bin=38, shift_quantum=0.0)
+    p64_fine_30 = run_chain(head64, [0.002] * 30, start_bin=38, shift_quantum=0.002)
+    p64_fine_1 = run_chain(head64, [0.060], start_bin=38, shift_quantum=0.002)
+
+    # Fine-grid 30x(0.002) is identical to 1x(0.060) with zero repeated-projection blur!
+    assert float(np.max(np.abs(p64_fine_30 - p64_fine_1))) < 1e-6
+    mean64 = float(p64_fine_30 @ c64)
+    std64_fine = float(np.sqrt(max(0.0, float(p64_fine_30 @ (c64 ** 2)) - mean64 ** 2)))
+    std64_coarse = float(np.sqrt(max(0.0, float(p64_coarse_30 @ (c64 ** 2)) - float(p64_coarse_30 @ c64) ** 2)))
+    assert abs(mean64 - (float(c64[38]) + 0.060)) < 1e-5
+    assert float(p64_fine_30.max()) > 0.77 and float(p64_coarse_30.max()) < 0.35
+    assert std64_fine < 0.015 and std64_coarse > 0.042
+
+    # 128-bin head: exact 30x(0.002) == 1x(0.060) AND >5x sharper std than old 64-bin coarse
+    head128 = HLGaussHead(d_in=16, d_hidden=16, n_bins=128)
+    c128 = head128.centers.numpy().astype(np.float64)
+    b128 = int(np.argmin(np.abs(c128 - c64[38])))
+    p128_fine_30 = run_chain(head128, [0.002] * 30, start_bin=b128, shift_quantum=0.002)
+    p128_fine_1 = run_chain(head128, [0.060], start_bin=b128, shift_quantum=0.002)
+    assert float(np.max(np.abs(p128_fine_30 - p128_fine_1))) < 1e-6
+    mean128 = float(p128_fine_30 @ c128)
+    std128_fine = float(np.sqrt(max(0.0, float(p128_fine_30 @ (c128 ** 2)) - mean128 ** 2)))
+    assert abs(mean128 - (float(c128[b128]) + 0.060)) < 1e-5
+    assert std128_fine < 0.009
+
+
+def test_gmac_fine_grid_non_quantum_rewards_and_128bin_dual_clock():
+    """Verify non-quantum fractional fallback preserves mean and mass, and 128-bin dual-clock
+    cut/truncation/mixed-reward targets match scalar GAE means tightly."""
+    import sts_v2_native as C
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import compute_dual_clock_gae, compute_dual_clock_gmac_dist_targets
+
+    head = HLGaussHead(d_in=16, d_hidden=16, n_bins=128)
+    centers = head.centers.numpy().astype(np.float64)
+    H, B, K = 5, 2, 128
+    phases = np.array(
+        [
+            [C.PHASE_UPPER, C.PHASE_COMBAT],
+            [C.PHASE_UPPER, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_EXIT_ANCHOR],
+            [C.PHASE_EXIT_ANCHOR, C.PHASE_UPPER],
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+        ],
+        dtype=np.int8,
+    )
+    # Mix exact quantum (0.002, 0.02, 0.10) AND non-quantum (0.0013, 0.0037) rewards
+    rew = np.array(
+        [
+            [0.0013, 0.0],
+            [0.0037, 0.0],
+            [0.0, 0.02],
+            [0.10, 0.002],
+            [0.002, 0.002],
+        ],
+        dtype=np.float32,
+    )
+    term = np.zeros((H, B), dtype=bool)
+    trunc = np.zeros((H, B), dtype=bool)
+    trunc[1, 1] = True  # truncation inside combat on env 1
+    upper_multi = np.ones((H, B), dtype=bool)
+    next_phases = np.array([C.PHASE_UPPER, C.PHASE_UPPER], dtype=np.int8)
+
+    init_vals = torch.tensor(
+        [
+            [0.25, 0.40],
+            [0.28, 0.42],
+            [0.31, 0.45],
+            [0.35, 0.48],
+            [0.42, 0.50],
+        ],
+        dtype=torch.float32,
+    )
+    probs_buf = head.target_probs(init_vals.reshape(-1)).reshape(H, B, K).numpy()
+    probs_next = head.target_probs(torch.tensor([0.55, 0.60], dtype=torch.float32)).numpy()
+    val_buf = (probs_buf @ centers).astype(np.float32)
+    v_next = (probs_next @ centers).astype(np.float32)
+
+    scalar_tgt, _ = compute_dual_clock_gae(
+        phases, rew, val_buf, v_next, term, trunc,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+    )
+    dist_tgt = compute_dual_clock_gmac_dist_targets(
+        phases, rew, probs_buf, probs_next, term, trunc,
+        value_head=head,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+        shift_quantum=0.002,
+        device=torch.device("cpu"),
+    )
+
+    assert dist_tgt.shape == (H, B, K)
+    assert float(dist_tgt.min()) >= -1e-7
+    assert np.allclose(dist_tgt.sum(axis=-1), 1.0, atol=1e-5)
+    # Truncated row stays exact p_t
+    assert np.allclose(dist_tgt[1, 1], probs_buf[1, 1], atol=1e-6)
+    # Row before truncation bootstraps cleanly from probs_buf[1, 1] with zero reward -> exact
+    assert np.allclose(dist_tgt[0, 1], probs_buf[1, 1], atol=1e-6)
+    # Mean matches scalar dual-clock GAE tightly across quantum + non-quantum rewards!
+    dist_means = (dist_tgt @ centers).astype(np.float32)
+    assert float(np.max(np.abs(dist_means - scalar_tgt))) < 1e-4
+
+    # Invalid shift_quantum (NaN, inf, negative) must be rejected explicitly
+    for bad_q in (float("nan"), float("inf"), -0.002):
+        try:
+            compute_dual_clock_gmac_dist_targets(
+                phases, rew, probs_buf, probs_next, term, trunc,
+                value_head=head, shift_quantum=bad_q, device=torch.device("cpu"),
+            )
+            raise AssertionError(f"expected ValueError for shift_quantum={bad_q}")
+        except ValueError:
+            pass

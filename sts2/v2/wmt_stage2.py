@@ -2072,6 +2072,85 @@ def _shift_probs_batch(
     return torch.where((reward != 0.0).unsqueeze(1), shifted, probs)
 
 
+def _build_fine_grid_maps(
+    centers: torch.Tensor,
+    quantum: float,
+    *,
+    max_fine_bins: int = 16384,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build exact mean-preserving linear interpolation maps between non-uniform
+    coarse `centers` [K] and a uniform `quantum`-spaced fine grid [M]."""
+    q = float(quantum)
+    if (not math.isfinite(q)) or q <= 0.0:
+        raise ValueError(f"quantum must be finite and positive, got {quantum}")
+    c_f64 = centers.detach().to(device="cpu", dtype=torch.float64).contiguous()
+    K = int(c_f64.shape[0])
+    if K < 2:
+        raise ValueError(f"centers must have at least 2 bins, got {K}")
+    c_min = float(c_f64[0].item())
+    c_max = float(c_f64[-1].item())
+    k_min = math.floor(c_min / q)
+    k_max = math.ceil(c_max / q)
+    M = int(k_max - k_min) + 1
+    if M < 2 or M > max_fine_bins:
+        raise ValueError(f"gmac shift_quantum={q} produces invalid fine grid size M={M} (limit {max_fine_bins})")
+
+    fine_f64 = (torch.arange(M, dtype=torch.float64) + float(k_min)) * q
+
+    # Coarse -> Fine [K, M]: exact mean preservation since fine_f64[0] <= c_min and fine_f64[-1] >= c_max
+    pos = ((c_f64 - fine_f64[0]) / q).clamp(0.0, float(M - 1))
+    lo_f = torch.floor(pos).to(torch.long).clamp(0, M - 2)
+    hi_f = lo_f + 1
+    w_f = (pos - lo_f.to(torch.float64)).clamp(0.0, 1.0)
+    W_c2f = torch.zeros((K, M), dtype=torch.float64)
+    k_idx = torch.arange(K, dtype=torch.long)
+    W_c2f[k_idx, lo_f] += 1.0 - w_f
+    W_c2f[k_idx, hi_f] += w_f
+
+    # Fine -> Coarse [M, K]: exact mean preservation on [c_min, c_max], saturating outside
+    y = fine_f64.clamp(c_min, c_max)
+    hi_c = torch.searchsorted(c_f64, y).clamp(1, K - 1)
+    lo_c = hi_c - 1
+    w_c = ((y - c_f64[lo_c]) / (c_f64[hi_c] - c_f64[lo_c])).clamp(0.0, 1.0)
+    W_f2c = torch.zeros((M, K), dtype=torch.float64)
+    m_idx = torch.arange(M, dtype=torch.long)
+    W_f2c[m_idx, lo_c] += 1.0 - w_c
+    W_f2c[m_idx, hi_c] += w_c
+
+    dev = centers.device
+    return W_c2f.to(device=dev, dtype=torch.float32), W_f2c.to(device=dev, dtype=torch.float32)
+
+
+def _shift_fine_grid_batch(
+    q_fine: torch.Tensor,
+    reward: torch.Tensor,
+    quantum: float,
+    *,
+    has_non_quantum: bool = True,
+) -> torch.Tensor:
+    """Shift fine-grid distributions [B, M] by raw reward [B] on a uniform `quantum` grid.
+    Integer multiples of `quantum` perform exact index shifts with zero interpolation blur;
+    non-quantum rewards fall back to linear interpolation between adjacent fine bins."""
+    M = int(q_fine.shape[1])
+    delta_f64 = reward.to(torch.float64) / float(quantum)
+    delta_round = torch.round(delta_f64)
+    is_exact = (delta_f64 - delta_round).abs() < 5e-4
+    delta_eff = torch.where(is_exact, delta_round, delta_f64)
+    k_lo = torch.floor(delta_eff).to(torch.long)
+
+    src_idx = torch.arange(M, device=q_fine.device, dtype=torch.long).unsqueeze(0)
+    dst_lo = (src_idx + k_lo.unsqueeze(1)).clamp(0, M - 1)
+    out = torch.zeros_like(q_fine)
+    if not has_non_quantum:
+        out.scatter_add_(1, dst_lo, q_fine)
+        return out
+    frac = (delta_eff - k_lo.to(torch.float64)).to(torch.float32).clamp(0.0, 1.0).unsqueeze(1)
+    dst_hi = (src_idx + k_lo.unsqueeze(1) + 1).clamp(0, M - 1)
+    out.scatter_add_(1, dst_lo, q_fine * (1.0 - frac))
+    out.scatter_add_(1, dst_hi, q_fine * frac)
+    return out
+
+
 @torch.no_grad()
 def compute_dual_clock_gmac_dist_targets(
     phases_buf: np.ndarray,
@@ -2088,6 +2167,7 @@ def compute_dual_clock_gmac_dist_targets(
     upper_multi_buf: np.ndarray | None = None,
     skip_trivial_upper_lambda: bool = True,
     next_phases: np.ndarray | None = None,
+    shift_quantum: float = 0.0,
     device: torch.device | None = None,
 ) -> np.ndarray:
     """Compute GMAC distributional lambda-return critic targets [H, B, K] under the exact same
@@ -2096,15 +2176,35 @@ def compute_dual_clock_gmac_dist_targets(
     - Terminal return mass is accumulated in FP64 and encoded ONCE with `value_head.target_probs`
       (exact match to forward-view `root_mixture` with zero multi-step grid blur).
     - Bootstrap mixture follows the O(H*B*K) backward GMAC shift recurrence (Nam et al., ICML 2021
-      §4.1): exact when intermediate rewards between bootstrap stops are zero (e.g. inside combat),
-      and branchless on CUDA with a single H2D and single D2H transfer per rollout.
+      §4.1) with saturating endpoints on `[c_min, c_max]` (exact for non-negative STS2 rewards
+      within support). When `shift_quantum > 0` (e.g. 0.002 matching STS2's exact reward unit),
+      unshifted bootstrap mass stays on the exact coarse bins [K] (zero round-trip blur on
+      zero-reward steps) while shifted mass lives on a lightweight [B, M] uniform fine grid (~6 MB)
+      where repeated small rewards perform exact integer index shifts with zero repeated-projection
+      diffusion. `shift_quantum = 0.0` (default) selects the legacy coarse-grid shift recurrence.
     """
     H, B, K = probs_buf.shape
     dev = device if device is not None else value_head.centers.device
     centers = value_head.centers.to(device=dev, dtype=torch.float32).contiguous()
     ov_lam = float(outer_lambda if outer_value_lambda is None else outer_value_lambda)
     c_lam = float(combat_lambda)
+    q_step = float(shift_quantum)
+    if (not math.isfinite(q_step)) or q_step < 0.0:
+        raise ValueError(f"shift_quantum must be finite and >= 0, got {shift_quantum}")
+    use_fine_grid = q_step > 0.0
     use_multi_clock = bool(skip_trivial_upper_lambda and upper_multi_buf is not None)
+
+    rew_any_nz = np.any(rew_buf != 0.0, axis=1)
+    has_non_quantum = False
+    W_c2f: torch.Tensor | None = None
+    W_f2c: torch.Tensor | None = None
+    M = 0
+    if use_fine_grid:
+        W_c2f, W_f2c = _build_fine_grid_maps(centers, q_step)
+        M = int(W_c2f.shape[1])
+        rew_f64_np = rew_buf.astype(np.float64, copy=False)
+        delta_np = rew_f64_np / q_step
+        has_non_quantum = bool(np.any(np.abs(delta_np - np.round(delta_np)) >= 5e-4))
 
     phases_t = torch.from_numpy(phases_buf.astype(np.int8, copy=False)).to(device=dev)
     rew_t_all = torch.from_numpy(rew_buf.astype(np.float32, copy=False)).to(device=dev)
@@ -2143,6 +2243,10 @@ def compute_dual_clock_gmac_dist_targets(
     macro_tw = torch.zeros(B, dtype=torch.float32, device=dev)
     macro_tR = torch.zeros(B, dtype=torch.float64, device=dev)
 
+    micro_boot_f = torch.zeros((B, M), dtype=torch.float32, device=dev) if use_fine_grid else None
+    macro_boot_f = torch.zeros((B, M), dtype=torch.float32, device=dev) if use_fine_grid else None
+    zeros_b_m = torch.zeros((B, M), dtype=torch.float32, device=dev) if use_fine_grid else None
+
     zeros_b_k = torch.zeros((B, K), dtype=torch.float32, device=dev)
     zeros_b_f32 = torch.zeros(B, dtype=torch.float32, device=dev)
     ones_b_f32 = torch.ones(B, dtype=torch.float32, device=dev)
@@ -2151,78 +2255,134 @@ def compute_dual_clock_gmac_dist_targets(
     ov_lam_vec = torch.full((B,), ov_lam, dtype=torch.float32, device=dev)
 
     targets_dist_t = torch.empty((H, B, K), dtype=torch.float32, device=dev)
+    any_f_active = False
 
-    for t in range(H - 1, -1, -1):
-        ph = phases_t[t]
-        rew = rew_t_all[t]
-        rew64 = rew_f64_all[t]
-        done = done_t_all[t]
-        trunc = trunc_t_all[t]
-        p_t = probs_t_all[t]
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+    if use_fine_grid and dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        for t in range(H - 1, -1, -1):
+            ph = phases_t[t]
+            rew = rew_t_all[t]
+            rew64 = rew_f64_all[t]
+            done = done_t_all[t]
+            trunc = trunc_t_all[t]
+            p_t = probs_t_all[t]
 
-        is_combat = ph == int(C.PHASE_COMBAT)
-        is_exit = ph == int(C.PHASE_EXIT_ANCHOR)
-        is_upper = ph == int(C.PHASE_UPPER)
-        step_macro = (is_upper & multi_t_all[t]) if multi_t_all is not None else is_upper
+            is_combat = ph == int(C.PHASE_COMBAT)
+            is_exit = ph == int(C.PHASE_EXIT_ANCHOR)
+            is_upper = ph == int(C.PHASE_UPPER)
+            step_macro = (is_upper & multi_t_all[t]) if multi_t_all is not None else is_upper
 
-        next_is_combat = next_ph == int(C.PHASE_COMBAT)
-        cut = (is_exit & (next_ph == int(C.PHASE_UPPER))) | (next_is_combat & ~is_combat)
+            next_is_combat = next_ph == int(C.PHASE_COMBAT)
+            cut = (is_exit & (next_ph == int(C.PHASE_UPPER))) | (next_is_combat & ~is_combat)
+            cut_col = cut.unsqueeze(1)
+            done_col = done.unsqueeze(1)
+            trunc_col = trunc.unsqueeze(1)
+            step_has_nz = bool(rew_any_nz[t])
 
-        # Micro (combat) clock return at step t
-        base_m_boot = torch.where(cut.unsqueeze(1), next_probs, micro_boot)
-        base_m_tw = torch.where(cut, zeros_b_f32, micro_tw)
-        base_m_tR = torch.where(cut, zeros_b_f64, micro_tR)
-        shifted_m_boot = _shift_probs_batch(base_m_boot, centers, rew)
-        active_m_term = (~done) & (~trunc) & (base_m_tw > 0.0)
-        micro_ret_boot = torch.where(
-            trunc.unsqueeze(1), p_t, torch.where(done.unsqueeze(1), zeros_b_k, shifted_m_boot)
-        )
-        micro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, base_m_tw))
-        micro_ret_tR = torch.where(
-            trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_m_term, rew64 + base_m_tR, zeros_b_f64))
-        )
+            # Micro (combat) clock return at step t
+            base_m_boot = torch.where(cut_col, next_probs, micro_boot)
+            base_m_tw = torch.where(cut, zeros_b_f32, micro_tw)
+            base_m_tR = torch.where(cut, zeros_b_f64, micro_tR)
+            active_m_term = (~done) & (~trunc) & (base_m_tw > 0.0)
+            micro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, base_m_tw))
+            micro_ret_tR = torch.where(
+                trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_m_term, rew64 + base_m_tR, zeros_b_f64))
+            )
 
-        # Macro (upper/exit) clock return at step t
-        shifted_o_boot = _shift_probs_batch(macro_boot, centers, rew)
-        active_o_term = (~done) & (~trunc) & (macro_tw > 0.0)
-        macro_ret_boot = torch.where(
-            trunc.unsqueeze(1), p_t, torch.where(done.unsqueeze(1), zeros_b_k, shifted_o_boot)
-        )
-        macro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, macro_tw))
-        macro_ret_tR = torch.where(
-            trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_o_term, rew64 + macro_tR, zeros_b_f64))
-        )
+            # Macro (upper/exit) clock return at step t
+            active_o_term = (~done) & (~trunc) & (macro_tw > 0.0)
+            macro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, macro_tw))
+            macro_ret_tR = torch.where(
+                trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_o_term, rew64 + macro_tR, zeros_b_f64))
+            )
 
-        # Target distribution at step t = bootstrap mixture + exact single HL-Gauss terminal atom
-        tgt_boot = torch.where(is_combat.unsqueeze(1), micro_ret_boot, macro_ret_boot)
-        tgt_tw = torch.where(is_combat, micro_ret_tw, macro_ret_tw)
-        tgt_tR = torch.where(is_combat, micro_ret_tR, macro_ret_tR)
-        term_probs = value_head.target_probs(tgt_tR.to(dtype=torch.float32))
-        tgt_full = tgt_boot + tgt_tw.unsqueeze(1) * term_probs
-        tgt_full = tgt_full / tgt_full.sum(dim=-1, keepdim=True).clamp_min(1e-8)
-        targets_dist_t[t] = tgt_full
+            if use_fine_grid:
+                assert micro_boot_f is not None and macro_boot_f is not None
+                assert zeros_b_m is not None and W_c2f is not None and W_f2c is not None
+                base_m_boot_f = torch.where(cut_col, zeros_b_m, micro_boot_f)
+                if step_has_nz:
+                    nz_col = (rew != 0.0).unsqueeze(1)
+                    lifted_m = torch.mm(base_m_boot, W_c2f)
+                    comb_m_f = base_m_boot_f + torch.where(nz_col, lifted_m, zeros_b_m)
+                    shifted_m_f_all = _shift_fine_grid_batch(comb_m_f, rew, q_step, has_non_quantum=has_non_quantum)
+                    shifted_m_c = torch.where(nz_col, zeros_b_k, base_m_boot)
+                    shifted_m_f = torch.where(nz_col, shifted_m_f_all, base_m_boot_f)
 
-        # Backward tail updates for step t - 1
-        lam_m = torch.where(is_exit, ones_b_f32, c_lam_vec)
-        new_m_boot = (1.0 - lam_m).unsqueeze(1) * p_t + lam_m.unsqueeze(1) * micro_ret_boot
-        new_m_tw = lam_m * micro_ret_tw
-        micro_boot = torch.where(trunc.unsqueeze(1), p_t, new_m_boot)
-        micro_tw = torch.where(trunc, zeros_b_f32, new_m_tw)
-        micro_tR = torch.where(trunc, zeros_b_f64, micro_ret_tR)
+                    lifted_o = torch.mm(macro_boot, W_c2f)
+                    comb_o_f = macro_boot_f + torch.where(nz_col, lifted_o, zeros_b_m)
+                    shifted_o_f_all = _shift_fine_grid_batch(comb_o_f, rew, q_step, has_non_quantum=has_non_quantum)
+                    shifted_o_c = torch.where(nz_col, zeros_b_k, macro_boot)
+                    shifted_o_f = torch.where(nz_col, shifted_o_f_all, macro_boot_f)
+                    any_f_active = True
+                else:
+                    shifted_m_c = base_m_boot
+                    shifted_m_f = base_m_boot_f
+                    shifted_o_c = macro_boot
+                    shifted_o_f = macro_boot_f
 
-        if ov_lam >= 1.0 - 1e-7:
-            new_o_boot = macro_ret_boot
-            new_o_tw = macro_ret_tw
-        else:
-            lam_o = torch.where(step_macro, ov_lam_vec, ones_b_f32)
-            new_o_boot = (1.0 - lam_o).unsqueeze(1) * p_t + lam_o.unsqueeze(1) * macro_ret_boot
-            new_o_tw = lam_o * macro_ret_tw
-        macro_boot = torch.where(trunc.unsqueeze(1), p_t, new_o_boot)
-        macro_tw = torch.where(trunc, zeros_b_f32, new_o_tw)
-        macro_tR = torch.where(trunc, zeros_b_f64, macro_ret_tR)
+                clear_f_col = trunc_col | done_col
+                micro_ret_boot = torch.where(trunc_col, p_t, torch.where(done_col, zeros_b_k, shifted_m_c))
+                micro_ret_boot_f = torch.where(clear_f_col, zeros_b_m, shifted_m_f)
+                macro_ret_boot = torch.where(trunc_col, p_t, torch.where(done_col, zeros_b_k, shifted_o_c))
+                macro_ret_boot_f = torch.where(clear_f_col, zeros_b_m, shifted_o_f)
 
-        next_probs = p_t
-        next_ph = ph
+                tgt_boot_c = torch.where(is_combat.unsqueeze(1), micro_ret_boot, macro_ret_boot)
+                if any_f_active:
+                    tgt_boot_f = torch.where(is_combat.unsqueeze(1), micro_ret_boot_f, macro_ret_boot_f)
+                    tgt_boot = tgt_boot_c + torch.mm(tgt_boot_f, W_f2c)
+                else:
+                    tgt_boot = tgt_boot_c
+            else:
+                shifted_m_boot = _shift_probs_batch(base_m_boot, centers, rew) if step_has_nz else base_m_boot
+                micro_ret_boot = torch.where(trunc_col, p_t, torch.where(done_col, zeros_b_k, shifted_m_boot))
+                shifted_o_boot = _shift_probs_batch(macro_boot, centers, rew) if step_has_nz else macro_boot
+                macro_ret_boot = torch.where(trunc_col, p_t, torch.where(done_col, zeros_b_k, shifted_o_boot))
+                tgt_boot = torch.where(is_combat.unsqueeze(1), micro_ret_boot, macro_ret_boot)
+
+            # Target distribution at step t = bootstrap mixture + exact single HL-Gauss terminal atom
+            tgt_tw = torch.where(is_combat, micro_ret_tw, macro_ret_tw)
+            tgt_tR = torch.where(is_combat, micro_ret_tR, macro_ret_tR)
+            term_probs = value_head.target_probs(tgt_tR.to(dtype=torch.float32))
+            tgt_full = tgt_boot + tgt_tw.unsqueeze(1) * term_probs
+            tgt_full = tgt_full / tgt_full.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+            targets_dist_t[t] = tgt_full
+
+            # Backward tail updates for step t - 1
+            lam_m = torch.where(is_exit, ones_b_f32, c_lam_vec)
+            new_m_boot = (1.0 - lam_m).unsqueeze(1) * p_t + lam_m.unsqueeze(1) * micro_ret_boot
+            new_m_tw = lam_m * micro_ret_tw
+            micro_boot = torch.where(trunc_col, p_t, new_m_boot)
+            micro_tw = torch.where(trunc, zeros_b_f32, new_m_tw)
+            micro_tR = torch.where(trunc, zeros_b_f64, micro_ret_tR)
+
+            if ov_lam >= 1.0 - 1e-7:
+                new_o_boot = macro_ret_boot
+                new_o_tw = macro_ret_tw
+                lam_o_eff: torch.Tensor | None = None
+            else:
+                lam_o = torch.where(step_macro, ov_lam_vec, ones_b_f32)
+                new_o_boot = (1.0 - lam_o).unsqueeze(1) * p_t + lam_o.unsqueeze(1) * macro_ret_boot
+                new_o_tw = lam_o * macro_ret_tw
+                lam_o_eff = lam_o
+            macro_boot = torch.where(trunc_col, p_t, new_o_boot)
+            macro_tw = torch.where(trunc, zeros_b_f32, new_o_tw)
+            macro_tR = torch.where(trunc, zeros_b_f64, macro_ret_tR)
+
+            if use_fine_grid:
+                assert zeros_b_m is not None
+                micro_boot_f = torch.where(trunc_col, zeros_b_m, lam_m.unsqueeze(1) * micro_ret_boot_f)
+                if lam_o_eff is None:
+                    macro_boot_f = torch.where(trunc_col, zeros_b_m, macro_ret_boot_f)
+                else:
+                    macro_boot_f = torch.where(trunc_col, zeros_b_m, lam_o_eff.unsqueeze(1) * macro_ret_boot_f)
+
+            next_probs = p_t
+            next_ph = ph
+    finally:
+        if use_fine_grid and dev.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
     return targets_dist_t.cpu().numpy()
 
@@ -2265,7 +2425,9 @@ def main() -> None:
     ap.add_argument("--ent-end", type=float, default=0.002)
     ap.add_argument("--ent-decay-rounds", type=int, default=0, help="Entropy decay horizon (0 = --rounds)")
     ap.add_argument("--gae-mode", type=str, default="single", choices=["single", "dual"])
+    ap.add_argument("--value-bins", type=int, default=64, help="Number of symlog HL-Gauss value distribution bins")
     ap.add_argument("--critic-target-mode", type=str, default="scalar", choices=["scalar", "gmac"], help="Critic target: scalar GAE->HL-Gauss or GMAC distributional lambda-return")
+    ap.add_argument("--gmac-shift-quantum", type=float, default=0.0, help="Fine-grid shift quantum for GMAC bootstrap recurrence (e.g. 0.002; 0 = legacy coarse shift)")
     ap.add_argument("--combat-lambda", type=float, default=0.95)
     ap.add_argument("--outer-lambda", type=float, default=0.95)
     ap.add_argument("--outer-value-lambda", type=float, default=0.985)
@@ -2292,6 +2454,10 @@ def main() -> None:
     args = ap.parse_args()
     if args.combat_micro_batch is not None and args.combat_micro_batch < 1:
         ap.error("--combat-micro-batch must be positive")
+    if args.value_bins < 2:
+        ap.error("--value-bins must be >= 2")
+    if (not math.isfinite(args.gmac_shift_quantum)) or args.gmac_shift_quantum < 0.0:
+        ap.error("--gmac-shift-quantum must be finite and >= 0")
 
     rank, world_size, local_rank = _init_ddp()
     is_main = rank == 0
@@ -2368,6 +2534,7 @@ def main() -> None:
             bind_map_action_dag=True,
             bind_card_select_task=True,
             use_map_dag=True,
+            value_bins=int(args.value_bins),
             player_flt_dim=int(C.PLAYER_FLT_DIM),
             select_task_vocab=int(C.SELECT_TASK_VOCAB),
         )
@@ -2465,6 +2632,19 @@ def main() -> None:
                     f"Resume critic_target_mode mismatch for {ckpt_p}: checkpoint has '{saved_critic_mode}', "
                     f"CLI requested '{args.critic_target_mode}'"
                 )
+            saved_vbins = int(ck.get("mcfg", {}).get("value_bins", 64))
+            if saved_vbins != int(args.value_bins):
+                raise RuntimeError(
+                    f"Resume value_bins mismatch for {ckpt_p}: checkpoint has {saved_vbins}, "
+                    f"CLI requested {args.value_bins}"
+                )
+            if args.critic_target_mode == "gmac":
+                saved_q = float(ck.get("gmac_shift_quantum", 0.0))
+                if (not math.isfinite(saved_q)) or abs(saved_q - float(args.gmac_shift_quantum)) > 1e-9:
+                    raise RuntimeError(
+                        f"Resume gmac_shift_quantum mismatch for {ckpt_p}: checkpoint has {saved_q:g}, "
+                        f"CLI requested {args.gmac_shift_quantum:g}"
+                    )
             teacher.load_state_dict(ck["teacher"])
             if "opt_adam" in ck:
                 try:
@@ -2520,8 +2700,10 @@ def main() -> None:
                 f"[Wave-WMT Stage2 v2 From-Scratch | world={world_size} obs_v{C.OBS_VERSION} pflt={C.PLAYER_FLT_DIM}] "
                 f"TeacherV2={nt_p:,} + WMT={nw_p:,} (NO Student, NO MCTS!) | "
                 f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
-                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} critic={args.critic_target_mode} "
-                f"grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
+                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} "
+                f"critic={args.critic_target_mode} vbins={mcfg.value_bins}"
+                + (f" gmac_q={args.gmac_shift_quantum:g}" if args.critic_target_mode == "gmac" else "")
+                + f" grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
                 f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round} "
                 f"backup={args.backup_mode} global1468={args.global_memory_readout} is_ppo={args.is_ppo_on_searched}",
                 flush=True,
@@ -2771,6 +2953,7 @@ def main() -> None:
                     upper_multi_buf=upper_multi_buf,
                     skip_trivial_upper_lambda=not args.no_skip_trivial_upper_lambda,
                     next_phases=phases_end,
+                    shift_quantum=args.gmac_shift_quantum,
                     device=device,
                 )
                 if use_gmac_critic
@@ -2998,6 +3181,7 @@ def main() -> None:
                         "world_size": world_size,
                         "obs_version": int(C.OBS_VERSION),
                         "critic_target_mode": args.critic_target_mode,
+                        "gmac_shift_quantum": float(args.gmac_shift_quantum) if args.critic_target_mode == "gmac" else None,
                         "mcfg": asdict(mcfg),
                         "wcfg": asdict(wcfg),
                         "teacher": teacher.state_dict(),
@@ -3038,6 +3222,7 @@ def main() -> None:
                                 "round": r,
                                 "obs_version": int(C.OBS_VERSION),
                                 "critic_target_mode": args.critic_target_mode,
+                                "gmac_shift_quantum": float(args.gmac_shift_quantum) if args.critic_target_mode == "gmac" else None,
                                 "mcfg": asdict(mcfg),
                                 "wcfg": asdict(wcfg),
                                 "teacher": teacher.state_dict(),
