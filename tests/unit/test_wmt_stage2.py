@@ -7,13 +7,23 @@ import math
 import numpy as np
 import torch
 
-from sts2.v2.model import PrefixCache
+import sts_v2_native as C
+from sts2.v2.config import ModelConfig
+from sts2.v2.model import PrefixCache, TeacherV2
+from sts2.v2.wmt import WMTConfig
+from sts2.v2.wmt_stage1 import WaveWMTController
 from sts2.v2.wmt_stage2 import (
     PureFloat32Muon,
     TeacherPrefixBank,
     _bounded_is_ppo_loss,
+    _build_room_grouped_splits,
+    _flatten_obs_dicts,
+    _gather_flat_obs_np,
     _universal_log_floor_loss,
+    build_stage2_optimizers,
+    compute_dual_clock_gae,
     compute_whole_game_gae,
+    scheduled_stage2_lr_scale,
 )
 
 
@@ -135,3 +145,145 @@ def test_bounded_is_ppo_caps_off_policy_negative_advantage() -> None:
     assert abs(float(loss[1].item()) - (-1.0)) < 1e-5
     # Under-weighted positive sample (ratio=0.125, adv=1.0) -> -0.125
     assert abs(float(loss[2].item()) - (-0.125)) < 1e-5
+
+
+def test_build_stage2_optimizers_exact_no_decay_and_betas() -> None:
+    mcfg = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        clean_arch_init=True, upper_slot_invariant=True,
+        bind_map_action_dag=True, bind_card_select_task=True, use_map_dag=True,
+        player_flt_dim=int(C.PLAYER_FLT_DIM), select_task_vocab=int(C.SELECT_TASK_VOCAB),
+    )
+    wcfg = WMTConfig(d_model=32, n_layers=1, n_heads=4, ffn_dim=64, d_node_in=64, d_act_in=64, max_nodes=8)
+    teacher = TeacherV2(mcfg)
+    ctrl = WaveWMTController(wcfg)
+    opt_adam, opt_muon, _ = build_stage2_optimizers(
+        teacher, ctrl, lr_teacher=2.5e-4, muon_lr=1e-3, weight_decay=1e-4, muon_weight_decay=0.0, use_muon=True,
+    )
+    assert opt_muon is not None
+    assert opt_adam.defaults["betas"] == (0.9, 0.95)
+    assert opt_muon.defaults["weight_decay"] == 0.0
+
+    decay_ids = {id(p) for p in opt_adam.param_groups[0]["params"]}
+    no_decay_ids = {id(p) for p in opt_adam.param_groups[1]["params"]}
+    muon_ids = {id(p) for p in opt_muon.param_groups[0]["params"]}
+
+    assert id(teacher.value_token) in no_decay_ids
+    assert id(teacher.card_emb.weight) in no_decay_ids
+    assert id(teacher.final_norm.weight) in no_decay_ids
+    # Regression: SplitTokenProj.emb_proj.weight MUST receive weight decay (not substring-excluded by "emb"!)
+    assert id(teacher.deck_proj.emb_proj.weight) in decay_ids
+    assert id(teacher.deck_proj.flt_proj.weight) in decay_ids
+    assert id(teacher.blocks[0].qkv.weight) in muon_ids
+
+
+def test_dual_clock_gae_propagates_across_combats_and_neutralizes_truncations() -> None:
+    # Env 0: Upper(K>=2) -> Combat -> Combat -> Exit(rew=0.5) -> Upper(K==1, trivial) -> Upper(K>=2, term, rew=1.0)
+    # Env 1: Upper(K>=2) -> Combat(trunc) -> Upper(K>=2)
+    phases = np.array(
+        [
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+            [C.PHASE_COMBAT, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_UPPER],
+            [C.PHASE_EXIT_ANCHOR, C.PHASE_UPPER],
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+        ],
+        dtype=np.int8,
+    )
+    upper_multi = np.array(
+        [
+            [True, True],
+            [False, False],
+            [False, True],
+            [False, True],
+            [False, True],  # trivial K==1 upper click on env 0
+            [True, True],
+        ],
+        dtype=bool,
+    )
+    rew = np.array(
+        [
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    val = np.full((6, 2), 0.2, dtype=np.float32)
+    v_next = np.array([0.0, 0.4], dtype=np.float32)
+    term = np.zeros((6, 2), dtype=bool)
+    term[5, 0] = True
+    trunc = np.zeros((6, 2), dtype=bool)
+    trunc[1, 1] = True
+
+    targets, adv = compute_dual_clock_gae(
+        phases, rew, val, v_next, term, trunc,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=1.0,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+    )
+    # Env 0: with outer_value_lambda=1.0, t=0 upper target MUST receive full 0.5 + 1.0 = 1.5 with ZERO combat decay!
+    assert abs(float(targets[0, 0]) - 1.5) < 1e-5
+    # Exit anchor always has adv == 0.0
+    assert float(adv[3, 0]) == 0.0
+    # Combat step t=2 cuts at upper t=4 (val=0.2) across transparent exit (rew=0.5) -> target = 0.5 + 0.2 = 0.7
+    assert abs(float(targets[2, 0]) - 0.7) < 1e-5
+    # Env 1: truncated combat t=1 is strictly neutral and blocks post-truncation bleed to t=0
+    assert float(adv[1, 1]) == 0.0
+    assert abs(float(targets[1, 1]) - 0.2) < 1e-5
+    assert abs(float(targets[0, 1]) - 0.2) < 1e-5
+
+
+def test_scheduled_stage2_lr_scale_warmup_and_cosine() -> None:
+    assert abs(scheduled_stage2_lr_scale(1, warmup_rounds=4, decay_rounds=100, min_lr_ratio=0.15) - 0.25) < 1e-6
+    assert abs(scheduled_stage2_lr_scale(4, warmup_rounds=4, decay_rounds=100, min_lr_ratio=0.15) - 1.0) < 1e-6
+    assert abs(scheduled_stage2_lr_scale(54, warmup_rounds=4, decay_rounds=100, min_lr_ratio=0.15) - 0.575) < 1e-6
+    assert abs(scheduled_stage2_lr_scale(104, warmup_rounds=4, decay_rounds=100, min_lr_ratio=0.15) - 0.15) < 1e-6
+    assert abs(scheduled_stage2_lr_scale(200, warmup_rounds=4, decay_rounds=100, min_lr_ratio=0.15) - 0.15) < 1e-6
+
+
+def test_flatten_gather_and_room_grouped_splits() -> None:
+    d0 = {"n_hand": np.array([2, 1], dtype=np.int32), "hand_id": np.array([[10, 11, 0], [20, 0, 0]], dtype=np.int32)}
+    d1 = {"n_hand": np.array([3], dtype=np.int32), "hand_id": np.array([[30, 31, 32, 0, 0]], dtype=np.int32)}
+    flat = _flatten_obs_dicts([d0, d1])
+    assert flat["hand_id"].shape == (3, 5)
+    # Gathering only row 1 (n_hand=1) must trim dim-1 to width 1 while preserving exact id 20
+    sub = _gather_flat_obs_np(flat, np.array([1], dtype=np.intp))
+    assert sub["hand_id"].shape == (1, 1)
+    assert int(sub["hand_id"][0, 0]) == 20
+
+    # Room-grouped splits cover every row exactly once and keep each prefix_ref intact in one group
+    c_prefs = [0, 0, 0, 1, 1, 2, 2, 2, 2, 3]
+    e_prefs = [0, 2, 3]
+    splits = _build_room_grouped_splits(upper_n=6, combat_pref_arr=c_prefs, exit_pref_arr=e_prefs, n_groups=3, rng=np.random.default_rng(7))
+    seen_u = sorted(i for u, _, _ in splits for i in u)
+    seen_c = sorted(i for _, c, _ in splits for i in c)
+    seen_e = sorted(i for _, _, e in splits for i in e)
+    assert seen_u == list(range(6))
+    assert seen_c == list(range(len(c_prefs)))
+    assert seen_e == list(range(len(e_prefs)))
+    for pref in range(4):
+        groups_with_pref = [g for g, (_, c, e) in enumerate(splits) if any(c_prefs[i] == pref for i in c) or any(e_prefs[i] == pref for i in e)]
+        assert len(groups_with_pref) == 1
+
+
+def test_truncation_and_single_legal_excluded_from_adv_normalization() -> None:
+    """Regression for Codex P1 #2: truncated / K==1 rows must not shift mean/std or receive non-zero adv."""
+    from sts2.v2.wmt_stage2 import _global_mean_std
+
+    raw_adv = np.array([2.0, 4.0, 0.0, 100.0], dtype=np.float32)  # idx 2=trunc, idx 3=K==1
+    n_legal = np.array([3, 4, 3, 1], dtype=np.int32)
+    trunc = np.array([False, False, True, False], dtype=bool)
+    pg_valid = (n_legal >= 2) & (~trunc)
+
+    mean, std = _global_mean_std(raw_adv[pg_valid], torch.device("cpu"), world_size=1)
+    normed = np.where(pg_valid, (raw_adv - mean) / std, 0.0)
+    assert abs(mean - 3.0) < 1e-5
+    assert abs(std - 1.0) < 1e-4
+    assert normed[2] == 0.0  # truncated row stays exact 0.0
+    assert normed[3] == 0.0  # K==1 row stays exact 0.0
+    assert abs(normed[0] - (-1.0)) < 1e-4
+    assert abs(normed[1] - 1.0) < 1e-4
