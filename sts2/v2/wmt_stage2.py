@@ -676,6 +676,7 @@ def run_stage2_combat_batch(
     record_traces: bool = False,
     step_t: int = 0,
     eval_stats: dict[str, Any] | None = None,
+    return_value_probs: bool = False,
 ) -> dict[str, Any]:
     """Unified Stage-2 combat batch using ONLY TeacherV2.forward_combat_prior + Wave-WMT (no Student/fusion!)."""
     B = len(slot_ids)
@@ -715,6 +716,11 @@ def run_stage2_combat_batch(
             root_legal_ids[row_arange, np.clip(chosen_action_slots, 0, root_legal_ids.shape[1] - 1)],
             0,
         ).astype(np.int32)
+        root_v_probs_np = (
+            F.softmax(t_out["value_logits"].float(), dim=-1).cpu().numpy().astype(np.float32, copy=False)
+            if return_value_probs
+            else None
+        )
         return {
             "root_obs_np": root_obs_np,
             "chosen_action_ids": chosen_action_ids,
@@ -722,6 +728,7 @@ def run_stage2_combat_batch(
             "prior_action_logps": prior_action_logps,
             "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
+            "root_v_probs_np": root_v_probs_np,
             "commit_probs_all": None,
             "searched_flags": searched_flags,
             "records": records,
@@ -752,6 +759,11 @@ def run_stage2_combat_batch(
     root_prior_all = t_out["prior_logits"].float()
     root_v_all = t_out["value"].float()
     root_v_np = root_v_all.cpu().numpy()
+    root_v_probs_np = (
+        F.softmax(t_out["value_logits"].float(), dim=-1).cpu().numpy().astype(np.float32, copy=False)
+        if return_value_probs
+        else None
+    )
     A_max = root_act_all.shape[1]
     prior_lp_all = F.log_softmax(root_prior_all, dim=-1)
     commit_probs_all = prior_lp_all.exp().cpu().numpy()
@@ -771,6 +783,7 @@ def run_stage2_combat_batch(
             "prior_action_logps": prior_action_logps,
             "behavior_action_logps": behavior_action_logps,
             "root_v_np": root_v_np,
+            "root_v_probs_np": root_v_probs_np,
             "commit_probs_all": commit_probs_all,
             "searched_flags": searched_flags,
             "records": records,
@@ -1221,6 +1234,7 @@ def run_stage2_combat_batch(
         "prior_action_logps": prior_action_logps,
         "behavior_action_logps": behavior_action_logps,
         "root_v_np": root_v_np,
+        "root_v_probs_np": root_v_probs_np,
         "commit_probs_all": commit_probs_all,
         "searched_flags": searched_flags,
         "records": records,
@@ -1253,6 +1267,7 @@ def ppo_update_teacher_stage2(
     exit_records: list[dict[str, Any]],
     targets: np.ndarray,
     advantages: np.ndarray,
+    target_dists: np.ndarray | None = None,
     trunc_buf: np.ndarray | None = None,
     device: torch.device,
     use_bf16: bool,
@@ -1304,6 +1319,11 @@ def ppo_update_teacher_stage2(
         flat_upper_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in upper_records])
         flat_upper_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in upper_records])
         flat_upper_ret = targets[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+        flat_upper_ret_dist = (
+            target_dists[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+            if target_dists is not None
+            else None
+        )
         flat_upper_adv_raw = advantages[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
         flat_upper_trunc = (
             trunc_buf[flat_upper_t, flat_upper_s].astype(np.bool_, copy=False)
@@ -1327,6 +1347,7 @@ def ppo_update_teacher_stage2(
         flat_upper_act = np.empty(0, dtype=np.int64)
         flat_upper_old_lp = np.empty(0, dtype=np.float32)
         flat_upper_ret = np.empty(0, dtype=np.float32)
+        flat_upper_ret_dist = None
         flat_upper_adv_raw = np.empty(0, dtype=np.float32)
         flat_upper_trunc = np.empty(0, dtype=np.bool_)
         flat_upper_pg_valid = np.empty(0, dtype=np.bool_)
@@ -1344,6 +1365,11 @@ def ppo_update_teacher_stage2(
         flat_combat_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in combat_records])
         flat_combat_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in combat_records])
         flat_combat_ret = targets[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+        flat_combat_ret_dist = (
+            target_dists[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+            if target_dists is not None
+            else None
+        )
         flat_combat_adv_raw = advantages[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
         flat_combat_trunc = (
             trunc_buf[flat_combat_t, flat_combat_s].astype(np.bool_, copy=False)
@@ -1387,6 +1413,7 @@ def ppo_update_teacher_stage2(
         flat_combat_beh_lp = np.empty(0, dtype=np.float32)
         flat_combat_searched = np.empty(0, dtype=np.bool_)
         flat_combat_ret = np.empty(0, dtype=np.float32)
+        flat_combat_ret_dist = None
         flat_combat_adv_raw = np.empty(0, dtype=np.float32)
         flat_combat_trunc = np.empty(0, dtype=np.bool_)
         flat_combat_pg_valid = np.empty(0, dtype=np.bool_)
@@ -1399,12 +1426,18 @@ def ppo_update_teacher_stage2(
         flat_exit_t = np.concatenate([np.full(len(rec["slots"]), rec["t"], dtype=np.intp) for rec in exit_records])
         flat_exit_s = np.concatenate([rec["slots"].astype(np.intp, copy=False) for rec in exit_records])
         flat_exit_ret = targets[flat_exit_t, flat_exit_s].astype(np.float32, copy=False)
+        flat_exit_ret_dist = (
+            target_dists[flat_exit_t, flat_exit_s].astype(np.float32, copy=False)
+            if target_dists is not None
+            else None
+        )
         exit_pref_arr = flat_exit_pref.tolist()
         exit_sort_key = [(min(prefix_s_lens[p], 4095) << 28) | p for p in exit_pref_arr]
     else:
         flat_exit_obs = {}
         flat_exit_pref = np.empty(0, dtype=np.int32)
         flat_exit_ret = np.empty(0, dtype=np.float32)
+        flat_exit_ret_dist = None
         exit_pref_arr = []
         exit_sort_key = []
 
@@ -1494,6 +1527,7 @@ def ppo_update_teacher_stage2(
                         len(chunk), u_map_max, obs_np,
                         flat_upper_act[idx_arr], flat_upper_old_lp[idx_arr],
                         flat_upper_adv[idx_arr], flat_upper_ret[idx_arr],
+                        flat_upper_ret_dist[idx_arr] if flat_upper_ret_dist is not None else None,
                         flat_upper_pg_valid[idx_arr].astype(np.float32, copy=False),
                     )
 
@@ -1506,12 +1540,13 @@ def ppo_update_teacher_stage2(
                         u_fut = u_pool.submit(_prep_upper, u_chunks[ui + 1]) if (u_pool is not None and ui + 1 < len(u_chunks)) else None
                     else:
                         prepped = _prep_upper(chunk)
-                    B_u, u_map_max, obs_np, act_np, old_lp_np, adv_np, ret_np, pg_v_np = prepped
+                    B_u, u_map_max, obs_np, act_np, old_lp_np, adv_np, ret_np, ret_dist_np, pg_v_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     act_t = torch.from_numpy(act_np).to(device=device)
                     old_lp = torch.from_numpy(old_lp_np).to(device=device)
                     adv_t = torch.from_numpy(adv_np).to(device=device)
                     ret_t = torch.from_numpy(ret_np).to(device=device)
+                    ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
                     pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -1522,7 +1557,10 @@ def ppo_update_teacher_stage2(
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
                     ratio = (new_lp - old_lp).clamp(-20.0, 20.0).exp()
                     p_loss = -torch.minimum(ratio * adv_t, ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t) * pg_mask * upper_policy_weight
-                    v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
+                    if ret_dist_t is not None:
+                        v_loss = teacher.value_head.loss_from_probs(out["value_logits"], ret_dist_t) * value_coef
+                    else:
+                        v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
                     ent = _masked_entropy(lp_all, lmask) * multi
                     fl_loss = _universal_log_floor_loss(lp_all, lmask)
                     ((p_loss + v_loss - ent_coef * ent + fl_loss).sum() / denom).backward()
@@ -1557,6 +1595,7 @@ def ppo_update_teacher_stage2(
                         len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
                         flat_combat_act[idx_arr], flat_combat_pg_lp[idx_arr],
                         flat_combat_adv[idx_arr], flat_combat_ret[idx_arr],
+                        flat_combat_ret_dist[idx_arr] if flat_combat_ret_dist is not None else None,
                         srch_np, flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False), tp_np,
                     )
 
@@ -1569,7 +1608,7 @@ def ppo_update_teacher_stage2(
                         c_fut = c_pool.submit(_prep_combat, c_chunks[ci + 1]) if (c_pool is not None and ci + 1 < len(c_chunks)) else None
                     else:
                         prepped = _prep_combat(chunk)
-                    B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np, adv_np, ret_np, srch_np, pg_v_np, tp_np = prepped
+                    B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np, adv_np, ret_np, ret_dist_np, srch_np, pg_v_np, tp_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     pref_t = _to_device_dict(pref_np, device)
                     inv_t = torch.from_numpy(inv_np).to(device=device)
@@ -1577,6 +1616,7 @@ def ppo_update_teacher_stage2(
                     old_lp = torch.from_numpy(old_lp_np).to(device=device)
                     adv_t = torch.from_numpy(adv_np).to(device=device)
                     ret_t = torch.from_numpy(ret_np).to(device=device)
+                    ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
                     searched_t = torch.from_numpy(srch_np).to(device=device)
                     pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
@@ -1588,7 +1628,10 @@ def ppo_update_teacher_stage2(
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
                     lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
-                    v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
+                    if ret_dist_t is not None:
+                        v_loss = teacher.value_head.loss_from_probs(out["value_logits"], ret_dist_t) * value_coef
+                    else:
+                        v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
                     ent = _masked_entropy(lp_all, lmask) * multi
                     fl_loss = _universal_log_floor_loss(lp_all, lmask)
 
@@ -1647,12 +1690,20 @@ def ppo_update_teacher_stage2(
                 pref_t = _to_device_dict(pref_np, device)
                 inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
                 ret_t = torch.from_numpy(flat_exit_ret[idx_arr]).to(device=device)
+                ret_dist_t = (
+                    torch.from_numpy(flat_exit_ret_dist[idx_arr]).to(device=device)
+                    if flat_exit_ret_dist is not None
+                    else None
+                )
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                     row_pref = uniq_pref.gather(inv_t)
                     v_logits, _, _ = teacher.forward_exit(row_pref, obs_t)
-                vf_e = teacher.value_head.loss(v_logits, ret_t) * value_coef
+                if ret_dist_t is not None:
+                    vf_e = teacher.value_head.loss_from_probs(v_logits, ret_dist_t) * value_coef
+                else:
+                    vf_e = teacher.value_head.loss(v_logits, ret_t) * value_coef
                 (vf_e.sum() / denom).backward()
 
                 with torch.no_grad():
@@ -1982,6 +2033,173 @@ def compute_dual_clock_gae(
     return targets, advantages
 
 
+def _shift_probs_batch(
+    probs: torch.Tensor,
+    centers: torch.Tensor,
+    reward: torch.Tensor,
+) -> torch.Tensor:
+    """Branchless GPU-friendly shift of categorical distributions [B, K] by raw reward [B]
+    via linear interpolation on non-uniform support `centers` [K], saturating endpoints."""
+    K = int(centers.shape[0])
+    y = (centers.unsqueeze(0) + reward.unsqueeze(1)).clamp(centers[0], centers[-1])
+    hi = torch.searchsorted(centers, y).clamp(1, K - 1)
+    lo = hi - 1
+    c_lo = centers[lo]
+    c_hi = centers[hi]
+    w = (y - c_lo) / (c_hi - c_lo)
+    shifted = torch.zeros_like(probs)
+    shifted.scatter_add_(1, lo, probs * (1.0 - w))
+    shifted.scatter_add_(1, hi, probs * w)
+    return torch.where((reward != 0.0).unsqueeze(1), shifted, probs)
+
+
+@torch.no_grad()
+def compute_dual_clock_gmac_dist_targets(
+    phases_buf: np.ndarray,
+    rew_buf: np.ndarray,
+    probs_buf: np.ndarray,
+    probs_next: np.ndarray,
+    term_buf: np.ndarray,
+    trunc_buf: np.ndarray,
+    *,
+    value_head: Any,
+    combat_lambda: float = 0.95,
+    outer_lambda: float = 0.95,
+    outer_value_lambda: float | None = 0.985,
+    upper_multi_buf: np.ndarray | None = None,
+    skip_trivial_upper_lambda: bool = True,
+    next_phases: np.ndarray | None = None,
+    device: torch.device | None = None,
+) -> np.ndarray:
+    """Compute GMAC distributional lambda-return critic targets [H, B, K] under the exact same
+    Dual-Clock lambda weights, exit cut, and truncation neutrality as `compute_dual_clock_gae`.
+
+    - Terminal return mass is accumulated in FP64 and encoded ONCE with `value_head.target_probs`
+      (exact match to forward-view `root_mixture` with zero multi-step grid blur).
+    - Bootstrap mixture follows the O(H*B*K) backward GMAC shift recurrence (Nam et al., ICML 2021
+      §4.1): exact when intermediate rewards between bootstrap stops are zero (e.g. inside combat),
+      and branchless on CUDA with a single H2D and single D2H transfer per rollout.
+    """
+    H, B, K = probs_buf.shape
+    dev = device if device is not None else value_head.centers.device
+    centers = value_head.centers.to(device=dev, dtype=torch.float32).contiguous()
+    ov_lam = float(outer_lambda if outer_value_lambda is None else outer_value_lambda)
+    c_lam = float(combat_lambda)
+    use_multi_clock = bool(skip_trivial_upper_lambda and upper_multi_buf is not None)
+
+    phases_t = torch.from_numpy(phases_buf.astype(np.int8, copy=False)).to(device=dev)
+    rew_t_all = torch.from_numpy(rew_buf.astype(np.float32, copy=False)).to(device=dev)
+    rew_f64_all = torch.from_numpy(rew_buf.astype(np.float64, copy=False)).to(device=dev)
+    probs_t_all = torch.from_numpy(probs_buf.astype(np.float32, copy=False)).to(device=dev)
+    probs_t_all = probs_t_all / probs_t_all.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+    done_t_all = torch.from_numpy(term_buf.astype(np.bool_, copy=False)).to(device=dev)
+    trunc_t_all = torch.from_numpy(trunc_buf.astype(np.bool_, copy=False)).to(device=dev)
+    multi_t_all = (
+        torch.from_numpy(upper_multi_buf.astype(np.bool_, copy=False)).to(device=dev)
+        if use_multi_clock
+        else None
+    )
+
+    next_probs = torch.from_numpy(probs_next.astype(np.float32, copy=False)).to(device=dev)
+    next_probs = next_probs / next_probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+    next_ph = (
+        torch.from_numpy(next_phases.astype(np.int8, copy=False)).to(device=dev)
+        if next_phases is not None
+        else torch.full((B,), int(C.PHASE_UPPER), dtype=torch.int8, device=dev)
+    )
+
+    micro_boot = next_probs.clone()
+    micro_tw = torch.zeros(B, dtype=torch.float32, device=dev)
+    micro_tR = torch.zeros(B, dtype=torch.float64, device=dev)
+
+    macro_boot = next_probs.clone()
+    macro_tw = torch.zeros(B, dtype=torch.float32, device=dev)
+    macro_tR = torch.zeros(B, dtype=torch.float64, device=dev)
+
+    zeros_b_k = torch.zeros((B, K), dtype=torch.float32, device=dev)
+    zeros_b_f32 = torch.zeros(B, dtype=torch.float32, device=dev)
+    ones_b_f32 = torch.ones(B, dtype=torch.float32, device=dev)
+    zeros_b_f64 = torch.zeros(B, dtype=torch.float64, device=dev)
+    c_lam_vec = torch.full((B,), c_lam, dtype=torch.float32, device=dev)
+    ov_lam_vec = torch.full((B,), ov_lam, dtype=torch.float32, device=dev)
+
+    targets_dist_t = torch.empty((H, B, K), dtype=torch.float32, device=dev)
+
+    for t in range(H - 1, -1, -1):
+        ph = phases_t[t]
+        rew = rew_t_all[t]
+        rew64 = rew_f64_all[t]
+        done = done_t_all[t]
+        trunc = trunc_t_all[t]
+        p_t = probs_t_all[t]
+
+        is_combat = ph == int(C.PHASE_COMBAT)
+        is_exit = ph == int(C.PHASE_EXIT_ANCHOR)
+        is_upper = ph == int(C.PHASE_UPPER)
+        step_macro = (is_upper & multi_t_all[t]) if multi_t_all is not None else is_upper
+
+        next_is_combat = next_ph == int(C.PHASE_COMBAT)
+        cut = (is_exit & (next_ph == int(C.PHASE_UPPER))) | (next_is_combat & ~is_combat)
+
+        # Micro (combat) clock return at step t
+        base_m_boot = torch.where(cut.unsqueeze(1), next_probs, micro_boot)
+        base_m_tw = torch.where(cut, zeros_b_f32, micro_tw)
+        base_m_tR = torch.where(cut, zeros_b_f64, micro_tR)
+        shifted_m_boot = _shift_probs_batch(base_m_boot, centers, rew)
+        active_m_term = (~done) & (~trunc) & (base_m_tw > 0.0)
+        micro_ret_boot = torch.where(
+            trunc.unsqueeze(1), p_t, torch.where(done.unsqueeze(1), zeros_b_k, shifted_m_boot)
+        )
+        micro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, base_m_tw))
+        micro_ret_tR = torch.where(
+            trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_m_term, rew64 + base_m_tR, zeros_b_f64))
+        )
+
+        # Macro (upper/exit) clock return at step t
+        shifted_o_boot = _shift_probs_batch(macro_boot, centers, rew)
+        active_o_term = (~done) & (~trunc) & (macro_tw > 0.0)
+        macro_ret_boot = torch.where(
+            trunc.unsqueeze(1), p_t, torch.where(done.unsqueeze(1), zeros_b_k, shifted_o_boot)
+        )
+        macro_ret_tw = torch.where(trunc, zeros_b_f32, torch.where(done, ones_b_f32, macro_tw))
+        macro_ret_tR = torch.where(
+            trunc, zeros_b_f64, torch.where(done, rew64, torch.where(active_o_term, rew64 + macro_tR, zeros_b_f64))
+        )
+
+        # Target distribution at step t = bootstrap mixture + exact single HL-Gauss terminal atom
+        tgt_boot = torch.where(is_combat.unsqueeze(1), micro_ret_boot, macro_ret_boot)
+        tgt_tw = torch.where(is_combat, micro_ret_tw, macro_ret_tw)
+        tgt_tR = torch.where(is_combat, micro_ret_tR, macro_ret_tR)
+        term_probs = value_head.target_probs(tgt_tR.to(dtype=torch.float32))
+        tgt_full = tgt_boot + tgt_tw.unsqueeze(1) * term_probs
+        tgt_full = tgt_full / tgt_full.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+        targets_dist_t[t] = tgt_full
+
+        # Backward tail updates for step t - 1
+        lam_m = torch.where(is_exit, ones_b_f32, c_lam_vec)
+        new_m_boot = (1.0 - lam_m).unsqueeze(1) * p_t + lam_m.unsqueeze(1) * micro_ret_boot
+        new_m_tw = lam_m * micro_ret_tw
+        micro_boot = torch.where(trunc.unsqueeze(1), p_t, new_m_boot)
+        micro_tw = torch.where(trunc, zeros_b_f32, new_m_tw)
+        micro_tR = torch.where(trunc, zeros_b_f64, micro_ret_tR)
+
+        if ov_lam >= 1.0 - 1e-7:
+            new_o_boot = macro_ret_boot
+            new_o_tw = macro_ret_tw
+        else:
+            lam_o = torch.where(step_macro, ov_lam_vec, ones_b_f32)
+            new_o_boot = (1.0 - lam_o).unsqueeze(1) * p_t + lam_o.unsqueeze(1) * macro_ret_boot
+            new_o_tw = lam_o * macro_ret_tw
+        macro_boot = torch.where(trunc.unsqueeze(1), p_t, new_o_boot)
+        macro_tw = torch.where(trunc, zeros_b_f32, new_o_tw)
+        macro_tR = torch.where(trunc, zeros_b_f64, macro_ret_tR)
+
+        next_probs = p_t
+        next_ph = ph
+
+    return targets_dist_t.cpu().numpy()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stage 2 From-Scratch Unified TeacherV2 + Wave-WMT v2.4 Trainer")
     ap.add_argument("--out-dir", required=True)
@@ -2018,6 +2236,7 @@ def main() -> None:
     ap.add_argument("--ent-end", type=float, default=0.002)
     ap.add_argument("--ent-decay-rounds", type=int, default=0, help="Entropy decay horizon (0 = --rounds)")
     ap.add_argument("--gae-mode", type=str, default="single", choices=["single", "dual"])
+    ap.add_argument("--critic-target-mode", type=str, default="scalar", choices=["scalar", "gmac"], help="Critic target: scalar GAE->HL-Gauss or GMAC distributional lambda-return")
     ap.add_argument("--combat-lambda", type=float, default=0.95)
     ap.add_argument("--outer-lambda", type=float, default=0.95)
     ap.add_argument("--outer-value-lambda", type=float, default=0.985)
@@ -2035,6 +2254,7 @@ def main() -> None:
     ap.add_argument("--profile-timing", action="store_true", default=False, help="Print detailed per-phase timing breakdown every round")
     ap.add_argument("--resume-dir", type=str, default="", help="Directory containing rank{r}/stage2_rXXX.pt checkpoints")
     ap.add_argument("--resume-round", type=int, default=0, help="Specific round to resume (0 = latest)")
+    ap.add_argument("--init-from-ckpt", type=str, default="", help="Warm-start teacher (and matching ctrl) weights from a standalone checkpoint file at round 1")
     ap.add_argument("--reset-wmt-on-resume", action="store_true", default=False, help="Keep fresh WMT/eta when forking from a no-search checkpoint")
     ap.add_argument("--allow-opt-reset", action="store_true", default=False, help="Allow resetting AdamW/Muon state if resuming a legacy param-group checkpoint")
     ap.add_argument("--allow-env-reset", action="store_true", default=False, help="Allow env reset if checkpoint lacks env_replay")
@@ -2143,11 +2363,44 @@ def main() -> None:
             use_muon=not args.no_muon,
         )
 
+        if args.critic_target_mode == "gmac" and args.gae_mode != "dual":
+            raise ValueError("--critic-target-mode gmac requires --gae-mode dual")
+        if args.resume_dir and args.init_from_ckpt:
+            raise ValueError("Cannot combine --resume-dir and --init-from-ckpt")
+
         eta = float(args.eta_init)
         start_round = 1
         loaded_env_replay: dict[str, Any] | None = None
         loaded_rng_state: dict[str, Any] | None = None
-        if args.resume_dir:
+        if args.init_from_ckpt:
+            src_round = "?"
+            if is_main:
+                ck_init = torch.load(args.init_from_ckpt, map_location=device, weights_only=False)
+                ck_obs_v = ck_init.get("obs_version")
+                if ck_obs_v is not None and int(ck_obs_v) != int(C.OBS_VERSION):
+                    raise RuntimeError(
+                        f"--init-from-ckpt obs_version mismatch: ckpt has v{ck_obs_v}, native is v{int(C.OBS_VERSION)}"
+                    )
+                teacher.load_state_dict(ck_init["teacher"])
+                ctrl_sd = ck_init.get("ctrl")
+                if isinstance(ctrl_sd, dict):
+                    cur_sd = ctrl.state_dict()
+                    if (
+                        set(ctrl_sd.keys()) == set(cur_sd.keys())
+                        and all(ctrl_sd[k].shape == cur_sd[k].shape for k in cur_sd)
+                    ):
+                        ctrl.load_state_dict(ctrl_sd)
+                src_round = str(ck_init.get("round", "?"))
+            if world_size > 1:
+                _broadcast_module(teacher, src=0)
+                _broadcast_module(ctrl, src=0)
+            if is_main:
+                print(
+                    f"[Wave-WMT Stage2] warm-started teacher weights from {args.init_from_ckpt} "
+                    f"(source_round={src_round}, critic_target_mode={args.critic_target_mode})",
+                    flush=True,
+                )
+        elif args.resume_dir:
             src_root = Path(args.resume_dir)
             src_rdir = src_root / f"rank{rank}"
             if args.resume_round > 0:
@@ -2175,6 +2428,12 @@ def main() -> None:
                     target_round = int(cands[-1].stem.split("_r")[-1])
             ckpt_p = src_rdir / f"stage2_r{target_round:03d}.pt"
             ck = torch.load(ckpt_p, map_location=device, weights_only=False)
+            saved_critic_mode = str(ck.get("critic_target_mode", "scalar"))
+            if saved_critic_mode != args.critic_target_mode:
+                raise RuntimeError(
+                    f"Resume critic_target_mode mismatch for {ckpt_p}: checkpoint has '{saved_critic_mode}', "
+                    f"CLI requested '{args.critic_target_mode}'"
+                )
             teacher.load_state_dict(ck["teacher"])
             if "opt_adam" in ck:
                 try:
@@ -2230,7 +2489,7 @@ def main() -> None:
                 f"[Wave-WMT Stage2 v2 From-Scratch | world={world_size} obs_v{C.OBS_VERSION} pflt={C.PLAYER_FLT_DIM}] "
                 f"TeacherV2={nt_p:,} + WMT={nw_p:,} (NO Student, NO MCTS!) | "
                 f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
-                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} "
+                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} critic={args.critic_target_mode} "
                 f"grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
                 f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round} "
                 f"backup={args.backup_mode} global1468={args.global_memory_readout} is_ppo={args.is_ppo_on_searched}",
@@ -2292,6 +2551,8 @@ def main() -> None:
             term_buf = np.zeros((H, B), dtype=bool)
             trunc_buf = np.zeros((H, B), dtype=bool)
             val_buf = np.zeros((H, B), dtype=np.float32)
+            use_gmac_critic = args.critic_target_mode == "gmac"
+            probs_buf = np.zeros((H, B, teacher.value_head.n_bins), dtype=np.float32) if use_gmac_critic else None
 
             upper_records: list[dict[str, Any]] = []
             combat_records: list[dict[str, Any]] = []
@@ -2348,6 +2609,8 @@ def main() -> None:
                     c_u_s += time.perf_counter() - t0
                     actions[u_slots] = uo["legal_action_id"][np.arange(len(u_slots)), u_choice_np]
                     v_step[u_slots] = u_val_np
+                    if probs_buf is not None:
+                        probs_buf[t, u_slots] = F.softmax(u_out["value_logits"].float(), dim=-1).cpu().numpy()
                     upper_multi_buf[t, u_slots] = uo["n_legal"] >= 2
                     upper_records.append({
                         "t": t, "slots": u_slots, "obs": uo, "act": u_choice_np, "old_lp": u_lp,
@@ -2357,10 +2620,12 @@ def main() -> None:
                     t0 = time.perf_counter()
                     e_obs_np = env.encode_exit_batch(e_slots)
                     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        _, e_v, _ = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
+                        e_v_logits, e_v, _ = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
                     e_v_np = e_v.float().cpu().numpy().astype(np.float32)
                     c_e_s += time.perf_counter() - t0
                     v_step[e_slots] = e_v_np
+                    if probs_buf is not None:
+                        probs_buf[t, e_slots] = F.softmax(e_v_logits.float(), dim=-1).cpu().numpy()
                     exit_records.append({
                         "t": t, "slots": e_slots, "pref_refs": pbank.prefix_ref[e_slots].copy(), "obs": e_obs_np,
                     })
@@ -2375,10 +2640,13 @@ def main() -> None:
                         device=device, use_bf16=use_bf16, deterministic=False,
                         w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
                         eval_stats=(r_stats if use_search_now else None),
+                        return_value_probs=use_gmac_critic,
                     )
                     c_c_s += time.perf_counter() - t0
                     actions[c_slots] = cres["chosen_action_ids"]
                     v_step[c_slots] = cres["root_v_np"]
+                    if probs_buf is not None:
+                        probs_buf[t, c_slots] = cres["root_v_probs_np"]
                     wmt_records.extend(cres["records"])
                     srch_f = cres["searched_flags"]
                     combat_records.append({
@@ -2405,20 +2673,29 @@ def main() -> None:
             # Bootstrap final values for untouched whole-game GAE (gamma=1.0)
             phases_end, versions_end, _, _, _ = env.get_phases_and_versions()
             v_next = np.zeros(B, dtype=np.float32)
+            probs_next = np.zeros((B, teacher.value_head.n_bins), dtype=np.float32) if use_gmac_critic else None
             u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
             c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
             e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
             with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 if len(u_end) > 0:
                     uo_end = env.encode_upper_batch(u_end)
-                    v_next[u_end] = teacher.forward_upper(_to_device_dict(uo_end, device), map_max_len=_map_max_len_np(uo_end))["value"].float().cpu().numpy()
+                    u_end_out = teacher.forward_upper(_to_device_dict(uo_end, device), map_max_len=_map_max_len_np(uo_end))
+                    v_next[u_end] = u_end_out["value"].float().cpu().numpy()
+                    if probs_next is not None:
+                        probs_next[u_end] = F.softmax(u_end_out["value_logits"].float(), dim=-1).cpu().numpy()
                 if len(c_end) > 0:
                     pbank.sync_slots(env, teacher, c_end, versions_end, use_bf16, store_cpu=False)
-                    v_next[c_end] = teacher.forward_combat_prior(pbank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))["value"].float().cpu().numpy()
+                    c_end_out = teacher.forward_combat_prior(pbank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))
+                    v_next[c_end] = c_end_out["value"].float().cpu().numpy()
+                    if probs_next is not None:
+                        probs_next[c_end] = F.softmax(c_end_out["value_logits"].float(), dim=-1).cpu().numpy()
                 if len(e_end) > 0:
                     pbank.sync_slots(env, teacher, e_end, versions_end, use_bf16, store_cpu=False)
-                    _, ev_end, _ = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
+                    ev_end_logits, ev_end, _ = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
                     v_next[e_end] = ev_end.float().cpu().numpy()
+                    if probs_next is not None:
+                        probs_next[e_end] = F.softmax(ev_end_logits.float(), dim=-1).cpu().numpy()
 
             if args.gae_mode == "dual":
                 g_real_buf, adv_buf = compute_dual_clock_gae(
@@ -2432,6 +2709,22 @@ def main() -> None:
                 )
             else:
                 g_real_buf, adv_buf = compute_whole_game_gae(rew_buf, val_buf, v_next, term_buf, trunc_buf, gae_lam=0.985)
+
+            g_dist_buf = (
+                compute_dual_clock_gmac_dist_targets(
+                    phases_buf, rew_buf, probs_buf, probs_next, term_buf, trunc_buf,
+                    value_head=teacher.value_head,
+                    combat_lambda=args.combat_lambda,
+                    outer_lambda=args.outer_lambda,
+                    outer_value_lambda=args.outer_value_lambda,
+                    upper_multi_buf=upper_multi_buf,
+                    skip_trivial_upper_lambda=not args.no_skip_trivial_upper_lambda,
+                    next_phases=phases_end,
+                    device=device,
+                )
+                if use_gmac_critic
+                else None
+            )
 
             for rec in wmt_records:
                 rec.g_real = float(g_real_buf[rec.step_t, rec.slot_id])
@@ -2473,6 +2766,7 @@ def main() -> None:
                 exit_records=exit_records,
                 targets=g_real_buf,
                 advantages=adv_buf,
+                target_dists=g_dist_buf,
                 trunc_buf=trunc_buf,
                 device=device, use_bf16=use_bf16,
                 epochs=args.ppo_epochs,
@@ -2648,6 +2942,7 @@ def main() -> None:
                         "round": r,
                         "world_size": world_size,
                         "obs_version": int(C.OBS_VERSION),
+                        "critic_target_mode": args.critic_target_mode,
                         "mcfg": asdict(mcfg),
                         "wcfg": asdict(wcfg),
                         "teacher": teacher.state_dict(),
@@ -2687,6 +2982,7 @@ def main() -> None:
                             {
                                 "round": r,
                                 "obs_version": int(C.OBS_VERSION),
+                                "critic_target_mode": args.critic_target_mode,
                                 "mcfg": asdict(mcfg),
                                 "wcfg": asdict(wcfg),
                                 "teacher": teacher.state_dict(),

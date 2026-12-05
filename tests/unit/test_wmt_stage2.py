@@ -287,3 +287,216 @@ def test_truncation_and_single_legal_excluded_from_adv_normalization() -> None:
     assert normed[3] == 0.0  # K==1 row stays exact 0.0
     assert abs(normed[0] - (-1.0)) < 1e-4
     assert abs(normed[1] - 1.0) < 1e-4
+
+
+def test_hl_gauss_loss_from_probs_matches_scalar_loss():
+    from sts2.v2.hl_gauss import HLGaussHead
+
+    head = HLGaussHead(d_in=16, d_hidden=16, n_bins=64)
+    logits = torch.randn(12, 64)
+    targets = torch.linspace(-0.02, 1.4, 12)
+    loss_scalar = head.loss(logits, targets)
+    loss_probs = head.loss_from_probs(logits, head.target_probs(targets))
+    assert torch.allclose(loss_scalar, loss_probs, atol=1e-6, rtol=1e-6)
+
+
+def test_gmac_dist_targets_matches_forward_mixture_and_preserves_bimodality():
+    """Verify compute_dual_clock_gmac_dist_targets matches forward-view mixture (GMAC / R450),
+    conserves probability mass, matches scalar dual-clock GAE means, respects exit cut and
+    truncations, and preserves near-win bimodal peaks unlike scalar HL-Gauss."""
+    import sts_v2_native as C
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import compute_dual_clock_gae, compute_dual_clock_gmac_dist_targets
+
+    head = HLGaussHead(d_in=16, d_hidden=16, n_bins=64)
+    centers = head.centers.numpy().astype(np.float64)
+
+    # Env 0: combat(t=0,1,2) -> terminal Heart win (r=1.0 at t=2), then new game upper(t=3)
+    # Env 1: upper(t=0, r=0.002) -> combat(t=1, r=0) -> exit(t=2, r=0) -> upper(t=3, r=0.002)
+    # Env 2: combat(t=0) -> truncated(t=1) -> combat(t=2) -> done(t=3, r=0.4)
+    H, B, K = 4, 3, 64
+    phases = np.array(
+        [
+            [C.PHASE_COMBAT, C.PHASE_UPPER, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_COMBAT, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_EXIT_ANCHOR, C.PHASE_COMBAT],
+            [C.PHASE_UPPER, C.PHASE_UPPER, C.PHASE_COMBAT],
+        ],
+        dtype=np.int8,
+    )
+    rew = np.array(
+        [
+            [0.0, 0.002, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.002, 0.4],
+        ],
+        dtype=np.float32,
+    )
+    term = np.array(
+        [
+            [False, False, False],
+            [False, False, False],
+            [True, False, False],
+            [False, False, True],
+        ],
+        dtype=bool,
+    )
+    trunc = np.array(
+        [
+            [False, False, False],
+            [False, False, True],
+            [False, False, False],
+            [False, False, False],
+        ],
+        dtype=bool,
+    )
+    upper_multi = np.ones((H, B), dtype=bool)
+    next_phases = np.array([C.PHASE_UPPER, C.PHASE_UPPER, C.PHASE_UPPER], dtype=np.int8)
+
+    # Build realistic critic distributions: low peak ~0.55 on env 0 before Heart win
+    init_vals = torch.tensor(
+        [
+            [0.55, 0.30, 0.45],
+            [0.55, 0.35, 0.50],
+            [0.55, 0.38, 0.42],
+            [0.10, 0.40, 0.41],
+        ],
+        dtype=torch.float32,
+    )
+    probs_buf = head.target_probs(init_vals.reshape(-1)).reshape(H, B, K).numpy()
+    probs_next = head.target_probs(torch.tensor([0.12, 0.45, 0.15], dtype=torch.float32)).numpy()
+    val_buf = (probs_buf @ centers).astype(np.float32)
+    v_next = (probs_next @ centers).astype(np.float32)
+
+    scalar_tgt, _ = compute_dual_clock_gae(
+        phases, rew, val_buf, v_next, term, trunc,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+    )
+    dist_tgt = compute_dual_clock_gmac_dist_targets(
+        phases, rew, probs_buf, probs_next, term, trunc,
+        value_head=head,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+        device=torch.device("cpu"),
+    )
+
+    assert dist_tgt.shape == (H, B, K)
+    assert float(dist_tgt.min()) >= -1e-7
+    assert np.allclose(dist_tgt.sum(axis=-1), 1.0, atol=1e-5)
+
+    # 1. Exact forward-view match on Env 0 combat trajectory (t=0 -> t=2 Heart win):
+    #    w(t=1) = 0.05, w(t=2) = 0.95*0.05, w(term) = 0.95^2 = 0.9025
+    term_hl = head.target_probs(torch.tensor([1.0], dtype=torch.float32))[0].numpy()
+    expected_e0_t0 = 0.05 * probs_buf[1, 0] + (0.95 * 0.05) * probs_buf[2, 0] + (0.95 ** 2) * term_hl
+    assert np.allclose(dist_tgt[0, 0], expected_e0_t0, atol=1e-6)
+
+    # 2. Bimodal peak preservation: Env 0 t=0 has strong mass near 1.0 (Heart win) AND near 0.55
+    near_win = np.abs(centers - 1.0) <= 0.1
+    assert float(dist_tgt[0, 0, near_win].sum()) > 0.70
+
+    # 3. Exit cut on Env 1 t=1 (combat -> exit -> upper): combat must cut cleanly at probs_buf[3, 1]
+    assert np.allclose(dist_tgt[1, 1], probs_buf[3, 1], atol=1e-6)
+
+    # 4. Truncation neutrality on Env 2 t=1
+    assert np.allclose(dist_tgt[1, 2], probs_buf[1, 2], atol=1e-6)
+
+    # 5. Mean preservation against scalar Dual-Clock GAE (small symlog HL-Gauss terminal bias <= 2e-2)
+    dist_means = (dist_tgt @ centers).astype(np.float32)
+    # Non-terminal cut/trunc rows are exact to float precision:
+    assert abs(float(dist_means[1, 1]) - float(scalar_tgt[1, 1])) < 1e-5
+    assert abs(float(dist_means[1, 2]) - float(scalar_tgt[1, 2])) < 1e-5
+    assert float(np.max(np.abs(dist_means - scalar_tgt))) < 2e-2
+
+
+def test_gmac_dist_targets_edge_cases():
+    """Cover rollout-end exit cut, direct next-fight cut, simultaneous done+trunc,
+    propagation to row before truncation, and multi-step nonzero reward mean preservation."""
+    import sts_v2_native as C
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import compute_dual_clock_gae, compute_dual_clock_gmac_dist_targets
+
+    head = HLGaussHead(d_in=16, d_hidden=16, n_bins=64)
+    centers = head.centers.numpy().astype(np.float64)
+
+    # Env 0: combat -> exit at rollout end (next_phase=UPPER -> rollout-end exit cut at probs_next)
+    # Env 1: combat -> upper -> combat (direct next-fight cut at t=1->t=2, plus nonzero rewards at t=0,1)
+    # Env 2: combat(t=0) -> simultaneous done & trunc(t=1) -> combat(t=2)
+    H, B, K = 3, 3, 64
+    phases = np.array(
+        [
+            [C.PHASE_COMBAT, C.PHASE_UPPER, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_UPPER, C.PHASE_COMBAT],
+            [C.PHASE_EXIT_ANCHOR, C.PHASE_COMBAT, C.PHASE_COMBAT],
+        ],
+        dtype=np.int8,
+    )
+    rew = np.array(
+        [
+            [0.0, 0.05, 0.0],
+            [0.0, 0.05, 0.8],
+            [0.0, 0.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    term = np.array(
+        [
+            [False, False, False],
+            [False, False, True],
+            [False, False, False],
+        ],
+        dtype=bool,
+    )
+    trunc = np.array(
+        [
+            [False, False, False],
+            [False, False, True],
+            [False, False, False],
+        ],
+        dtype=bool,
+    )
+    upper_multi = np.ones((H, B), dtype=bool)
+    next_phases = np.array([C.PHASE_UPPER, C.PHASE_COMBAT, C.PHASE_COMBAT], dtype=np.int8)
+
+    init_vals = torch.tensor(
+        [
+            [0.25, 0.20, 0.30],
+            [0.30, 0.25, 0.35],
+            [0.40, 0.30, 0.45],
+        ],
+        dtype=torch.float32,
+    )
+    probs_buf = head.target_probs(init_vals.reshape(-1)).reshape(H, B, K).numpy()
+    probs_next = head.target_probs(torch.tensor([0.65, 0.50, 0.55], dtype=torch.float32)).numpy()
+    val_buf = (probs_buf @ centers).astype(np.float32)
+    v_next = (probs_next @ centers).astype(np.float32)
+
+    scalar_tgt, _ = compute_dual_clock_gae(
+        phases, rew, val_buf, v_next, term, trunc,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+    )
+    dist_tgt = compute_dual_clock_gmac_dist_targets(
+        phases, rew, probs_buf, probs_next, term, trunc,
+        value_head=head,
+        combat_lambda=0.95, outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=upper_multi, skip_trivial_upper_lambda=True,
+        next_phases=next_phases,
+        device=torch.device("cpu"),
+    )
+
+    assert np.allclose(dist_tgt.sum(axis=-1), 1.0, atol=1e-5)
+    # 1. Rollout-end exit cut: Env 0 t=1 combat cuts via t=2 exit anchor to probs_next[0]
+    assert np.allclose(dist_tgt[1, 0], probs_next[0], atol=1e-6)
+    # 2. Simultaneous done & trunc on Env 2 t=1: trunc overrides done -> target == probs_buf[1, 2]
+    assert np.allclose(dist_tgt[1, 2], probs_buf[1, 2], atol=1e-6)
+    # 3. Propagation to row BEFORE truncation (Env 2 t=0): bootstraps from probs_buf[1, 2] (reset tail!)
+    assert np.allclose(dist_tgt[0, 2], probs_buf[1, 2], atol=1e-6)
+    # 4. Multi-step nonzero rewards (Env 1 t=0 crossing r=0.05 + r=0.05): mean matches scalar GAE tightly!
+    dist_means = (dist_tgt @ centers).astype(np.float32)
+    assert abs(float(dist_means[0, 1]) - float(scalar_tgt[0, 1])) < 1e-4
+    assert abs(float(dist_means[1, 1]) - float(scalar_tgt[1, 1])) < 1e-4
