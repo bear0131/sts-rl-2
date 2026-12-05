@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import gc
 import json
 import math
 import os
@@ -142,6 +144,32 @@ def _explained_variance(pred: np.ndarray, target: np.ndarray) -> float:
 
 def _map_max_len_np(obs: dict[str, np.ndarray]) -> int:
     return max(1, int((obs["map_room"] > 0).sum(axis=1).max()))
+
+
+_LIBC_MALLOC_TRIM: Any | None = None
+_LIBC_MALLOC_TRIM_PROBED = False
+
+
+def _release_host_memory() -> None:
+    """Reclaim Python cyclic refs and ask glibc to return freed [heap] holes to the OS."""
+    global _LIBC_MALLOC_TRIM, _LIBC_MALLOC_TRIM_PROBED
+    gc.collect()
+    if not _LIBC_MALLOC_TRIM_PROBED:
+        _LIBC_MALLOC_TRIM_PROBED = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            fn = getattr(libc, "malloc_trim", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                _LIBC_MALLOC_TRIM = fn
+        except OSError:
+            _LIBC_MALLOC_TRIM = None
+    if _LIBC_MALLOC_TRIM is not None:
+        try:
+            _LIBC_MALLOC_TRIM(0)
+        except Exception:
+            pass
 
 
 _STAGE2_PREFETCH_POOL: ThreadPoolExecutor | None = None
@@ -3052,6 +3080,12 @@ def main() -> None:
                         if err_val > 0.05:
                             raise RuntimeError(f"Stage2 WMT log-prob replay check FAILED: {err_val:.4f}")
             t_upd_s = time.perf_counter() - t_u0
+            upper_records.clear()
+            combat_records.clear()
+            exit_records.clear()
+            pbank.round_prefixes = []
+            g_dist_buf = None
+            _release_host_memory()
 
             eps = env.drain_completed()
             ep_cnt = len(eps)
@@ -3170,6 +3204,7 @@ def main() -> None:
                             flush=True,
                         )
 
+            wmt_records.clear()
             if do_save:
                 # Lossless per-rank checkpoint (includes optimizer states, RNGs, nonce, + in-flight env_replay)
                 env_replay = env.get_replay_state() if hasattr(env, "get_replay_state") else None
