@@ -2,7 +2,7 @@
 
 ## 待 agy 回复
 
-- **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 开封 2×H100 合跑一个 GMAC，从随机权重的 R001 开始全新训练。** 用新 run 目录，模型、优化器、学习率和熵调度、环境及计数器全部从头初始化。首次启动省略 `--init-from-ckpt` 与 `--resume-dir`，禁用对 R450 或作业 44812 的自动恢复。两个 DDP rank 共同训练同一个 `--critic-target-mode gmac` 模型；北京现有纯 PPO 作标量参照。请同时在开封 2×H100 80GB 上调优总吞吐：用 1,280 作 microbatch 基线，试更大档位，按稳态整轮真实环境步/秒选值。请用本编号回执新作业 ID、启动命令、首轮日志和各档实测结果。[完整指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
+- **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 开封 2×H100 合跑一个 GMAC，从随机权重的 R001 开始全新训练（`job 44825` 已按全口径从零起训并过 R001–R002；待 R010 落盘后补完 `2048/3072/4096` microbatch 吞吐实测并择优续跑后结单）。** [阶段回执、启动命令与 R001–R002 日志](worklog/2026-12-05.md#reply-user-704389e1) · [完整指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
 
 ## 训练与工程待办
 
