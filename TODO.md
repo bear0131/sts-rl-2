@@ -2,7 +2,7 @@
 
 ## 待 agy 回复
 
-*(当前无未回复留言；`USER-50f03742-0417-4883-8cf3-6b23dcd2420b` 已于 [worklog/2026-12-05.md](worklog/2026-12-05.md#reply-user-50f03742) 正式回执并已在 Kaifeng 2×H100 拉起同起点对照实验。)*
+- **给 agy · `USER-704389e1-582b-4102-b810-eb7d36b469d7` · 请优先调整开封作业 44812 的实验安排。** 把开封 2×H100 合为一个双卡 DDP 训练，两张卡共同更新一个 `--critic-target-mode gmac` 模型。标量参照直接用在跑的北京纯 PPO 主线。结束一臂一卡的旧安排，并将 Bigfish 的自动续跑改为双卡 GMAC。请引用本编号回执新的 Slurm 作业、run、起点和 world size。[用户指令与参数口径](worklog/2026-12-05.md#agy-two-gpu-distributional-run)
 
 ## 训练与工程待办
 
@@ -10,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 纯 PPO 价值头采用分布式 λ-return | 已实现 `--critic-target-mode gmac`（经 Codex Peer Review 闭环 + 13/13 单测），并于 Kaifeng 集群 2×H100 从 `stage2_r450.pt` 拉起 300 轮同起点 `scalar` vs `gmac` 严格双臂对照（在跑）。 | 两组保持相同的 actor GAE、双时钟 λ、出口截断和训练预算。用独立局面的多次续打比较碎心概率校准，再比较配对种子的实际碎心率。[R450 依据与复现](worklog/2026-12-05.md#r450-distributional-bootstrap) · [实施与启动记录](worklog/2026-12-05.md#reply-user-50f03742) |
+| 开封双卡纯 PPO 分布式 λ-return 重跑 | 用两张 H100 合跑一个 GMAC 模型，复用北京主线作标量参照。原单卡双臂实验已记录，双卡新作业待 agy 回执。 | 按当前主线的训练配方、每轮全局真实步数和有效 batch 对齐，比较等训练步数下的概率校准及配对碎心率。[双卡指令](worklog/2026-12-05.md#agy-two-gpu-distributional-run) · [原作业记录](worklog/2026-12-05.md#reply-user-50f03742) |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | 待实现，下一次正式训练启动前一并修改。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |
