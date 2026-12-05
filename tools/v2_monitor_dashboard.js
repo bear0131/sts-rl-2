@@ -1,6 +1,17 @@
 // Injected into the 8773 chart template before the chart elements are created.
 specs.splice(2, 0,
-  ['V2 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
+  ['冻结评测 · 各幕通关率与碎心率', ['v2/eval_act1_clears_rate', 'v2/eval_act2_clears_rate', 'v2/eval_act3_clears_rate', 'v2/eval_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
+  ['冻结评测 · 平均楼层', ['v2/eval_floor'], ['零搜索'], false],
+  ['训练 · 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
+  ['冻结评测 · 每局回报', ['v2/eval_return'], ['零搜索'], false],
+  ['纯 PPO 各阶段耗时', ['v2/stage2_col_s', 'v2/stage2_upd_s', 'v2/stage2_sync_s'], ['采样', '更新（含同步）', '梯度同步'], false],
+  ['纯 PPO 采样速度', ['v2/stage2_sps'], ['环境步 / 采样与更新总秒数'], false],
+  ['纯 PPO 策略熵', ['v2/stage2_ent_u', 'v2/stage2_ent_c'], ['上层', '战斗'], false],
+  ['纯 PPO 价值解释方差', ['v2/stage2_ev_u', 'v2/stage2_ev_c', 'v2/stage2_ev_e'], ['上层', '战斗', '战斗出口'], false],
+  ['纯 PPO 更新', ['v2/stage2_approx_kl', 'v2/stage2_clip_frac'], ['近似 KL', '裁剪比例'], false],
+  ['纯 PPO 价值损失', ['v2/stage2_u_vf', 'v2/stage2_c_vf', 'v2/stage2_e_vf'], ['上层', '战斗', '战斗出口'], false],
+  ['纯 PPO 梯度范数', ['v2/stage2_grad_norm'], ['教师'], false],
+  ['纯 PPO 学习率', ['v2/stage2_lr'], ['AdamW'], false],
   ['V2 资源探针 · 机器 1',
     ['v2/probe_hp_plus10_mean', 'v2/probe_hp250_vs_200_mean', 'v2/probe_gold_plus100_mean', 'v2/probe_potion_gain_mean',
       'v2/probe_pen_nib_9_vs_0_mean', 'v2/probe_lizard_tail_diff_mean', 'v2/probe_potion_slot_max_err'],
@@ -29,6 +40,40 @@ specs.splice(2, 0,
 );
 
 const v2MetricColors = ['#f58f56', '#56baf0', '#b09af9', '#55d3ac', '#f5bc69', '#f28cb9', '#cad6e7'];
+
+// Evaluations are sparse checkpoints. Limit both the line and its hover targets to measured rounds.
+if (typeof plot === 'function') {
+  const plotTrainingRows = plot;
+  plot = function(i, sets, spec = specs[i]) {
+    if (spec[1][0].startsWith('v2/eval_')) {
+      sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_games'] > 0)}));
+    }
+    if (spec[1][0] === 'v2/mean_return' && i >= 0) {
+      const svg = document.getElementById('chart' + i);
+      svg.style.removeProperty('display');
+      const current = sets.find(run => run.rows.some(row => row['v2/stage2']));
+      if (current && !current.rows.some(row => Number.isFinite(row['v2/mean_return']))) {
+        const message = '所选轮次的纯 PPO 没有训练回报记录。冻结评测回报见下图。';
+        if (sets.some(run => run.rows.some(row => Number.isFinite(row['v2/mean_return'])))) {
+          plotTrainingRows(i, sets, spec);
+          if (svg.parentElement.dataset.filtered !== 'true') {
+            const note = document.createElement('div');
+            note.textContent = message;
+            svg.previousElementSibling.prepend(note);
+          }
+          return;
+        }
+        svg.parentElement.hidden = false;
+        svg.replaceChildren();
+        svg.onpointermove = svg.onpointerleave = null;
+        svg.style.display = 'none';
+        svg.previousElementSibling.textContent = message;
+        return;
+      }
+    }
+    return plotTrainingRows(i, sets, spec);
+  };
+}
 
 function ascensionLabel(run) {
   const name = run.label || run.run_id;
@@ -80,14 +125,20 @@ function focusMonitor(payload) {
     history.replaceState(history.state, '', url);
     focusMonitor(monitorPayload);
   };
-  state = {...focus, comparisons: focus === main ? peers : [main, ...peers.filter(run => run !== focus)]};
+  let comparisonRuns = focus === main ? peers : [main, ...peers.filter(run => run !== focus)];
+  if (focus.rows?.at(-1)?.['v2/stage2']) {
+    comparisonRuns = comparisonRuns.map(run => ({...run, default_visible: false}));
+  }
+  state = {...focus, comparisons: comparisonRuns};
   render();
 }
 
 function renderV2Summary() {
   const trajectory = document.querySelector('header a[href^="/trajectories"]');
-  if (trajectory && monitorPayload?.default_monitor_run)
+  if (trajectory && monitorPayload?.default_monitor_run) {
     trajectory.href = '/trajectories?run=' + encodeURIComponent(state.run_id);
+    trajectory.hidden = state.inventory_available === false;
+  }
   const gamesNote = $('games').nextElementSibling;
   const latest = state.rows.at(-1);
   $('games-label').textContent = '累计结束局数';
@@ -121,5 +172,22 @@ function renderV2Summary() {
   if (state.poll_error) {
     $('connection').className = 'bad';
     $('connection').textContent += ' · 四机回执校验失败：' + state.poll_error;
+  }
+  if (latest?.['v2/stage2']) {
+    const measured = state.rows.find(row => Number.isFinite(row['v2/mean_return']));
+    const inventoryNote = state.inventory_available === false ? '当前数据源未接入卡组和遗物。' : '卡组和遗物按共同存档更新。';
+    $('source-note').textContent = '训练通关率按本轮全部结束局汇总，冻结评测单列。' + inventoryNote +
+      (measured ? '训练每局回报从第 ' + measured.rollout_round + ' 轮有记录。' : '当前训练日志缺少每局回报。') +
+      ' 这条训练的逐轮日志也未保存选牌与遗物领取率、营火选择率、钥匙数及显存峰值。';
+    $('seconds').textContent = '采样与更新 ' + fmt(latest.iteration_wall_sec) + ' 秒';
+    state.ranks.forEach((rank, i) => {
+      const card = $('ranks').children[i];
+      const status = rank.alive == null ? '通过训练日志同步' : rank.alive ? '运行中' : '已停止';
+      if (rank.alive == null) card.classList.remove('bad');
+      card.textContent = '进程 rank ' + rank.rank + ' · ' + status + ' · 已保存 ' + rank.saved_round + ' 轮';
+    });
+    if (state.ranks.length && state.ranks.every(rank => rank.alive == null))
+      $('ongoing').textContent = '日志已记录至第 ' + latest.rollout_round + ' 轮';
+    if (state.poll_error) $('connection').textContent = '训练日志读取失败 · ' + state.poll_error;
   }
 }

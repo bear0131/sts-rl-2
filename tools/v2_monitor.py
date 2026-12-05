@@ -285,8 +285,42 @@ def replay_from_checkpoint(config, previous, number, reader=fetch_rank):
 
 
 def watch_comparison(config, interval, stop):
-    path = Path(config["v2_comparison"]["state_file"])
+    ref = config["v2_comparison"]
+    path = Path(ref["state_file"])
     path.parent.mkdir(parents=True, exist_ok=True)
+    if ref.get("format") == "stage2_pure_ppo":
+        if __package__:
+            from .stage2_monitor import refresh_stage2
+            from .stage2_inventories import publish_inventory
+        else:
+            from stage2_monitor import refresh_stage2
+            from stage2_inventories import publish_inventory
+        inventory = Path(ref["inventory_file"]) if ref.get("inventory_file") and ref.get("native_dir") else None
+        saved = json.loads(inventory.read_bytes()) if inventory and inventory.is_file() else {}
+        while not stop.is_set():
+            try:
+                state = refresh_stage2(config, ref)
+                write_json(path, state)
+            except Exception as exc:
+                logging.exception("Could not refresh Stage 2 history")
+                if path.is_file():
+                    previous = json.loads(path.read_bytes())
+                    if previous.get("poll_error") != str(exc):
+                        write_json(path, dict(previous, poll_error=str(exc)))
+            else:
+                if inventory:
+                    try:
+                        saved = publish_inventory(config, state, saved)
+                        if saved.get("error"):
+                            saved.pop("error")
+                            write_json(inventory, saved)
+                    except Exception as exc:
+                        logging.exception("Could not refresh Stage 2 inventory")
+                        if saved.get("rows") and saved.get("error") != str(exc):
+                            saved = dict(saved, error=str(exc))
+                            write_json(inventory, saved)
+            stop.wait(interval)
+        return
     inventory = config["v2_comparison"].get("inventory_file")
     if inventory:
         if __package__:

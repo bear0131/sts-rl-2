@@ -125,8 +125,13 @@ def build_inventory_catalog(jar, directory, rows):
     with zipfile.ZipFile(jar) as archive:
         english = json.loads(archive.read("localization/eng/relics.json").decode("utf-8-sig"))
     keys = canonical_relics(relics, english)
-    sample = dict(deck=[(key, 0) for key in sorted(cards)], relics=sorted(set(keys.values())))
+    # Ghostly is the game's card ID for Apparition, whose portrait uses its display name.
+    art_cards = cards | ({"Apparition"} if "Ghostly" in cards else set())
+    sample = dict(deck=[(key, 0) for key in sorted(art_cards)], relics=sorted(set(keys.values())))
     result = build_catalog(jar, directory, [sample])
+    if "Ghostly" in cards and not result["cards"]["Ghostly"]["image"]:
+        result["cards"]["Ghostly"]["image"] = result["cards"]["Apparition"]["image"]
+    result["cards"] = {card: result["cards"][card] for card in cards}
     fill_relic_images(jar, directory, result["relics"])
     result["relics"] = {identity: result["relics"][key] for identity, key in keys.items()}
     result["relic_art_version"] = RELIC_CATALOG_VERSION
@@ -137,6 +142,8 @@ def catalog(settings, rows, previous):
     cards = {id_ for row in rows for id_, _ in row["deck"]}
     relics = {id_ for row in rows for id_ in row["relics"]}
     missing_cards = cards.difference(previous.get("cards", {}))
+    if "Ghostly" in previous.get("cards", {}) and not previous["cards"]["Ghostly"].get("image"):
+        missing_cards.add("Ghostly")
     missing_relics = relics.difference(previous.get("relics", {}))
     if previous.get("relic_art_version") != RELIC_CATALOG_VERSION:
         # Re-resolve even entries with a thumbnail: an old direct filename could
@@ -235,6 +242,13 @@ def handle(handler, config, template):
             html = html.replace("else if(value.global_step!==data.global_step)",
                                 "else if(value.global_step!==data.global_step||value.present_ranks?.length!==data.present_ranks?.length)")
             html = html.replace("function notice(value){", """function notice(value){
+ if(value.checkpoint_snapshot && !value.stale && !value.error){
+   const node=$('notice');
+   node.className='';
+   node.textContent='第 '+value.rollout_round+' 轮四卡存档 · '+(value.rows.length-value.terminal_count).toLocaleString()+' 个在途局面。'+
+     (value.terminal_count ? '另有 '+value.terminal_count.toLocaleString()+' 条已结束对局快照。' : '本次存档未记录结束局的最终卡组和遗物。');
+   return;
+ }
  if(value.complete===false&&!value.error){
    const node=$('notice');
    node.className='warning';

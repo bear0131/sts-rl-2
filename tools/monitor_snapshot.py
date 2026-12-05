@@ -69,29 +69,43 @@ def recovery_state(state, config):
 def monitor_with_recovery(monitor_class, clean):
     class Monitor(monitor_class):
         def curve_snapshot(self, compressed):
-            ref = self.config.get("v2_comparison")
-            if ref:
-                try:
-                    version = Path(ref["state_file"]).stat().st_mtime_ns
-                except FileNotFoundError:
-                    version = None
+            refs = self.live_curve_sources()
+            if refs:
+                versions = []
+                for ref in refs:
+                    try:
+                        version = Path(ref["state_file"]).stat().st_mtime_ns
+                    except FileNotFoundError:
+                        version = None
+                    versions.append(version)
                 with self.lock:
-                    if version != getattr(self, "v2_chart_version", None):
+                    if versions != getattr(self, "v2_chart_version", None):
                         self.chart_response = None
-                        self.v2_chart_version = version
+                        self.v2_chart_version = versions
             return super().curve_snapshot(compressed)
 
+        def live_curve_sources(self):
+            primary = self.config.get("v2_comparison")
+            return ([primary] if primary else []) + [
+                ref for ref in self.config.get("live_comparisons", ()) if ref.get("format") == "kaifeng_stage2"
+            ]
+
         def watch(self, max_hours):
-            if not self.config.get("v2_comparison"):
-                return super().watch(max_hours)
             if __package__:
                 from .v2_monitor import watch_comparison
             else:
                 from v2_monitor import watch_comparison
             stop = threading.Event()
-            worker = threading.Thread(target=watch_comparison, args=(self.config, self.interval, stop),
-                                      daemon=True, name="v2-monitor")
-            worker.start()
+            for ref in self.live_curve_sources():
+                if ref.get("format") == "kaifeng_stage2":
+                    if __package__:
+                        from .kaifeng_monitor import watch_portal
+                    else:
+                        from kaifeng_monitor import watch_portal
+                    target, args = watch_portal, (ref, self.interval, stop)
+                else:
+                    target, args = watch_comparison, (self.config, self.interval, stop)
+                threading.Thread(target=target, args=args, daemon=True, name=ref["run_id"]).start()
             try:
                 super().watch(max_hours)
             finally:

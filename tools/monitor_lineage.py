@@ -755,6 +755,8 @@ def chart_snapshot(state, page, history_cache):
                         default_visible=True, original_mainline=True, rows=project(rows))
             if ref.get('monitor_kind') == 'v2':
                 info.update({k: other[k] for k in ('monitor_kind', 'ranks', 'ascension', 'poll_error', 'training_curve_scopes')})
+                if 'inventory_available' in other:
+                    info['inventory_available'] = other['inventory_available']
                 info.update(mainline=True, original_mainline=False, default_visible=False)
             entry = version, info
             history_cache[('live', name)] = entry

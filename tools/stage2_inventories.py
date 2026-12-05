@@ -1,0 +1,90 @@
+"""Recover Stage 2 deck/relic snapshots from one committed DDP checkpoint."""
+import gzip
+import inspect
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import time
+
+if __package__:
+    from .token_trajectories import rank_ssh, write_json
+    from .v2_trajectories import catalog
+else:
+    from token_trajectories import rank_ssh, write_json
+    from v2_trajectories import catalog
+
+
+def read_checkpoint_inventories(directory, number, world):
+    from pathlib import Path
+    import torch
+    import sts_v2_native as C
+
+    torch.set_num_threads(1)
+    run = Path(directory)
+    rows, stamps = [], []
+    for rank in range(world):
+        path = run / f"rank{rank}" / f"stage2_r{number:03d}.pt"
+        stamps.append(path.stat().st_mtime)
+        ck = torch.load(path, mmap=True, map_location="cpu", weights_only=False)
+        if (ck["round"], ck["world_size"], ck["obs_version"]) != (number, world, C.OBS_VERSION):
+            raise ValueError("Checkpoint identity or simulator version mismatch")
+        replay = ck["env_replay"]
+        values = ck.get("inventory_rows")
+        if values is None:
+            cfg = C.RewardConfig()
+            cfg.enable_act4 = cfg.force_last_chance_keys = cfg.heavenly_punishment = True
+            env = C.VecStsEnv(replay["num_envs"], ascension=replay["ascension"], base_seed=1,
+                              num_threads=1, reward_config=cfg, character=replay["character"])
+            env.enable_inventory()
+            env.load_replay_state(replay)
+            values = env.inventory_rows()
+            del env
+        live = [row for row in values if not row["terminal"]]
+        if sorted(r["slot"] for r in live) != list(range(replay["num_envs"])):
+            raise ValueError("Incomplete live inventory slots")
+        for r in live:
+            slot = r["slot"]
+            if (int(r["seed"]) != int(replay["episode_seeds"][slot])
+                    or r["actions"] != int(replay["action_offsets"][slot + 1] - replay["action_offsets"][slot])):
+                raise ValueError("Inventory seed or action count differs from the replay")
+        for r in values:
+            if not isinstance(r["deck"], list) or not isinstance(r["relics"], list):
+                raise ValueError("Invalid deck or relic list")
+            r.pop("action_history", None)
+            rows.append(dict(r, rank=rank))
+        del ck, replay
+    return dict(rows=rows, captured_at=max(stamps), round=number)
+
+
+def publish_inventory(config, state, previous):
+    ref = config["v2_comparison"]
+    ranks = state["ranks"]
+    n = min((r["saved_round"] for r in ranks), default=0)
+    if not n or (previous.get("run_id") == state["run_id"] and previous.get("rollout_round") == n):
+        return previous
+    if n > len(state["rows"]):
+        return previous
+    run = ref["root"].rstrip("/") + "/" + ref["run_id"]
+    native = shlex.quote(ref["native_dir"])
+    preload = f"export LD_PRELOAD={shlex.quote(ref['native_preload'])}\n" if ref.get("native_preload") else ""
+    script = (preload + f"export CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1\n"
+              f"export PYTHONPATH={native}\n"
+              f"nice -n 15 {shlex.quote(ref['python'])} - <<'PY_INV'\n{inspect.getsource(read_checkpoint_inventories)}\n"
+              f"import gzip, json, sys\ndata=read_checkpoint_inventories({run!r}, {n}, {len(ranks)})\n"
+              "sys.stdout.buffer.write(gzip.compress(json.dumps(data,separators=(',',':')).encode(),compresslevel=1))\nPY_INV\n")
+    proc = subprocess.run([*rank_ssh(config | ref["ssh"], 0), "bash -se"], input=script.encode(),
+                          capture_output=True, timeout=90)
+    if proc.returncode:
+        raise OSError(proc.stderr.decode("utf8", "replace")[-600:])
+    data = json.loads(gzip.decompress(proc.stdout))
+    rows = data["rows"]
+    result = dict(schema_version=2, kind="v2_training_inventories", run_id=state["run_id"],
+                  label=f"A{state['ascension']} · {state['label']}", rollout_round=n,
+                  global_step=state["rows"][n-1]["global_timesteps"], captured_at=data["captured_at"],
+                  updated_at=time.time(), present_ranks=list(range(len(ranks))), total_ranks=len(ranks),
+                  complete=True, last_complete_round=n, rows=rows,
+                  terminal_count=sum(r["terminal"] for r in rows), checkpoint_snapshot=True,
+                  catalog=catalog(config["trajectories"], rows, previous.get("catalog", {})))
+    write_json(Path(ref["inventory_file"]), result)
+    return result
