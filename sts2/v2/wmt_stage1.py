@@ -913,10 +913,10 @@ def ppo_update_wmt(
                         wid[ab_t, :n_cur],
                         nmask,
                     )
-                    gate_logits, val_pred = ctrl.head.forward_stop_and_value(z, bctx, can_think_t)
+                    gate_logits, _, val_logits = ctrl.head.forward_stop_and_value(z, bctx, can_think_t, return_logits=True)
 
                 # Value loss with independent vf_count_total denominator!
-                vf_loss_w = ctrl.head.value_head.loss(val_pred, ret_t)
+                vf_loss_w = ctrl.head.value_head.loss(val_logits, ret_t)
                 vf_sum = vf_sum + vf_loss_w.sum()
                 vf_count_total += Ba
 

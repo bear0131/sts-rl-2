@@ -11,7 +11,7 @@ import sts_v2_native as C
 from sts2.v2.config import ModelConfig, SearchConfig, TrainConfig
 from sts2.v2.evaluate import evaluate_checkpoint
 from sts2.v2.model import AgentV2
-from sts2.v2.value_head import ScalarValueHead
+from sts2.v2.hl_gauss import HLGaussHead
 from sts2.v2.ppo import (
     LocalExchange,
     _normalize_advantages_distributed,
@@ -40,15 +40,17 @@ def _tiny_model_cfg() -> ModelConfig:
 
 
 class TestV2ModelAndTrain(unittest.TestCase):
-    def test_scalar_value_head_expectation_and_gradients(self):
-        head = ScalarValueHead(d_in=32, d_hidden=32, init_value=0.015)
-        init_val = head(torch.zeros(2, 32))
+    def test_hl_gauss_head_expectation_and_gradients(self):
+        head = HLGaussHead(d_in=32, d_hidden=32, init_value=0.015)
+        logits0 = head.forward_logits(torch.zeros(2, 32))
+        init_val, init_std = head.expectation_and_std(logits0)
         self.assertLess(abs(float(init_val[0].detach()) - 0.015), 0.05)
+        self.assertGreater(float(init_std[0].detach()), 0.0)
 
         targets = torch.tensor([0.0, 0.01, 0.25, 0.72, 1.40, 1.86], dtype=torch.float32)
         x = torch.randn(6, 32, requires_grad=True)
-        v = head(x)
-        loss = head.loss(v, targets).mean()
+        logits = head.forward_logits(x)
+        loss = head.loss(logits, targets).mean()
         loss.backward()
         self.assertTrue(torch.isfinite(x.grad).all())
 
@@ -1113,21 +1115,21 @@ class TestV2ModelAndTrain(unittest.TestCase):
         po = a_coupled.teacher.forward_combat_prior(up.gather(inv_t), obs_t)
         sp = a_coupled.student.project_static_kv(up).gather(inv_t)
         so = a_coupled.student(sp, obs_t)
-        t_loss = a_coupled.teacher.value_head.loss(po["value"], tgt_v).mean() + po["prior_logits"].masked_fill(~po["legal_mask"], 0.0).mean()
-        s_loss = a_coupled.student.value_head.loss(so["value"], po["value"].detach()).mean() + so["logits"].masked_fill(~so["legal_mask"], 0.0).mean()
+        t_loss = a_coupled.teacher.value_head.loss(po["value_logits"], tgt_v).mean() + po["prior_logits"].masked_fill(~po["legal_mask"], 0.0).mean()
+        s_loss = a_coupled.student.value_head.kl_to_teacher(so["value_logits"], po["value_logits"].detach()).mean() + so["logits"].masked_fill(~so["legal_mask"], 0.0).mean()
         (t_loss + s_loss).backward()
 
-        # Decoupled: Teacher backward FIRST, then Student backward on detached PrefixCache + scalar value
+        # Decoupled: Teacher backward FIRST, then Student backward on detached PrefixCache + value logits
         up2 = a_decoupled.teacher.encode_prefix(pref_t)
         po2 = a_decoupled.teacher.forward_combat_prior(up2.gather(inv_t), obs_t)
         sp_det = PrefixCache(s_hidden=up2.s_hidden.detach(), k_layers=[], v_layers=[], s_valid=up2.s_valid)
-        tv_det = po2["value"].detach()
-        t_loss2 = a_decoupled.teacher.value_head.loss(po2["value"], tgt_v).mean() + po2["prior_logits"].masked_fill(~po2["legal_mask"], 0.0).mean()
+        tvl_det = po2["value_logits"].detach()
+        t_loss2 = a_decoupled.teacher.value_head.loss(po2["value_logits"], tgt_v).mean() + po2["prior_logits"].masked_fill(~po2["legal_mask"], 0.0).mean()
         t_loss2.backward()
         del up2, po2, t_loss2
         sp2 = a_decoupled.student.project_static_kv(sp_det).gather(inv_t)
         so2 = a_decoupled.student(sp2, obs_t)
-        s_loss2 = a_decoupled.student.value_head.loss(so2["value"], tv_det).mean() + so2["logits"].masked_fill(~so2["legal_mask"], 0.0).mean()
+        s_loss2 = a_decoupled.student.value_head.kl_to_teacher(so2["value_logits"], tvl_det).mean() + so2["logits"].masked_fill(~so2["legal_mask"], 0.0).mean()
         s_loss2.backward()
 
         for (n1, p1), (n2, p2) in zip(a_coupled.named_parameters(), a_decoupled.named_parameters()):

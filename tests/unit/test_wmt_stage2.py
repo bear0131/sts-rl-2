@@ -300,39 +300,35 @@ def test_truncation_and_single_legal_excluded_from_adv_normalization() -> None:
     assert abs(normed[1] - 1.0) < 1e-4
 
 
-def test_scalar_value_head_unbiased_mse_and_gradients() -> None:
-    from sts2.v2.value_head import ScalarValueHead
+def test_hl_gauss_head_support_probs_and_gradients() -> None:
+    from sts2.v2.hl_gauss import HLGaussHead
 
-    head = ScalarValueHead(d_in=16, d_hidden=32, init_value=0.015)
-    # Zero input must match init_value closely and extreme inputs must stay strictly non-negative (>= 0)
-    v0 = head(torch.zeros(2, 16))
-    assert abs(float(v0[0].item()) - 0.015) < 1e-3
-    with torch.no_grad():
-        head_neg = ScalarValueHead(d_in=16, d_hidden=32, init_value=0.015)
-        head_neg.fc2.bias.fill_(-10.0)
-        assert float(head_neg(torch.randn(8, 16)).min().item()) >= 0.0
+    head = HLGaussHead(d_in=16, d_hidden=32, init_value=0.015)
+    logits0 = head.forward_logits(torch.zeros(2, 16))
+    v0, std0 = head.expectation_and_std(logits0)
+    assert logits0.shape == (2, 64)
+    assert abs(float(v0[0].item()) - 0.015) < 0.04
+    assert float(std0[0].item()) > 0.0
 
     x = torch.randn(12, 16, requires_grad=True)
-    v = head(x)
+    logits = head.forward_logits(x)
+    v, _ = head.expectation_and_std(logits)
     assert v.shape == (12,)
     assert v.dtype == torch.float32
     assert float(v.min().item()) >= 0.0
+    # Extreme bin-0 logits must still decode strictly non-negative for GAE terminal-death safety
+    neg_logits = torch.full((4, 64), -20.0)
+    neg_logits[:, 0] = 20.0
+    v_neg, _ = head.expectation_and_std(neg_logits)
+    assert float(v_neg.min().item()) == 0.0
 
-    targets = torch.linspace(0.0, 1.5, 12)
-    loss = head.loss(v, targets)
+    targets = torch.linspace(0.0, 1.80, 12)
+    probs = head.target_probs(targets)
+    assert probs.shape == (12, 64)
+    assert torch.allclose(probs.sum(dim=-1), torch.ones(12), atol=1e-5)
+    loss = head.loss(logits, targets)
     assert loss.shape == (12,)
-    assert torch.allclose(loss, 0.5 * (v - targets) ** 2, atol=1e-6)
-    loss_scaled = head.loss(v, targets, scale=0.05)
-    assert torch.allclose(loss_scaled, 0.5 * ((v - targets) / 0.05) ** 2, atol=1e-4)
-    # Gradient-scale invariance with ref_scale: scaling (v, targets, scale) by 10x preserves dL/dv identically!
-    v_a = torch.tensor([0.04, 0.08, 0.12], requires_grad=True)
-    y_a = torch.tensor([0.00, 0.05, 0.15])
-    head.loss(v_a, y_a, scale=0.05, ref_scale=0.05).sum().backward()
-    v_b = (v_a.detach() * 10.0).requires_grad_(True)
-    y_b = y_a * 10.0
-    head.loss(v_b, y_b, scale=0.50, ref_scale=0.05).sum().backward()
-    assert torch.allclose(v_a.grad, v_b.grad, atol=1e-5)
-    loss_scaled.mean().backward()
+    loss.mean().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()
 
 

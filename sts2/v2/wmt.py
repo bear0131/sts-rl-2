@@ -22,7 +22,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .model import FastRMSNorm
-from .value_head import ScalarValueHead
+from .hl_gauss import HLGaussHead
 
 
 # Node outcome types inside Working Memory
@@ -356,15 +356,16 @@ class WaveWMTHead(nn.Module):
             nn.Linear(D, 1),
         )
 
-        # 4. Working-Memory Scalar Value Critic V(M_w)
-        self.value_head = ScalarValueHead(D, D)
+        # 4. Working-Memory HL-Gauss Value Critic V(M_w)
+        self.value_head = HLGaussHead(D, D)
 
     def forward_stop_and_value(
         self,
         z: torch.Tensor,
         budget_ctx: torch.Tensor,
         can_think: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return_logits: bool = False,
+    ) -> tuple[torch.Tensor, ...]:
         """
         Args:
             z: [B, N, D]
@@ -372,7 +373,7 @@ class WaveWMTHead(nn.Module):
             can_think: [B] bool (False when wave == W_max or no expandable edges remain)
         Returns:
             gate_logits: [B, 2] (0=STOP, 1=THINK; THINK masked to -1e9 if ~can_think)
-            val_scalar: [B] scalar value prediction
+            val_scalar: [B] scalar value expectation (plus val_logits [B, 64] if return_logits=True)
         """
         z0 = z[:, 0, :]
         ctx = z0 + self.budget_ctx_proj(budget_ctx)
@@ -381,7 +382,10 @@ class WaveWMTHead(nn.Module):
         think_logit = torch.where(can_think, gate_logits[:, 1], neg_inf)
         gate_logits = torch.stack([gate_logits[:, 0], think_logit], dim=-1)
 
-        val_scalar = self.value_head(z0)
+        val_logits = self.value_head.forward_logits(z0)
+        val_scalar, _ = self.value_head.expectation_and_std(val_logits)
+        if return_logits:
+            return gate_logits, val_scalar, val_logits
         return gate_logits, val_scalar
 
     def forward_commit_and_q(

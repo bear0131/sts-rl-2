@@ -124,7 +124,7 @@ def predict(model, root, device):
         if phase == C.PHASE_COMBAT:
             logits = model.forward_combat_prior(pref, x)["value_logits"]
         else:
-            logits = model.forward_exit(pref, x)[0]
+            _, logits = model.forward_exit(pref, x, return_logits=True)
     head = model.value_head
     edges = (
         (head.symlog_scale * head.g_edges.sign() * head.g_edges.abs().expm1())

@@ -11,7 +11,7 @@ import torch.nn.functional as F
 import sts_v2_native as C
 from .config import ModelConfig
 from .prefix_attn import indexed_prefix_sdpa
-from .value_head import ScalarValueHead
+from .hl_gauss import HLGaussHead
 
 
 @dataclass
@@ -463,8 +463,8 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.fusion_head[-1].weight)
         nn.init.zeros_(self.fusion_head[-1].bias)
 
-        # Unbiased FP32 Scalar Value Head
-        self.value_head = ScalarValueHead(d_in=d, d_hidden=d)
+        # Distributional HL-Gauss Value Head (FP32, Farebrother et al., ICML 2024)
+        self.value_head = HLGaussHead(d_in=d, d_hidden=d)
 
         # Learned Adaptive Search-Budget Controller (detached from game backbone)
         self.num_budget_tiers = len(cfg.budget_tiers)
@@ -658,7 +658,8 @@ class TeacherV2(nn.Module):
         prefix: PrefixCache,
         res_obs: dict[str, torch.Tensor],
         return_hidden: bool = False,
-    ) -> tuple[torch.Tensor, ...]:
+        return_logits: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, ...]:
         """Evaluate post-combat exit anchor value reusing cached Static S KV."""
         r_tok, r_valid = self._build_resource_tokens(res_obs)
         B, R, D = r_tok.shape
@@ -679,9 +680,14 @@ class TeacherV2(nn.Module):
         for i, blk in enumerate(self.blocks):
             x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
         h_val = self.final_norm(x[:, -1])
-        v_pred = self.value_head(h_val)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, _ = self.value_head.expectation_and_std(v_logits)
+        if return_hidden and return_logits:
+            return v_pred, h_val, v_logits
         if return_hidden:
             return v_pred, h_val
+        if return_logits:
+            return v_pred, v_logits
         return v_pred
 
     def _build_upper_objects(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -833,11 +839,14 @@ class TeacherV2(nn.Module):
 
         logits = self.upper_policy_head(h_act).squeeze(-1).float()
         logits = logits.masked_fill(~a_valid, -1e9)
-        v_pred = self.value_head(h_val)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, v_std = self.value_head.expectation_and_std(v_logits)
         return {
             "logits": logits,
             "legal_mask": a_valid,
             "value": v_pred,
+            "value_logits": v_logits,
+            "value_std": v_std,
         }
 
     def _build_combat_board_tokens(
@@ -1019,13 +1028,16 @@ class TeacherV2(nn.Module):
 
         prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
         prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
-        v_pred = self.value_head(h_val)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, v_std = self.value_head.expectation_and_std(v_logits)
         return {
             "prior_logits": prior_logits,
             "action_hidden": action_hidden,
             "root_summary": root_summary,
             "legal_mask": a_valid,
             "value": v_pred,
+            "value_logits": v_logits,
+            "value_std": v_std,
         }
 
     def forward_combat_fusion(
@@ -1310,8 +1322,8 @@ class SearchNetV2(nn.Module):
         self.final_norm = FastRMSNorm(ds)
 
         # Live-Combat & Post-Combat Exit Scalar Value Heads
-        self.value_head = ScalarValueHead(d_in=ds * 2, d_hidden=ds)
-        self.exit_value_head = ScalarValueHead(d_in=ds * 2, d_hidden=ds)
+        self.value_head = HLGaussHead(d_in=ds * 2, d_hidden=ds)
+        self.exit_value_head = HLGaussHead(d_in=ds * 2, d_hidden=ds)
 
         # Factorized Atomic Action Policy Head (scores ALL atomic (h,t)/(p,t) in 1 pass!)
         self.end_head = nn.Linear(ds, 1)
@@ -1593,7 +1605,8 @@ class SearchNetV2(nn.Module):
         self,
         student_prefix: StudentPrefixCache | IndexedStudentPrefix,
         obs: dict[str, torch.Tensor],
-    ) -> torch.Tensor:
+        return_logits: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Fast 2-layer Static-KV post-combat exit value (distilled from Teacher.forward_exit)."""
         B = obs["hp_cur_flt"].shape[0]
         dev = obs["hp_cur_flt"].device
@@ -1660,7 +1673,11 @@ class SearchNetV2(nn.Module):
                     x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
                 x = self.final_norm(x)
 
-        return self.exit_value_head(torch.cat([x[:, 0], x[:, 2]], dim=-1))
+        ex_logits = self.exit_value_head.forward_logits(torch.cat([x[:, 0], x[:, 2]], dim=-1))
+        ex_mean, _ = self.exit_value_head.expectation_and_std(ex_logits)
+        if return_logits:
+            return ex_mean, ex_logits
+        return ex_mean
 
     def forward(
         self,
@@ -1813,8 +1830,9 @@ class SearchNetV2(nn.Module):
         e_out = x[:, 9 + H : 9 + H + E]
         sel_out = x[:, 9 + H + E + KT + ST :] if has_sel else None
 
-        # Scalar Value head (FP32)
-        v_pred = self.value_head(torch.cat([p_out, res_out], dim=-1))
+        # HL-Gauss Value head (FP32)
+        v_logits = self.value_head.forward_logits(torch.cat([p_out, res_out], dim=-1))
+        v_pred, v_std = self.value_head.expectation_and_std(v_logits)
 
         # Factorized atomic action policy head (pre-projected on H/E/5 slots before gathering [B, K] scalars!)
         verb = obs["legal_verb"].long().clamp(0, 7)
@@ -1879,6 +1897,8 @@ class SearchNetV2(nn.Module):
             "logits": logits,
             "legal_mask": a_valid,
             "value": v_pred,
+            "value_logits": v_logits,
+            "value_std": v_std,
         }
 
 
@@ -1935,10 +1955,11 @@ def load_v2_checkpoint_agent(
             f"native is v{int(C.OBS_VERSION)}. Use the pinned v{ck_obs_v} commit for legacy checkpoints."
         )
     sd = ckpt["agent"] if "agent" in ckpt else ckpt["model"]
-    if "teacher.value_head.bin_centers" in sd or "teacher.value_head.fc2.weight" not in sd:
+    vh_w = sd.get("teacher.value_head.fc2.weight")
+    if "teacher.value_head.bin_centers" in sd or vh_w is None or int(vh_w.shape[0]) != 64:
         raise RuntimeError(
-            f"Checkpoint schema mismatch for {ckpt_path}: legacy distributional value head is incompatible "
-            f"with v{int(C.OBS_VERSION)} ScalarValueHead. Use the pinned v22 commit for legacy checkpoints."
+            f"Checkpoint schema mismatch for {ckpt_path}: incompatible value head "
+            f"(expected v{int(C.OBS_VERSION)} HLGaussHead(64)). Use the matching pinned commit for legacy checkpoints."
         )
     if "teacher.combat_act_flt_proj.weight" not in sd:
         raise RuntimeError(

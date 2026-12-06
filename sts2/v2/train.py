@@ -468,9 +468,10 @@ def main() -> None:
                     f"native is v{int(C.OBS_VERSION)}."
                 )
             sd_ckpt = ckpt.get("agent", {})
-            if "teacher.value_head.bin_centers" in sd_ckpt or "teacher.value_head.fc2.weight" not in sd_ckpt:
+            vh_w = sd_ckpt.get("teacher.value_head.fc2.weight")
+            if "teacher.value_head.bin_centers" in sd_ckpt or vh_w is None or int(vh_w.shape[0]) != 64:
                 raise RuntimeError(
-                    f"Resume schema mismatch for {ckpt_path}: incompatible value head (expected v{int(C.OBS_VERSION)} ScalarValueHead)."
+                    f"Resume schema mismatch for {ckpt_path}: incompatible value head (expected v{int(C.OBS_VERSION)} HLGaussHead(64))."
                 )
             if "teacher.select_task_emb.weight" in sd_ckpt:
                 cfg.model.select_task_vocab = int(sd_ckpt["teacher.select_task_emb.weight"].shape[0])

@@ -163,10 +163,11 @@ class StudentAlgebraicInvariantsTest(unittest.TestCase):
         fixed = self._build_agent()
         pref_f = _make_dummy_student_prefix(fixed, B=3)
         mid_f = fixed.student.forward(pref_f, obs, has_sel=False)["logits"]
-        exit_f = fixed.student.forward_exit(pref_f, obs)
+        exit_f, exit_logits_f = fixed.student.forward_exit(pref_f, obs, return_logits=True)
         self.assertGreater(float((mid_f[0] - mid_f[1]).abs().max()), 1e-3)
-        self.assertGreater(float((exit_f[0] - exit_f[1]).abs()), 1e-4)
+        self.assertGreater(float((exit_logits_f[0] - exit_logits_f[1]).abs().max()), 1e-3)
         self.assertLess(float((mid_f[0] - mid_f[2]).abs().max()), 1e-5)
+        self.assertLess(float((exit_logits_f[0] - exit_logits_f[2]).abs().max()), 1e-5)
         self.assertLess(float((exit_f[0] - exit_f[2]).abs()), 1e-5)
 
     @torch.no_grad()

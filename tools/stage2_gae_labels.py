@@ -74,8 +74,8 @@ def replay_batch(model, root, samples, gae_args, device, bf16, collect_probs=Fal
                     probs[t, c] = out["value_logits"].float().softmax(-1).cpu().numpy()
             if len(e):
                 obs = env.encode_exit_batch(e)
-                logits, v, _ = model.forward_exit(
-                    bank.gather_teacher(e), tensorize(obs)
+                v, logits = model.forward_exit(
+                    bank.gather_teacher(e), tensorize(obs), return_logits=True
                 )
                 values[t, e] = v.float().cpu().numpy()
                 if collect_probs:
