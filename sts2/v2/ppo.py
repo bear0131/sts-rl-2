@@ -838,6 +838,18 @@ def update_agent(
     local_group = max(1, cfg.global_batch_size // max(1, exchange.world_size))
     mb_size = cfg.microbatch_size
 
+    # Round-level global return std for scale-invariant unbiased scalar MSE
+    ret_parts = [a for a in (flat_upper_tgt, flat_combat_tgt, flat_exit_tgt) if len(a) > 0]
+    all_rets_np = np.concatenate(ret_parts, axis=0) if ret_parts else np.zeros((0,), dtype=np.float32)
+    r_cnt = float(len(all_rets_np))
+    r_sum = float(all_rets_np.astype(np.float64).sum()) if r_cnt > 0.0 else 0.0
+    r_sq = float((all_rets_np.astype(np.float64) ** 2).sum()) if r_cnt > 0.0 else 0.0
+    r_glob = exchange.scalars({"r_cnt": r_cnt, "r_sum": r_sum, "r_sq": r_sq})
+    g_cnt = max(1.0, float(r_glob["r_cnt"]))
+    g_mean = float(r_glob["r_sum"]) / g_cnt
+    g_var = max(0.0, float(r_glob["r_sq"]) / g_cnt - g_mean * g_mean)
+    vf_scale = max(0.05, math.sqrt(g_var))
+
     # Accumulators for metrics (keep GPU scalars on-device until end of round to eliminate ~2000 .item() syncs!)
     _gpu_keys = (
         "policy_loss", "value_loss", "entropy", "entropy_upper", "entropy_combat",
@@ -964,7 +976,7 @@ def update_agent(
                     surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
                     p_loss = -torch.minimum(surr1, surr2) * multi * cfg.upper_policy_weight
 
-                    v_loss = agent.teacher.value_head.loss(out["value"], tgt_v) * cfg.value_weight
+                    v_loss = agent.teacher.value_head.loss(out["value"], tgt_v, scale=vf_scale) * cfg.value_weight
                     ent = masked_entropy(logp_all, lmask) * multi
                     fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
 
@@ -1030,8 +1042,8 @@ def update_agent(
                 ).sum(dim=-1)
                 stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi_loc
 
-                stu_val_t = agent.student.value_head.loss(s_out["value"], t_v_mean_det_loc)
-                stu_val_r = agent.student.value_head.loss(s_out["value"], tgt_v_loc)
+                stu_val_t = agent.student.value_head.loss(s_out["value"], t_v_mean_det_loc, scale=vf_scale)
+                stu_val_r = agent.student.value_head.loss(s_out["value"], tgt_v_loc, scale=vf_scale)
                 mix = cfg.student_value_teacher_mix
                 stu_val_loss = cfg.student_value_weight * (mix * stu_val_t + (1.0 - mix) * stu_val_r)
                 if cfg.student_value_mean_weight > 0.0:
@@ -1060,8 +1072,8 @@ def update_agent(
                     s_uniq_pref = agent.student.project_static_kv(stu_pref_det_loc)
                     s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t_loc), obs_t_loc)
 
-                s_ex_t = agent.student.exit_value_head.loss(s_ex_mean, ex_v_mean_det_loc)
-                s_ex_r = agent.student.exit_value_head.loss(s_ex_mean, tgt_v_loc)
+                s_ex_t = agent.student.exit_value_head.loss(s_ex_mean, ex_v_mean_det_loc, scale=vf_scale)
+                s_ex_r = agent.student.exit_value_head.loss(s_ex_mean, tgt_v_loc, scale=vf_scale)
                 mix = cfg.student_value_teacher_mix
                 s_ex_base = mix * s_ex_t + (1.0 - mix) * s_ex_r
                 if cfg.student_exit_independent_norm:
@@ -1166,7 +1178,7 @@ def update_agent(
                 surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
                 p_loss = -torch.minimum(surr1, surr2) * multi
 
-                v_loss = agent.teacher.value_head.loss(prior_out["value"], tgt_v) * cfg.value_weight
+                v_loss = agent.teacher.value_head.loss(prior_out["value"], tgt_v, scale=vf_scale) * cfg.value_weight
                 ent = masked_entropy(logp_post, lmask) * multi
                 fl_loss = universal_log_floor_loss(logp_post, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
 
@@ -1281,7 +1293,7 @@ def update_agent(
                     row_pref = uniq_pref.gather(inv_t)
                     ex_v_mean = agent.teacher.forward_exit(row_pref, obs_t)
 
-                v_loss = agent.teacher.value_head.loss(ex_v_mean, tgt_v) * cfg.value_weight
+                v_loss = agent.teacher.value_head.loss(ex_v_mean, tgt_v, scale=vf_scale) * cfg.value_weight
                 stu_pref_det = PrefixCache(
                     s_hidden=uniq_pref.s_hidden.detach(),
                     k_layers=[],

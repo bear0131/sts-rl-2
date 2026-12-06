@@ -304,17 +304,27 @@ def test_scalar_value_head_unbiased_mse_and_gradients() -> None:
     from sts2.v2.value_head import ScalarValueHead
 
     head = ScalarValueHead(d_in=16, d_hidden=32, init_value=0.015)
+    # Zero input must match init_value closely and extreme inputs must stay strictly non-negative (>= 0)
+    v0 = head(torch.zeros(2, 16))
+    assert abs(float(v0[0].item()) - 0.015) < 1e-3
+    with torch.no_grad():
+        head_neg = ScalarValueHead(d_in=16, d_hidden=32, init_value=0.015)
+        head_neg.fc2.bias.fill_(-10.0)
+        assert float(head_neg(torch.randn(8, 16)).min().item()) >= 0.0
+
     x = torch.randn(12, 16, requires_grad=True)
     v = head(x)
     assert v.shape == (12,)
     assert v.dtype == torch.float32
-    assert abs(float(v.mean().item()) - 0.015) < 0.2
+    assert float(v.min().item()) >= 0.0
 
     targets = torch.linspace(0.0, 1.5, 12)
     loss = head.loss(v, targets)
     assert loss.shape == (12,)
     assert torch.allclose(loss, 0.5 * (v - targets) ** 2, atol=1e-6)
-    loss.mean().backward()
+    loss_scaled = head.loss(v, targets, scale=0.05)
+    assert torch.allclose(loss_scaled, 0.5 * ((v - targets) / 0.05) ** 2, atol=1e-4)
+    loss_scaled.mean().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()
 
 
