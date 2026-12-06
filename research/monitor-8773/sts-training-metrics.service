@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish 8773 training metrics to the public ChatGPT Site
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/my/sts-rl-2
+ExecStart=/usr/bin/python3 /root/my/sts-rl-2/research/monitor-8773/publish_site.py
+TimeoutStartSec=6min
+UMask=0077
