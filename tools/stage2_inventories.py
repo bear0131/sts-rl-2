@@ -15,13 +15,16 @@ else:
     from v2_trajectories import catalog
 
 
-def read_checkpoint_inventories(directory, number, world):
+def read_checkpoint_inventories(directory, number, world, expected_inode=None):
     from pathlib import Path
     import torch
     import sts_v2_native as C
 
     torch.set_num_threads(1)
     run = Path(directory)
+    inode = run.stat().st_ino
+    if expected_inode is not None and inode != expected_inode:
+        raise ValueError("Stage 2 inventory directory was replaced")
     rows, stamps = [], []
     for rank in range(world):
         path = run / f"rank{rank}" / f"stage2_r{number:03d}.pt"
@@ -39,12 +42,18 @@ def read_checkpoint_inventories(directory, number, world):
             env.enable_inventory()
             env.load_replay_state(replay)
             values = env.inventory_rows()
+            for row in values:
+                if not row["terminal"]:
+                    info = env.slot_info(row["slot"])
+                    row["keys"] = sum(info[k] for k in ("red_key", "green_key", "blue_key"))
             del env
         live = [row for row in values if not row["terminal"]]
         if sorted(r["slot"] for r in live) != list(range(replay["num_envs"])):
             raise ValueError("Incomplete live inventory slots")
         for r in live:
             slot = r["slot"]
+            if "episode_rewards" in replay:
+                r["current_return"] = float(replay["episode_rewards"][slot])
             if (int(r["seed"]) != int(replay["episode_seeds"][slot])
                     or r["actions"] != int(replay["action_offsets"][slot + 1] - replay["action_offsets"][slot])):
                 raise ValueError("Inventory seed or action count differs from the replay")
@@ -54,24 +63,49 @@ def read_checkpoint_inventories(directory, number, world):
             r.pop("action_history", None)
             rows.append(dict(r, rank=rank))
         del ck, replay
+    if run.stat().st_ino != inode:
+        raise ValueError("Stage 2 inventory directory changed during collection")
     return dict(rows=rows, captured_at=max(stamps), round=number)
+
+
+def inventory_means(rows):
+    live = [row for row in rows if not row["terminal"]]
+    if not live:
+        return {}
+    metrics = {k: sum(r[k] for r in live) / len(live)
+               for k in ("floor", "hp", "max_hp", "gold", "actions", "current_return", "keys")
+               if all(r.get(k) is not None for r in live)}
+    metrics.update(deck=sum(len(r["deck"]) for r in live) / len(live),
+                   upgraded=sum(card[1] > 0 for r in live for card in r["deck"]) / len(live),
+                   relics=sum(len(r["relics"]) for r in live) / len(live), slots=len(live))
+    return metrics
+
+
+def attach_inventory_means(state, snapshot):
+    if snapshot.get("run_id") != state["run_id"]:
+        return
+    for key, values in snapshot.get("checkpoints", {}).items():
+        n = int(key)
+        if 0 < n <= len(state["rows"]) and state["rows"][n-1]["rollout_round"] == n:
+            state["rows"][n-1].update({"v2/inventory_" + k: v for k, v in values.items()})
 
 
 def publish_inventory(config, state, previous):
     ref = config["v2_comparison"]
     ranks = state["ranks"]
     n = min((r["saved_round"] for r in ranks), default=0)
-    if not n or (previous.get("run_id") == state["run_id"] and previous.get("rollout_round") == n):
+    if not n or (previous.get("run_id") == state["run_id"] and previous.get("rollout_round") == n
+                 and str(n) in previous.get("checkpoints", {})):
         return previous
     if n > len(state["rows"]):
         return previous
-    run = ref["root"].rstrip("/") + "/" + ref["run_id"]
+    run = ref["root"].rstrip("/") + "/" + ref.get("source_run_id", ref["run_id"])
     native = shlex.quote(ref["native_dir"])
     preload = f"export LD_PRELOAD={shlex.quote(ref['native_preload'])}\n" if ref.get("native_preload") else ""
     script = (preload + f"export CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1\n"
               f"export PYTHONPATH={native}\n"
               f"nice -n 15 {shlex.quote(ref['python'])} - <<'PY_INV'\n{inspect.getsource(read_checkpoint_inventories)}\n"
-              f"import gzip, json, sys\ndata=read_checkpoint_inventories({run!r}, {n}, {len(ranks)})\n"
+              f"import gzip, json, sys\ndata=read_checkpoint_inventories({run!r}, {n}, {len(ranks)}, {ref.get('source_inode')!r})\n"
               "sys.stdout.buffer.write(gzip.compress(json.dumps(data,separators=(',',':')).encode(),compresslevel=1))\nPY_INV\n")
     proc = subprocess.run([*rank_ssh(config | ref["ssh"], 0), "bash -se"], input=script.encode(),
                           capture_output=True, timeout=90)
@@ -86,5 +120,7 @@ def publish_inventory(config, state, previous):
                   complete=True, last_complete_round=n, rows=rows,
                   terminal_count=sum(r["terminal"] for r in rows), checkpoint_snapshot=True,
                   catalog=catalog(config["trajectories"], rows, previous.get("catalog", {})))
+    checkpoints = previous.get("checkpoints", {}) if previous.get("run_id") == state["run_id"] else {}
+    result["checkpoints"] = {**checkpoints, str(n): inventory_means(rows)}
     write_json(Path(ref["inventory_file"]), result)
     return result

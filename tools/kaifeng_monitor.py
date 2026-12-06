@@ -21,6 +21,22 @@ else:
 PORTAL = "https://llmcourse.kaifeng.ac"
 
 
+def slurm_activity(payload, username, name):
+    """The portal's jobs table contains this user's current Slurm jobs."""
+    queue = payload["jobs"]
+    unknown = dict(state="unknown", source="slurm")
+    if (payload["username"] != username or queue["error"] or queue["stale"]
+            or not isinstance(queue["updated"], (int, float)) or not isinstance(queue["data"], list)):
+        return unknown
+    matches = [j for j in queue["data"] if j["username"] == username and j["name"] == name]
+    activity = dict(source="slurm", checked_at=queue["updated"])
+    for status, label in (("RUNNING", "running"), ("PENDING", "pending"), ("CONFIGURING", "pending")):
+        for job in matches:
+            if job["state"] == status:
+                return dict(activity, state=label, job_id=str(job["id"]))
+    return dict(activity, state="unknown" if matches else "stopped")
+
+
 class LoginFields(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -96,10 +112,23 @@ class PortalLogs:
         manifest = json.loads(self.file("latest_committed.json"))
         return project_files(self.ref, history, log, manifest)
 
+    def activity(self):
+        if not self.signed_in:
+            self.login()
+        response = self.session.get(PORTAL + "/monitor-data", timeout=15, allow_redirects=False)
+        response.raise_for_status()
+        if response.is_redirect:
+            self.signed_in = False
+            raise ValueError("开封调度会话已过期")
+        return slurm_activity(response.json(), self.username, self.ref["slurm_job_name"])
+
 
 def project_files(ref, history, log, manifest):
     if history["args"].get("critic_target_mode") != "gmac" or history["world_size"] != manifest["world_size"]:
         raise ValueError("开封训练配置与 GMAC 共同存档不一致")
+    expected_bins = ref.get("value_bins")
+    if expected_bins is not None and history["args"].get("value_bins", 64) != expected_bins:
+        raise ValueError("开封训练价值头档数与监控配置不一致")
     saved_history = history["rounds"][-1]["round"] if history["rounds"] else 0
     # A resumed job can append to or replace its log. Discard abandoned tail rounds.
     tail = {}
@@ -126,13 +155,21 @@ def watch_portal(ref, interval, stop):
     try:
         while not stop.is_set():
             try:
-                write_json(path, client.snapshot())
+                state = client.snapshot()
             except Exception as exc:
                 logging.exception("Could not refresh Kaifeng training curves")
-                if path.is_file():
-                    previous = json.loads(path.read_bytes())
-                    if previous.get("poll_error") != str(exc):
-                        write_json(path, dict(previous, poll_error=str(exc)))
+                state = dict(json.loads(path.read_bytes()), poll_error=str(exc)) if path.is_file() else None
+            if state is not None:
+                if ref.get("slurm_job_name"):
+                    try:
+                        state["training_activity"] = client.activity()
+                    except (requests.RequestException, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                        logging.exception("Could not refresh Kaifeng Slurm job status")
+                        state["training_activity"] = dict(state="unknown", source="slurm")
+                try:
+                    write_json(path, state)
+                except OSError:
+                    logging.exception("Could not publish Kaifeng training curves")
             stop.wait(interval)
     finally:
         client.session.close()

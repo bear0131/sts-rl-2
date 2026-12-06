@@ -13,16 +13,22 @@ else:
     from token_trajectories import rank_ssh
 
 
-def read_remote(directory):
+def read_remote(directory, expected_inode=None):
     """Runs with the standard library on the host containing all DDP ranks."""
     from pathlib import Path
     import json
     import re
+    import subprocess
 
     run = Path(directory)
-    history = json.loads((run / "history.json").read_bytes())
-    last = history["rounds"][-1]["round"] if history["rounds"] else 0
+    inode = run.stat().st_ino
+    if expected_inode is not None and inode != expected_inode:
+        raise ValueError("Stage 2 training directory was replaced")
+    history_file = run / "history.json"
+    history = json.loads(history_file.read_bytes()) if history_file.is_file() else None
     active = set()
+    devices = {}
+    startup = None
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             args = (proc / "cmdline").read_bytes().split(b"\0")
@@ -30,53 +36,140 @@ def read_remote(directory):
                 continue
             if args[args.index(b"--out-dir") + 1] != str(run).encode():
                 continue
-            for entry in (proc / "environ").read_bytes().split(b"\0"):
-                if entry.startswith(b"RANK="):
-                    active.add(int(entry[5:]))
+            env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
+            if b"RANK" in env:
+                active.add(int(env[b"RANK"]))
+                local = int(env.get(b"LOCAL_RANK", env[b"RANK"]))
+                visible = env.get(b"CUDA_VISIBLE_DEVICES")
+                devices[int(env[b"RANK"])] = visible.decode().split(",")[local].strip() if visible else str(local)
+                if history is None:
+                    startup = {key: int(args[args.index(flag) + 1]) for key, flag in (
+                        ("num_envs", b"--num-envs"), ("horizon", b"--horizon"), ("w_max", b"--w-max"))}
+                    startup["world_size"] = int(env[b"WORLD_SIZE"])
         except (OSError, IndexError, ValueError):
             continue
     log = (run / "train.log").read_text(errors="replace")
-    tail = [line for line in log.splitlines() if (m := re.match(r"^\[R(\d+)\]", line)) and int(m[1]) > last]
+    if history is None:
+        banner = re.search(r"From-Scratch \| world=(\d+) obs_v(\d+)", log)
+        if startup is None or not banner or startup["world_size"] != int(banner[1]):
+            raise ValueError("Waiting for Stage 2 launch metadata or the first checkpoint")
+        history = dict(world_size=startup.pop("world_size"), obs_version=int(banner[2]),
+                       args=dict(startup, out_dir=str(run)), rounds=[], evals=[])
+    last = history["rounds"][-1]["round"] if history["rounds"] else 0
+    console = {}
+    resumed_at = None
+    for line in log.splitlines():
+        resume = re.search(r"\bstart_round=(\d+)\b", line)
+        if resume:
+            resumed_at = int(resume[1])
+            console = {n: text for n, text in console.items() if n < resumed_at}
+        match = re.match(r"^\[R(\d+)\]", line)
+        if match:
+            console[int(match[1])] = line
+    tail = [line for n, line in console.items() if n > last]
+    profiles = [line for n, line in console.items() if n <= last and "| prof:" in line]
+    journal = {}
+    journal_file = run / "rounds.jsonl"
+    if journal_file.is_file():
+        with journal_file.open("rb") as stream:
+            for record in stream:
+                if not record.endswith(b"\n"):
+                    break  # Writer is still appending the last record.
+                row = json.loads(record)
+                n = row["round"]
+                if n > last and (resumed_at is None or n < resumed_at or n in console):
+                    journal[n] = row
+    gpu = {}
+    if devices:
+        try:
+            stats = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,utilization.gpu,memory.used,memory.total",
+                                    "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3, check=True)
+            for line in stats.stdout.splitlines():
+                index, uuid, util, used, total = map(str.strip, line.split(","))
+                for rank, device in devices.items():
+                    if device in (index, uuid):
+                        gpu[str(rank)] = dict(gpu=index, util_pct=int(util), used_mib=int(used), total_mib=int(total))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     manifest = run / "latest_committed.json"
     saved = json.loads(manifest.read_bytes())["round"] if manifest.exists() else 0
-    return dict(history=history, tail=tail, active=sorted(active), saved=saved)
+    if run.stat().st_ino != inode:
+        raise ValueError("Stage 2 training directory changed during collection")
+    return dict(history=history, tail=tail, profiles=profiles, journal=list(journal.values()),
+                devices=gpu, active=sorted(active), saved=saved)
 
 
-ROUND = re.compile(
-    r"^\[R(?P<round>\d+)\] col=(?P<col_s>[\d.]+)s upd=(?P<upd_s>[\d.]+)s \((?P<n_steps>\d+)st\)"
-    r" \| ep=(?P<ep_n>\d+) fl=(?P<ep_fl>[\d.]+) a1=(?P<ep_a1>\d+) a2=(?P<ep_a2>\d+)"
-    r" a3=(?P<ep_a3>\d+) hw=(?P<ep_hw>\d+) tr=(?P<ep_tr>\d+)"
-    r" \| ev\(u/c/e\)=(?P<ev_u>\S+)/(?P<ev_c>\S+)/(?P<ev_e>\S+)"
-    r" ent\(u/c\)=(?P<ent_u>\S+)/(?P<ent_c>\S+) kl=(?P<approx_kl>\S+) clp=(?P<clip_frac>\S+)"
-    r" gn=(?P<grad_norm>\S+) lr=(?P<lr>\S+)"
-    r"(?: ep_reward_sum=(?P<ep_reward_sum>\S+))?"
-)
+def console_round(line):
+    summary = line.partition("| prof:")[0]
+    fields = dict(re.findall(r"([^\s=]+)=(\S+)", summary))
+    point = {k: float(fields[key]) for key, k in (
+        ("ep","ep_n"), ("fl","ep_fl"), ("rew","ep_reward_mean"), ("a1","ep_a1"),
+        ("a2","ep_a2"), ("a3","ep_a3"), ("hw","ep_hw"), ("tr","ep_tr"), ("kl","approx_kl"),
+        ("clp","clip_frac"), ("gn","grad_norm"), ("lr","lr"), ("shp","shaping_scale"),
+        ("ep_reward_sum","ep_reward_sum")) if key in fields}
+    for key in ("col","upd"):
+        if key in fields:
+            point[key + "_s"] = float(fields[key].removesuffix("s"))
+    if count := re.search(r"\((\d+)st\)", summary):
+        point["n_steps"] = int(count[1])
+    for key, names in (("ev(u/c/e)", ("ev_u","ev_c","ev_e")), ("ent(u/c)", ("ent_u","ent_c"))):
+        if key in fields:
+            point.update(zip(names, map(float, fields[key].split("/")), strict=True))
+    return point
 
 
 def project(ref, data):
     history = data["history"]
     args = history["args"]
     name = ref["run_id"]
-    if Path(args["out_dir"]).name != name or args["w_max"] != 0:
+    if Path(args["out_dir"]).name != ref.get("source_run_id", name) or args["w_max"] != 0:
         raise ValueError("Stage 2 history is not the configured pure PPO run")
+    if "obs_version" in ref and history.get("obs_version") != ref["obs_version"]:
+        raise ValueError("Stage 2 observation version differs from the configured run")
     world = history["world_size"]
     steps = world * args["num_envs"] * args["horizon"]
-    samples = {r["round"]: r for r in history["rounds"]}
-    for line in data["tail"]:
-        match = ROUND.match(line)
-        if not match:
-            raise ValueError(f"Unrecognised Stage 2 training line: {line[:100]}")
-        point = {k: float(v) for k, v in match.groupdict().items() if v is not None}
-        sync = re.search(r"\bupd\([^)]*\bsync=([\d.]+)", line)
-        if sync:
-            point["sync_s"] = float(sync[1])
-        samples[int(point["round"])] = point
-    evals = {e["round"]: e["no_search"] for e in history["evals"] if "no_search" in e}
+    samples = {r["round"]: dict(r) for r in history["rounds"]}
+    journal = {r["round"]: r for r in data.get("journal", ())}
+    for n, record in journal.items():
+        samples.setdefault(n, dict(record))
+    precise_rounds = set(samples)
+    committed = history["rounds"][-1]["round"] if history["rounds"] else 0
+    phases = {"col": {"enc":"c_enc_s", "pref":"c_pref_s", "u":"c_u_s", "c":"c_c_s", "e":"c_e_s", "step":"c_step_s"},
+              "upd": {"flat":"flat_s", "u":"upper_s", "c":"combat_s", "e":"exit_s", "sync":"sync_s", "opt":"opt_s"}}
+    for line in [*data.get("profiles", ()), *data["tail"]]:
+        n = int(re.match(r"^\[R(\d+)\]", line)[1])
+        try:
+            point = console_round(line)
+        except ValueError:
+            if n in precise_rounds:
+                continue  # A structured row already supplies the required metrics.
+            raise
+        for stage, body in re.findall(r"\b(col|upd)\(([^)]*)\)", line):
+            for key, value in re.findall(r"(\w+)=([\d.]+)", body):
+                if key in phases[stage]:
+                    point[phases[stage][key]] = float(value)
+        saved = samples.get(n)
+        if saved is None:
+            samples[n] = point
+        elif (saved["ep_n"] == point.get("ep_n") and "col_s" in point and "upd_s" in point
+              and abs(saved["col_s"]-point["col_s"]) < 0.051 and abs(saved["upd_s"]-point["upd_s"]) < 0.051):
+            for key, value in point.items():
+                saved.setdefault(key, value)
+        elif n in journal and n > committed and {
+                "ep_n", "ep_fl", "ep_a1", "ep_a2", "ep_a3", "ep_hw", "ep_tr", "col_s", "upd_s", "n_steps"} <= point.keys():
+            # The new attempt printed a different round than the journal entry from before resume.
+            samples[n] = point
+            precise_rounds.discard(n)
+    evals = {e["round"]: e for e in history["evals"] if "no_search" in e}
     rows = []
+    completed = heart_wins = truncated = 0
     for n, point in sorted(samples.items()):
         if n != len(rows) + 1:
             raise ValueError(f"Missing Stage 2 round before {n}")
         games, wins = int(point["ep_n"]), int(point["ep_hw"])
+        completed += games
+        heart_wins += wins
+        truncated += int(point["ep_tr"])
         duration = point["col_s"] + point["upd_s"]
         row = dict(rollout_round=n, global_timesteps=n * steps, ascension=ref["ascension"],
                    training_source=name, training_win_scope="v2_heart_completed", training_games=games,
@@ -84,9 +177,36 @@ def project(ref, data):
                    iteration_wall_sec=duration, rollout_sec=point["col_s"], optimizer_steps=int(point["n_steps"]))
         row.update({"game/floor_mean": point["ep_fl"], "v2/stage2": 1, "v2/truncated": int(point["ep_tr"]),
                     "v2/sampling_rows": steps, "v2/stage2_sps": steps / duration if duration else None,
-                    "v2/heart_win_rate": row["training_win_rate"]})
+                    "v2/heart_win_rate": row["training_win_rate"], "v2/completed_total": completed,
+                    "v2/heart_wins_total": heart_wins, "v2/truncated_total": truncated,
+                    "v2/stage2_collect_sps": steps / point["col_s"] if point["col_s"] else None})
         if "ep_reward_sum" in point and games:
             row["v2/mean_return"] = point["ep_reward_sum"] / games
+        elif "ep_reward_mean" in point and games:
+            row["v2/mean_return"] = point["ep_reward_mean"]
+        for source, metric in (("ep_steps_sum","mean_episode_steps"), ("ep_keys_sum","mean_keys")):
+            if source in point and games:
+                row["v2/" + metric] = point[source] / games
+        if "n_upper_rows" in point and "n_combat_rows" in point:
+            row["v2/upper_actions"] = point["n_upper_rows"]
+            row["v2/combat_actions"] = point["n_combat_rows"]
+            row["v2/game_actions"] = point["n_upper_rows"] + point["n_combat_rows"]
+        if "n_exit_rows" in point:
+            row["v2/exit_anchors"] = point["n_exit_rows"]
+        for kind, action in (("gold","taken"), ("potion","taken"), ("relic","taken"), ("card","skipped"),
+                             ("boss_relic","skipped"), ("camp_fullhp","smith"), ("camp_both","smith")):
+            opp, count = point.get("beh_" + kind + "_opp"), point.get("beh_" + kind + "_" + action)
+            if opp is not None and count is not None:
+                row[f"v2/{kind}_opportunities"] = opp
+                row[f"v2/{kind}_{action}"] = count
+                row[f"v2/{kind}_{action}_rate"] = count / opp if opp else None
+        if "beh_camp_recall_chosen" in point:
+            row["v2/camp_recall_chosen"] = point["beh_camp_recall_chosen"]
+        for kind in ("alloc","res"):
+            for rank, mib in enumerate(point.get(f"cuda_peak_{kind}_mb_ranks") or ()):
+                row[f"v2/stage2_rank{rank}_{kind}_mib"] = mib
+        if point.get("cuda_peak_alloc_mb_max") is not None:
+            row["v2/peak_vram_gb"] = point["cuda_peak_alloc_mb_max"] * 2**20 / 1e9
         for act in (1, 2, 3):
             count = int(point[f"ep_a{act}"])
             row[f"v2/act{act}_clears"] = count
@@ -94,11 +214,17 @@ def project(ref, data):
         for key in ("col_s", "upd_s", "sync_s", "c_enc_s", "c_gpu_s", "c_step_s",
                     "flat_s", "upper_s", "combat_s", "exit_s", "opt_s", "ev_u", "ev_c", "ev_e",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
-                    "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias"):
+                    "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
+                    "c_pref_s", "c_u_s", "c_c_s", "c_e_s", "eta", "nodes", "pct_zero", "w_qft", "s_adv", "c_dist"):
             if key in point:
                 row["v2/stage2_" + key] = point[key]
+        if (n in precise_rounds and not args.get("no_muon", True)
+                and args.get("lr_teacher") and args.get("muon_lr") is not None and "lr" in point):
+            row["v2/stage2_muon_lr"] = point["lr"] * args["muon_lr"] / args["lr_teacher"]
         if n in evals:
-            ev = evals[n]
+            ev = evals[n]["no_search"]
+            if evals[n].get("hw_ema") is not None:
+                row["v2/eval_hw_ema"] = evals[n]["hw_ema"]
             total = ev["games"]
             row["v2/eval_games"] = total
             for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
@@ -106,22 +232,25 @@ def project(ref, data):
                 row["v2/eval_" + key + "_rate"] = ev[key] / total if total else None
             row["v2/eval_floor"] = ev["avg_floor"]
             row["v2/eval_return"] = ev["avg_reward"]
-            for key in ("floor_p50", "wall_s"):
+            for key in ("floor_p50", "wall_s", "avg_nodes", "avg_worlds", "pct_zero", "flip_pct"):
                 if key in ev:
                     row["v2/eval_" + key] = ev[key]
+            if evals[n].get("shaping_scale") is not None:
+                row["v2/eval_shaping_scale"] = evals[n]["shaping_scale"]
         rows.append(row)
     return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=steps,
                 rollout_mode="fixed_steps", ascension=ref["ascension"], updated_at=time.time(), poll_error=None,
                 branch_round=0, branch_step=0, rows=rows,
                 training_curve_scopes={"v2_heart_completed": "本轮全部结束局 · 击败心脏"},
-                ranks=[dict(rank=i, alive=i in data["active"], saved_round=data["saved"], reported_round=len(rows))
+                ranks=[dict(rank=i, alive=i in data["active"], saved_round=data["saved"], reported_round=len(rows),
+                            device=data.get("devices", {}).get(str(i)))
                        for i in range(world)])
 
 
 def refresh_stage2(config, ref):
-    directory = str(ref["root"]).rstrip("/") + "/" + ref["run_id"]
+    directory = str(ref["root"]).rstrip("/") + "/" + ref.get("source_run_id", ref["run_id"])
     script = (f"{shlex.quote(ref['python'])} - <<'PY_STAGE2'\n{inspect.getsource(read_remote)}\n"
-              f"import json\nprint(json.dumps(read_remote({directory!r})))\nPY_STAGE2\n")
+              f"import json\nprint(json.dumps(read_remote({directory!r}, {ref.get('source_inode')!r})))\nPY_STAGE2\n")
     result = subprocess.run([*rank_ssh(config | ref["ssh"], 0), "bash -se"], input=script.encode(),
                             capture_output=True, timeout=30)
     if result.returncode:

@@ -23,6 +23,41 @@ def report(number, *, games=12, wins=4):
 
 
 class MonitorLineage(unittest.TestCase):
+    def test_activity_comes_from_scheduler_or_all_training_ranks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'peer.json'
+            ref = dict(run_id='peer', state_file=str(path), monitor_kind='v2', format='stage2_pure_ppo',
+                       branch_round=0, branch_step=0)
+            state = dict(rows=[], ranks=[], live_comparisons=[ref])
+            peer = dict(run_id='peer', monitor_kind='v2', label='peer', iteration_steps=16, rollout_mode='fixed_steps',
+                        updated_at=20, rows=[], ascension=20, training_curve_scopes={}, poll_error=None)
+            def read(flags):
+                path.write_text(json.dumps(dict(peer, ranks=[dict(alive=flag) for flag in flags])))
+                return chart_snapshot(state, Path(__file__), {})['comparisons'][0]['training_activity']
+            for flags, expected in (([True, True], 'running'), ([False, False], 'stopped'),
+                                    ([True, False], 'unknown'), ([], 'unknown')):
+                self.assertEqual(read(flags), dict(state=expected, source='ranks', checked_at=20))
+            peer['poll_error'] = 'offline'
+            self.assertEqual(read([True, True])['state'], 'unknown')
+            ref['format'] = 'kaifeng_stage2'
+            peer['training_activity'] = dict(state='running', source='slurm', checked_at=40, job_id='42')
+            self.assertEqual(read([None, None]), peer['training_activity'])
+            ref['archived'] = True
+            self.assertEqual(read([True, True]), dict(state='stopped', source='archive'))
+
+    def test_launch_chronology_uses_launch_records_and_explicit_dates(self):
+        older = dict(run_id='stage2_ddp2_v2aligned_pure_ppo_gmac', rows=[], updated_at='2027-01-01')
+        unknown = dict(run_id='archive-20261231', rows=[])
+        explicit = dict(run_id='a20heart-v2-r1', training_start_bjt='2026-12-01T01', rows=[])
+        state = dict(run_id='stage2_ddp2_v2aligned_pure_ppo_gmac128', rows=[], ranks=[],
+                     comparisons=[older, unknown, explicit])
+        data = chart_snapshot(state, Path(__file__), {})
+        self.assertEqual((data['training_short_name'], data['training_start_bjt']), ('开封 128', '2026-12-06T02:30'))
+        historical, undated, precise = data['comparisons']
+        self.assertLess(historical['training_start_bjt'], data['training_start_bjt'])
+        self.assertNotIn('training_start_bjt', undated)
+        self.assertEqual(precise['training_start_bjt'], explicit['training_start_bjt'])
+
     def test_learning_rate_screen_reuses_the_small_batch_fork(self):
         root = Path(__file__).resolve().parents[1] / 'worklog'
         initial = json.loads((root / 'paired512-501.json').read_bytes())

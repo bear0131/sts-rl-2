@@ -1,10 +1,86 @@
 from pathlib import Path
+import json
 import subprocess
+import tempfile
 import unittest
-from tools.stage2_monitor import project
+from unittest.mock import patch
+from tools.stage2_monitor import project, read_remote
 
 
 class Stage2MonitorTest(unittest.TestCase):
+    def test_resume_replaces_abandoned_round_and_accepts_new_telemetry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "pure"
+            run.mkdir()
+            ref = dict(run_id=run.name, label="北京", ascension=20)
+            base = dict(round=1, col_s=18, upd_s=37, n_steps=12, ep_n=9, ep_fl=12,
+                        ep_a1=0, ep_a2=0, ep_a3=0, ep_hw=0, ep_tr=0)
+            history = dict(args=dict(out_dir=str(run), num_envs=4, horizon=8, w_max=0),
+                           world_size=4, rounds=[base], evals=[])
+            fresh = dict(base, round=2, col_s=36.205, ep_n=10, ep_reward_sum=1.23456,
+                         ep_steps_sum=100, ep_keys_sum=21, n_upper_rows=30, n_combat_rows=89,
+                         n_exit_rows=9, beh_card_opp=5, beh_card_skipped=2, beh_camp_both_opp=0,
+                         beh_camp_both_smith=0, cuda_peak_alloc_mb_max=1024)
+            old = "[R002] col=18.0s upd=37.0s (12st) | ep=9 fl=12 a1=0 a2=0 a3=0 hw=0 tr=0"
+            new = ("[R002] col=36.2s upd=37.0s (12st) | ep=10 fl=12 rew=0.1235 future=42"
+                   " a3=0 a1=0 a2=0 hw=0 tr=0 | prof: col(pref=2.7)")
+            (run/"train.log").write_text("\n".join([old, old.replace("R002","R003"),
+                                                "resumed -> start_round=2", new]))
+            (run/"history.json").write_text(json.dumps(history))
+            rows = [dict(base, round=2), dict(base, round=3), fresh]
+            (run/"rounds.jsonl").write_bytes(b"".join(json.dumps(r).encode()+b"\n" for r in rows)+b'{"round":')
+            data = read_remote(run)
+            self.assertEqual(data["tail"], [new])
+            self.assertEqual(data["journal"], [fresh])
+            def verify(rows):
+                self.assertEqual(len(rows), 2)
+                self.assertNotIn("v2/mean_return", rows[0])
+                row = rows[1]
+                self.assertEqual(row["v2/completed_total"], 19)
+                self.assertAlmostEqual(row["v2/mean_return"], 0.123456)
+                self.assertEqual(row["v2/stage2_c_pref_s"], 2.7)
+                self.assertEqual(row["v2/game_actions"]+row["v2/exit_anchors"], 128)
+                self.assertEqual(row["v2/card_skipped_rate"], 0.4)
+                self.assertIsNone(row["v2/camp_both_smith_rate"])
+                self.assertEqual(row["v2/mean_keys"], 2.1)
+                self.assertEqual(row["v2/peak_vram_gb"], 2**30 / 1e9)
+            verify(project(ref, data)["rows"])
+            console = project(ref, dict(data, journal=[]))["rows"][1]
+            self.assertEqual(console["v2/mean_return"], 0.1235)
+            history["rounds"].append(fresh)
+            (run/"history.json").write_text(json.dumps(history))
+            verify(project(ref, read_remote(run))["rows"])
+
+    def test_reused_output_name_before_and_after_first_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run, proc = root / "same-directory", root / "rank0"
+            run.mkdir()
+            proc.mkdir()
+            banner = "[Wave-WMT Stage2 v2 From-Scratch | world=4 obs_v23 pflt=228]"
+            line = ("[R001] col=34.0s upd=46.7s (12st) | ep=12 fl=3.1 a1=0 a2=0 a3=0 hw=0 tr=0"
+                    " | ev(u/c/e)=0/0/0 ent(u/c)=1/1 kl=0 clp=0 gn=85.36 lr=6e-5 shp=1")
+            (run / "train.log").write_text(banner + "\n" + line)
+            argv = ["python", "-m", "sts2.v2.wmt_stage2", "--out-dir", str(run), "--num-envs", "768",
+                    "--horizon", "384", "--w-max", "0"]
+            (proc / "cmdline").write_bytes("\0".join(argv).encode())
+            (proc / "environ").write_bytes(b"RANK=0\0WORLD_SIZE=4\0")
+            ref = dict(run_id="fresh", source_run_id=run.name, label="new", obs_version=23, ascension=20)
+            inode = run.stat().st_ino
+            with patch.object(Path, "glob", return_value=[proc]):
+                early = read_remote(str(run), inode)
+                history = dict(early["history"], rounds=[dict(round=1, col_s=34, upd_s=46.7, n_steps=12,
+                               ep_n=12, ep_fl=3.1, ep_a1=0, ep_a2=0, ep_a3=0, ep_hw=0, ep_tr=0)])
+                (run / "history.json").write_text(json.dumps(history))
+                full = read_remote(str(run), inode)
+                with self.assertRaisesRegex(ValueError, "replaced"):
+                    read_remote(str(run), inode + 1)
+            for data in (early, full):
+                state = project(ref, data)
+                self.assertEqual((state["iteration_steps"], len(state["rows"])), (1179648, 1))
+                self.assertEqual(state["rows"][0]["training_source"], "fresh")
+            self.assertEqual(full["tail"], [])
+
     def test_archived_line_does_not_hide_missing_current_training_return(self):
         dashboard = (Path(__file__).resolve().parents[1] / "tools/v2_monitor_dashboard.js").read_text(encoding="utf8")
         setup = """
@@ -53,6 +129,31 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         self.assertNotIn("v2/mean_return", recorded[1])
         data["tail"] = [line.replace("ep=0", "ep=3") + " ep_reward_sum=1.5 | prof: time=2"]
         self.assertEqual(project(ref, data)["rows"][1]["v2/mean_return"], 0.5)
+        with self.assertRaisesRegex(ValueError, "observation version"):
+            project(dict(ref, obs_version=23), data)
+        history.update(obs_version=23)
+        history["evals"][0].update(hw_ema=0.0, shaping_scale=0.75)
+        point["shaping_scale"] = 1.0
+        data["tail"] = [line.replace("ep=0", "ep=3") + " shp=0.75 ep_reward_sum=1.5 | prof: time=2"]
+        first, second = project(dict(ref, obs_version=23), data)["rows"]
+        self.assertEqual(first["v2/stage2_shaping_scale"], 1.0)
+        self.assertEqual(first["v2/eval_hw_ema"], 0.0)
+        self.assertEqual(second["v2/stage2_shaping_scale"], 0.75)
+        self.assertEqual(second["v2/mean_return"], 0.5)
+        self.assertNotIn("v2/eval_hw_ema", second)
+        history["args"].update(lr_teacher=0.001, muon_lr=0.002, no_muon=False)
+        point.update(lr=0.0005, flat_s=1.375)
+        data["profiles"] = [line.replace("R002","R001").replace("ep=0","ep=100")
+                            .replace("15.0s","18.0s").replace("25.5s","32.0s")
+                            + " | prof: col(pref=2.6 u=3.9) upd(flat=1.4 c=22.3 opt=0.0)"]
+        first, second = project(ref, data)["rows"]
+        self.assertEqual((first["v2/stage2_c_pref_s"], first["v2/stage2_flat_s"], first["v2/stage2_opt_s"]),
+                         (2.6, 1.375, 0.0))
+        self.assertEqual(first["v2/stage2_muon_lr"], 0.001)
+        self.assertNotIn("v2/stage2_muon_lr", second)
+        self.assertEqual(second["v2/completed_total"], 103)
+        data["profiles"] = [data["profiles"][0].replace("ep=100", "ep=90")]
+        self.assertNotIn("v2/stage2_c_pref_s", project(ref, data)["rows"][0])
         self.assertEqual(project(ref, data)["ranks"][1]["alive"], False)
         data["tail"] = [line.replace("002", "003")]
         with self.assertRaisesRegex(ValueError, "Missing"):

@@ -76,21 +76,68 @@ def v2_dashboard_html(html):
 
 
 def workspace_html(html):
+    # Upgrade both the original template and previously materialized pages.
+    html = html.replace("workspace.legendSeries(legend,run.label,span)", "legend.append(span)")
+    legend = """const lastReading=measured.at(-1), reading=document.createElement('b');
+ reading.className='ws-reading';reading.textContent=workspace.reading(lastReading[key],pct);
+ reading.title='第 '+lastReading.rollout_round+' 轮';span.append(' ',reading);
+ workspace.legendSeries(legend,run.label,span,visible.length===1,lastReading.rollout_round)"""
+    if "const lastReading=" not in html:
+        html = html.replace("legend.append(span)}));", legend + "}));")
+    else:
+        html = html.replace("reading.textContent=fmt(lastReading[key],pct)", "reading.textContent=workspace.reading(lastReading[key],pct)")
+        html = html.replace("workspace.legendSeries(legend,run.label,span,visible.length===1)",
+                            "workspace.legendSeries(legend,run.label,span,visible.length===1,lastReading.rollout_round)")
+    html = html.replace("},showValue(v,pct))}", "},workspace.axisTick(v,pct,ymax-ymin))}")
+    html = html.replace("ymin-=pad;ymax+=pad;if(pct)", "ymin-=pad;ymax+=pad;if(vals.every(v=>v>=0))ymin=Math.max(0,ymin);if(pct)")
     html = html.replace("  }\n  const previous=select.value;", "  }\n"
                         "  metrics.delete('v2/act4_entry_rate');\n"
                         "  metrics.delete('v2/act4_entries');\n  const previous=select.value;")
-    if 'id="monitor-workspace-style"' in html:
-        return html
     assets = Path(__file__).with_name("monitor_web")
+    style = '<style id="monitor-workspace-style">' + (assets / "workspace.css").read_text(encoding="utf8") + "</style>"
+    workspace = (assets / "workspace.js").read_text(encoding="utf8")
+    selector = (assets / "run_order.js").read_text(encoding="utf8")
+    start = html.find("// Ordered comparison runs for the 8773 selector")
+    if start < 0:
+        start = html.index("function renderSelector(runs){")
+    end = html.index("$('only-current').onclick=", start)
+    html = html[:start] + selector + "\n" + html[end:]
+    html = html.replace("function displayRuns(){", "function displayRuns(state=comparisonContext){")
+    html = html.replace("for(const run of [...(state.comparisons||[]),state]){",
+                        "for(const run of [...comparisonContext.comparisons,comparisonContext]){")
+    start = html.index("$('only-current').onclick=")
+    end = html.index("function chartRound(", start)
+    html = html[:start] + html[start:end].replace("saveSelection();renderCurves()", "saveSelection();renderSelectedRuns()") + html[end:]
+    html = html.replace(":state.training_curve_scopes[latest.training_win_scope]",
+                        ":(state.training_curve_scopes?.[latest.training_win_scope]??'暂无本轮胜负统计')")
+    if "const selectedRuns = orderedComparisonRuns(runs)" not in html:
+        old_range = html.index(" const last=state.rows?.at(-1);", html.index("function datasets("))
+        end_range = html.index("  const x=row=>chartRound", old_range)
+        html = (html[:old_range] + " const selectedRuns = orderedComparisonRuns(runs).filter(isSelected);\n"
+                " const roundWindow = comparisonWindow(selectedRuns[0], relative, n);\n"
+                " return selectedRuns.map(run=>{\n" + html[end_range:])
+        html = html.replace("const limit=+$('range').value,visible=limit?rows.filter(r=>r.rollout_round>rows.at(-1).rollout_round-limit):rows;",
+                            "const limit=+$('range').value, relative=$('axis').value==='relative';\n"
+                            " const bounds=comparisonWindow(orderedComparisonRuns(displayRuns()).find(isSelected),relative,limit);\n"
+                            " const offset=relative?(state.branch_round||0):0;\n"
+                            " const visible=limit?rows.filter(r=>bounds&&r.rollout_round>=bounds[0]+offset&&r.rollout_round<=bounds[1]+offset):rows;")
+        html = html.replace("const first=visible[0].rollout_round,last=visible.at(-1).rollout_round,span=",
+                            "const first=bounds?bounds[0]+offset:visible[0].rollout_round,last=bounds?bounds[1]+offset:visible.at(-1).rollout_round,span=")
+    if 'id="monitor-workspace-style"' in html:
+        start = html.index('<style id="monitor-workspace-style">')
+        end = html.index("</style>", start) + len("</style>")
+        html = html[:start] + style + html[end:]
+        start = html.index("const workspace = (() => {")
+        end = html.index("workspace.start();", start)
+        return html[:start] + workspace + "\n" + html[end:]
     changes = {
-        "</head>": '<style id="monitor-workspace-style">' + (assets / "workspace.css").read_text(encoding="utf8") + "</style></head>",
+        "</head>": style + "</head>",
         "if(svg.parentElement.hidden)return;": "if(svg.parentElement.hidden||svg.parentElement.dataset.filtered==='true')return;",
         "${run.label} · ${i<2?gameScope": "${i<2?gameScope",
-        "legend.append(span)}));": "workspace.legendSeries(legend,run.label,span)}));",
         "renderRawMetric(sets,runs);": "renderRawMetric(sets,runs); workspace.countPanels();",
         "renderV2Summary();}": "renderV2Summary();workspace.synced();}",
         "new ResizeObserver(()=>render()).observe($('charts'));refresh();setInterval(refresh,5000);":
-            (assets / "workspace.js").read_text(encoding="utf8") + "\nworkspace.start();",
+            workspace + "\nworkspace.start();",
     }
     for before, after in changes.items():
         if html.count(before) != 1:
@@ -373,12 +420,16 @@ function render(){if(!state)return;renderSmithEvents();""")
 def initialise(state, config):
     references = {ref["run_id"]: ref for ref in config.get("comparisons", ())}
     mainline_ids = {name for name, ref in references.items() if ref.get("original_mainline")}
+    launch_keys = ("training_start_bjt", "training_short_name")
+    state.update({key: config[key] for key in launch_keys if key in config})
     for history in state.get("comparisons", ()):
         if history["run_id"] in mainline_ids:
             history.update(mainline=True, original_mainline=True)
         level = references.get(history["run_id"], {}).get("ascension")
         if level is not None:
             history["ascension"] = level
+        ref = references.get(history["run_id"], {})
+        history.update({key: ref[key] for key in launch_keys if key in ref})
     if config.get("ascension") is not None:
         state["ascension"] = config["ascension"]
     if config.get("training_win_goal"):
@@ -407,7 +458,8 @@ def initialise(state, config):
     v2 = config.get("v2_comparison")
     if v2:
         state["live_comparisons"].append(dict(run_id=v2["run_id"], state_file=v2["state_file"],
-                                              branch_round=0, branch_step=0, monitor_kind="v2"))
+                                              branch_round=0, branch_step=0, monitor_kind="v2",
+                                              **{key: v2[key] for key in (*launch_keys, "format", "archived") if key in v2}))
         state["default_monitor_run"] = v2["run_id"]
     for row in state["rows"]:
         row["game/round_win_rate"] = ratio(

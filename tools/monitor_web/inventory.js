@@ -19,6 +19,12 @@ for (const [id,key] of Object.entries(deckFields)) {
   });
 }
 const deckHeader=document.querySelector('header'), back=$('back-curves');
+const compare=new URL(location.href).searchParams.get('compare');
+if (compare) {
+  const url=new URL(back.href);
+  url.searchParams.set('compare',compare);
+  back.href=url.pathname+url.search;
+}
 document.body.classList.add('inventory-page');
 const intro=document.createElement('div');
 intro.className='inventory-intro';
@@ -47,7 +53,7 @@ back.addEventListener('click',event=>{
     if(url.origin!==location.origin)break;
     if(['/trajectories','/trajectories.html'].includes(url.pathname))continue;
     if(['/','/training.html'].includes(url.pathname)&&
-       ['run','axis','range','group','q'].every(key=>url.searchParams.get(key)===view.get(key))){
+       ['run','compare','axis','range','group','q'].every(key=>url.searchParams.get(key)===view.get(key))){
       event.preventDefault();
       nav.traverseTo(entry.key).finished.catch(()=>location.assign(back.href));
     }

@@ -29,6 +29,13 @@ body.workspace-page,body.inventory-page {
 #compare-panel {margin:10px 0 26px;padding:8px 5px;background:none;border:0}
 #compare-panel summary {font-size:12px;color:var(--ws-secondary)}
 #compare-panel .run-options {display:flex;flex-direction:column;gap:5px}
+#compare-panel .ws-run-option {padding:3px 0}
+#compare-panel .ws-run-option label {min-height:26px}
+.ws-run-controls {display:flex;align-items:center;gap:5px;margin:2px 0 0 24px}
+.ws-run-controls small {font-size:11px;color:var(--ws-accent);margin-right:auto}
+.ws-run-controls button {font-size:14px;line-height:1;color:var(--ws-text);background:var(--ws-panel);
+  border:1px solid var(--ws-line);border-radius:4px;min-width:28px;min-height:26px;cursor:pointer}
+.ws-run-controls button:disabled {opacity:.33;cursor:default}
 #compare-panel .filter-actions {flex-wrap:wrap}
 #group-list {display:grid;gap:3px}
 #group-list button {display:flex;align-items:center;justify-content:space-between;background:none;border:0;border-radius:5px;
@@ -42,6 +49,35 @@ body.workspace-page,body.inventory-page {
 .ws-heading h1,.inventory-intro h1 {margin:0;font-size:clamp(19px,2vw,27px);font-weight:650;line-height:1.35;letter-spacing:-.025em}
 #run-slot p {font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--ws-secondary);margin:5px 0 0;overflow-wrap:anywhere}
 #status-slot {max-width:100%}
+#training-timeline {display:flex;margin:12px 0 2px;padding:20px 0 0;max-width:920px}
+#training-timeline button {flex:1 1 0;min-width:0;position:relative;text-align:left;border:0;border-radius:4px;
+  background:none;color:var(--ws-secondary);padding:0 4px 4px 2px;cursor:pointer;font:inherit}
+#training-timeline button::before {content:'';position:absolute;left:8px;right:-8px;top:9px;height:1px;background:#43505f}
+#training-timeline button:last-child::before {display:none}
+#training-timeline .ws-node-status {position:relative;display:flex;align-items:center;gap:5px;width:max-content;
+  padding:0 6px 0 1px;margin-bottom:4px;background:var(--ws-bg);font-size:11px;font-weight:600;line-height:18px}
+#training-timeline i {box-sizing:border-box;width:10px;height:10px;border:2px solid currentColor}
+#training-timeline [data-activity=running] .ws-node-status {color:#81e4ba}
+#training-timeline [data-activity=running] i {background:currentColor;border-radius:50%}
+#training-timeline [data-activity=stopped] .ws-node-status {color:#9aa8b6}
+#training-timeline [data-activity=stopped] i {width:9px;height:9px;background:currentColor;border-radius:1px}
+#training-timeline [data-activity=unknown] .ws-node-status {color:#efbe70}
+#training-timeline [data-activity=unknown] i {width:9px;height:9px;transform:rotate(45deg)}
+#training-timeline [data-activity=pending] .ws-node-status {color:#91c5fc}
+#training-timeline [data-activity=pending] i {border-radius:50%;border-style:dashed}
+#training-timeline strong,#training-timeline time {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#training-timeline strong {font-size:13px;font-weight:600}
+#training-timeline time {margin-top:2px;font:11px/1.4 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+#training-timeline button[aria-pressed=true] strong,#training-timeline button:hover strong {color:var(--ws-text)}
+#training-timeline button[aria-pressed=true] strong {text-decoration:underline;text-underline-offset:3px}
+.ws-newest {display:inline-block;padding:1px 5px;border-radius:4px;background:#254639;color:#a2efd0;
+  font:600 10px/1.45 'Segoe UI','Microsoft YaHei',sans-serif;white-space:nowrap}
+#training-timeline .ws-newest {position:absolute;bottom:calc(100% + 1px);left:1px;color:#ced8ea;background:#2c3546}
+@media(max-width:550px) {
+  #training-timeline {margin:10px 0 0}
+  #training-timeline strong {font-size:11px}
+  #training-timeline time {font-size:10px}
+}
 #connection {font-size:12px;overflow-wrap:anywhere}
 .workspace-page #cards {gap:0;margin:19px 0 8px;border:1px solid var(--ws-line);border-radius:8px;background:var(--ws-panel);overflow:hidden}
 .workspace-page #cards .card {border:0;border-radius:0;background:none;padding:14px 17px;min-width:0}
@@ -71,6 +107,17 @@ body.workspace-page,body.inventory-page {
 .workspace-page .legend span {margin:0}
 .ws-series {display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 8px;width:100%}
 .ws-series strong {font-weight:500;color:var(--ws-secondary)}
+.ws-series .ws-reading {font-weight:650;color:var(--ws-text);margin-left:3px}
+.ws-series small {color:var(--ws-secondary);font:10px ui-monospace,Consolas,monospace}
+.workspace-page .legend {font-size:12px;gap:4px 12px}
+.workspace-page .ws-series {gap:2px 12px}
+.workspace-page .chart h2 {font-size:16px;line-height:1.4}
+.workspace-page .chart>svg text {font:12px "Segoe UI","Microsoft YaHei",sans-serif}
+#section-note {margin:0 0 10px;color:var(--ws-secondary);font-size:13px}
+#section-note:empty,#run-slot:empty {display:none}
+#machine-panel #run {color:var(--ws-secondary);font:12px/1.6 Consolas,monospace;overflow-wrap:anywhere}
+.workspace-page #charts>.chart:has(>svg[style*="display: none"]) {order:1;grid-column:1/-1;min-height:0;padding-block:10px;border-style:dashed}
+.workspace-page #cards .card:first-child {box-shadow:inset 3px 0 var(--ws-accent)}
 .workspace-page .chart>svg {margin-top:auto;padding-top:4px;box-sizing:content-box}
 .workspace-page #tooltip {z-index:9;width:max-content;max-width:min(44rem,calc(100vw - 24px));max-height:75dvh;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .workspace-page #extra-slot details {margin:12px 0;background:var(--ws-panel);border:1px solid var(--ws-line);border-radius:7px;padding:12px 14px}
@@ -118,6 +165,12 @@ html:has(.inventory-page) {color-scheme:dark;background:var(--ws-bg)}
   #compare-slot:has(details[open]) {width:100%}
   .ws-main {padding:16px 12px 30px}
   .ws-heading {gap:3px}
+  #training-timeline {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px 4px;padding-top:2px}
+  #training-timeline button {padding:2px 4px 3px 6px;border-left:2px solid var(--ws-line)}
+  #training-timeline button[aria-pressed=true] {border-left-color:var(--ws-accent);background:#1b2b2a}
+  #training-timeline button::before {display:none}
+  #training-timeline .ws-node-status {background:none;margin-bottom:0}
+  #training-timeline .ws-newest {bottom:auto;top:3px;right:4px;left:auto}
   .workspace-page #cards {grid-template-columns:repeat(2,minmax(0,1fr));margin:10px 0 5px}
   .workspace-page #cards .card {padding:10px 12px}
   .workspace-page #cards .card:nth-child(3) {border-left:0}

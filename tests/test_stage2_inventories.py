@@ -4,11 +4,23 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.stage2_inventories import read_checkpoint_inventories, publish_inventory
+from tools.stage2_inventories import attach_inventory_means, inventory_means, read_checkpoint_inventories, publish_inventory
 from tools.v2_trajectories import RELIC_CATALOG_VERSION, catalog
 
 
 class Stage2InventoriesTest(unittest.TestCase):
+    def test_snapshot_means_only_belong_to_the_observed_run_round_and_live_population(self):
+        live = dict(terminal=False, deck=[["Strike", 0], ["Strike", 1]], relics=[], current_return=0)
+        means = inventory_means([live, dict(live, terminal=True, current_return=8)])
+        self.assertEqual((means["current_return"], means["upgraded"], means["slots"]), (0, 1, 1))
+        self.assertNotIn("hp", means)
+        state = dict(run_id="pure", rows=[dict(rollout_round=i) for i in (1,2,3)])
+        snapshot = dict(run_id="prior", checkpoints={"2":means})
+        attach_inventory_means(state, snapshot)
+        self.assertNotIn("v2/inventory_slots", state["rows"][1])
+        attach_inventory_means(state, dict(snapshot, run_id="pure"))
+        self.assertEqual([r.get("v2/inventory_slots") for r in state["rows"]], [None,1,None])
+
     def test_cached_apparition_art_is_repaired_even_when_absent_from_latest_decks(self):
         previous = dict(cards={"Ghostly": {"name": "灵体", "image": None}},
                         relics={}, relic_art_version=RELIC_CATALOG_VERSION)
@@ -39,5 +51,5 @@ class Stage2InventoriesTest(unittest.TestCase):
 
     def test_same_manifest_uses_existing_snapshot(self):
         state = dict(run_id="pure", ranks=[dict(saved_round=10)] * 4)
-        previous = dict(run_id="pure", rollout_round=10)
+        previous = dict(run_id="pure", rollout_round=10, checkpoints={"10":{"slots":3072}})
         self.assertIs(publish_inventory({"v2_comparison": {}}, state, previous), previous)

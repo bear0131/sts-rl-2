@@ -57,10 +57,115 @@ async function verifyEdgeTooltip(){
   })()`);
   assert.ok(rect.width>=220 && rect.left>=0 && rect.right<=rect.viewport,JSON.stringify(rect));
 }
-async function screenshot(name){
+async function screenshot(name,selector){
   if(!process.argv[3])return;
-  const r=await send('Page.captureScreenshot',{format:'png'});
+  const clip=selector && await js(`(()=>{const box=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return {x:box.x+scrollX-5,y:box.y+scrollY-5,width:box.width+10,height:box.height+10,scale:1.5};})()`);
+  const r=await send('Page.captureScreenshot',{format:'png',...(clip && {clip})});
   await writeFile(join(process.argv[3],name+'.png'),Buffer.from(r.data,'base64'));
+}
+async function verifyTimeline(){
+  const actual=await js(`(() => {
+    const rail=$('training-timeline');
+    const nodes=[...rail.querySelectorAll('button')], latest=rail.querySelector('.ws-latest-start');
+    const older=nodes.at(-2);
+    older.click();
+    const selectionAfterClick=orderedComparisonRuns(displayRuns()).filter(isSelected).map(r=>r.run_id);
+    focusMonitor(monitorPayload);
+    const kept=state.run_id===older.dataset.run && older.matches('[aria-pressed=true]') &&
+      latest===rail.lastElementChild && !latest.matches('[aria-pressed=true]');
+    latest.click();
+    const shown=orderedComparisonRuns(displayRuns()).filter(isSelected).map(r=>r.run_id);
+    const source=[monitorPayload,...monitorPayload.comparisons].filter(r=>r.training_start_bjt)
+      .sort((a,b)=>a.training_start_bjt.localeCompare(b.training_start_bjt)).slice(-5);
+    return {names:nodes.map(b=>b.querySelector('strong').textContent), expected:source.map(r=>r.training_short_name||ascensionLabel(r)), kept,
+      selects:shown[0]===latest.dataset.run && selectionAfterClick.every(id=>shown.includes(id)),
+      latest:latest.querySelector('.ws-newest').textContent, dropdown:$('monitor-run').options[0].value===latest.dataset.run};
+  })()`);
+  assert.ok(actual.names.length>=2);
+  assert.deepEqual(actual.names,actual.expected);
+  assert.ok(actual.kept && actual.selects && actual.dropdown);
+  assert.equal(actual.latest,'最新');
+  const states=await js(`(() => {
+    const original=monitorPayload, node=document.querySelector('#training-timeline .ws-latest-start');
+    const id=node.dataset.run, now=Date.now()/1000;
+    try {
+      return [
+        {source:'slurm',state:'running',checked_at:now}, {source:'slurm',state:'running',checked_at:now-600},
+        {source:'slurm',state:'pending',checked_at:now}, {source:'archive',state:'stopped'}
+      ].map(training_activity=>{
+        focusMonitor({...original, comparisons:original.comparisons.map(r=>r.run_id===id ? {...r,training_activity} : r),
+          ...(id===original.run_id && {training_activity})});
+        return [node.dataset.activity,node.querySelector('.ws-node-status span').textContent];
+      });
+    } finally { focusMonitor(original); }
+  })()`);
+  assert.deepEqual(states,[['running','运行中'],['unknown','待确认'],['pending','排队中'],['stopped','已停']]);
+  await screenshot('workspace-timeline','#training-timeline');
+}
+async function verifyRunOrder(){
+  await js(`(() => {
+    const picker=$('monitor-run');
+    if([...picker.options].some(o=>o.value==='stage2_ddp2_v2aligned_pure_ppo_gmac128')){
+      picker.value='stage2_ddp2_v2aligned_pure_ppo_gmac128';picker.dispatchEvent(new Event('change'));
+    }
+    $('only-current').click();
+    $('compare-panel').open=true;
+    const others=displayRuns().filter(r=>!r.active && r.rows.length>0 && r.rows.at(-1).rollout_round!==state.rows.at(-1).rollout_round);
+    const peer=others.find(r=>r.run_id==='stage2_ddp4_v2aligned_pure_ppo_24h') || others[0];
+    checkboxes.get(peer.curveKey).click();
+    $('range').value='60';$('range').dispatchEvent(new Event('change'));
+    document.querySelector('#run-options button[data-move="-1"]:not(:disabled)').click();
+  })()`);
+  const inspect=()=>js(`(() => {
+    const ordered=orderedComparisonRuns(displayRuns()).filter(isSelected), sets=datasets();
+    const relative=$('axis').value==='relative', lead=ordered[0], end=chartRound(lead,lead.rows.at(-1),relative);
+    const start=Math.max(relative?0:1,end-59), last=lead.rows.at(-1);
+    return {lead:lead.curveKey,active:lead.active,reference:document.querySelector('.ws-run-controls small')?.textContent,
+      shared:sets.length===2&&sets.every(set=>set.roundWindow[0]===start && set.roundWindow[1]===end &&
+        set.rows.every(row=>set.x(row)>=start && set.x(row)<=end)),
+      summary:$('workspace-title').textContent===(lead.label||lead.run_id) && $('run').textContent===lead.run_id &&
+        Number($('round').textContent)===last.rollout_round && $('win').textContent===fmt(last.training_win_rate,true) &&
+        $('games').textContent===completedV2Games(lead.rows).toLocaleString('zh-CN') && $('floor').textContent===fmt(last['game/floor_mean']) &&
+        new URL(location.href).searchParams.get('run')===lead.run_id,
+      window:[start,end], count:sets[0].rows.length};
+  })()`);
+  const changed=await inspect();
+  assert.ok(changed.shared && changed.summary && !changed.active && changed.count>0 && changed.reference.includes('范围基准'));
+  await send('Page.reload');await ready();
+  const restored=await inspect();
+  assert.ok(restored.shared && restored.summary && restored.lead===changed.lead);
+  await js("$('axis').value='relative';$('axis').dispatchEvent(new Event('change'))");
+  assert.ok((await inspect()).shared);
+  await js("document.querySelector('#run-options button[data-move=\"1\"]:not(:disabled)').click()");
+  const reversed=await inspect();assert.ok(reversed.active && reversed.shared);
+  await js("$('axis').value='absolute';$('axis').dispatchEvent(new Event('change'))");
+  const absolute=await inspect();assert.ok(absolute.active && absolute.shared && absolute.summary);
+  console.log('absolute comparison windows', JSON.stringify([changed.window,absolute.window]));
+  await js("$('only-current').click();$('axis').value='absolute';$('range').value='0';$('range').dispatchEvent(new Event('change'));$('compare-panel').open=false");
+}
+
+async function verifyArchivedLeader(){
+  const result=await js(`(() => {
+    const picker=$('monitor-run'), beijing='stage2_ddp4_v2aligned_pure_ppo_24h', archive='stage2_ddp2_v2aligned_pure_ppo_gmac';
+    picker.value=beijing;picker.dispatchEvent(new Event('change'));$('only-current').click();
+    const runs=displayRuns(), archived=runs.find(r=>r.run_id===archive), r2=runs.find(r=>r.run_id==='a20heart-v2-r2');
+    checkboxes.get(r2.curveKey).click();checkboxes.get(archived.curveKey).click();
+    const up=()=>[...$('run-options').querySelectorAll('[data-move="-1"]')].find(b=>b.dataset.key===archived.curveKey).click();
+    up();up();
+    return {round:$('round').textContent, title:$('workspace-title').textContent, run:$('run').textContent,
+      games:$('games').textContent, expected:completedV2Games(archived.rows).toLocaleString('zh-CN'),
+      scope:picker.value, count:datasets().length, saved:new URL(location.href).searchParams.get('compare')};
+  })()`);
+  assert.equal(result.run,'stage2_ddp2_v2aligned_pure_ppo_gmac');assert.equal(result.round,'21');
+  assert.ok(result.title.includes('64 档'));assert.equal(result.games,result.expected);
+  assert.equal(result.scope,result.saved);assert.equal(result.count,3);
+  await js('focusMonitor(monitorPayload)');assert.equal(await js("$('round').textContent"),'21');
+  await js("for(const r of orderedComparisonRuns(displayRuns()).filter(isSelected))checkboxes.get(r.curveKey).click()");
+  assert.ok(await js("$('cards').hidden && $('workspace-title').textContent.includes('请选择') && !datasets().length"));
+  await js("$('only-current').click()");
+  assert.ok(await js("!$('cards').hidden && state.run_id===$('monitor-run').value"));
+  console.log('archived leader', JSON.stringify(result));
 }
 try {
   const port=await until(async()=>Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]));
@@ -76,6 +181,31 @@ try {
   const viewport=(width,height)=>send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await viewport(1390,900);
   await send('Page.navigate',{url:base+'/'});await ready();
+  const primary=await js("monitorPayload.default_monitor_run");
+  if(primary.startsWith('stage2_ddp4_v23_pure_ppo_24h') && await js("state.ranks.every(r=>r.saved_round>=10)")){
+    assert.ok(await js(`state.run_id===monitorPayload.default_monitor_run &&
+      document.querySelector('#training-timeline .ws-latest-start').dataset.run===state.run_id &&
+      ['v2/stage2_shaping_scale','v2/eval_hw_ema'].every(key=>specs.some(spec=>spec[1].includes(key)) &&
+        state.rows.some(row=>Number.isFinite(row[key])))`));
+    if (await js("state.rows.some(r=>r['v2/inventory_slots']>0)")) {
+      await js("document.querySelector('#group-list button[value=inventory]').click()");
+      assert.ok(await js("$('section-note').textContent.includes('局在途') && [...document.querySelectorAll('.ws-reading')].some(e=>e.offsetWidth && e.title.includes('轮'))"));
+      await js("document.querySelector('#group-list button[value=eval]').click()");
+      assert.ok(await js("$('section-note').textContent.includes('局零搜索评测')"));
+      await js("document.querySelector('#group-list button[value=overview]').click()");
+    }
+    await js("document.querySelector('header a[href^=\"/trajectories\"]').click()");
+    await check("document.querySelector('#list .trajectory')");
+    assert.ok(await js(`data.run_id===${JSON.stringify(primary)} && data.complete && data.present_ranks.length===4`));
+    await verifyRelics();
+    await js("$('back-curves').click()");await ready();
+  }
+  await verifyTimeline();
+  await verifyRunOrder();
+  await verifyArchivedLeader();
+  await js(`if([...$('monitor-run').options].some(o=>o.value==='a20heart-v2-r2')){
+    $('monitor-run').value='a20heart-v2-r2';$('monitor-run').dispatchEvent(new Event('change'));
+  }`);
   assert.deepEqual(await js("specs.filter(s=>s[1].some(k=>['game/act_3_won_mean','v2/act3_clear_rate','v2/act4_entry_rate'].includes(k))).map(s=>s[1])"),
     [['game/act_1_won_mean','game/act_2_won_mean','game/act_3_won_mean']]);
   assert.ok(await js("specs[0][1].includes('display/game_win_rate') && $('win-label').textContent.includes('心脏')"));
@@ -91,7 +221,7 @@ try {
   const legacy=await js("monitorPayload.run_id");
   await js("$('monitor-run').value="+JSON.stringify(legacy)+";$('monitor-run').dispatchEvent(new Event('change'))");
   assert.equal(await js("$('games').textContent"),await js("state.rows.at(-1).completed_full_games_global.toLocaleString('zh-CN')"));
-  const archive=await js("[...$('monitor-run').options].find(o=>o.value!==monitorPayload.default_monitor_run && o.value.includes('v2'))?.value");
+  const archive=await js("[...$('monitor-run').options].find(o=>o.value==='a20heart-v2-r1')?.value");
   assert.ok(archive);
   await js("$('monitor-run').value="+JSON.stringify(archive)+";$('monitor-run').dispatchEvent(new Event('change'))");
   const saved=await readTotals();assert.equal(saved.run,archive);
@@ -125,6 +255,7 @@ try {
   await js("scrollTo(0,0)");
   await choose('group-mobile','overview');
   await screenshot('workspace-mobile');
+  assert.ok(await js("[...$('training-timeline').children].every(n=>{const r=n.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth})"));
   assert.ok(await js('document.documentElement.scrollWidth<=innerWidth'));
   assert.ok(await js("document.querySelector('#chart0').clientWidth>250 && document.querySelector('#chart0 path[d]')!==null"));
   await js("$('panel-query').value='entropy';$('panel-query').dispatchEvent(new Event('input'))");

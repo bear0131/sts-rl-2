@@ -291,15 +291,16 @@ def watch_comparison(config, interval, stop):
     if ref.get("format") == "stage2_pure_ppo":
         if __package__:
             from .stage2_monitor import refresh_stage2
-            from .stage2_inventories import publish_inventory
+            from .stage2_inventories import attach_inventory_means, publish_inventory
         else:
             from stage2_monitor import refresh_stage2
-            from stage2_inventories import publish_inventory
+            from stage2_inventories import attach_inventory_means, publish_inventory
         inventory = Path(ref["inventory_file"]) if ref.get("inventory_file") and ref.get("native_dir") else None
         saved = json.loads(inventory.read_bytes()) if inventory and inventory.is_file() else {}
         while not stop.is_set():
             try:
                 state = refresh_stage2(config, ref)
+                attach_inventory_means(state, saved)
                 write_json(path, state)
             except Exception as exc:
                 logging.exception("Could not refresh Stage 2 history")
@@ -310,7 +311,11 @@ def watch_comparison(config, interval, stop):
             else:
                 if inventory:
                     try:
-                        saved = publish_inventory(config, state, saved)
+                        new_snapshot = publish_inventory(config, state, saved)
+                        if new_snapshot is not saved:
+                            saved = new_snapshot
+                            attach_inventory_means(state, saved)
+                            write_json(path, state)
                         if saved.get("error"):
                             saved.pop("error")
                             write_json(inventory, saved)

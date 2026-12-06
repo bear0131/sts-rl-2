@@ -1,10 +1,29 @@
 from unittest import TestCase
 from unittest.mock import Mock
 
-from tools.kaifeng_monitor import PortalLogs, project_files
+from tools.kaifeng_monitor import PortalLogs, project_files, slurm_activity
 
 
 class KaifengMonitorTest(TestCase):
+    def test_queue_follows_resubmission_and_distinguishes_absence_from_outage(self):
+        jobs = dict(error=False, stale=False, updated=100, data=[])
+        payload = dict(username="account", jobs=jobs)
+        def read():
+            return slurm_activity(payload, "account", "training-128")
+        other = dict(username="account", name="training-64", id=1, state="RUNNING")
+        pending = dict(other, name="training-128", id=2, state="PENDING")
+        active = dict(pending, id=3, state="RUNNING")
+        jobs["data"] = [other, dict(active, username="different"), pending, active]
+        self.assertEqual(read(), dict(state="running", job_id="3", checked_at=100, source="slurm"))
+        jobs["data"].pop()
+        self.assertEqual(read()["state"], "pending")
+        jobs["data"].pop()
+        self.assertEqual(read()["state"], "stopped")
+        jobs["stale"] = True
+        self.assertEqual(read()["state"], "unknown")
+        jobs.update(stale=False, error=True)
+        self.assertEqual(read()["state"], "unknown")
+
     def test_committed_metrics_and_resumed_log_share_one_curve(self):
         ref = dict(run_id="gmac", label="开封", ascension=20)
         row = dict(round=1, col_s=40, upd_s=47, n_steps=12, ep_n=100, ep_fl=20,
@@ -20,6 +39,8 @@ class KaifengMonitorTest(TestCase):
         log = "\n".join((line, line.replace("R002", "R003"), "resumed -> start_round=2",
                          line.replace("ep=30", "ep=25")))
         state = project_files(ref, history, log, dict(round=1, world_size=2))
+        with self.assertRaisesRegex(ValueError, "档数"):
+            project_files(dict(ref, value_bins=128), history, log, dict(round=1, world_size=2))
         first, second = state["rows"]
         self.assertEqual(first["v2/stage2_u_vf"], 1.25)
         self.assertEqual(first["v2/eval_act1_clears_rate"], 33 / 256)

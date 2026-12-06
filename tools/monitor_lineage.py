@@ -702,6 +702,19 @@ def cohort_win_windows(rows, width=12):
     return windows[::-1]
 
 
+# Local launch times in Asia/Shanghai, at the precision supported by the launch receipts.
+# worklog/2026-12-01, 12-02, 12-05 (Beijing and job 44825), 12-06 (job 44995).
+TRAINING_STARTS = {
+    'a20heart-v2-r1': ('2026-12-01', '战士 R1'),
+    'a20heart-v2-r2': ('2026-12-02', '战士 R2'),
+    'stage2_ddp4_v2aligned_pure_ppo_24h': ('2026-12-05T14', '北京 PPO'),
+    'stage2_ddp2_v2aligned_pure_ppo_gmac': ('2026-12-05T23', '开封 64'),
+    'stage2_ddp2_v2aligned_pure_ppo_gmac128': ('2026-12-06T02:30', '开封 128'),
+    'stage2_ddp4_v23_pure_ppo_24h': ('2026-12-06T14:51', '北京 v23'),
+    'stage2_ddp4_v23_pure_ppo_24h_softplus': ('2026-12-06T15:43', '北京 Softplus'),
+}
+
+
 def chart_snapshot(state, page, history_cache):
     """Project the fields used by the plots. The full monitor API remains available."""
     fields = history_cache.get('fields')
@@ -715,8 +728,20 @@ def chart_snapshot(state, page, history_cache):
     def project(rows):
         # Token PPO archives already contain the chart-ready per-round metrics.
         # Keep the same raw values and denominators available after a run ends.
-        return [r if 'token/game_actions' in r else
-                {k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
+        selected = [r if 'token/game_actions' in r else
+                    {k:v for k,v in r.items() if k in fields or k.startswith(prefixes)} for r in rows]
+        if selected and selected[0].get('v2/stage2'):
+            total = 0
+            for number, row in enumerate(selected, 1):
+                seconds = row.get('v2/stage2_col_s')
+                if seconds and row.get('v2/sampling_rows') is not None:
+                    row.setdefault('v2/stage2_collect_sps', row['v2/sampling_rows'] / seconds)
+                if row.get('rollout_round') != number or not isinstance(row.get('training_games'), int):
+                    total = None
+                if total is not None:
+                    total += row['training_games']
+                    row.setdefault('v2/completed_total', total)
+        return selected
     result = {k:v for k,v in state.items() if k not in ('rows', 'ranks', 'comparisons', 'live_comparisons', 'sts2_rank_rounds', 'mainline_pending', 'original_pending_times', 'original_pending_card_limits', 'original_pending_returns', 'original_pending_directions', 'search_budget_records')}
     result['rows'] = state['rows']
     if state.get('original_mainline') and state.get('rollout_mode') == 'complete_games':
@@ -751,14 +776,35 @@ def chart_snapshot(state, page, history_cache):
             if any(r['training_source'] != name for r in rows):
                 raise ValueError('live comparison contains a different training branch')
             info = {key: other[key] for key in ('run_id', 'label', 'iteration_steps', 'rollout_mode', 'updated_at')}
+            for key in ('training_start_bjt', 'training_short_name'):
+                if key in ref or key in other:
+                    info[key] = ref.get(key) or other.get(key)
             info.update(branch_round=ref['branch_round'], branch_step=ref['branch_step'],
                         default_visible=True, original_mainline=True, rows=project(rows))
             if ref.get('monitor_kind') == 'v2':
                 info.update({k: other[k] for k in ('monitor_kind', 'ranks', 'ascension', 'poll_error', 'training_curve_scopes')})
+                if ref.get('archived') or ref.get('format') == 'stage2_archive':
+                    info['training_activity'] = dict(state='stopped', source='archive')
+                elif 'training_activity' in other:
+                    info['training_activity'] = other['training_activity']
+                elif ref.get('format') == 'stage2_pure_ppo':
+                    alive = [rank.get('alive') for rank in other['ranks']]
+                    status = 'unknown'
+                    if alive and not other['poll_error']:
+                        if all(value is True for value in alive):
+                            status = 'running'
+                        elif all(value is False for value in alive):
+                            status = 'stopped'
+                    info['training_activity'] = dict(state=status, source='ranks', checked_at=other['updated_at'])
                 if 'inventory_available' in other:
                     info['inventory_available'] = other['inventory_available']
                 info.update(mainline=True, original_mainline=False, default_visible=False)
             entry = version, info
             history_cache[('live', name)] = entry
         result['comparisons'].append(entry[1])
+    for run in [result, *result['comparisons']]:
+        if run.get('run_id') in TRAINING_STARTS:
+            start, name = TRAINING_STARTS[run['run_id']]
+            run.setdefault('training_start_bjt', start)
+            run.setdefault('training_short_name', name)
     return result
