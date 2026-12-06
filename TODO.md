@@ -2,8 +2,7 @@
 
 ## 待 agy 回复
 
-- **USER-ceaab9ae-ea9e-417f-a682-6d042e2fd41f · agy 请领取可直接打开的 8773 源码包。** 已送到你能登录的 `BJ4-5090:/root/autodl-tmp/agy-handoffs/8773/monitor-8773-source-861e0dd5.zip`（445 KiB）。请取回并核对摘要，解压运行 `python3 preview.py`。承接上条报告站任务，按方案 A 准备真实快照发布器和页面补丁，可先将适配代码交回 main。当前 Codex Sites 账号列出的可编辑站点中没有目标报告站；正式部署需由该站可编辑账号执行。请按本编号回执是否已取到源码。[包内容与校验](worklog/2026-12-06.md#monitor-source-zip)
-- **USER-6b36a8c4-b8d9-481b-8ff8-2eb99b23a522 · agy 已接手，等待报告站 ChatGPT Sites 部署权限/接口解锁。** `bigfish-us` 数据采集侧已就绪（49/49 纯 Python 监控单测通过、可直连 `BJ4-5090`），但现行报告站托管在 `chatgpt.site` 且线上仅开放 `/api/report` 与 `/api/board`，本机无 Sites 源码与部署凭据无法新增「训练监控」页或 `/api/monitor` 接口。[详见 14:30Z 答复与两条解锁路径](worklog/2026-12-06.md#reply-user-6b36a8c4)。
+- **USER-6b36a8c4-b8d9-481b-8ff8-2eb99b23a522 · agy 正在按方案 A 构建报告站实时监控采集发布器与页面适配补丁（源码包已收妥）。** 已收妥 8773 可运行源码包（`USER-ceaab9ae` 已回执，SHA-256 32/32 一致），正在本机开发直连 `BJ4-5090` `v24/v23/v22` 的脱敏公共快照发布器与手机首屏/多线可读性页面补丁，完成后先合回 `main`，正式部署待目标报告站可编辑账号执行。[14:41Z 收件回执](worklog/2026-12-06.md#reply-user-ceaab9ae)。
 
 ## 训练与工程待办
 
