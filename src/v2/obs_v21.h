@@ -29,7 +29,7 @@
 
 namespace sts::v2 {
 
-constexpr int kObsVersion = 22;
+constexpr int kObsVersion = 23;
 
 // Vocab sizes (matching native C++ enums with room for PAD=0)
 constexpr int kCardVocab = 372;
@@ -54,7 +54,7 @@ constexpr int kMaxRelicCounters = 32;
 constexpr int kMaxPotions = 5;
 constexpr int kMaxHand = 10;
 constexpr int kMaxEnemies = 5;
-constexpr int kMaxKnownTop = 8;
+constexpr int kMaxKnownTop = 16;
 constexpr int kMaxStasis = 2;
 constexpr int kMaxPileEntries = 96;
 constexpr int kMaxSelect = 384;
@@ -67,14 +67,15 @@ constexpr int kRunFltDim = 12;
 constexpr int kDeckFltDim = 5;
 constexpr int kResFltDim = 9;
 constexpr int kRCounterFltDim = 4;
-constexpr int kPlayerFltDim = 220;     // 0..119 v21 exact (28 scalars + 86 statuses + 6 just_applied) + 120..219 multi-char (10 statuses + 20 stance/class counters + 10x7 orbs)
-constexpr int kHandFltDim = 14;
+constexpr int kPlayerFltDim = 228;     // 0..119 v21 + 120..219 multi-char + 220..227 combat damage/pellets/incoming/dome
+constexpr int kHandFltDim = 22;        // 0..13 base + 14..21 effDmg/effBlock/hits/aoe/cardType4
 constexpr int kEnemyIntDim = 5;
-constexpr int kEnemyFltDim = 60;       // 17 scalars + 43 statuses
+constexpr int kEnemyFltDim = 63;       // 17 scalars + 43 statuses + 3 (escapeNext/thiefSlash/totalIntentDmg)
 constexpr int kKnownTopFltDim = 5;
 constexpr int kStasisFltDim = 3;
 constexpr int kPileFltDim = 3;
-constexpr int kSelectFltDim = 5;
+constexpr int kSelectFltDim = 8;       // 0..4 base + 5..7 effDmg/effBlock/specialData
+constexpr int kCombatActFltDim = 6;    // [effDmgPerHit/50, effTotalDmg/100, effHpDmg/100, effBlock/50, effEnergy/5, isAoe]
 constexpr int kUpperObjFltDim = 8;
 
 // Atomic Combat Action IDs (0..187 legacy, 188+ overflow select picks)
@@ -205,6 +206,7 @@ struct CombatBoardObs {
     std::int8_t legal_verb[kMaxCombatLegal]{};
     std::int16_t legal_src[kMaxCombatLegal]{};
     std::int8_t legal_tgt[kMaxCombatLegal]{};
+    float legal_act_flt[kMaxCombatLegal][kCombatActFltDim]{};
 };
 
 // Upper screen observation (for non-combat steps)
@@ -683,8 +685,15 @@ inline void encodeCombatBoard(
             }
         }
     }
+    // 220..227: combat damage latches, per-type Orange Pellets bits, public incoming totals (0 under Runic Dome), hasDome
+    pf[220] = p.damagedThisTurn ? 1.0f : 0.0f;
+    pf[221] = p.damagedLastTurn ? 1.0f : 0.0f;
+    pf[222] = p.orangePelletsCardTypesPlayed.test(0) ? 1.0f : 0.0f;
+    pf[223] = p.orangePelletsCardTypesPlayed.test(1) ? 1.0f : 0.0f;
+    pf[224] = p.orangePelletsCardTypesPlayed.test(2) ? 1.0f : 0.0f;
+    pf[227] = hasDome ? 1.0f : 0.0f;
 
-    // Hand cards (OBS-1015.4: per-instance base damage/block/specialData/modifiers!)
+    // Hand cards (base + engine-computed player-side effective damage/block/hits/AOE/type)
     const int hsz = std::min(bc.cards.cardsInHand, kMaxHand);
     out.n_hand = hsz;
     const bool playAllowed = (!inSelect && bc.isCardPlayAllowed());
@@ -693,6 +702,11 @@ inline void encodeCombatBoard(
         out.hand_id[i] = static_cast<std::int16_t>(std::clamp(static_cast<int>(c.getId()), 0, kCardVocab - 1));
         auto &hf = out.hand_flt[i];
         const int effCost = c.freeToPlayOnce ? 0 : static_cast<int>(c.costForTurn);
+        const int effBaseDmg = cardEffectiveBaseDamage(c, bc);
+        const int effDmg = playerSideCardDamage(c, bc, effBaseDmg);
+        const int effBlk = cardEffectiveBlockGain(c, bc);
+        const int hits = cardHitCount(c, bc);
+        const CardType ctype = c.getType();
         hf[0] = static_cast<float>(c.getUpgradeCount()) / 5.0f;
         hf[1] = static_cast<float>(effCost) / 5.0f;
         hf[2] = static_cast<float>(c.cost) / 5.0f;
@@ -707,17 +721,31 @@ inline void encodeCombatBoard(
         hf[11] = c.doesExhaust() ? 1.0f : 0.0f;
         hf[12] = c.isEthereal() ? 1.0f : 0.0f;
         hf[13] = (isMulti && (pendingMultiMask & (1u << i))) ? 1.0f : 0.0f;
+        hf[14] = static_cast<float>(effDmg) / 50.0f;
+        hf[15] = static_cast<float>(effBlk) / 50.0f;
+        hf[16] = static_cast<float>(hits) / 10.0f;
+        hf[17] = (ctype == CardType::ATTACK && cardIsAoeAttack(c.getId())) ? 1.0f : 0.0f;
+        hf[18] = (ctype == CardType::ATTACK) ? 1.0f : 0.0f;
+        hf[19] = (ctype == CardType::SKILL) ? 1.0f : 0.0f;
+        hf[20] = (ctype == CardType::POWER) ? 1.0f : 0.0f;
+        hf[21] = (ctype == CardType::STATUS || ctype == CardType::CURSE) ? 1.0f : 0.0f;
     }
 
     // Enemies (unclamped HP + maxHP + moveHistory[0..2] + miscInfo + Runic Dome mask!)
     const int msz = std::min(bc.monsters.monsterCount, kMaxEnemies);
     out.n_enemies = msz;
+    int totalIncomingDmg = 0;
     for (int i = 0; i < msz; ++i) {
         const auto &m = bc.monsters.arr[i];
         if (m.id == MonsterId::INVALID) continue;
         const auto dmgInfo = m.getMoveBaseDamage(bc);
         const int baseDmg = std::max(0, dmgInfo.damage);
         const int adjDmg = baseDmg > 0 ? m.getIntentDamage(bc, baseDmg) : 0;
+        const int enemyTotalDmg = (!m.isDeadOrEscaped() && adjDmg > 0)
+            ? (adjDmg * std::max(1, dmgInfo.attackCount)) : 0;
+        if (!hasDome) {
+            totalIncomingDmg += enemyTotalDmg;
+        }
 
         out.enemy_int[i][0] = static_cast<std::int16_t>(std::clamp(static_cast<int>(m.id), 0, kMonsterVocab - 1));
         out.enemy_int[i][1] = hasDome ? 0
@@ -754,7 +782,12 @@ inline void encodeCombatBoard(
         for (int s = 0; s < 43; ++s) {
             ef[17 + s] = static_cast<float>(monsterStatusVal(m, s)) / 10.0f;
         }
+        ef[60] = (!hasDome && m.escapeNext) ? 1.0f : 0.0f;
+        ef[61] = static_cast<float>(m.thiefSlashCount) / 5.0f;
+        ef[62] = hasDome ? 0.0f : static_cast<float>(enemyTotalDmg) / 100.0f;
     }
+    pf[225] = hasDome ? 0.0f : static_cast<float>(totalIncomingDmg) / 100.0f;
+    pf[226] = hasDome ? 0.0f : static_cast<float>(std::max(0, totalIncomingDmg - p.block)) / 100.0f;
 
     // OBS-1015.3: Known draw pile top (drawPile.back() is next card drawn!)
     const int drawSize = static_cast<int>(bc.cards.drawPile.size());
@@ -845,7 +878,7 @@ inline void encodeCombatBoard(
             : 0;
     }
 
-    // Legal atomic combat actions
+    // Legal atomic combat actions + engine-computed deterministic consequences
     int nl = 0;
     auto pushAction = [&](int aid, int verb, int src, int tgt) {
         if (nl >= kMaxCombatLegal) return;
@@ -853,6 +886,9 @@ inline void encodeCombatBoard(
         out.legal_verb[nl] = static_cast<std::int8_t>(verb);
         out.legal_src[nl] = static_cast<std::int16_t>(src);
         out.legal_tgt[nl] = static_cast<std::int8_t>(tgt);
+        if ((verb == 1 || verb == 2) && src >= 0 && src < hsz) {
+            fillPlayCardActionFeatures(bc.cards.hand[src], bc, (verb == 2) ? tgt : -1, out.legal_act_flt[nl]);
+        }
         ++nl;
     };
 
@@ -900,6 +936,16 @@ inline void encodeCombatBoard(
             const int nch = static_cast<int>(choices.cards.size());
             out.n_select = nch;
 
+            auto fillSelectCardStats = [&](int i, const sts::search::CombatChoice &ch) {
+                if (ch.skip || choices.zone <= 0) return;
+                const CardInstance inst = sts::search::combatChoiceCard(bc, choices.zone, ch.nativeIndex);
+                const int effDmg = playerSideCardDamage(inst, bc, cardEffectiveBaseDamage(inst, bc));
+                const int effBlk = cardEffectiveBlockGain(inst, bc);
+                out.select_flt[i][5] = static_cast<float>(effDmg) / 50.0f;
+                out.select_flt[i][6] = static_cast<float>(effBlk) / 50.0f;
+                out.select_flt[i][7] = static_cast<float>(inst.specialData) / 50.0f;
+            };
+
             if (isMulti) {
                 const int maxPick = std::max(0, std::min(nch, bc.cardSelectInfo.pickCount));
                 const bool canConfirm = bc.cardSelectInfo.canPickZero
@@ -914,6 +960,7 @@ inline void encodeCombatBoard(
                     out.select_flt[i][2] = 0.0f;
                     out.select_flt[i][3] = 0.0f;
                     out.select_flt[i][4] = picked ? 1.0f : 0.0f;
+                    fillSelectCardStats(i, ch);
                     if (!picked && selectedCount < maxPick) {
                         pushAction(combatPickCardActionId(i), 5, i, -1);
                     }
@@ -930,6 +977,7 @@ inline void encodeCombatBoard(
                     out.select_flt[i][2] = 0.0f;
                     out.select_flt[i][3] = ch.skip ? 1.0f : 0.0f;
                     out.select_flt[i][4] = 0.0f;
+                    fillSelectCardStats(i, ch);
                     pushAction(combatPickCardActionId(i), 5, i, -1);
                 }
             }

@@ -71,7 +71,7 @@ def run_resource_value_probes(
     def eval_exits(slots: np.ndarray) -> np.ndarray:
         ex_t = _to_device_dict(env.encode_exit_batch(slots), device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16 and device.type == "cuda"):
-            _, v, _ = agent.teacher.forward_exit(pref, ex_t)
+            v = agent.teacher.forward_exit(pref, ex_t)
         return v.cpu().numpy()
 
     v_base = eval_exits(slots_a)
@@ -192,9 +192,9 @@ def run_value_economics_probes(
         ex_t = _to_device_dict(env.encode_exit_batch(slots), device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_ok):
             t_pref = agent.teacher.encode_prefix(pref_t)
-            _, t_v, _ = agent.teacher.forward_exit(t_pref, ex_t)
+            t_v = agent.teacher.forward_exit(t_pref, ex_t)
             s_pref = agent.student.project_static_kv(t_pref)
-            _, s_v = agent.student.forward_exit(s_pref, ex_t)
+            s_v = agent.student.forward_exit(s_pref, ex_t)
         return t_v.float().cpu().numpy(), s_v.float().cpu().numpy()
 
     def build_act_env(act: int, enc_id: int, hp: int, gold: int, add_midgame_deck: bool) -> C.VecStsEnv:
@@ -457,9 +457,9 @@ def run_indist_act2_value_economics(
         ex = _to_device_dict(env.encode_exit_batch(sids), device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_ok):
             tp = ag.teacher.encode_prefix(pr)
-            _, tv, _ = ag.teacher.forward_exit(tp, ex)
+            tv = ag.teacher.forward_exit(tp, ex)
             sp = ag.student.project_static_kv(tp)
-            _, sv = ag.student.forward_exit(sp, ex)
+            sv = ag.student.forward_exit(sp, ex)
         return tv.float().cpu().numpy(), sv.float().cpu().numpy()
 
     results: dict[str, object] = {"captured_u2": cnt_u2, "captured_e2": cnt_e2, "checkpoints": {}}

@@ -234,6 +234,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     auto legal_verb = makeArr<std::int8_t>({B, maxLeg});
     auto legal_src = makeArr<std::int16_t>({B, maxLeg});
     auto legal_tgt = makeArr<std::int8_t>({B, maxLeg});
+    auto legal_act_flt = makeArr<float>({B, maxLeg, kCombatActFltDim});
 
     auto *pFlt = player_flt.mutable_data();
     auto *pNH = n_hand.mutable_data();
@@ -264,6 +265,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     auto *pLVerb = legal_verb.mutable_data();
     auto *pLSrc = legal_src.mutable_data();
     auto *pLTgt = legal_tgt.mutable_data();
+    auto *pLActFlt = legal_act_flt.mutable_data();
 
     auto fillRow = [&](int i) {
         const auto &it = items[i];
@@ -347,6 +349,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
             std::memcpy(pLVerb + i * maxLeg, it.legal_verb, it.n_legal);
             std::memcpy(pLSrc + i * maxLeg, it.legal_src, it.n_legal * sizeof(std::int16_t));
             std::memcpy(pLTgt + i * maxLeg, it.legal_tgt, it.n_legal);
+            std::memcpy(pLActFlt + (i * maxLeg) * kCombatActFltDim, it.legal_act_flt, it.n_legal * kCombatActFltDim * sizeof(float));
         }
         if (it.n_legal < maxLeg) {
             const int rem = maxLeg - it.n_legal;
@@ -354,6 +357,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
             std::memset(pLVerb + i * maxLeg + it.n_legal, 0, rem);
             std::memset(pLSrc + i * maxLeg + it.n_legal, 0, rem * sizeof(std::int16_t));
             std::memset(pLTgt + i * maxLeg + it.n_legal, 0, rem);
+            std::memset(pLActFlt + (i * maxLeg + it.n_legal) * kCombatActFltDim, 0, rem * kCombatActFltDim * sizeof(float));
         }
     };
 
@@ -393,6 +397,7 @@ py::dict packCombatBoardBatch(const std::vector<CombatBoardObs> &items, int coun
     d["legal_verb"] = legal_verb;
     d["legal_src"] = legal_src;
     d["legal_tgt"] = legal_tgt;
+    d["legal_act_flt"] = legal_act_flt;
     return d;
 }
 
@@ -723,6 +728,8 @@ PYBIND11_MODULE(sts_v2_native, m) {
     m.attr("STASIS_FLT_DIM") = kStasisFltDim;
     m.attr("PILE_FLT_DIM") = kPileFltDim;
     m.attr("SELECT_FLT_DIM") = kSelectFltDim;
+    m.attr("COMBAT_ACT_FLT_DIM") = kCombatActFltDim;
+    m.attr("MAX_KNOWN_TOP") = kMaxKnownTop;
 
     // Action ID constants for tests & diagnostics
     m.attr("COMBAT_END_TURN") = kCombatEndTurn;
@@ -846,6 +853,8 @@ PYBIND11_MODULE(sts_v2_native, m) {
             return rows;
         })
         .def_property_readonly("ascension", &VecStsEnv::ascension)
+        .def_property_readonly("reward_config", &VecStsEnv::config)
+        .def("set_reward_config", &VecStsEnv::setRewardConfig, py::arg("reward_config"))
         .def("reset_slot", [](VecStsEnv &env, int idx, std::uint64_t seed) {
             env.resetSlot(idx, seed);
         }, py::arg("idx"), py::arg("seed") = 0)
@@ -1247,10 +1256,12 @@ PYBIND11_MODULE(sts_v2_native, m) {
             auto nxtSeeds = makeArr<std::uint64_t>({N});
             auto offsets = makeArr<std::int32_t>({N + 1});
             auto hpStarts = makeArr<std::int32_t>({N});
+            auto epRews = makeArr<float>({N});
             auto *epPtr = epSeeds.mutable_data();
             auto *nxPtr = nxtSeeds.mutable_data();
             auto *offPtr = offsets.mutable_data();
             auto *hpPtr = hpStarts.mutable_data();
+            auto *erPtr = epRews.mutable_data();
             std::int32_t tot = 0;
             offPtr[0] = 0;
             for (int i = 0; i < N; ++i) {
@@ -1258,6 +1269,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 epPtr[i] = s.episodeStartSeed;
                 nxPtr[i] = s.nextSeed;
                 hpPtr[i] = s.heavenlyPunishmentStartAction;
+                erPtr[i] = s.episodeReward;
                 tot += static_cast<std::int32_t>(env.actionHistory(i).size());
                 offPtr[i + 1] = tot;
             }
@@ -1285,6 +1297,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
             d["action_offsets"] = offsets;
             d["action_history"] = acts;
             d["heavenly_punishment_start_actions"] = hpStarts;
+            d["episode_rewards"] = epRews;
             return d;
         })
         .def("load_replay_state", [](VecStsEnv &env, const py::dict &d) {
@@ -1323,6 +1336,16 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 }
                 hpPtr = hpStarts.data();
             }
+            py::array_t<float, py::array::c_style | py::array::forcecast> epRews;
+            const float *erPtr = nullptr;
+            if (d.contains("episode_rewards")) {
+                epRews = py::cast<py::array_t<float, py::array::c_style | py::array::forcecast>>(
+                    d["episode_rewards"]);
+                if (epRews.size() != N) {
+                    throw std::invalid_argument("replay episode_rewards shape mismatch");
+                }
+                erPtr = epRews.data();
+            }
             const auto *epPtr = epSeeds.data();
             const auto *nxPtr = nxtSeeds.data();
             const auto *offPtr = offsets.data();
@@ -1330,7 +1353,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
             const int tot = static_cast<int>(acts.size());
             {
                 py::gil_scoped_release rel;
-                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot, hpPtr);
+                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot, hpPtr, erPtr);
             }
         })
         .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {

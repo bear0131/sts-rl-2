@@ -60,6 +60,11 @@ inline std::uint64_t computePublicBoardHash(const CombatBoardObs &obs) {
         h = hashBytesFNV1a(h, obs.known_top_id, obs.n_known_top * sizeof(std::int16_t));
         h = hashBytesFNV1a(h, obs.known_top_flt, obs.n_known_top * kKnownTopFltDim * sizeof(float));
     }
+    h = hashBytesFNV1a(h, &obs.n_stasis, sizeof(obs.n_stasis));
+    if (obs.n_stasis > 0) {
+        h = hashBytesFNV1a(h, obs.stasis_id, obs.n_stasis * sizeof(std::int16_t));
+        h = hashBytesFNV1a(h, obs.stasis_flt, obs.n_stasis * kStasisFltDim * sizeof(float));
+    }
     h = hashBytesFNV1a(h, &obs.n_pile_entries, sizeof(obs.n_pile_entries));
     if (obs.n_pile_entries > 0) {
         h = hashBytesFNV1a(h, obs.pile_zone, obs.n_pile_entries * sizeof(std::int8_t));
@@ -78,6 +83,7 @@ inline std::uint64_t computePublicBoardHash(const CombatBoardObs &obs) {
     h = hashBytesFNV1a(h, &obs.n_legal, sizeof(obs.n_legal));
     if (obs.n_legal > 0) {
         h = hashBytesFNV1a(h, obs.legal_action_id, obs.n_legal * sizeof(std::int16_t));
+        h = hashBytesFNV1a(h, obs.legal_act_flt, obs.n_legal * kCombatActFltDim * sizeof(float));
     }
     return h;
 }

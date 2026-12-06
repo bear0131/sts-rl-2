@@ -21,8 +21,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .hl_gauss import HLGaussHead
 from .model import FastRMSNorm
+from .value_head import ScalarValueHead
 
 
 # Node outcome types inside Working Memory
@@ -44,8 +44,6 @@ class WMTConfig:
     max_nodes: int = 36
     max_depth_emb: int = 16
     max_wave_emb: int = 16
-    hl_bins: int = 51
-    hl_sigma_ratio: float = 0.75
     global_memory_readout: bool = False
 
 
@@ -358,15 +356,15 @@ class WaveWMTHead(nn.Module):
             nn.Linear(D, 1),
         )
 
-        # 4. Working-Memory HL-Gauss Value Critic V(M_w)
-        self.value_head = HLGaussHead(D, D, n_bins=cfg.hl_bins, sigma_ratio=cfg.hl_sigma_ratio)
+        # 4. Working-Memory Scalar Value Critic V(M_w)
+        self.value_head = ScalarValueHead(D, D)
 
     def forward_stop_and_value(
         self,
         z: torch.Tensor,
         budget_ctx: torch.Tensor,
         can_think: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Args:
             z: [B, N, D]
@@ -374,8 +372,7 @@ class WaveWMTHead(nn.Module):
             can_think: [B] bool (False when wave == W_max or no expandable edges remain)
         Returns:
             gate_logits: [B, 2] (0=STOP, 1=THINK; THINK masked to -1e9 if ~can_think)
-            val_logits: [B, hl_bins]
-            val_scalar: [B] expected scalar value
+            val_scalar: [B] scalar value prediction
         """
         z0 = z[:, 0, :]
         ctx = z0 + self.budget_ctx_proj(budget_ctx)
@@ -384,9 +381,8 @@ class WaveWMTHead(nn.Module):
         think_logit = torch.where(can_think, gate_logits[:, 1], neg_inf)
         gate_logits = torch.stack([gate_logits[:, 0], think_logit], dim=-1)
 
-        val_logits = self.value_head.forward_logits(z0)
-        val_scalar, _ = self.value_head.expectation_and_std(val_logits)
-        return gate_logits, val_logits, val_scalar
+        val_scalar = self.value_head(z0)
+        return gate_logits, val_scalar
 
     def forward_commit_and_q(
         self,

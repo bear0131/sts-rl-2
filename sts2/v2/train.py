@@ -224,42 +224,6 @@ def _save_checkpoint(
     return final_path
 
 
-def _load_adam_state_preserving_existing(
-    adam: torch.optim.AdamW,
-    old_sd: dict[str, Any],
-    device: torch.device,
-) -> int:
-    """Copy AdamW momentum/variance buffers for all pre-existing params when new trailing
-    FloatHighwayAdapter params are appended to each param group (strict shape check!).
-    """
-    old_groups = old_sd.get("param_groups", [])
-    old_state = old_sd.get("state", {})
-    if len(old_groups) != len(adam.param_groups):
-        raise RuntimeError(f"AdamW group count mismatch: {len(old_groups)} vs {len(adam.param_groups)}")
-    copied = 0
-    for new_g, old_g in zip(adam.param_groups, old_groups):
-        old_ids = old_g["params"]
-        new_params = new_g["params"]
-        if len(old_ids) > len(new_params):
-            raise RuntimeError(f"AdamW group shrank: old={len(old_ids)} > new={len(new_params)}")
-        for new_p, old_idx in zip(new_params[: len(old_ids)], old_ids):
-            st = old_state.get(old_idx)
-            if not st:
-                continue
-            exp_avg = st.get("exp_avg")
-            if exp_avg is None or tuple(exp_avg.shape) != tuple(new_p.shape):
-                raise RuntimeError(
-                    f"AdamW param shape mismatch at idx={old_idx}: "
-                    f"old={None if exp_avg is None else tuple(exp_avg.shape)} vs new={tuple(new_p.shape)}"
-                )
-            adam.state[new_p] = {
-                k: (v.to(device=device) if torch.is_tensor(v) else v)
-                for k, v in st.items()
-            }
-            copied += 1
-    return copied
-
-
 def _find_latest_checkpoint(run_dir: Path, rank: int) -> Path | None:
     rdir = run_dir / f"rank{rank}"
     if not rdir.exists():
@@ -325,14 +289,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--student-layers", type=int, default=2)
     p.add_argument("--student-heads", type=int, default=4)
     p.add_argument("--student-ffn", type=int, default=256)
-    p.add_argument("--no-map-dag", action="store_true")
-    p.add_argument("--use-flt-adapters", action="store_true")
-    p.add_argument("--flt-adapter-scope", choices=["all", "deck", "upper_deck"], default="all")
-    p.add_argument("--upper-slot-invariant", action="store_true")
-    p.add_argument("--bind-map-action-dag", action="store_true")
-    p.add_argument("--bind-card-select-task", action="store_true")
-    p.add_argument("--clean-arch-init", action="store_true")
-    p.add_argument("--student-nonlinear-entity-heads", action="store_true")
 
     # Search
     p.add_argument("--search-start-round", type=int, default=15)
@@ -456,14 +412,6 @@ def main() -> None:
             n_layers=args.n_layers,
             n_heads=args.n_heads,
             ffn_dim=args.ffn_dim,
-            use_map_dag=not args.no_map_dag,
-            use_flt_adapters=args.use_flt_adapters,
-            flt_adapter_scope=args.flt_adapter_scope,
-            upper_slot_invariant=args.upper_slot_invariant,
-            bind_map_action_dag=args.bind_map_action_dag,
-            bind_card_select_task=args.bind_card_select_task,
-            clean_arch_init=args.clean_arch_init,
-            student_nonlinear_entity_heads=args.student_nonlinear_entity_heads,
             student_d=args.student_d,
             student_layers=args.student_layers,
             student_heads=args.student_heads,
@@ -513,26 +461,26 @@ def main() -> None:
         ckpt: dict[str, Any] | None = None
         if ckpt_path is not None and ckpt_path.exists():
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            ck_obs_v = ckpt.get("obs_version")
+            if ck_obs_v is not None and int(ck_obs_v) != int(C.OBS_VERSION):
+                raise RuntimeError(
+                    f"Resume obs_version mismatch for {ckpt_path}: checkpoint has v{ck_obs_v}, "
+                    f"native is v{int(C.OBS_VERSION)}."
+                )
             sd_ckpt = ckpt.get("agent", {})
+            if "teacher.value_head.bin_centers" in sd_ckpt or "teacher.value_head.fc2.weight" not in sd_ckpt:
+                raise RuntimeError(
+                    f"Resume schema mismatch for {ckpt_path}: incompatible value head (expected v{int(C.OBS_VERSION)} ScalarValueHead)."
+                )
             if "teacher.select_task_emb.weight" in sd_ckpt:
                 cfg.model.select_task_vocab = int(sd_ckpt["teacher.select_task_emb.weight"].shape[0])
             if "teacher.player_proj.flt_proj.weight" in sd_ckpt:
-                cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
-            elif "teacher.player_proj.weight" in sd_ckpt:
-                cfg.model.player_flt_dim = int(sd_ckpt["teacher.player_proj.weight"].shape[1]) - 35
-            ckpt_has_nonlinear = bool(
-                ckpt.get("config", {}).get("model", {}).get("student_nonlinear_entity_heads", False)
-            ) or any(
-                k.startswith(("student.rcounter_act.", "student.pile_entry_act.", "student.pot_act_mlp."))
-                for k in sd_ckpt
-            )
-            if ckpt_has_nonlinear:
-                cfg.model.student_nonlinear_entity_heads = True
-            elif cfg.model.student_nonlinear_entity_heads:
-                raise ValueError(
-                    "Checkpoint was trained with student_nonlinear_entity_heads=False; "
-                    "cannot hot-attach --student-nonlinear-entity-heads on resume."
-                )
+                ck_pf = int(sd_ckpt["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
+                if ck_pf != int(C.PLAYER_FLT_DIM):
+                    raise RuntimeError(
+                        f"Resume schema mismatch for {ckpt_path}: player_flt_dim={ck_pf} != native {int(C.PLAYER_FLT_DIM)}."
+                    )
+                cfg.model.player_flt_dim = ck_pf
 
         agent = AgentV2(cfg.model).to(device)
         adam, muon = build_optimizers(agent, cfg)
@@ -543,25 +491,10 @@ def main() -> None:
         loaded_env_replay: dict[str, Any] | None = None
 
         if ckpt is not None:
-            incompat = agent.load_state_dict(ckpt["agent"], strict=False)
-            if incompat.unexpected_keys:
-                raise RuntimeError(f"Unexpected checkpoint keys: {incompat.unexpected_keys}")
-            added_adapters = bool(incompat.missing_keys)
-            if added_adapters and not all(("_flt_adapter" in k or "map_act_" in k or "card_sel_task_" in k) for k in incompat.missing_keys):
-                raise RuntimeError(f"Missing non-adapter checkpoint keys: {incompat.missing_keys}")
+            agent.load_state_dict(ckpt["agent"], strict=True)
             if not args.weights_only:
-                if added_adapters:
-                    # Muon params are strictly unchanged; copy 100% of existing AdamW states too!
-                    muon.load_state_dict(ckpt["muon"])
-                    n_adam_kept = _load_adam_state_preserving_existing(adam, ckpt["adam"], device)
-                    print(
-                        f"[rank{rank}] warm-attached {len(incompat.missing_keys)} zero-init FloatHighwayAdapter tensors "
-                        f"(preserved 100% Muon + {n_adam_kept} existing AdamW states!)",
-                        flush=True,
-                    )
-                else:
-                    adam.load_state_dict(ckpt["adam"])
-                    muon.load_state_dict(ckpt["muon"])
+                adam.load_state_dict(ckpt["adam"])
+                muon.load_state_dict(ckpt["muon"])
                 if "rng_rollout" in ckpt:
                     rng_rollout.bit_generator.state = ckpt["rng_rollout"]
                 if "rng_update" in ckpt:
@@ -569,7 +502,7 @@ def main() -> None:
                 if "env_replay" in ckpt:
                     loaded_env_replay = ckpt["env_replay"]
                 start_round = int(ckpt["round"])
-            print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only}, added_adapters={added_adapters})", flush=True)
+            print(f"[rank{rank}] loaded {ckpt_path} (start_round={start_round}, weights_only={args.weights_only})", flush=True)
         else:
             _sync_initial_weights(agent, exchange)
 

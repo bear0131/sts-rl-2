@@ -297,7 +297,7 @@ def run_wave_wmt_batch(
                 world_id[act_t, :n_cur],
                 nmask,
             )
-            gate_logits, _, val_scalar = ctrl.head.forward_stop_and_value(z, bctx.to(torch.bfloat16), can_think_t)
+            gate_logits, val_scalar = ctrl.head.forward_stop_and_value(z, bctx.to(torch.bfloat16), can_think_t)
             delta_commit = ctrl.head.forward_commit_logits(
                 z, nmask, root_act_id[act_t, :n_cur], root_act_m[act_t], root_legal_mask_m[act_t]
             )
@@ -571,7 +571,7 @@ def run_wave_wmt_batch(
             exit_pref = prefix_bank.gather_teacher(exit_slots)
             exit_obs_t = _to_device_dict(exp_res["exit_obs"], device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                _, e_vmean, _, e_hval = agent.teacher.forward_exit(exit_pref, exit_obs_t, return_hidden=True)
+                e_vmean, e_hval = agent.teacher.forward_exit(exit_pref, exit_obs_t, return_hidden=True)
             e_hval_bf = e_hval.to(torch.bfloat16)
             e_v_np = e_vmean.float().cpu().numpy()
             for idx_k, q_i in enumerate(exit_q_idx):
@@ -913,10 +913,10 @@ def ppo_update_wmt(
                         wid[ab_t, :n_cur],
                         nmask,
                     )
-                    gate_logits, val_logits, _ = ctrl.head.forward_stop_and_value(z, bctx, can_think_t)
+                    gate_logits, val_pred = ctrl.head.forward_stop_and_value(z, bctx, can_think_t)
 
                 # Value loss with independent vf_count_total denominator!
-                vf_loss_w = ctrl.head.value_head.loss(val_logits, ret_t)
+                vf_loss_w = ctrl.head.value_head.loss(val_pred, ret_t)
                 vf_sum = vf_sum + vf_loss_w.sum()
                 vf_count_total += Ba
 
@@ -1462,7 +1462,7 @@ def run_probe_ceiling(
                         eq = er["exit_query_idx"]
                         if len(eq) > 0:
                             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                                _, ev_m, _ = agent.teacher.forward_exit(
+                                ev_m = agent.teacher.forward_exit(
                                     prefix_bank.gather_teacher(er["exit_slots"]), _to_device_dict(er["exit_obs"], device)
                                 )
                             q_vals[eq] = ev_m.float().cpu().numpy()
@@ -1607,8 +1607,19 @@ def main() -> None:
 
     if args.eval_only_ckpt:
         ckpt_wmt = torch.load(args.eval_only_ckpt, map_location=device, weights_only=False)
+        ck_obs_v = ckpt_wmt.get("obs_version")
+        if ck_obs_v is not None and int(ck_obs_v) != int(C.OBS_VERSION):
+            raise RuntimeError(
+                f"Stage1 eval-only obs_version mismatch for {args.eval_only_ckpt}: "
+                f"checkpoint has v{ck_obs_v}, native is v{int(C.OBS_VERSION)}."
+            )
+        unknown_w = sorted(k for k in ckpt_wmt.get("wcfg", {}) if k not in WMTConfig.__dataclass_fields__)
+        if unknown_w:
+            raise RuntimeError(
+                f"Stage1 eval-only schema mismatch for {args.eval_only_ckpt}: obsolete WMTConfig keys {unknown_w}."
+            )
         ctrl = WaveWMTController(WMTConfig(**ckpt_wmt["wcfg"]), s_adv_init=args.s_adv_init).to(device)
-        ctrl.load_state_dict(ckpt_wmt["ctrl"])
+        ctrl.load_state_dict(ckpt_wmt["ctrl"], strict=True)
         eval_eta = float(ckpt_wmt.get("eta", args.eta_init))
         ev = evaluate_wmt_whole_game(
             agent, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
@@ -1751,7 +1762,7 @@ def main() -> None:
                 e_pref = prefix_bank.gather_teacher(exit_slots)
                 e_obs = _to_device_dict(env.encode_exit_batch(exit_slots), device)
                 with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, e_v, _ = agent.teacher.forward_exit(e_pref, e_obs)
+                    e_v = agent.teacher.forward_exit(e_pref, e_obs)
                 v_step[exit_slots] = e_v.float().cpu().numpy()
 
             if len(combat_slots) > 0:
@@ -1795,7 +1806,7 @@ def main() -> None:
                 v_next[c_end] = agent.teacher.forward_combat_prior(prefix_bank.gather_teacher(c_end), _to_device_dict(env.encode_combat_batch(c_end), device))["value"].float().cpu().numpy()
             if len(e_end) > 0:
                 prefix_bank.sync_slots(env, agent, e_end, versions_end, use_bf16)
-                _, ev_end, _ = agent.teacher.forward_exit(prefix_bank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
+                ev_end = agent.teacher.forward_exit(prefix_bank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device))
                 v_next[e_end] = ev_end.float().cpu().numpy()
 
         # Real-outcome GAE returns:

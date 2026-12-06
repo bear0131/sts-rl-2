@@ -13,20 +13,6 @@ class ModelConfig:
     n_heads: int = 6
     ffn_dim: int = 1024
     fusion_layers: int = 2
-    use_map_dag: bool = True
-    use_flt_adapters: bool = False  # Zero-init norm-matched FloatHighwayAdapters for mixed Emb+Float tokens
-    flt_adapter_scope: str = "all"  # "all" (Teacher 6 + SearchNet 3), "deck" (deck_flt only), or "upper_deck" (deck_flt + upper_obj_flt, 0% MCTS cost)
-    upper_slot_invariant: bool = False  # Canonicalize permutation-invariant upper slot IDs (CARD_SELECT, RewardCard, BossRelic, Shop, etc.)
-    bind_map_action_dag: bool = False   # Zero-init residual binding from MapDAGEncoderV2[nextY, col] directly into MAP action tokens
-    bind_card_select_task: bool = False # Zero-init residual binding of selectScreenType directly onto CARD_SELECT (kind==16) objects/actions
-    clean_arch_init: bool = False       # V2-ARCH-INIT: 0.02 embeddings, SplitTokenProj (zero-bias matched float+emb + is_upgraded), no_decay for Emb/Norm/Bias
-    student_nonlinear_entity_heads: bool = False  # Fix V2-MRI-STUPOT / STUPILEDROP / STURELICDROP via per-entity nonlinear binding before sum/scoring
-
-    # HL-Gauss Distributional Critic
-    value_bins: int = 64
-    value_min: float = -0.05
-    value_max: float = 2.05
-    hl_gauss_sigma_ratio: float = 0.75
 
     # Fast Static-KV Dual-Head SearchNet
     student_d: int = 128
@@ -37,7 +23,7 @@ class ModelConfig:
     # Learned Adaptive Search-Budget Controller tiers (total sims = worlds * sims_per_world)
     budget_tiers: tuple[tuple[int, int], ...] = ((0, 0), (4, 8), (8, 16))
 
-    # Observation dimensions (None -> use live C.PLAYER_FLT_DIM / C.SELECT_TASK_VOCAB; legacy v21 ckpts load with 120 / 22)
+    # Observation dimensions (None -> use live native C constants)
     player_flt_dim: int | None = None
     select_task_vocab: int | None = None
 
@@ -100,6 +86,11 @@ class RewardSettings:
     force_last_chance_keys: bool = True
     heavenly_punishment: bool = False  # heavenly-punishment-v1: 20 unblockable HP loss at turn>=20 or >100 cards/turn
     max_episode_steps: int = 4000
+    # Heart-win-gated intermediate reward annealing (applied to training envs only; frozen eval always uses base rewards)
+    shaping_hw_start: float = 0.05
+    shaping_hw_full: float = 0.25
+    shaping_min_scale: float = 0.0
+    shaping_max_drop: float = 0.05
 
 
 @dataclass

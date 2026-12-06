@@ -74,7 +74,6 @@ def evaluate_checkpoint(
     root_prior_mix: float = 0.0,
     upper_lookahead: bool = False,
     upper_lookahead_blend: float = 0.5,
-    override_upper_slot_invariant: bool | None = None,
     character: str | None = None,
     num_threads: int = 16,
     device_str: str = "cuda" if torch.cuda.is_available() else "cpu",
@@ -84,7 +83,6 @@ def evaluate_checkpoint(
         ckpt_path,
         device,
         character=character,
-        override_upper_slot_invariant=override_upper_slot_invariant,
     )
     tiers = budget_tiers_override if budget_tiers_override is not None else mcfg.budget_tiers
     if adaptive_rule not in ("legacy", "argmax", "p2_thresh"):
@@ -235,7 +233,7 @@ def evaluate_checkpoint(
                 if mode == "adaptive":
                     b_logits = agent.teacher.forward_budget(
                         prior_out["root_summary"], prior_out["prior_logits"], prior_out["legal_mask"],
-                        prior_out["value"], prior_out["value_std"],
+                        prior_out["value"],
                         torch.from_numpy(is_boss).to(device), torch.from_numpy(is_elite).to(device),
                     )
                     b_probs = F.softmax(b_logits.float(), dim=-1).cpu().numpy()
@@ -400,7 +398,6 @@ def main() -> None:
     p.add_argument("--root-prior-mix", type=float, default=0.0)
     p.add_argument("--upper-lookahead", action="store_true")
     p.add_argument("--upper-lookahead-blend", type=float, default=0.5)
-    p.add_argument("--override-upper-slot-invariant", action="store_true")
     p.add_argument("--character", choices=["ironclad", "silent", "defect", "watcher"], default=None)
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--output", type=Path, default=None)
@@ -442,7 +439,6 @@ def main() -> None:
             root_prior_mix=args.root_prior_mix,
             upper_lookahead=args.upper_lookahead,
             upper_lookahead_blend=args.upper_lookahead_blend,
-            override_upper_slot_invariant=True if args.override_upper_slot_invariant else None,
             character=args.character,
             num_threads=args.num_threads,
         )

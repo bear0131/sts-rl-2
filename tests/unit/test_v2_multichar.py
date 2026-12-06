@@ -303,9 +303,8 @@ def test_watcher_a20_100_game_fuzz():
     assert completed >= 100
 
 
-@pytest.mark.parametrize("clean_arch_init", [False, True])
-def test_diag_loaders_accept_legacy_v21_checkpoints(tmp_path, clean_arch_init):
-    """V2-COMPAT-DIAG-LOADER: upper_eval & probes load legacy v21 (120/22) checkpoints missing new config keys."""
+def test_diag_loaders_infer_obs_dims_from_checkpoint(tmp_path):
+    """V2-COMPAT-DIAG-LOADER: upper_eval & probes infer player_flt_dim & select_task_vocab from weights."""
     import torch
     from sts2.v2.config import ModelConfig
     from sts2.v2.model import AgentV2, load_v2_checkpoint_agent
@@ -314,7 +313,6 @@ def test_diag_loaders_accept_legacy_v21_checkpoints(tmp_path, clean_arch_init):
     legacy_cfg = ModelConfig(
         d_model=64, n_layers=1, n_heads=2, ffn_dim=128, fusion_layers=1,
         student_d=32, student_layers=1, student_heads=2, student_ffn=64,
-        clean_arch_init=clean_arch_init,
         player_flt_dim=120,
         select_task_vocab=22,
     )
@@ -322,10 +320,8 @@ def test_diag_loaders_accept_legacy_v21_checkpoints(tmp_path, clean_arch_init):
     raw_model_cfg = {
         "d_model": 64, "n_layers": 1, "n_heads": 2, "ffn_dim": 128, "fusion_layers": 1,
         "student_d": 32, "student_layers": 1, "student_heads": 2, "student_ffn": 64,
-        "clean_arch_init": clean_arch_init,
-        # Explicitly omit player_flt_dim & select_task_vocab (exact legacy v21 format)
     }
-    ckpt_path = tmp_path / f"legacy_v21_clean{int(clean_arch_init)}.pt"
+    ckpt_path = tmp_path / "legacy_dims.pt"
     torch.save({"config": {"model": raw_model_cfg}, "agent": ag.state_dict()}, ckpt_path)
 
     dev = torch.device("cpu")
@@ -347,13 +343,11 @@ def test_upper_eval_propagates_character_and_rejects_cross_play_mismatch(tmp_pat
     tiny = ModelConfig(
         d_model=64, n_layers=1, n_heads=2, ffn_dim=128, fusion_layers=1,
         student_d=32, student_layers=1, student_heads=2, student_ffn=64,
-        clean_arch_init=True,
     )
     ag = AgentV2(tiny)
     raw_m = {
         "d_model": 64, "n_layers": 1, "n_heads": 2, "ffn_dim": 128, "fusion_layers": 1,
         "student_d": 32, "student_layers": 1, "student_heads": 2, "student_ffn": 64,
-        "clean_arch_init": True,
     }
     silent_ckpt = tmp_path / "silent.pt"
     iron_ckpt = tmp_path / "ironclad.pt"

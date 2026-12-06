@@ -1061,8 +1061,13 @@ class TestV2ObsAndEnv(unittest.TestCase):
         from sts2.v2.model import AgentV2
         from sts2.v2.rollout import _to_device_dict
 
-        self.assertEqual(C.OBS_VERSION, 22)
-        self.assertEqual(C.PLAYER_FLT_DIM, 220)
+        self.assertEqual(C.OBS_VERSION, 23)
+        self.assertEqual(C.PLAYER_FLT_DIM, 228)
+        self.assertEqual(C.HAND_FLT_DIM, 22)
+        self.assertEqual(C.ENEMY_FLT_DIM, 63)
+        self.assertEqual(C.SELECT_FLT_DIM, 8)
+        self.assertEqual(C.COMBAT_ACT_FLT_DIM, 6)
+        self.assertEqual(C.MAX_KNOWN_TOP, 16)
         self.assertEqual(C.SELECT_TASK_VOCAB, 28)
 
         jw = C.encounter_id_by_name("JAW_WORM")
@@ -1090,19 +1095,20 @@ class TestV2ObsAndEnv(unittest.TestCase):
             with self.assertRaises(ValueError):
                 env_other.load_replay_state(rep)
 
-        # Legacy v21 Ironclad model (player_flt_dim=120, select_task_vocab=22) must run cleanly on v22 obs!
+        # Narrow player_flt_dim model still slices cleanly on v23 obs
         dev = torch.device("cpu")
         mcfg_v21 = ModelConfig(
             d_model=64, n_layers=1, n_heads=4, ffn_dim=128,
             student_d=32, student_layers=1, student_heads=2, student_ffn=64,
-            clean_arch_init=True, player_flt_dim=120, select_task_vocab=22,
+            player_flt_dim=120, select_task_vocab=22,
         )
         ag_v21 = AgentV2(mcfg_v21).to(dev).eval()
         env_ic = C.VecStsEnv(1, ascension=20, base_seed=7, num_threads=1, character="ironclad")
         env_ic.test_enter_battle(0, jw)
         p_t = _to_device_dict(env_ic.encode_static_prefixes(_slot_arr(0)), dev)
         cb_t = _to_device_dict(env_ic.encode_combat_batch(_slot_arr(0)), dev)
-        self.assertEqual(cb_t["player_flt"].shape[-1], 220)
+        self.assertEqual(cb_t["player_flt"].shape[-1], 228)
+        self.assertEqual(cb_t["legal_act_flt"].shape[-1], 6)
         with torch.no_grad():
             tp = ag_v21.teacher.encode_prefix(p_t)
             out_t = ag_v21.teacher.forward_combat_prior(tp, cb_t)
@@ -1110,6 +1116,109 @@ class TestV2ObsAndEnv(unittest.TestCase):
             out_s = ag_v21.student(sp, cb_t)
         self.assertTrue(torch.isfinite(out_t["value"]).all())
         self.assertTrue(torch.isfinite(out_s["value"]).all())
+
+    def test_v23_combat_effective_obs_and_dome_zero_leakage(self) -> None:
+        jw = C.encounter_id_by_name("JAW_WORM")
+        strike_id = C.card_id_by_name("STRIKE_RED")
+        defend_id = C.card_id_by_name("DEFEND_RED")
+        bash_id = C.card_id_by_name("BASH")
+        dome_id = C.relic_id_by_name("RUNIC_DOME")
+
+        # Find a seed whose opening hand contains Bash + Strike + Defend
+        env = None
+        cb = None
+        for seed in range(1, 50):
+            cand = C.VecStsEnv(1, ascension=20, base_seed=seed, num_threads=1, character="ironclad")
+            cand.test_enter_battle(0, jw)
+            c = cand.encode_combat_batch(_slot_arr(0))
+            n_h = int(c["n_hand"][0])
+            h_ids = [int(c["hand_id"][0, i]) for i in range(n_h)]
+            if bash_id in h_ids and strike_id in h_ids and defend_id in h_ids:
+                env, cb = cand, c
+                break
+        self.assertIsNotNone(env, "Expected opening hand with Bash, Strike, and Defend")
+        assert env is not None and cb is not None
+
+        n_h = int(cb["n_hand"][0])
+        h_ids = [int(cb["hand_id"][0, i]) for i in range(n_h)]
+        s_idx = h_ids.index(strike_id)
+        d_idx = h_ids.index(defend_id)
+        b_idx = h_ids.index(bash_id)
+
+        # Hand effective damage, block, hits, and card-type one-hot
+        self.assertAlmostEqual(float(cb["hand_flt"][0, s_idx, 14]) * 50.0, 6.0, places=4)
+        self.assertAlmostEqual(float(cb["hand_flt"][0, s_idx, 16]) * 10.0, 1.0, places=4)
+        self.assertAlmostEqual(float(cb["hand_flt"][0, s_idx, 18]), 1.0, places=4)  # ATTACK
+        self.assertAlmostEqual(float(cb["hand_flt"][0, d_idx, 15]) * 50.0, 5.0, places=4)
+        self.assertAlmostEqual(float(cb["hand_flt"][0, d_idx, 19]), 1.0, places=4)  # SKILL
+        self.assertAlmostEqual(float(cb["hand_flt"][0, b_idx, 14]) * 50.0, 8.0, places=4)
+
+        # Total incoming damage matches enemy_flt[62] and hasDome == 0
+        self.assertAlmostEqual(float(cb["player_flt"][0, 227]), 0.0, places=5)
+        tot_inc = float(cb["player_flt"][0, 225]) * 100.0
+        en_inc = float(cb["enemy_flt"][0, 0, 62]) * 100.0
+        self.assertAlmostEqual(tot_inc, en_inc, places=4)
+        self.assertGreater(tot_inc, 0.0)  # Jaw Worm turn 1 always attacks (Chomp)
+
+        # Play Bash on target 0 -> applies Vulnerable -> Strike action eff_dmg_per_hit jumps 6 -> 9!
+        n_leg = int(cb["n_legal"][0])
+        bash_aid = C.COMBAT_PLAY_TARGETED + b_idx * 5 + 0
+        self.assertIn(bash_aid, [int(cb["legal_action_id"][0, k]) for k in range(n_leg)])
+        env.step_all(np.array([bash_aid], dtype=np.int32), False)
+        cb2 = env.encode_combat_batch(_slot_arr(0))
+        n_h2 = int(cb2["n_hand"][0])
+        s2_idx = [int(cb2["hand_id"][0, i]) for i in range(n_h2)].index(strike_id)
+        s2_aid = C.COMBAT_PLAY_TARGETED + s2_idx * 5 + 0
+        n_leg2 = int(cb2["n_legal"][0])
+        s2_pos = [int(cb2["legal_action_id"][0, k]) for k in range(n_leg2)].index(s2_aid)
+        # Action-level engine-computed damage reflects enemy Vulnerable (6 * 1.5 = 9)!
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, s2_pos, 0]) * 50.0, 9.0, places=4)
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, s2_pos, 1]) * 100.0, 9.0, places=4)
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, s2_pos, 2]) * 100.0, 9.0, places=4)
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, s2_pos, 4]) * 5.0, 1.0, places=4)
+
+        # Play Defend -> net incoming damage drops by 5
+        d2_idx = [int(cb2["hand_id"][0, i]) for i in range(n_h2)].index(defend_id)
+        d2_aid = C.COMBAT_PLAY_UNTARGETED + d2_idx
+        d2_pos = [int(cb2["legal_action_id"][0, k]) for k in range(n_leg2)].index(d2_aid)
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, d2_pos, 3]) * 50.0, 5.0, places=4)
+        env.step_all(np.array([d2_aid], dtype=np.int32), False)
+        cb3 = env.encode_combat_batch(_slot_arr(0))
+        self.assertAlmostEqual(float(cb3["player_flt"][0, 226]) * 100.0, max(0.0, tot_inc - 5.0), places=4)
+
+        # Strict Runic Dome zero leakage: incoming totals, enemy intent dmg, and escapeNext MUST be 0.0
+        env_dome = C.VecStsEnv(1, ascension=20, base_seed=1, num_threads=1, character="ironclad")
+        env_dome.test_add_relic(0, dome_id, 0)
+        env_dome.test_enter_battle(0, jw)
+        cb_dome = env_dome.encode_combat_batch(_slot_arr(0))
+        self.assertAlmostEqual(float(cb_dome["player_flt"][0, 227]), 1.0, places=5)
+        self.assertAlmostEqual(float(cb_dome["player_flt"][0, 225]), 0.0, places=5)
+        self.assertAlmostEqual(float(cb_dome["player_flt"][0, 226]), 0.0, places=5)
+        self.assertAlmostEqual(float(cb_dome["enemy_flt"][0, 0, 60]), 0.0, places=5)
+        self.assertAlmostEqual(float(cb_dome["enemy_flt"][0, 0, 62]), 0.0, places=5)
+        # Verify replay_state preserves episode_rewards across mid-episode reward config change
+        env_rw = C.VecStsEnv(1, ascension=0, base_seed=77, num_threads=1, character="ironclad")
+        for _ in range(15):
+            phases, _, _, _, _ = env_rw.get_phases_and_versions()
+            if int(phases[0]) == C.PHASE_COMBAT:
+                ob = env_rw.encode_combat_batch(_slot_arr(0))
+                aid = int(ob["legal_action_id"][0, 0])
+            elif int(phases[0]) == C.PHASE_UPPER:
+                ob = env_rw.encode_upper_batch(_slot_arr(0))
+                aid = int(ob["legal_action_id"][0, 0])
+            else:
+                aid = 0
+            env_rw.step_all(np.array([aid], dtype=np.int32), True)
+        rep = env_rw.get_replay_state()
+        self.assertIn("episode_rewards", rep)
+        orig_ep_rew = float(rep["episode_rewards"][0])
+        rc_zero = C.RewardConfig()
+        rc_zero.floor_reward = 0.0
+        rc_zero.act1_bonus = 0.0
+        env_rw2 = C.VecStsEnv(1, ascension=0, base_seed=999, num_threads=1, reward_config=rc_zero, character="ironclad")
+        env_rw2.load_replay_state(rep)
+        rep2 = env_rw2.get_replay_state()
+        self.assertAlmostEqual(float(rep2["episode_rewards"][0]), orig_ep_rew, places=6)
 
 
 if __name__ == "__main__":

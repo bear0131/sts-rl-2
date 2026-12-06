@@ -118,8 +118,8 @@ class TestWaveWMTMathAndPOMDP(unittest.TestCase):
             z2 = wmt(node_h, in_edge, node_type, depth, birth_wave, meta_flt, parent_id, root_act_id, world_id_perm, node_mask)
             self.assertLess((z1 - z2).abs().max().item(), 1e-6, "WMT violated world-ID permutation invariance!")
 
-            g1, vl1, vs1 = head.forward_stop_and_value(z1, budget_ctx, can_think)
-            g2, vl2, vs2 = head.forward_stop_and_value(z2, budget_ctx, can_think)
+            g1, vs1 = head.forward_stop_and_value(z1, budget_ctx, can_think)
+            g2, vs2 = head.forward_stop_and_value(z2, budget_ctx, can_think)
             c1 = head.forward_commit_logits(z1, node_mask, root_act_id, root_act_emb, root_legal)
             c2 = head.forward_commit_logits(z2, node_mask, root_act_id, root_act_emb, root_legal)
             self.assertLess((g1 - g2).abs().max().item(), 1e-6)

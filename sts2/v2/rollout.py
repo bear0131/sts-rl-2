@@ -279,7 +279,7 @@ def eval_slot_values(
         ex_t = _to_device_dict(env.encode_exit_batch(sids), device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             pref = agent.teacher.encode_prefix(pref_t)
-            _, v, _ = agent.teacher.forward_exit(pref, ex_t)
+            v = agent.teacher.forward_exit(pref, ex_t)
             v_np = v.cpu().numpy()
         for k, idx in enumerate(e_pos):
             vals[idx] = float(v_np[k])
@@ -519,7 +519,7 @@ def run_batched_mcts(
             if use_teacher_exit:
                 t_pref = prefix_bank.gather_teacher(ex_slots)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, ex_vals_t, _ = agent.teacher.forward_exit(t_pref, e_t)
+                    ex_vals_t = agent.teacher.forward_exit(t_pref, e_t)
             else:
                 s_ex_pref = prefix_bank.view_student_indexed(ex_slots)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -857,7 +857,7 @@ def collect_rollout(
             t_pref = prefix_bank.gather_teacher(exit_ids)
             ex_t = _to_device_dict(ex_obs_np, device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                _, ex_val, _ = agent.teacher.forward_exit(t_pref, ex_t)
+                ex_val = agent.teacher.forward_exit(t_pref, ex_t)
             ex_val_np = ex_val.cpu().numpy()
             t_nn += time.perf_counter() - t0
 
@@ -914,7 +914,6 @@ def collect_rollout(
                         prior_out["prior_logits"],
                         prior_out["legal_mask"],
                         prior_out["value"],
-                        prior_out["value_std"],
                         torch.from_numpy(is_boss_np).to(device),
                         torch.from_numpy(is_elite_np).to(device),
                     )
@@ -1127,7 +1126,7 @@ def collect_rollout(
         prefix_bank.sync_slots(env, agent, e_ids, versions, use_bf16)
         e_t = _to_device_dict(env.encode_exit_batch(e_ids), device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            _, ev, _ = agent.teacher.forward_exit(prefix_bank.gather_teacher(e_ids), e_t)
+            ev = agent.teacher.forward_exit(prefix_bank.gather_teacher(e_ids), e_t)
             tail_values[e_ids] = ev.cpu().numpy()
     c_ids = np.where(phases == C.PHASE_COMBAT)[0].astype(np.int32)
     if len(c_ids) > 0:

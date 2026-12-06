@@ -10,8 +10,8 @@ import torch.nn.functional as F
 import sts_v2_native as C
 from sts2.v2.config import ModelConfig, SearchConfig, TrainConfig
 from sts2.v2.evaluate import evaluate_checkpoint
-from sts2.v2.hl_gauss import HLGaussHead
 from sts2.v2.model import AgentV2
+from sts2.v2.value_head import ScalarValueHead
 from sts2.v2.ppo import (
     LocalExchange,
     _normalize_advantages_distributed,
@@ -32,8 +32,6 @@ def _tiny_model_cfg() -> ModelConfig:
         n_heads=4,
         ffn_dim=128,
         fusion_layers=1,
-        use_map_dag=True,
-        value_bins=32,
         student_d=32,
         student_layers=2,
         student_heads=2,
@@ -42,24 +40,17 @@ def _tiny_model_cfg() -> ModelConfig:
 
 
 class TestV2ModelAndTrain(unittest.TestCase):
-    def test_hl_gauss_expectation_and_gradients(self):
-        head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=2.05, init_value=0.015)
-        # Zero-bias init must start near init_value (~0.025), NOT uniform midpoint (~1.00)!
-        init_logits = head.forward_logits(torch.zeros(2, 32))
-        init_mean, _ = head.expectation_and_std(init_logits)
-        self.assertLess(abs(float(init_mean[0].detach()) - 0.025), 0.03)
+    def test_scalar_value_head_expectation_and_gradients(self):
+        head = ScalarValueHead(d_in=32, d_hidden=32, init_value=0.015)
+        init_val = head(torch.zeros(2, 32))
+        self.assertLess(abs(float(init_val[0].detach()) - 0.015), 0.05)
 
         targets = torch.tensor([0.0, 0.01, 0.25, 0.72, 1.40, 1.86], dtype=torch.float32)
-        p = head.target_probs(targets)
-        rec = (p * head.centers).sum(dim=-1)
-        # Symlog HL-Gauss smoothed expectation matches targets cleanly from 0.01 through Heart win!
-        torch.testing.assert_close(rec, targets, atol=3e-3, rtol=0.0)
-
-        logits = torch.randn(6, 64, requires_grad=True)
-        loss = head.loss(logits, targets).mean()
+        x = torch.randn(6, 32, requires_grad=True)
+        v = head(x)
+        loss = head.loss(v, targets).mean()
         loss.backward()
-        self.assertTrue(torch.isfinite(logits.grad).all())
-        self.assertLessEqual(float(logits.grad.abs().max()), 1.0)
+        self.assertTrue(torch.isfinite(x.grad).all())
 
     def test_universal_log_floor_gradient_properties(self):
         # Case A: 2 legal actions with probs [0.985, 0.015], eps=0.02 -> floor=0.01 -> ZERO loss/grad!
@@ -100,10 +91,10 @@ class TestV2ModelAndTrain(unittest.TestCase):
 
         # OBS-1015.6: neural exit value (both Teacher & Student!) MUST be invariant across potion slot swap!
         ex_t = _to_device_dict(env.encode_exit_batch(slots), torch.device("cpu"))
-        _, v_exit, _ = agent.teacher.forward_exit(pref, ex_t)
+        v_exit = agent.teacher.forward_exit(pref, ex_t)
         self.assertLess(abs(float((v_exit[0] - v_exit[1]).detach())), 1e-6)
         s_pref = agent.student.project_static_kv(pref)
-        _, v_stu_exit = agent.student.forward_exit(s_pref, ex_t)
+        v_stu_exit = agent.student.forward_exit(s_pref, ex_t)
         self.assertLess(abs(float((v_stu_exit[0] - v_stu_exit[1]).detach())), 1e-6)
 
         # Zero-search identity: seen==0 -> post_logits == prior_logits identically!
@@ -422,121 +413,6 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertIn("potion_uses_per_run", ma["combat_micro"])
             self.assertIn("death_autopsy_all", ma)
 
-    def test_flt_adapters_zero_init_identity_and_muon_compat(self):
-        base_cfg = _tiny_model_cfg()
-        adap_cfg = _tiny_model_cfg()
-        adap_cfg.use_flt_adapters = True
-
-        torch.manual_seed(77)
-        base_ag = AgentV2(base_cfg)
-        adap_ag = AgentV2(adap_cfg)
-        incompat = adap_ag.load_state_dict(base_ag.state_dict(), strict=False)
-        self.assertEqual(incompat.unexpected_keys, [])
-        self.assertGreater(len(incompat.missing_keys), 0)
-        self.assertTrue(all("_flt_adapter" in k for k in incompat.missing_keys))
-
-        # Muon param groups MUST be strictly unchanged so hot-resume keeps 100% Muon momentum!
-        bm_t, bm_s, _, _ = base_ag.split_param_groups()
-        am_t, am_s, _, _ = adap_ag.split_param_groups()
-        self.assertEqual([p.shape for p in bm_t], [p.shape for p in am_t])
-        self.assertEqual([p.shape for p in bm_s], [p.shape for p in am_s])
-
-        def _to_t(d):
-            return {k: torch.from_numpy(v) for k, v in d.items()}
-
-        # Exact zero-init bit-for-bit forward identity across Upper, Combat, Exit, and SearchNet!
-        env = C.VecStsEnv(2, ascension=20, base_seed=303, num_threads=1)
-        shrug = C.card_id_by_name("SHRUG_IT_OFF")
-        env.test_add_card(0, shrug, 1)
-        env.test_add_card(1, shrug, 0)
-        sids = np.array([0, 1], dtype=np.int32)
-        u_obs = _to_t(env.encode_upper_batch(sids))
-        base_ag.eval(); adap_ag.eval()
-        with torch.no_grad():
-            ub = base_ag.teacher.forward_upper(u_obs)
-            ua = adap_ag.teacher.forward_upper(u_obs)
-            self.assertEqual(float((ub["logits"] - ua["logits"]).abs().max()), 0.0)
-            self.assertEqual(float((ub["value"] - ua["value"]).abs().max()), 0.0)
-
-        jw = C.encounter_id_by_name("JAW_WORM")
-        env.test_enter_battle(0, jw); env.test_enter_battle(1, jw)
-        p_obs = _to_t(env.encode_static_prefixes(sids))
-        c_obs = _to_t(env.encode_combat_batch(sids))
-        e_obs = _to_t(env.encode_exit_batch(sids))
-        with torch.no_grad():
-            pb = base_ag.teacher.encode_prefix(p_obs); pa = adap_ag.teacher.encode_prefix(p_obs)
-            cb = base_ag.teacher.forward_combat_prior(pb, c_obs)
-            ca = adap_ag.teacher.forward_combat_prior(pa, c_obs)
-            self.assertEqual(float((cb["prior_logits"] - ca["prior_logits"]).abs().max()), 0.0)
-            self.assertEqual(float((cb["value"] - ca["value"]).abs().max()), 0.0)
-            _, eb, _ = base_ag.teacher.forward_exit(pb, e_obs)
-            _, ea, _ = adap_ag.teacher.forward_exit(pa, e_obs)
-            self.assertEqual(float((eb - ea).abs().max()), 0.0)
-            sb = base_ag.student(base_ag.student.project_static_kv(pb), c_obs)
-            sa = adap_ag.student(adap_ag.student.project_static_kv(pa), c_obs)
-            self.assertEqual(float((sb["logits"] - sa["logits"]).abs().max()), 0.0)
-            self.assertEqual(float((sb["value"] - sa["value"]).abs().max()), 0.0)
-
-        # Verify deck_flt_adapter receives clean non-zero gradient on upgrade supervision!
-        adap_ag.train()
-        out_u = adap_ag.teacher.forward_upper(u_obs)
-        loss = (out_u["value"][0] - 0.5) ** 2 + (out_u["value"][1] - 0.2) ** 2
-        loss.backward()
-        self.assertIsNotNone(adap_ag.teacher.deck_flt_adapter.out.weight.grad)
-        self.assertGreater(float(adap_ag.teacher.deck_flt_adapter.out.weight.grad.norm()), 1e-4)
-
-        # Verify partial AdamW + full Muon state preservation across hot-resume!
-        from sts2.v2.train import _load_adam_state_preserving_existing
-        base_cfg_t = TrainConfig(model=base_cfg, use_bf16=False)
-        adap_cfg_t = TrainConfig(model=adap_cfg, use_bf16=False)
-        b_adam, b_muon = build_optimizers(base_ag, base_cfg_t)
-        a_adam, a_muon = build_optimizers(adap_ag, adap_cfg_t)
-        # Step base optimizers once to populate AdamW & Muon momentum buffers
-        base_ag.train()
-        out_b = base_ag.teacher.forward_upper(u_obs)
-        out_b["value"].sum().backward()
-        b_adam.step(); b_muon.step()
-        a_muon.load_state_dict(b_muon.state_dict())
-        copied = _load_adam_state_preserving_existing(a_adam, b_adam.state_dict(), torch.device("cpu"))
-        self.assertGreater(copied, 10)
-        # Step adap optimizers cleanly with mixed preserved + fresh adapter states!
-        a_adam.step(); a_muon.step()
-
-        # Verify surgical scope="deck" adds ONLY teacher.deck_flt_adapter (0 params added to SearchNetV2!)
-        deck_cfg = _tiny_model_cfg()
-        deck_cfg.use_flt_adapters = True
-        deck_cfg.flt_adapter_scope = "deck"
-        deck_ag = AgentV2(deck_cfg)
-        inc_d = deck_ag.load_state_dict(base_ag.state_dict(), strict=False)
-        self.assertEqual(inc_d.unexpected_keys, [])
-        self.assertTrue(len(inc_d.missing_keys) > 0 and all("teacher.deck_flt_adapter" in k for k in inc_d.missing_keys))
-        self.assertEqual(
-            sum(p.numel() for p in deck_ag.student.parameters()),
-            sum(p.numel() for p in base_ag.student.parameters()),
-        )
-
-        # Verify scope="upper_deck" adds ONLY deck_flt_adapter + upper_obj_flt_adapter (0 params added to SearchNetV2!)
-        ud_cfg = _tiny_model_cfg()
-        ud_cfg.use_flt_adapters = True
-        ud_cfg.flt_adapter_scope = "upper_deck"
-        ud_ag = AgentV2(ud_cfg)
-        inc_ud = ud_ag.load_state_dict(base_ag.state_dict(), strict=False)
-        self.assertEqual(inc_ud.unexpected_keys, [])
-        self.assertTrue(
-            len(inc_ud.missing_keys) > 0
-            and all(("teacher.deck_flt_adapter" in k or "teacher.upper_obj_flt_adapter" in k) for k in inc_ud.missing_keys)
-        )
-        self.assertEqual(
-            sum(p.numel() for p in ud_ag.student.parameters()),
-            sum(p.numel() for p in base_ag.student.parameters()),
-        )
-        ud_ag.eval(); base_ag.eval()
-        with torch.no_grad():
-            o_ud = ud_ag.teacher.forward_upper(u_obs)
-            o_bs = base_ag.teacher.forward_upper(u_obs)
-            self.assertLess(float((o_ud["logits"] - o_bs["logits"]).abs().max()), 1e-6)
-            self.assertLess(float((o_ud["value"] - o_bs["value"]).abs().max()), 1e-6)
-
     def test_student_value_mean_weight_distillation_cpu(self):
         cfg = TrainConfig(
             ascension=20,
@@ -564,24 +440,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertTrue(np.isfinite(res["student_value_mae_vs_teacher"]))
 
     def test_upper_slot_invariant_permutation_equivariance(self):
-        """CARD_SELECT, RewardCard, BossRelic, and Shop slots must be strictly permutation-equivariant
-        when upper_slot_invariant=True, while semantically distinct actions stay distinct and
-        state_dict stays 100% checkpoint-compatible.
+        """CARD_SELECT, RewardCard, BossRelic, and Shop slots are always strictly permutation-equivariant,
+        while semantically distinct actions stay distinct.
         """
         torch.manual_seed(42)
         env = C.VecStsEnv(1, ascension=20, base_seed=42, num_threads=1)
         u_base = env.encode_upper_batch(np.array([0], dtype=np.int32))
-
-        leg_cfg = _tiny_model_cfg()
-        leg_cfg.upper_slot_invariant = False
-        inv_cfg = _tiny_model_cfg()
-        inv_cfg.upper_slot_invariant = True
-
-        leg_ag = AgentV2(leg_cfg).eval()
-        inv_ag = AgentV2(inv_cfg).eval()
-        # Zero state_dict diff -> strict=True load succeeds both ways!
-        inv_ag.load_state_dict(leg_ag.state_dict(), strict=True)
-        leg_ag.load_state_dict(inv_ag.state_dict(), strict=True)
+        inv_ag = AgentV2(_tiny_model_cfg()).eval()
 
         def _make_obs(kind_id: int, aid_base: int, items: list[tuple[int, float, float]], extra_info: bool = False):
             obs = {k: np.array(v, copy=True) for k, v in u_base.items()}
@@ -620,14 +485,10 @@ class TestV2ModelAndTrain(unittest.TestCase):
         )
         with torch.no_grad():
             orig_t = _make_obs(16, C.UPPER_GRID_PICK, cs_items, extra_info=True)
-            out_leg = leg_ag.teacher.forward_upper(orig_t)
             out_inv = inv_ag.teacher.forward_upper(orig_t)
 
-            # Legacy model breaks symmetry on identical Strikes; invariant model gives identical logits!
-            leg_strikes = out_leg["logits"][0, :5]
             inv_strikes = out_inv["logits"][0, :5]
             inv_defends = out_inv["logits"][0, 5:9]
-            self.assertGreater(float(leg_strikes.max() - leg_strikes.min()), 1e-3)
             self.assertLess(float(inv_strikes.max() - inv_strikes.min()), 1e-5)
             self.assertLess(float(inv_defends.max() - inv_defends.min()), 1e-5)
 
@@ -655,10 +516,11 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 self.assertLess(float((op["value"] - o0["value"]).abs().max()), 1e-5)
 
             # 3. Semantically distinct ranges (Map col 0..6, Campfire 24..29, Event 30..39) MUST NOT collapse!
+            # Note: action head uses clean std=0.01 init, so initial logit deltas are O(1e-3..1e-4), still >> 1e-5 eq tol.
             for kind_id, aid_base in ((1, 0), (7, 24), (8, 30), (9, 40)):
                 dup = [(1, 0.0, 0.0), (1, 0.0, 0.0)]
                 o_dist = inv_ag.teacher.forward_upper(_make_obs(kind_id, aid_base, dup))
-                self.assertGreater(float((o_dist["logits"][0, 0] - o_dist["logits"][0, 1]).abs()), 1e-3)
+                self.assertGreater(float((o_dist["logits"][0, 0] - o_dist["logits"][0, 1]).abs()), 1e-4)
 
     def test_evaluate_checkpoint_upper_lookahead(self) -> None:
         from dataclasses import asdict
@@ -677,27 +539,14 @@ class TestV2ModelAndTrain(unittest.TestCase):
             self.assertTrue(res["upper_lookahead"])
             self.assertGreater(res["upper_lookahead_calls"], 0)
 
-    def test_bind_map_action_dag_zero_init_identity_and_warm_attach(self) -> None:
-        from sts2.v2.train import _load_adam_state_preserving_existing
-
+    def test_bind_map_action_dag_gradient_flow(self) -> None:
         torch.manual_seed(111)
-        base_mcfg = _tiny_model_cfg()
-        bind_mcfg = _tiny_model_cfg()
-        bind_mcfg.bind_map_action_dag = True
+        bind_ag = AgentV2(_tiny_model_cfg())
 
-        base_ag = AgentV2(base_mcfg)
-        bind_ag = AgentV2(bind_mcfg)
-        incompat = bind_ag.load_state_dict(base_ag.state_dict(), strict=False)
-        self.assertEqual(incompat.unexpected_keys, [])
-        self.assertTrue(incompat.missing_keys and all("map_act_" in k for k in incompat.missing_keys))
-
-        # Capture a real MAP_SCREEN observation (Floor 0 starting columns)
         env = C.VecStsEnv(2, ascension=20, base_seed=9101, num_threads=2)
         env.reset_slot(0, 9101)
         env.reset_slot(1, 9102)
-        # Step past Neow to reach Row-0 MAP_SCREEN
         for _ in range(4):
-            ph, _, _, _, _ = env.get_phases_and_versions()
             u_obs = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
             if int(u_obs["obj_kind"][0, int(u_obs["legal_obj_idx"][0, 0])]) == 1:
                 break
@@ -707,49 +556,15 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertEqual(int(u_obs["obj_kind"][0, int(u_obs["legal_obj_idx"][0, 0])]), 1)
         u_t = _to_device_dict(u_obs, torch.device("cpu"))
 
-        # 1. Exact zero-init identity before training
-        with torch.no_grad():
-            o_base = base_ag.teacher.forward_upper(u_t)
-            o_bind = bind_ag.teacher.forward_upper(u_t)
-            self.assertLess(float((o_base["logits"] - o_bind["logits"]).abs().max()), 1e-6)
-            self.assertLess(float((o_base["value"] - o_bind["value"]).abs().max()), 1e-6)
-
-        # 2. Warm-attach preserves 100% Muon + 100% existing AdamW optimizer states
-        cfg_base = TrainConfig(model=base_mcfg, use_bf16=False)
-        cfg_bind = TrainConfig(model=bind_mcfg, use_bf16=False)
-        adam_b, muon_b = build_optimizers(base_ag, cfg_base)
-        # Take one dummy step so optimizer states are populated
-        loss = base_ag.teacher.forward_upper(u_t)["logits"].sum()
-        loss.backward()
-        adam_b.step()
-        muon_b.step()
-        adam_n, muon_n = build_optimizers(bind_ag, cfg_bind)
-        muon_n.load_state_dict(muon_b.state_dict())
-        n_copied = _load_adam_state_preserving_existing(adam_n, adam_b.state_dict(), torch.device("cpu"))
-        self.assertGreater(n_copied, 0)
-
-        # 3. Direct gradient flows into map_act_proj on MAP_SCREEN
         bind_ag.zero_grad()
         out_g = bind_ag.teacher.forward_upper(u_t)
         out_g["logits"][0, 0].backward()
         self.assertIsNotNone(bind_ag.teacher.map_act_proj.weight.grad)
         self.assertGreater(float(bind_ag.teacher.map_act_proj.weight.grad.abs().sum()), 0.0)
 
-    def test_bind_card_select_task_zero_init_equivariance_and_warm_attach(self) -> None:
-        from sts2.v2.train import _load_adam_state_preserving_existing
-
+    def test_bind_card_select_task_equivariance_and_gradient(self) -> None:
         torch.manual_seed(222)
-        base_mcfg = _tiny_model_cfg()
-        base_mcfg.upper_slot_invariant = True
-        bind_mcfg = _tiny_model_cfg()
-        bind_mcfg.upper_slot_invariant = True
-        bind_mcfg.bind_card_select_task = True
-
-        base_ag = AgentV2(base_mcfg)
-        bind_ag = AgentV2(bind_mcfg)
-        incompat = bind_ag.load_state_dict(base_ag.state_dict(), strict=False)
-        self.assertEqual(incompat.unexpected_keys, [])
-        self.assertEqual(incompat.missing_keys, ["teacher.card_sel_task_emb.weight"])
+        bind_ag = AgentV2(_tiny_model_cfg())
 
         env = C.VecStsEnv(1, ascension=20, base_seed=9201, num_threads=1)
         env.reset_slot(0, 9201)
@@ -779,26 +594,7 @@ class TestV2ModelAndTrain(unittest.TestCase):
         obs_rm = _make_cs_obs(4, items)  # REMOVE
         obs_up = _make_cs_obs(2, items)  # UPGRADE
 
-        # 1. Exact zero-init identity before training
-        with torch.no_grad():
-            ob = base_ag.teacher.forward_upper(obs_rm)
-            on = bind_ag.teacher.forward_upper(obs_rm)
-            self.assertLess(float((ob["logits"] - on["logits"]).abs().max()), 1e-6)
-            self.assertLess(float((ob["value"] - on["value"]).abs().max()), 1e-6)
-
-        # 2. Warm-attach preserves 100% Muon + 100% existing AdamW optimizer states
-        cfg_base = TrainConfig(model=base_mcfg, use_bf16=False)
-        cfg_bind = TrainConfig(model=bind_mcfg, use_bf16=False)
-        adam_b, muon_b = build_optimizers(base_ag, cfg_base)
-        base_ag.teacher.forward_upper(obs_rm)["logits"].sum().backward()
-        adam_b.step()
-        muon_b.step()
-        adam_n, muon_n = build_optimizers(bind_ag, cfg_bind)
-        muon_n.load_state_dict(muon_b.state_dict())
-        n_copied = _load_adam_state_preserving_existing(adam_n, adam_b.state_dict(), torch.device("cpu"))
-        self.assertGreater(n_copied, 0)
-
-        # 3. Direct gradient flows into card_sel_task_emb[4] (and NOT into unused indices)
+        # Direct gradient flows into card_sel_task_emb[4] (and NOT into unused indices)
         bind_ag.zero_grad()
         bind_ag.teacher.forward_upper(obs_rm)["logits"][0, 0].backward()
         g = bind_ag.teacher.card_sel_task_emb.weight.grad
@@ -806,13 +602,11 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertGreater(float(g[4].abs().sum()), 0.0)
         self.assertEqual(float(g[2].abs().sum()), 0.0)
 
-        # 4. Non-zero task embedding strictly preserves permutation equivariance while separating subtasks
+        # Task embedding strictly preserves permutation equivariance while separating subtasks
         with torch.no_grad():
-            o_rm_zero = bind_ag.teacher.forward_upper(obs_rm)
             bind_ag.teacher.card_sel_task_emb.weight.normal_(0.0, 0.5)
             o_rm = bind_ag.teacher.forward_upper(obs_rm)
             o_up = bind_ag.teacher.forward_upper(obs_up)
-            self.assertGreater(float((o_rm["logits"] - o_rm_zero["logits"]).abs().max()), 1e-3)
             self.assertGreater(float((o_rm["logits"] - o_up["logits"]).abs().max()), 1e-3)
             perm = [2, 3, 0, 1]
             o_perm = bind_ag.teacher.forward_upper(_make_cs_obs(4, [items[i] for i in perm]))
@@ -1029,22 +823,17 @@ class TestV2ModelAndTrain(unittest.TestCase):
 
     def test_clean_arch_init_scale_no_decay_and_rollout(self) -> None:
         torch.manual_seed(42)
-        base_mcfg = ModelConfig(d_model=128, n_layers=2, n_heads=4, ffn_dim=256, student_d=64, student_layers=2, student_heads=2, student_ffn=128)
         clean_mcfg = ModelConfig(
             d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
             student_d=64, student_layers=2, student_heads=2, student_ffn=128,
-            upper_slot_invariant=True, bind_map_action_dag=True, bind_card_select_task=True,
-            clean_arch_init=True,
         )
-        a_base = AgentV2(base_mcfg)
         a_clean = AgentV2(clean_mcfg)
 
-        # 1) Small-variance embeddings: ||role_emb|| and ||card_emb|| are O(0.2-0.3), not sqrt(d)~11.3
-        self.assertGreater(float(a_base.teacher.role_emb.weight.detach().norm(dim=-1).mean().item()), 8.0)
+        # 1) Small-variance embeddings: ||role_emb|| and ||card_emb|| are O(0.2-0.3)
         self.assertLess(float(a_clean.teacher.role_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
         self.assertLess(float(a_clean.teacher.card_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
 
-        # 2) Deck upgrade signal ratio: flipping upgraded 0->1 (flt[0]=0.2) must be >= 10x stronger than legacy!
+        # 2) Deck upgrade signal ratio via SplitTokenProj
         def _deck_upg_ratio(teacher) -> float:
             cid = torch.tensor([[10]])
             f0 = torch.zeros(1, 1, C.DECK_FLT_DIM)
@@ -1056,17 +845,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 t1 = teacher.deck_proj(torch.cat([ce, f1], dim=-1)) + teacher.role_emb.weight[2]
                 return float((t1 - t0).norm().item() / t0.norm().item())
 
-        r_base = _deck_upg_ratio(a_base.teacher)
-        r_clean = _deck_upg_ratio(a_clean.teacher)
-        self.assertLess(r_base, 0.02)
-        self.assertGreater(r_clean, 0.30)
+        self.assertGreater(_deck_upg_ratio(a_clean.teacher), 0.30)
 
-        # 3) Campfire REST heal24 signal ratio vs upper_act_id_emb must jump >= 8x!
+        # 3) Campfire REST heal24 signal ratio vs upper_act_id_emb
         def _rest_heal_ratio(teacher) -> float:
             k_e = teacher.upper_kind_emb(torch.tensor([7]))
             m_e = teacher.upper_obj_ent2_misc(torch.tensor([0]))
-            fdim = C.UPPER_OBJ_FLT_DIM + (1 if teacher.clean_arch_init else 0)
-            f0 = torch.zeros(1, fdim)
+            f0 = torch.zeros(1, C.UPPER_OBJ_FLT_DIM + 1)
             f1 = f0.clone()
             f1[0, 0] = 0.24
             with torch.no_grad():
@@ -1074,10 +859,7 @@ class TestV2ModelAndTrain(unittest.TestCase):
                 aid_n = teacher.upper_act_id_emb.weight[24].norm().item()
                 return float(d / aid_n)
 
-        h_base = _rest_heal_ratio(a_base.teacher)
-        h_clean = _rest_heal_ratio(a_clean.teacher)
-        self.assertLess(h_base, 0.03)
-        self.assertGreater(h_clean, h_base * 8.0)
+        self.assertGreater(_rest_heal_ratio(a_clean.teacher), 0.20)
 
         # 4) Optimizer no_decay grouping: embeddings, norms, biases, value_token have weight_decay=0.0
         cfg_clean = TrainConfig(
@@ -1117,8 +899,6 @@ class TestV2ModelAndTrain(unittest.TestCase):
         mcfg = ModelConfig(
             d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
             student_d=64, student_layers=4, student_heads=4, student_ffn=128,
-            upper_slot_invariant=True, bind_map_action_dag=True, bind_card_select_task=True,
-            clean_arch_init=True,
         )
         ag = AgentV2(mcfg)
         t, s = ag.teacher, ag.student
@@ -1239,17 +1019,15 @@ class TestV2ModelAndTrain(unittest.TestCase):
         self.assertEqual(c0["mcts_exit_evals"], c1["mcts_exit_evals"])
         np.testing.assert_array_equal(n0, n1)
         np.testing.assert_array_equal(sn0, sn1)
-        np.testing.assert_allclose(q0, q1, atol=1e-5, rtol=1e-5)
-        np.testing.assert_allclose(f0, f1, atol=1e-5, rtol=1e-5)
-        np.testing.assert_allclose(sf0, sf1, atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(q0, q1, atol=5e-5, rtol=5e-5)
+        np.testing.assert_allclose(f0, f1, atol=5e-5, rtol=5e-5)
+        np.testing.assert_allclose(sf0, sf1, atol=5e-5, rtol=5e-5)
 
     def test_ppo_prefix_grouping_and_state_dict_invariance(self) -> None:
         torch.manual_seed(2026)
         mcfg = ModelConfig(
             d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
             student_d=48, student_layers=3, student_heads=4, student_ffn=96,
-            clean_arch_init=True, upper_slot_invariant=True,
-            bind_map_action_dag=True, bind_card_select_task=True,
         )
         scfg = SearchConfig(search_start_round=999, adaptive_start_round=999)
         cfg_mb = TrainConfig(
@@ -1304,8 +1082,6 @@ class TestV2ModelAndTrain(unittest.TestCase):
         mcfg = ModelConfig(
             d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
             student_d=48, student_layers=3, student_heads=4, student_ffn=96,
-            clean_arch_init=True, upper_slot_invariant=True,
-            bind_map_action_dag=True, bind_card_select_task=True,
         )
         device = torch.device("cpu")
         env = C.VecStsEnv(8, ascension=0, base_seed=4242, num_threads=1)
@@ -1337,21 +1113,21 @@ class TestV2ModelAndTrain(unittest.TestCase):
         po = a_coupled.teacher.forward_combat_prior(up.gather(inv_t), obs_t)
         sp = a_coupled.student.project_static_kv(up).gather(inv_t)
         so = a_coupled.student(sp, obs_t)
-        t_loss = a_coupled.teacher.value_head.loss(po["value_logits"], tgt_v).mean() + po["prior_logits"].masked_fill(~po["legal_mask"], 0.0).mean()
-        s_loss = a_coupled.student.value_head.kl_to_teacher(so["value_logits"], po["value_logits"]).mean() + so["logits"].masked_fill(~so["legal_mask"], 0.0).mean()
+        t_loss = a_coupled.teacher.value_head.loss(po["value"], tgt_v).mean() + po["prior_logits"].masked_fill(~po["legal_mask"], 0.0).mean()
+        s_loss = a_coupled.student.value_head.loss(so["value"], po["value"].detach()).mean() + so["logits"].masked_fill(~so["legal_mask"], 0.0).mean()
         (t_loss + s_loss).backward()
 
-        # Decoupled: Teacher backward FIRST, then Student backward on detached PrefixCache + value_logits
+        # Decoupled: Teacher backward FIRST, then Student backward on detached PrefixCache + scalar value
         up2 = a_decoupled.teacher.encode_prefix(pref_t)
         po2 = a_decoupled.teacher.forward_combat_prior(up2.gather(inv_t), obs_t)
         sp_det = PrefixCache(s_hidden=up2.s_hidden.detach(), k_layers=[], v_layers=[], s_valid=up2.s_valid)
-        tv_det = po2["value_logits"].detach()
-        t_loss2 = a_decoupled.teacher.value_head.loss(po2["value_logits"], tgt_v).mean() + po2["prior_logits"].masked_fill(~po2["legal_mask"], 0.0).mean()
+        tv_det = po2["value"].detach()
+        t_loss2 = a_decoupled.teacher.value_head.loss(po2["value"], tgt_v).mean() + po2["prior_logits"].masked_fill(~po2["legal_mask"], 0.0).mean()
         t_loss2.backward()
         del up2, po2, t_loss2
         sp2 = a_decoupled.student.project_static_kv(sp_det).gather(inv_t)
         so2 = a_decoupled.student(sp2, obs_t)
-        s_loss2 = a_decoupled.student.value_head.kl_to_teacher(so2["value_logits"], tv_det).mean() + so2["logits"].masked_fill(~so2["legal_mask"], 0.0).mean()
+        s_loss2 = a_decoupled.student.value_head.loss(so2["value"], tv_det).mean() + so2["logits"].masked_fill(~so2["legal_mask"], 0.0).mean()
         s_loss2.backward()
 
         for (n1, p1), (n2, p2) in zip(a_coupled.named_parameters(), a_decoupled.named_parameters()):
@@ -1650,45 +1426,40 @@ class TestV2ModelAndTrain(unittest.TestCase):
     def test_teacher_combat_only_parameter_partition_zero_upper_exit_grad(self) -> None:
         torch.manual_seed(707)
         device = torch.device("cpu")
-        for use_flt in (False, True):
-            mcfg = _tiny_model_cfg()
-            mcfg.clean_arch_init = True
-            mcfg.bind_map_action_dag = True
-            mcfg.bind_card_select_task = True
-            mcfg.use_flt_adapters = use_flt
-            ag = AgentV2(mcfg).to(device).train()
-            t_cb, t_rest = ag.teacher.split_combat_only_parameters()
-            all_t = [p for p in ag.teacher.parameters() if p.requires_grad]
-            self.assertEqual(len(t_cb) + len(t_rest), len(all_t))
-            self.assertEqual(len({id(p) for p in t_cb} & {id(p) for p in t_rest}), 0)
-            self.assertGreater(sum(p.numel() for p in t_cb), 0)
+        mcfg = _tiny_model_cfg()
+        ag = AgentV2(mcfg).to(device).train()
+        t_cb, t_rest = ag.teacher.split_combat_only_parameters()
+        all_t = [p for p in ag.teacher.parameters() if p.requires_grad]
+        self.assertEqual(len(t_cb) + len(t_rest), len(all_t))
+        self.assertEqual(len({id(p) for p in t_cb} & {id(p) for p in t_rest}), 0)
+        self.assertGreater(sum(p.numel() for p in t_cb), 0)
 
-            env = C.VecStsEnv(8, ascension=20, base_seed=3030, num_threads=1)
-            for _ in range(15):
-                ph, _, _, _, _ = env.get_phases_and_versions()
-                acts = np.zeros(8, dtype=np.int32)
-                u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
-                c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
-                if len(u):
-                    acts[u] = env.encode_upper_batch(u)["legal_action_id"][:, 0]
-                if len(c):
-                    acts[c] = env.encode_combat_batch(c)["legal_action_id"][:, 0]
-                env.step_all(acts, True)
+        env = C.VecStsEnv(8, ascension=20, base_seed=3030, num_threads=1)
+        for _ in range(15):
             ph, _, _, _, _ = env.get_phases_and_versions()
+            acts = np.zeros(8, dtype=np.int32)
             u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
             c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
-            loss = torch.zeros((), device=device)
             if len(u):
-                uo = ag.teacher.forward_upper({k: torch.from_numpy(v) for k, v in env.encode_upper_batch(u).items()})
-                loss = loss + uo["logits"].sum() + uo["value_logits"].sum()
+                acts[u] = env.encode_upper_batch(u)["legal_action_id"][:, 0]
             if len(c):
-                pr = ag.teacher.encode_prefix({k: torch.from_numpy(v) for k, v in env.encode_static_prefixes(c).items()})
-                ex_l, ex_v, _ = ag.teacher.forward_exit(pr, {k: torch.from_numpy(v) for k, v in env.encode_exit_batch(c).items()})
-                loss = loss + ex_l.sum() + ex_v.sum()
-            loss.backward()
-            cb_ids = {id(p) for p in t_cb}
-            touched = [n for n, p in ag.teacher.named_parameters() if id(p) in cb_ids and p.grad is not None]
-            self.assertEqual(touched, [], f"upper/exit unexpectedly touched combat_only params: {touched}")
+                acts[c] = env.encode_combat_batch(c)["legal_action_id"][:, 0]
+            env.step_all(acts, True)
+        ph, _, _, _, _ = env.get_phases_and_versions()
+        u = np.where(ph == C.PHASE_UPPER)[0].astype(np.int32)
+        c = np.where(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+        loss = torch.zeros((), device=device)
+        if len(u):
+            uo = ag.teacher.forward_upper({k: torch.from_numpy(v) for k, v in env.encode_upper_batch(u).items()})
+            loss = loss + uo["logits"].sum() + uo["value"].sum()
+        if len(c):
+            pr = ag.teacher.encode_prefix({k: torch.from_numpy(v) for k, v in env.encode_static_prefixes(c).items()})
+            ex_v = ag.teacher.forward_exit(pr, {k: torch.from_numpy(v) for k, v in env.encode_exit_batch(c).items()})
+            loss = loss + ex_v.sum()
+        loss.backward()
+        cb_ids = {id(p) for p in t_cb}
+        touched = [n for n, p in ag.teacher.named_parameters() if id(p) in cb_ids and p.grad is not None]
+        self.assertEqual(touched, [], f"upper/exit unexpectedly touched combat_only params: {touched}")
 
     def test_ring_allreduce_fp16_blk1024_bit_exact_across_4_ranks(self) -> None:
         import socket

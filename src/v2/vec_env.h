@@ -325,6 +325,7 @@ public:
     }
     int ascension() const { return ascension_; }
     const RewardConfig &config() const { return cfg_; }
+    void setRewardConfig(const RewardConfig &cfg) { cfg_ = cfg; }
     ThreadPool &pool() { return pool_; }
     EnvSlot &slot(int idx) { return slots_.at(idx); }
     const EnvSlot &slot(int idx) const { return slots_.at(idx); }
@@ -602,7 +603,8 @@ public:
         const std::int32_t *offsets,
         const std::int32_t *actions,
         int totalActions,
-        const std::int32_t *hpStartActions = nullptr
+        const std::int32_t *hpStartActions = nullptr,
+        const float *episodeRewards = nullptr
     ) {
         completed_.clear();
         beh_ = {};
@@ -641,6 +643,9 @@ public:
                 }
             }
             slots_[i].nextSeed = nextSeeds[i];
+            if (episodeRewards != nullptr) {
+                slots_[i].episodeReward = episodeRewards[i];
+            }
             ++slots_[i].prefixVersion;
         });
     }

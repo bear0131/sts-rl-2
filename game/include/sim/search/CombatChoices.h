@@ -129,10 +129,25 @@ inline CombatChoices combatChoices(const BattleContext &bc,
         }
     }
     if (result.zone == 2) {
+        // Canonicalize draw-pile choices by all publicly exposed instance state
+        // (including specialData / cost / freeToPlayOnce / retain / exhaust) so
+        // tied cards with different instance growth never leak hidden draw order.
+        auto drawKey = [&](const CombatChoice &ch) {
+            const CardInstance c = cardAt(ch.nativeIndex);
+            return std::make_tuple(
+                ch.id,
+                ch.upgrades,
+                ch.cost,
+                c.specialData,
+                c.cost,
+                c.freeToPlayOnce,
+                c.retain,
+                c.exhaust
+            );
+        };
         std::stable_sort(result.cards.begin(), result.cards.end(),
-            [](const CombatChoice &a, const CombatChoice &b) {
-                return std::tie(a.id, a.upgrades, a.cost) <
-                       std::tie(b.id, b.upgrades, b.cost);
+            [&](const CombatChoice &a, const CombatChoice &b) {
+                return drawKey(a) < drawKey(b);
             });
     }
     if (result.cards.size() > 96) {

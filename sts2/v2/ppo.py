@@ -1,4 +1,4 @@
-"""Dual-GAE PPO + HL-Gauss + Universal Log-Floor + Self-Distillation + SearchNet trainer."""
+"""Dual-GAE PPO + Scalar Value + Universal Log-Floor + Self-Distillation + SearchNet trainer."""
 
 from __future__ import annotations
 
@@ -13,10 +13,85 @@ from torch import nn
 import torch.nn.functional as F
 
 import sts_v2_native as C
-from sts2.learning.muon import Float32Muon
 from .config import TrainConfig
 from .model import AgentV2, PrefixCache
 from .rollout import RolloutBatch
+
+
+class PureFloat32Muon(torch.optim.Optimizer):
+    """Standalone FP32 Newton-Schulz Muon optimizer (zero torch.optim._muon dependency)."""
+
+    def __init__(
+        self,
+        params,
+        lr: float = 1e-3,
+        momentum: float = 0.95,
+        nesterov: bool = True,
+        weight_decay: float = 1e-4,
+        ns_steps: int = 5,
+        eps: float = 1e-7,
+    ) -> None:
+        defaults = dict(
+            lr=lr,
+            momentum=momentum,
+            nesterov=nesterov,
+            weight_decay=weight_decay,
+            ns_steps=ns_steps,
+            eps=eps,
+            ns_coefficients=(3.4445, -4.7750, 2.0315),
+        )
+        super().__init__(params, defaults)
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for group in self.param_groups:
+            lr = float(group["lr"])
+            beta = float(group["momentum"])
+            nesterov = bool(group["nesterov"])
+            wd = float(group["weight_decay"])
+            ns_steps = int(group["ns_steps"])
+            eps = float(group["eps"])
+            a, b, c = group["ns_coefficients"]
+            for param in group["params"]:
+                grad = param.grad
+                if grad is None:
+                    continue
+                g = grad.float()
+                if g.ndim != 2 or g.is_sparse:
+                    raise ValueError("PureFloat32Muon requires dense 2D matrix gradients")
+                state = self.state[param]
+                if "momentum_buffer" not in state:
+                    state["momentum_buffer"] = torch.zeros_like(g)
+                buf = state["momentum_buffer"]
+                buf.lerp_(g, 1.0 - beta)
+                direction = g.lerp(buf, beta) if nesterov else buf
+                prev_prec = torch.get_float32_matmul_precision()
+                prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+                try:
+                    if g.device.type == "cuda":
+                        torch.set_float32_matmul_precision("highest")
+                        torch.backends.cuda.matmul.allow_tf32 = False
+                    x = direction.T if param.size(0) > param.size(1) else direction
+                    x = x / x.norm().clamp_min(eps)
+                    for _ in range(ns_steps):
+                        gram = x @ x.T
+                        poly = torch.addmm(gram, gram, gram, beta=b, alpha=c)
+                        x = torch.addmm(x, poly, x, beta=a)
+                    update = x.T if param.size(0) > param.size(1) else x
+                finally:
+                    if g.device.type == "cuda":
+                        torch.set_float32_matmul_precision(prev_prec)
+                        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                # Moonlight / PyTorch match_rms_adamw scaling
+                adj_lr = lr * 0.2 * math.sqrt(float(max(param.shape[0], param.shape[1])))
+                if wd > 0.0:
+                    param.mul_(1.0 - lr * wd)
+                param.add_(update.to(param.dtype), alpha=-adj_lr)
+        return loss
 
 
 class LocalExchange:
@@ -166,7 +241,7 @@ _OBS_TRIM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("n_rcounters", ("rcounter_id", "rcounter_flt")),
     ("n_potions", ("potion_set_id",)),
     ("n_obj", ("obj_kind", "obj_ent1", "obj_ent2", "obj_flt", "obj_action_id")),
-    ("n_legal", ("legal_action_id", "legal_obj_idx", "legal_verb", "legal_src", "legal_tgt")),
+    ("n_legal", ("legal_action_id", "legal_obj_idx", "legal_verb", "legal_src", "legal_tgt", "legal_act_flt")),
     ("n_hand", ("hand_id", "hand_flt")),
     ("n_enemies", ("enemy_int", "enemy_flt")),
     ("n_known_top", ("known_top_id", "known_top_flt")),
@@ -353,39 +428,33 @@ def _collate_prefixes(
     return {k: _h2d(v, device) for k, v in pref_np.items()}, _h2d(inv_np, device), map_max_len
 
 
-def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, Float32Muon]:
+def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, PureFloat32Muon]:
     t_muon, s_muon, t_adam, s_adam = agent.split_param_groups()
-    if bool(getattr(cfg.model, "clean_arch_init", False)):
-        no_decay_ids: set[int] = set()
-        for mod in agent.modules():
-            if isinstance(mod, (nn.Embedding, nn.LayerNorm)):
-                for p in mod.parameters(recurse=False):
-                    no_decay_ids.add(id(p))
-        for name, p in agent.named_parameters():
-            if p.ndim <= 1 or name.endswith(".bias") or name.endswith("value_token"):
+    no_decay_ids: set[int] = set()
+    for mod in agent.modules():
+        if isinstance(mod, (nn.Embedding, nn.LayerNorm)):
+            for p in mod.parameters(recurse=False):
                 no_decay_ids.add(id(p))
-        t_dec = [p for p in t_adam if id(p) not in no_decay_ids]
-        t_nod = [p for p in t_adam if id(p) in no_decay_ids]
-        s_dec = [p for p in s_adam if id(p) not in no_decay_ids]
-        s_nod = [p for p in s_adam if id(p) in no_decay_ids]
-        adam_groups = [
-            {"params": t_dec, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": cfg.weight_decay},
-            {"params": t_nod, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": 0.0},
-            {"params": s_dec, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": cfg.weight_decay},
-            {"params": s_nod, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": 0.0},
-        ]
-    else:
-        adam_groups = [
-            {"params": t_adam, "lr": cfg.lr, "lr_mult": 1.0},
-            {"params": s_adam, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult},
-        ]
+    for name, p in agent.named_parameters():
+        if p.ndim <= 1 or name.endswith(".bias") or name.endswith("value_token"):
+            no_decay_ids.add(id(p))
+    t_dec = [p for p in t_adam if id(p) not in no_decay_ids]
+    t_nod = [p for p in t_adam if id(p) in no_decay_ids]
+    s_dec = [p for p in s_adam if id(p) not in no_decay_ids]
+    s_nod = [p for p in s_adam if id(p) in no_decay_ids]
+    adam_groups = [
+        {"params": t_dec, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": cfg.weight_decay},
+        {"params": t_nod, "lr": cfg.lr, "lr_mult": 1.0, "weight_decay": 0.0},
+        {"params": s_dec, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": cfg.weight_decay},
+        {"params": s_nod, "lr": cfg.lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult, "weight_decay": 0.0},
+    ]
     adam = torch.optim.AdamW(
         adam_groups,
         betas=(0.9, 0.95),
         eps=cfg.adam_eps,
         weight_decay=cfg.weight_decay,
     )
-    muon = Float32Muon(
+    muon = PureFloat32Muon(
         [
             {"params": t_muon, "lr": cfg.muon_lr, "lr_mult": 1.0},
             {"params": s_muon, "lr": cfg.muon_lr * cfg.student_lr_mult, "lr_mult": cfg.student_lr_mult},
@@ -393,7 +462,6 @@ def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.Adam
         momentum=0.95,
         nesterov=True,
         weight_decay=0.0,
-        adjust_lr_fn="match_rms_adamw",
     )
     return adam, muon
 
@@ -592,7 +660,7 @@ def _chunk_combat_indices(
 def update_agent(
     agent: AgentV2,
     adam: torch.optim.AdamW,
-    muon: Float32Muon,
+    muon: PureFloat32Muon,
     batch: RolloutBatch,
     cfg: TrainConfig,
     round_idx: int,
@@ -896,7 +964,7 @@ def update_agent(
                     surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
                     p_loss = -torch.minimum(surr1, surr2) * multi * cfg.upper_policy_weight
 
-                    v_loss = agent.teacher.value_head.loss(out["value_logits"], tgt_v) * cfg.value_weight
+                    v_loss = agent.teacher.value_head.loss(out["value"], tgt_v) * cfg.value_weight
                     ent = masked_entropy(logp_all, lmask) * multi
                     fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
 
@@ -946,7 +1014,6 @@ def update_agent(
                 beh_norm_loc: torch.Tensor,
                 lmask_loc: torch.Tensor,
                 multi_loc: torch.Tensor,
-                t_v_logits_det_loc: torch.Tensor,
                 t_v_mean_det_loc: torch.Tensor,
                 tgt_v_loc: torch.Tensor,
             ) -> None:
@@ -963,10 +1030,10 @@ def update_agent(
                 ).sum(dim=-1)
                 stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi_loc
 
-                stu_val_kl = agent.student.value_head.kl_to_teacher(s_out["value_logits"], t_v_logits_det_loc)
-                stu_val_ce = agent.student.value_head.loss(s_out["value_logits"], tgt_v_loc)
+                stu_val_t = agent.student.value_head.loss(s_out["value"], t_v_mean_det_loc)
+                stu_val_r = agent.student.value_head.loss(s_out["value"], tgt_v_loc)
                 mix = cfg.student_value_teacher_mix
-                stu_val_loss = cfg.student_value_weight * (mix * stu_val_kl + (1.0 - mix) * stu_val_ce)
+                stu_val_loss = cfg.student_value_weight * (mix * stu_val_t + (1.0 - mix) * stu_val_r)
                 if cfg.student_value_mean_weight > 0.0:
                     stu_val_loss = stu_val_loss + cfg.student_value_mean_weight * F.smooth_l1_loss(
                         s_out["value"], t_v_mean_det_loc, beta=0.01, reduction="none"
@@ -986,18 +1053,17 @@ def update_agent(
                 stu_pref_det_loc: PrefixCache,
                 inv_t_loc: torch.Tensor,
                 obs_t_loc: dict[str, torch.Tensor],
-                ex_v_logits_det_loc: torch.Tensor,
                 ex_v_mean_det_loc: torch.Tensor,
                 tgt_v_loc: torch.Tensor,
             ) -> None:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     s_uniq_pref = agent.student.project_static_kv(stu_pref_det_loc)
-                    s_ex_logits, s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t_loc), obs_t_loc)
+                    s_ex_mean = agent.student.forward_exit(s_uniq_pref.gather(inv_t_loc), obs_t_loc)
 
-                s_ex_kl = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits_det_loc)
-                s_ex_ce = agent.student.exit_value_head.loss(s_ex_logits, tgt_v_loc)
+                s_ex_t = agent.student.exit_value_head.loss(s_ex_mean, ex_v_mean_det_loc)
+                s_ex_r = agent.student.exit_value_head.loss(s_ex_mean, tgt_v_loc)
                 mix = cfg.student_value_teacher_mix
-                s_ex_base = mix * s_ex_kl + (1.0 - mix) * s_ex_ce
+                s_ex_base = mix * s_ex_t + (1.0 - mix) * s_ex_r
                 if cfg.student_exit_independent_norm:
                     s_ex_loss = cfg.student_exit_value_weight * s_ex_base
                     if cfg.student_value_mean_weight > 0.0:
@@ -1100,7 +1166,7 @@ def update_agent(
                 surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
                 p_loss = -torch.minimum(surr1, surr2) * multi
 
-                v_loss = agent.teacher.value_head.loss(prior_out["value_logits"], tgt_v) * cfg.value_weight
+                v_loss = agent.teacher.value_head.loss(prior_out["value"], tgt_v) * cfg.value_weight
                 ent = masked_entropy(logp_post, lmask) * multi
                 fl_loss = universal_log_floor_loss(logp_post, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
 
@@ -1123,7 +1189,6 @@ def update_agent(
                         prior_out["prior_logits"],
                         lmask,
                         prior_out["value"],
-                        prior_out["value_std"],
                         is_boss,
                         is_elite,
                     )
@@ -1140,7 +1205,6 @@ def update_agent(
                     v_layers=[],
                     s_valid=uniq_pref.s_valid,
                 )
-                t_v_logits_det = prior_out["value_logits"].detach()
                 t_v_mean_det = prior_out["value"].detach()
 
                 teacher_total = (
@@ -1177,13 +1241,13 @@ def update_agent(
                     deferred_stu_combat.append((
                         B, has_sel, stu_pref_det, inv_t, obs_t,
                         beh_norm.detach(), lmask.detach(), multi.detach(),
-                        t_v_logits_det, t_v_mean_det, tgt_v,
+                        t_v_mean_det, tgt_v,
                     ))
                     del pref_t, sf_t, beh_t, chosen, old_lp, b_tgt, adv_t
                 else:
                     _run_student_combat_phase(
                         B, has_sel, stu_pref_det, inv_t, obs_t,
-                        beh_norm, lmask, multi, t_v_logits_det, t_v_mean_det, tgt_v,
+                        beh_norm, lmask, multi, t_v_mean_det, tgt_v,
                     )
                     del stu_pref_det
 
@@ -1215,33 +1279,32 @@ def update_agent(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     uniq_pref = agent.teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                     row_pref = uniq_pref.gather(inv_t)
-                    ex_v_logits, ex_v_mean, _ = agent.teacher.forward_exit(row_pref, obs_t)
+                    ex_v_mean = agent.teacher.forward_exit(row_pref, obs_t)
 
-                v_loss = agent.teacher.value_head.loss(ex_v_logits, tgt_v) * cfg.value_weight
+                v_loss = agent.teacher.value_head.loss(ex_v_mean, tgt_v) * cfg.value_weight
                 stu_pref_det = PrefixCache(
                     s_hidden=uniq_pref.s_hidden.detach(),
                     k_layers=[],
                     v_layers=[],
                     s_valid=uniq_pref.s_valid,
                 )
-                ex_v_logits_det = ex_v_logits.detach()
                 ex_v_mean_det = ex_v_mean.detach()
                 (v_loss.sum() / denom).backward()
 
                 with torch.no_grad():
                     m_gpu["value_loss"] += v_loss.sum()
 
-                del uniq_pref, row_pref, ex_v_logits, ex_v_mean, v_loss
+                del uniq_pref, row_pref, ex_v_mean, v_loss
 
                 # Phase B: SearchNet exit forward + backward (detached from Teacher!)
                 if overlap_grad_sync:
                     deferred_stu_exit.append((
-                        B, stu_pref_det, inv_t, obs_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
+                        B, stu_pref_det, inv_t, obs_t, ex_v_mean_det, tgt_v,
                     ))
                     del pref_t
                 else:
                     _run_student_exit_phase(
-                        B, stu_pref_det, inv_t, obs_t, ex_v_logits_det, ex_v_mean_det, tgt_v,
+                        B, stu_pref_det, inv_t, obs_t, ex_v_mean_det, tgt_v,
                     )
                     del stu_pref_det
 
@@ -1257,19 +1320,19 @@ def update_agent(
                 for sc_i in range(len(deferred_stu_combat)):
                     (
                         sc_B, sc_has_sel, sc_pref, sc_inv, sc_obs_t,
-                        sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
+                        sc_beh, sc_lmask, sc_multi, sc_tvm, sc_tgt,
                     ) = deferred_stu_combat[sc_i]
                     deferred_stu_combat[sc_i] = None  # release GPU refs immediately after this chunk
                     _run_student_combat_phase(
                         sc_B, sc_has_sel, sc_pref, sc_inv, sc_obs_t,
-                        sc_beh, sc_lmask, sc_multi, sc_tvl, sc_tvm, sc_tgt,
+                        sc_beh, sc_lmask, sc_multi, sc_tvm, sc_tgt,
                     )
                 deferred_stu_combat.clear()
 
                 for se_i in range(len(deferred_stu_exit)):
-                    (se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt) = deferred_stu_exit[se_i]
+                    (se_B, se_pref, se_inv, se_obs_t, se_evm, se_tgt) = deferred_stu_exit[se_i]
                     deferred_stu_exit[se_i] = None
-                    _run_student_exit_phase(se_B, se_pref, se_inv, se_obs_t, se_evl, se_evm, se_tgt)
+                    _run_student_exit_phase(se_B, se_pref, se_inv, se_obs_t, se_evm, se_tgt)
                 deferred_stu_exit.clear()
 
                 # Stage 3 pipelined WAN launch: queue Student (2.6M), join Teacher buckets, clip Teacher while Student syncs!
