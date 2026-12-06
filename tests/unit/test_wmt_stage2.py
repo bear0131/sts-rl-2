@@ -324,6 +324,14 @@ def test_scalar_value_head_unbiased_mse_and_gradients() -> None:
     assert torch.allclose(loss, 0.5 * (v - targets) ** 2, atol=1e-6)
     loss_scaled = head.loss(v, targets, scale=0.05)
     assert torch.allclose(loss_scaled, 0.5 * ((v - targets) / 0.05) ** 2, atol=1e-4)
+    # Gradient-scale invariance with ref_scale: scaling (v, targets, scale) by 10x preserves dL/dv identically!
+    v_a = torch.tensor([0.04, 0.08, 0.12], requires_grad=True)
+    y_a = torch.tensor([0.00, 0.05, 0.15])
+    head.loss(v_a, y_a, scale=0.05, ref_scale=0.05).sum().backward()
+    v_b = (v_a.detach() * 10.0).requires_grad_(True)
+    y_b = y_a * 10.0
+    head.loss(v_b, y_b, scale=0.50, ref_scale=0.05).sum().backward()
+    assert torch.allclose(v_a.grad, v_b.grad, atol=1e-5)
     loss_scaled.mean().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()
 

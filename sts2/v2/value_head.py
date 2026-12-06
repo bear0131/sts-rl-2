@@ -49,8 +49,21 @@ class ScalarValueHead(nn.Module):
             raw = self.fc2(h).squeeze(-1)
             return F.softplus(raw, beta=self.softplus_beta)
 
-    def loss(self, v_pred: torch.Tensor, targets: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+    def loss(
+        self,
+        v_pred: torch.Tensor,
+        targets: torch.Tensor,
+        scale: float = 1.0,
+        ref_scale: float | None = None,
+    ) -> torch.Tensor:
+        """Unbiased MSE with optional gradient-scale invariance.
+
+        When ``ref_scale`` is provided, returns ``0.5 * (v - y)^2 / (scale * ref_scale)``,
+        whose gradient ``(v - y) / (scale * ref_scale)`` stays O(1 / ref_scale) regardless
+        of return std ``scale`` across Acts 1-4 and intermediate reward annealing.
+        """
         with torch.amp.autocast(device_type=v_pred.device.type, enabled=False):
-            inv_s = 1.0 / max(1e-4, float(scale))
-            diff = (v_pred.float() - targets.float()) * inv_s
-            return 0.5 * (diff * diff)
+            s = max(1e-4, float(scale))
+            s_ref = s if ref_scale is None else max(1e-4, float(ref_scale))
+            diff = v_pred.float() - targets.float()
+            return (0.5 / (s * s_ref)) * (diff * diff)

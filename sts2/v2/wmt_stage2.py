@@ -1395,16 +1395,19 @@ def ppo_update_teacher_stage2(
         return {
             "u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0,
             "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0, "grad_norm": 0.0,
+            "vf_scale": 0.05,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
         }
     t_flat_s = time.perf_counter() - t_flat0
 
-    # Round-level global return std scaling for scale-invariant unbiased MSE gradients
-    # across Act 1 (~0.03 std), Act 3/4 (~0.35 std), and intermediate reward annealing (1.0 -> 0.0).
+    # Round-level global return std scaling for gradient-scale-invariant unbiased MSE
+    # across Act 1 (~0.05 std), Act 3/4 (~0.35 std), and intermediate reward annealing (1.0 -> 0.0):
+    # L = 0.5 * (v - y)^2 / (vf_scale * vf_ref_scale) => |dL/dv| = |v - y| / (vf_scale * 0.05) ~ O(1).
     ret_parts = [a for a in (flat_upper_ret, flat_combat_ret, flat_exit_ret) if len(a) > 0]
     all_rets_np = np.concatenate(ret_parts, axis=0) if ret_parts else np.zeros((0,), dtype=np.float32)
     _, global_ret_std = _global_mean_std(all_rets_np, device, world_size)
-    vf_scale = max(0.05, float(global_ret_std))
+    vf_ref_scale = 0.05
+    vf_scale = max(vf_ref_scale, float(global_ret_std))
 
     all_items: list[tuple[int, int]] = (
         [(0, i) for i in range(upper_n)]
@@ -1501,7 +1504,7 @@ def ppo_update_teacher_stage2(
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
                     ratio = (new_lp - old_lp).clamp(-20.0, 20.0).exp()
                     p_loss = -torch.minimum(ratio * adv_t, ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t) * pg_mask * upper_policy_weight
-                    v_loss = teacher.value_head.loss(out["value"], ret_t, scale=vf_scale) * value_coef
+                    v_loss = teacher.value_head.loss(out["value"], ret_t, scale=vf_scale, ref_scale=vf_ref_scale) * value_coef
                     ent = _masked_entropy(lp_all, lmask) * multi
                     fl_loss = _universal_log_floor_loss(lp_all, lmask)
                     ((p_loss + v_loss - ent_coef * ent + fl_loss).sum() / denom).backward()
@@ -1570,7 +1573,7 @@ def ppo_update_teacher_stage2(
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
                     lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
-                    v_loss = teacher.value_head.loss(out["value"], ret_t, scale=vf_scale) * value_coef
+                    v_loss = teacher.value_head.loss(out["value"], ret_t, scale=vf_scale, ref_scale=vf_ref_scale) * value_coef
                     ent = _masked_entropy(lp_all, lmask) * multi
                     fl_loss = _universal_log_floor_loss(lp_all, lmask)
 
@@ -1634,7 +1637,7 @@ def ppo_update_teacher_stage2(
                     uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
                     row_pref = uniq_pref.gather(inv_t)
                     v_pred = teacher.forward_exit(row_pref, obs_t)
-                vf_e = teacher.value_head.loss(v_pred, ret_t, scale=vf_scale) * value_coef
+                vf_e = teacher.value_head.loss(v_pred, ret_t, scale=vf_scale, ref_scale=vf_ref_scale) * value_coef
                 (vf_e.sum() / denom).backward()
 
                 with torch.no_grad():
@@ -1680,6 +1683,7 @@ def ppo_update_teacher_stage2(
         "approx_kl": vals["kl"] / max(vals["cnt_pg_multi"], 1.0),
         "clip_frac": vals["clip"] / max(vals["cnt_pg_multi"], 1.0),
         "grad_norm": gn_mean,
+        "vf_scale": float(vf_scale),
         "n_steps": float(n_steps),
         "flat_s": t_flat_s,
         "upper_s": t_upper_s,
