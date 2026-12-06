@@ -373,7 +373,10 @@ def _chunk_combat_indices(
         s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
         next_u = cur_u + (1 if pref != last_pref else 0)
         next_s = s_len if s_len > cur_max_s else cur_max_s
-        eff_cap = 640 if next_s > 125 else (768 if (next_s > 105 or next_u > 220) else mb_size)
+        eff_cap = (
+            512 if next_s > 155
+            else (640 if next_s > 125 else (768 if (next_s > 105 or next_u > 220) else mb_size))
+        )
         if cur and len(cur) >= min(eff_cap, row_cap):
             chunks.append(cur)
             cur = [row_i]
@@ -2426,6 +2429,8 @@ def main() -> None:
 
         for r in range(start_round, args.rounds + 1):
             t_r0 = time.perf_counter()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
             B, H = args.num_envs, args.horizon
             phases_buf = np.zeros((H, B), dtype=np.int8)
             upper_multi_buf = np.zeros((H, B), dtype=bool)
@@ -2665,6 +2670,9 @@ def main() -> None:
                         if err_val > 0.05:
                             raise RuntimeError(f"Stage2 WMT log-prob replay check FAILED: {err_val:.4f}")
             t_upd_s = time.perf_counter() - t_u0
+            local_n_upper = sum(len(rec["slots"]) for rec in upper_records)
+            local_n_combat = sum(len(rec["slots"]) for rec in combat_records)
+            local_n_exit = sum(len(rec["slots"]) for rec in exit_records)
             upper_records.clear()
             combat_records.clear()
             exit_records.clear()
@@ -2673,37 +2681,72 @@ def main() -> None:
             _release_host_memory()
 
             eps = env.drain_completed()
+            beh = env.drain_behavior_counters() if hasattr(env, "drain_behavior_counters") else {}
+            _beh_keys = (
+                "camp_both_opp", "camp_both_smith", "camp_fullhp_opp", "camp_fullhp_smith",
+                "camp_recall_chosen", "gold_opp", "gold_taken", "relic_opp", "relic_taken",
+                "potion_opp", "potion_taken", "card_opp", "card_skipped",
+                "boss_relic_opp", "boss_relic_skipped",
+            )
             ep_cnt = len(eps)
             ep_fl_sum = float(sum(e["end_floor"] for e in eps))
+            ep_rew_sum = float(sum(e["total_reward"] for e in eps))
+            ep_steps_sum = float(sum(e["steps"] for e in eps))
+            ep_keys_sum = float(sum(e["keys"] for e in eps))
             ep_a1 = sum(1 for e in eps if e["end_act"] >= 2)
             ep_a2 = sum(1 for e in eps if e["end_act"] >= 3)
             ep_a3 = sum(e["act3_clear"] for e in eps)
             ep_hw = sum(e["heart_win"] for e in eps)
             ep_tr = sum(e["truncated"] for e in eps)
 
-            agg_vec = torch.tensor(
-                [
-                    float(r_stats["multi_roots"]),
-                    float(r_stats["total_sim_nodes"]),
-                    float(r_stats["zero_search_roots"]),
-                    float(ep_cnt),
-                    ep_fl_sum,
-                    float(ep_a1),
-                    float(ep_a2),
-                    float(ep_a3),
-                    float(ep_hw),
-                    float(ep_tr),
-                    ev_c,
-                    ev_u,
-                    ev_e,
-                    val_mae,
-                    val_bias,
-                ],
-                dtype=torch.float64,
-                device=device,
-            )
+            agg_list = [
+                float(r_stats["multi_roots"]),
+                float(r_stats["total_sim_nodes"]),
+                float(r_stats["zero_search_roots"]),
+                float(ep_cnt),
+                ep_fl_sum,
+                float(ep_a1),
+                float(ep_a2),
+                float(ep_a3),
+                float(ep_hw),
+                float(ep_tr),
+                ev_c,
+                ev_u,
+                ev_e,
+                val_mae,
+                val_bias,
+                ep_rew_sum,
+                ep_steps_sum,
+                ep_keys_sum,
+                float(local_n_upper),
+                float(local_n_combat),
+                float(local_n_exit),
+                *[float(beh.get(k, 0)) for k in _beh_keys],
+            ]
+            agg_vec = torch.tensor(agg_list, dtype=torch.float64, device=device)
             if world_size > 1:
                 dist.all_reduce(agg_vec, op=dist.ReduceOp.SUM)
+
+            # Per-rank GPU peak memory (allocated & reserved MiB) for this round
+            if device.type == "cuda":
+                local_mem = torch.tensor(
+                    [
+                        float(torch.cuda.max_memory_allocated(device)) / (1024.0 * 1024.0),
+                        float(torch.cuda.max_memory_reserved(device)) / (1024.0 * 1024.0),
+                    ],
+                    dtype=torch.float64,
+                    device=device,
+                )
+            else:
+                local_mem = torch.zeros(2, dtype=torch.float64, device=device)
+            if world_size > 1:
+                gathered_mem = [torch.zeros(2, dtype=torch.float64, device=device) for _ in range(world_size)]
+                dist.all_gather(gathered_mem, local_mem)
+                peak_alloc_ranks = [round(float(t[0].item()), 1) for t in gathered_mem]
+                peak_res_ranks = [round(float(t[1].item()), 1) for t in gathered_mem]
+            else:
+                peak_alloc_ranks = [round(float(local_mem[0].item()), 1)]
+                peak_res_ranks = [round(float(local_mem[1].item()), 1)]
 
             g_mr = max(float(agg_vec[0].item()), 1.0)
             avg_nodes = float(agg_vec[1].item()) / g_mr if use_search_now else 0.0
@@ -2723,6 +2766,14 @@ def main() -> None:
             g_ev_e = float(agg_vec[12].item()) / world_size
             g_val_mae = float(agg_vec[13].item()) / world_size
             g_val_bias = float(agg_vec[14].item()) / world_size
+            g_ep_rew_sum = float(agg_vec[15].item())
+            g_ep_steps_sum = int(agg_vec[16].item())
+            g_ep_keys_sum = int(agg_vec[17].item())
+            g_n_upper = int(agg_vec[18].item())
+            g_n_combat = int(agg_vec[19].item())
+            g_n_exit = int(agg_vec[20].item())
+            g_beh = {f"beh_{k}": int(agg_vec[21 + i].item()) for i, k in enumerate(_beh_keys)}
+            ep_rew_mean = g_ep_rew_sum / max(g_ep_n, 1)
 
             if is_main:
                 row = {
@@ -2730,14 +2781,26 @@ def main() -> None:
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
                     "lr": cur_lr_t, "ent_coef": cur_ent, "shaping_scale": annealer.scale,
                     "nodes": avg_nodes, "pct_zero": pct_z, "eta": cur_eta,
-                    "ep_n": g_ep_n, "ep_fl": ep_fl, "ep_a1": g_ep_a1, "ep_a2": g_ep_a2, "ep_a3": g_ep_a3, "ep_hw": g_ep_hw, "ep_tr": g_ep_tr,
+                    "ep_n": g_ep_n, "ep_fl": ep_fl,
+                    "ep_reward_sum": g_ep_rew_sum, "ep_reward_mean": ep_rew_mean,
+                    "ep_steps_sum": g_ep_steps_sum, "ep_keys_sum": g_ep_keys_sum,
+                    "ep_a1": g_ep_a1, "ep_a2": g_ep_a2, "ep_a3": g_ep_a3, "ep_hw": g_ep_hw, "ep_tr": g_ep_tr,
+                    "n_upper_rows": g_n_upper, "n_combat_rows": g_n_combat, "n_exit_rows": g_n_exit,
+                    "cuda_peak_alloc_mb_ranks": peak_alloc_ranks if device.type == "cuda" else None,
+                    "cuda_peak_res_mb_ranks": peak_res_ranks if device.type == "cuda" else None,
+                    "cuda_peak_alloc_mb_max": max(peak_alloc_ranks) if device.type == "cuda" else None,
+                    "cuda_peak_res_mb_max": max(peak_res_ranks) if device.type == "cuda" else None,
+                    **g_beh,
                     "ev_c": g_ev_c, "ev_u": g_ev_u, "ev_e": g_ev_e, "val_mae": g_val_mae, "val_bias": g_val_bias,
                     **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"],
                 }
                 history["rounds"].append(row)
+                rounds_jsonl = os.path.join(args.out_dir, "rounds.jsonl")
+                with open(rounds_jsonl, "a", encoding="utf-8") as jf:
+                    jf.write(json.dumps(row, separators=(",", ":")) + "\n")
                 line = (
                     f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | "
-                    f"ep={g_ep_n} fl={ep_fl:.1f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "
+                    f"ep={g_ep_n} fl={ep_fl:.1f} rew={ep_rew_mean:.4f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "
                     f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} gn={t_upd['grad_norm']:.2f} lr={cur_lr_t:.1e} shp={annealer.scale:.2f}"
                 )

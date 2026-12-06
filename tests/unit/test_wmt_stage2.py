@@ -405,3 +405,11 @@ def test_stage2_env_set_reward_config_and_legal_act_flt_flatten() -> None:
     sub = _gather_flat_obs_np(flat, np.array([1], dtype=np.intp))
     assert sub["legal_act_flt"].shape == (1, 1, C.COMBAT_ACT_FLT_DIM)
     assert np.allclose(sub["legal_act_flt"], 1.0)
+
+    # Verify adaptive 4-tier combat microbatch bucketing (1280 -> 768 -> 640 -> 512 for s_len > 155)
+    from sts2.v2.wmt_stage2 import _chunk_combat_indices
+
+    short_chunks = _chunk_combat_indices(list(range(2000)), [0] * 2000, [80], mb_size=1280, combat_micro_batch=None)
+    assert [len(c) for c in short_chunks] == [1280, 720]
+    long_chunks = _chunk_combat_indices(list(range(1200)), [0] * 1200, [170], mb_size=1280, combat_micro_batch=None)
+    assert [len(c) for c in long_chunks] == [512, 512, 176]
