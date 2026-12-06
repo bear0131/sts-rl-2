@@ -14,6 +14,7 @@ from sts2.v2.wmt import WMTConfig
 from sts2.v2.wmt_stage1 import WaveWMTController
 from sts2.v2.wmt_stage2 import (
     PureFloat32Muon,
+    TeacherEMA,
     TeacherPrefixBank,
     _bounded_is_ppo_loss,
     _chunk_combat_indices,
@@ -24,6 +25,7 @@ from sts2.v2.wmt_stage2 import (
     build_stage2_optimizers,
     compute_dual_clock_gae,
     compute_whole_game_gae,
+    ppo_update_teacher_stage2,
     scheduled_stage2_lr_scale,
 )
 
@@ -417,3 +419,183 @@ def test_stage2_env_set_reward_config_and_legal_act_flt_flatten() -> None:
     assert [len(c) for c in short_chunks] == [1280, 720]
     long_chunks = _chunk_combat_indices(list(range(1200)), [0] * 1200, [170], mb_size=1280, combat_micro_batch=None)
     assert [len(c) for c in long_chunks] == [512, 512, 176]
+
+
+def test_teacher_ema_warmup_inplace_swap_and_checkpoint_roundtrip() -> None:
+    torch.manual_seed(7)
+    mod = torch.nn.Sequential(torch.nn.Linear(4, 3), torch.nn.Linear(3, 2))
+    w0 = mod[0].weight.detach().clone()
+    orig_param = mod[0].weight
+    orig_ptr = orig_param.data_ptr()
+
+    for bad in (0.0, -0.1, 1.0, 1.5, float("nan"), float("inf")):
+        try:
+            TeacherEMA(mod, decay=bad)
+            raise AssertionError(f"Expected ValueError for decay={bad}")
+        except ValueError:
+            pass
+
+    ema = TeacherEMA(mod, decay=0.99)
+    assert ema.updates == 0
+
+    # Step 1: d_eff = min(0.99, 2/11) = 2/11 -> shadow = (2/11)*w0 + (9/11)*w1
+    with torch.no_grad():
+        mod[0].weight.add_(1.0)
+    w1 = mod[0].weight.detach().clone()
+    d1 = ema.update(mod)
+    assert abs(d1 - 2.0 / 11.0) < 1e-9
+    assert ema.updates == 1
+    expected_s1 = (2.0 / 11.0) * w0 + (9.0 / 11.0) * w1
+    assert torch.allclose(ema.shadow["0.weight"], expected_s1, atol=1e-6)
+
+    # apply_to swaps in-place (same Parameter object & storage pointer) and restores even on exception
+    try:
+        with ema.apply_to(mod):
+            assert mod[0].weight is orig_param
+            assert mod[0].weight.data_ptr() == orig_ptr
+            assert torch.allclose(mod[0].weight.detach(), expected_s1, atol=1e-6)
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert mod[0].weight is orig_param
+    assert mod[0].weight.data_ptr() == orig_ptr
+    assert torch.allclose(mod[0].weight.detach(), w1, atol=1e-6)
+
+    # Checkpoint state_dict / load_state_dict roundtrip + strict validation
+    sd = ema.state_dict()
+    ema2 = TeacherEMA(mod, decay=0.995)
+    ema2.load_state_dict(sd)
+    assert ema2.updates == 1
+    assert ema2.decay == 0.995  # preserves CLI-configured decay on resume
+    assert torch.allclose(ema2.shadow["0.weight"], expected_s1, atol=1e-6)
+
+    bad_sd = {"updates": 1, "shadow": {"0.weight": torch.zeros(1, 1)}}
+    try:
+        ema2.load_state_dict(bad_sd)
+        raise AssertionError("Expected ValueError on key/shape mismatch")
+    except ValueError:
+        pass
+
+
+def test_ppo_update_decoupled_combat_entropy_and_ema_steps() -> None:
+    """Verify combat_ent_coef affects combat updates independently of upper ent_coef and advances TeacherEMA."""
+    torch.manual_seed(123)
+    rc = C.RewardConfig()
+    env = C.VecStsEnv(2, 20, 20261201, 1, rc, "ironclad")
+    env.reset_slot(0, 20261201)
+    env.reset_slot(1, 20261202)
+    # Advance slots to capture both a multi-choice upper decision and a multi-choice combat decision
+    u_obs = None
+    c_obs = None
+    pref_obs = None
+    for _ in range(40):
+        phases, _, _, _, _ = env.get_phases_and_versions()
+        if u_obs is None and (phases == C.PHASE_UPPER).all():
+            cand_u = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+            if (cand_u["n_legal"] >= 2).all():
+                u_obs = cand_u
+        if (phases == C.PHASE_COMBAT).all():
+            cand_c = env.encode_combat_batch(np.array([0, 1], dtype=np.int32))
+            if (cand_c["n_legal"] >= 2).all():
+                c_obs = cand_c
+                pref_obs = env.encode_static_prefixes(np.array([0, 1], dtype=np.int32))
+                if u_obs is not None:
+                    break
+        acts = np.full(2, -1, dtype=np.int32)
+        for sid in range(2):
+            if phases[sid] == C.PHASE_EXIT_ANCHOR:
+                acts[sid] = 0
+            elif phases[sid] == C.PHASE_UPPER:
+                uo = env.encode_upper_batch(np.array([sid], dtype=np.int32))
+                acts[sid] = int(uo["legal_action_id"][0, 0])
+            elif phases[sid] == C.PHASE_COMBAT:
+                co = env.encode_combat_batch(np.array([sid], dtype=np.int32))
+                acts[sid] = int(co["legal_action_id"][0, 0])
+        env.step_all(acts, False)
+    assert u_obs is not None and c_obs is not None and pref_obs is not None, "Failed to reach multi-choice upper & combat states"
+
+    mcfg = ModelConfig(
+        d_model=64, n_layers=1, n_heads=4, ffn_dim=128,
+        player_flt_dim=int(C.PLAYER_FLT_DIM), select_task_vocab=int(C.SELECT_TASK_VOCAB),
+    )
+    wcfg = WMTConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128, d_node_in=64, d_act_in=64, max_nodes=4)
+    base_teacher = TeacherV2(mcfg)
+    base_sd = {k: v.detach().clone() for k, v in base_teacher.state_dict().items()}
+
+    def run_once(combat_ent: float, include_combat: bool = True):
+        t = TeacherV2(mcfg)
+        t.load_state_dict(base_sd, strict=True)
+        ctrl = WaveWMTController(wcfg)
+        opt_a, opt_m, _ = build_stage2_optimizers(t, ctrl, lr_teacher=1e-3, muon_lr=1e-3, use_muon=True)
+        ema = TeacherEMA(t, decay=0.99)
+        upper_rec = {
+            "t": 0,
+            "slots": np.array([0, 1], dtype=np.int32),
+            "obs": u_obs,
+            "act": np.array([0, 0], dtype=np.int64),
+            "old_lp": np.array([-1.0, -1.0], dtype=np.float32),
+        }
+        combat_rec = {
+            "t": 0,
+            "slots": np.array([0, 1], dtype=np.int32),
+            "obs": c_obs,
+            "pref_refs": np.array([0, 1], dtype=np.int64),
+            "act": np.array([0, 0], dtype=np.int64),
+            "old_lp": np.array([-1.0, -1.0], dtype=np.float32),
+            "beh_lp": np.array([-1.0, -1.0], dtype=np.float32),
+            "searched": np.array([False, False], dtype=np.bool_),
+            "target_probs": None,
+        }
+        round_prefixes = [
+            {k: v[0:1] for k, v in pref_obs.items()},
+            {k: v[1:2] for k, v in pref_obs.items()},
+        ]
+        targets = np.array([[0.3, 0.3]], dtype=np.float32)
+        advs = np.array([[0.5, -0.5]], dtype=np.float32)
+        stats = ppo_update_teacher_stage2(
+            t, opt_a, opt_m,
+            round_prefixes=round_prefixes if include_combat else [],
+            upper_records=[upper_rec] if not include_combat else [],
+            combat_records=[combat_rec] if include_combat else [],
+            exit_records=[],
+            targets=targets,
+            advantages=advs,
+            device=torch.device("cpu"),
+            use_bf16=False,
+            epochs=2,
+            macro_batch=2,
+            micro_batch=2,
+            ent_coef=0.5,
+            combat_ent_coef=combat_ent,
+            group_by_prefix=False,
+            rng_seed=99,
+            world_size=1,
+            teacher_ema=ema,
+        )
+        return t, ema, stats
+
+    # 1. Upper-only updates must be invariant to combat_ent_coef
+    tu_low, _, _ = run_once(0.0, include_combat=False)
+    tu_high, _, _ = run_once(0.5, include_combat=False)
+    upper_diff = sum(
+        float((p1 - p2).abs().sum().item())
+        for p1, p2 in zip(tu_low.parameters(), tu_high.parameters())
+    )
+    assert upper_diff == 0.0, f"combat_ent_coef leaked into upper-only update: diff={upper_diff}"
+
+    # 2. Combat updates must change with combat_ent_coef and advance EMA
+    t_low, ema_low, st_low = run_once(0.0, include_combat=True)
+    t_high, ema_high, st_high = run_once(0.5, include_combat=True)
+    assert int(st_low["n_steps"]) == 2
+    assert ema_low.updates == 2
+    assert ema_high.updates == 2
+    diff = sum(
+        float((p1 - p2).abs().sum().item())
+        for p1, p2 in zip(t_low.parameters(), t_high.parameters())
+    )
+    assert diff > 1e-4, f"Expected combat_ent_coef to affect combat update, got diff={diff}"
+    ema_diff = sum(
+        float((ema_low.shadow[n] - p.detach().float()).abs().sum().item())
+        for n, p in t_low.named_parameters()
+    )
+    assert ema_diff > 1e-5, f"Expected EMA shadow to lag behind live weights, got diff={ema_diff}"

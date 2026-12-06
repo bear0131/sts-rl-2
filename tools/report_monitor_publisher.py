@@ -48,8 +48,18 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v24 live primary + v23 & v22 historical comparisons)
+# Default Beijing Stage 2 runs (v25 live primary + v24, v23 & v22 historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v25_high_density_ema_pure_ppo",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v25_high_density_ema_pure_ppo",
+        "label": "北京 v25 高频 EMA",
+        "short_name": "北京 v25 高频 EMA",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v24_hlgauss_pure_ppo",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v24_hlgauss_pure_ppo",

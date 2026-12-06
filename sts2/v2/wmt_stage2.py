@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import ctypes
 import gc
 import json
@@ -554,6 +555,80 @@ def _universal_log_floor_loss(
     deficit = F.relu(floor_lp - logp_all.float()) * lmask.float()
     per_row = (deficit * deficit).sum(dim=-1) / k.clamp_min(1.0)
     return weight * per_row * multi
+
+
+class TeacherEMA:
+    """Lightweight fp32 exponential moving average of TeacherV2 parameters with warmup decay.
+
+    Updates in-place per optimizer step and swaps shadow tensors in-place during frozen eval
+    so torch.compile inference graphs stay valid with zero recompilation overhead.
+    """
+
+    def __init__(self, model: nn.Module, decay: float = 0.998) -> None:
+        if not math.isfinite(float(decay)) or not (0.0 < float(decay) < 1.0):
+            raise ValueError(f"TeacherEMA decay must be finite and in (0, 1), got {decay}")
+        self.decay = float(decay)
+        self.updates = 0
+        self.shadow: dict[str, torch.Tensor] = {
+            name: p.detach().float().clone()
+            for name, p in model.named_parameters()
+        }
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> float:
+        self.updates += 1
+        d_eff = min(self.decay, (1.0 + self.updates) / (10.0 + self.updates))
+        alpha = 1.0 - d_eff
+        for name, p in model.named_parameters():
+            self.shadow[name].lerp_(p.detach().float(), alpha)
+        return d_eff
+
+    @contextmanager
+    def apply_to(self, model: nn.Module):
+        backups: dict[str, torch.Tensor] = {}
+        try:
+            with torch.no_grad():
+                for name, p in model.named_parameters():
+                    backups[name] = p.detach().clone()
+                for name, p in model.named_parameters():
+                    p.data.copy_(self.shadow[name].to(device=p.device, dtype=p.dtype))
+            yield model
+        finally:
+            if backups:
+                with torch.no_grad():
+                    for name, p in model.named_parameters():
+                        if name in backups:
+                            p.data.copy_(backups[name])
+
+    def broadcast(self, src: int = 0) -> None:
+        for name in sorted(self.shadow):
+            dist.broadcast(self.shadow[name], src=src)
+        u_t = torch.tensor([self.updates], dtype=torch.int64, device=next(iter(self.shadow.values())).device)
+        dist.broadcast(u_t, src=src)
+        self.updates = int(u_t.item())
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "decay": self.decay,
+            "updates": self.updates,
+            "shadow": {name: t.detach().cpu() for name, t in self.shadow.items()},
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        sh = state.get("shadow")
+        if not isinstance(sh, dict):
+            raise ValueError("Invalid TeacherEMA state_dict: missing 'shadow' dict")
+        if set(sh.keys()) != set(self.shadow.keys()):
+            raise ValueError(
+                f"TeacherEMA key mismatch: missing={sorted(set(self.shadow) - set(sh))}, "
+                f"unexpected={sorted(set(sh) - set(self.shadow))}"
+            )
+        for name, cur in self.shadow.items():
+            src_t = sh[name]
+            if tuple(src_t.shape) != tuple(cur.shape):
+                raise ValueError(f"TeacherEMA shape mismatch for {name}: got {tuple(src_t.shape)}, expected {tuple(cur.shape)}")
+            cur.copy_(src_t.to(device=cur.device, dtype=torch.float32))
+        self.updates = int(state.get("updates", 0))
 
 
 def build_stage2_optimizers(
@@ -1233,12 +1308,14 @@ def ppo_update_teacher_stage2(
     value_coef: float = 1.0,
     upper_policy_weight: float = 1.5,
     ent_coef: float = 0.012,
+    combat_ent_coef: float | None = None,
     prior_distill_coef: float = 0.25,
     is_ppo_on_searched: bool = False,
     is_ratio_cap: float = 2.0,
     group_by_prefix: bool = True,
     rng_seed: int = 2026,
     world_size: int = 1,
+    teacher_ema: TeacherEMA | None = None,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -1251,6 +1328,7 @@ def ppo_update_teacher_stage2(
     - Globally normalizes upper/combat advantages and globally reduces all logged metrics across DDP ranks.
     """
     t_flat0 = time.perf_counter()
+    eff_combat_ent = float(ent_coef) if combat_ent_coef is None else float(combat_ent_coef)
     if device.type == "cuda":
         torch.cuda.empty_cache()
     upper_n = sum(len(rec["slots"]) for rec in upper_records)
@@ -1597,7 +1675,7 @@ def ppo_update_teacher_stage2(
                             m_gpu["c_kl"] += (kl_s * srch_f).sum()
                             m_gpu["cnt_c_dist"] += srch_f.sum()
 
-                    ((p_loss + v_loss + dist_loss - ent_coef * ent + fl_loss).sum() / denom).backward()
+                    ((p_loss + v_loss + dist_loss - eff_combat_ent * ent + fl_loss).sum() / denom).backward()
 
                     with torch.no_grad():
                         m_gpu["c_pg"] += p_loss.sum()
@@ -1645,6 +1723,8 @@ def ppo_update_teacher_stage2(
             opt_adam.step()
             if opt_muon is not None:
                 opt_muon.step()
+            if teacher_ema is not None:
+                teacher_ema.update(teacher)
             t_opt_s += time.perf_counter() - t0
             n_steps += 1
 
@@ -2094,6 +2174,8 @@ def main() -> None:
     ap.add_argument("--ent-start", type=float, default=0.012)
     ap.add_argument("--ent-end", type=float, default=0.002)
     ap.add_argument("--ent-decay-rounds", type=int, default=0, help="Entropy decay horizon (0 = --rounds)")
+    ap.add_argument("--combat-ent-scale", type=float, default=1.0, help="Multiplier on combat entropy bonus relative to --ent-start/--ent-end (e.g. 0.5)")
+    ap.add_argument("--ema-decay", type=float, default=0.0, help="Per-optimizer-step EMA decay for TeacherV2 eval weights (0 = disabled, e.g. 0.998)")
     ap.add_argument("--gae-mode", type=str, default="single", choices=["single", "dual"])
     ap.add_argument("--shaping-hw-start", type=float, default=0.05, help="Smoothed frozen Heart-win rate threshold to begin decaying intermediate rewards")
     ap.add_argument("--shaping-hw-full", type=float, default=0.25, help="Smoothed frozen Heart-win rate at which intermediate rewards reach --shaping-min-scale")
@@ -2125,6 +2207,10 @@ def main() -> None:
     args = ap.parse_args()
     if args.combat_micro_batch is not None and args.combat_micro_batch < 1:
         ap.error("--combat-micro-batch must be positive")
+    if not math.isfinite(args.combat_ent_scale) or args.combat_ent_scale < 0.0:
+        ap.error("--combat-ent-scale must be finite and non-negative")
+    if not math.isfinite(args.ema_decay) or not (0.0 <= args.ema_decay < 1.0):
+        ap.error("--ema-decay must be finite and in [0.0, 1.0)")
     annealer = IntermediateRewardAnnealer(
         hw_start=args.shaping_hw_start,
         hw_full=args.shaping_hw_full,
@@ -2178,6 +2264,17 @@ def main() -> None:
             )
             expected_seeds = list(range(int(args.eval_seed), int(args.eval_seed) + int(args.eval_games)))
             assert [e["seed"] for e in ev0["episodes"]] == expected_seeds, "NO-SEARCH seed cohort mismatch!"
+            ev0_ema = None
+            if ck.get("teacher_ema") is not None:
+                ema_e = TeacherEMA(teacher_e, decay=float(ck["teacher_ema"].get("decay", 0.998)))
+                ema_e.load_state_dict(ck["teacher_ema"])
+                with ema_e.apply_to(teacher_e):
+                    ev0_ema = evaluate_stage2_whole_game(
+                        teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
+                        w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
+                        num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+                    )
+                assert [e["seed"] for e in ev0_ema["episodes"]] == expected_seeds, "NO-SEARCH-EMA seed cohort mismatch!"
             evw = None
             if args.w_max > 0:
                 evw = evaluate_stage2_whole_game(
@@ -2192,6 +2289,11 @@ def main() -> None:
                     f"  NO-SEARCH: A1={ev0['act1_clears']}/{ev0['games']} ({100*ev0['act1_clears']/ev0['games']:.1f}%) "
                     f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s)"
                 )
+                if ev0_ema is not None:
+                    msg += (
+                        f"\n  EMA-EVAL : A1={ev0_ema['act1_clears']}/{ev0_ema['games']} ({100*ev0_ema['act1_clears']/ev0_ema['games']:.1f}%) "
+                        f"A2={ev0_ema['act2_clears']} A3={ev0_ema['act3_clears']} HW={ev0_ema['heart_wins']} fl={ev0_ema['avg_floor']:.2f} rew={ev0_ema['avg_reward']:.4f} ({ev0_ema['wall_s']:.1f}s)"
+                    )
                 if evw is not None:
                     msg += (
                         f"\n  WAVE-WMT : A1={evw['act1_clears']}/{evw['games']} ({100*evw['act1_clears']/evw['games']:.1f}%) "
@@ -2211,6 +2313,8 @@ def main() -> None:
                         "num_threads": int(args.num_threads),
                         "no_search": ev0,
                     }
+                    if ev0_ema is not None:
+                        payload["no_search_ema"] = ev0_ema
                     if evw is not None:
                         payload["wave_wmt"] = evw
                     with open(args.eval_json, "w") as f:
@@ -2251,6 +2355,7 @@ def main() -> None:
         start_round = 1
         loaded_env_replay: dict[str, Any] | None = None
         loaded_rng_state: dict[str, Any] | None = None
+        loaded_ema_state: dict[str, Any] | None = None
         if args.init_from_ckpt:
             src_round = "?"
             if is_main:
@@ -2353,6 +2458,7 @@ def main() -> None:
                     opt_wmt.load_state_dict(ck["opt_wmt"])
                 eta = float(ck.get("eta", eta))
             start_round = int(ck["round"]) + 1
+            loaded_ema_state = ck.get("teacher_ema")
             loaded_env_replay = ck.get("env_replay")
             loaded_rng_state = {
                 "torch_rng": ck.get("torch_rng"),
@@ -2365,6 +2471,26 @@ def main() -> None:
         elif world_size > 1:
             _broadcast_module(teacher, src=0)
             _broadcast_module(ctrl, src=0)
+
+        # Auto-preserve EMA decay on resume when checkpoint saved teacher_ema and CLI left --ema-decay at 0.0
+        eff_ema_decay = float(args.ema_decay)
+        if eff_ema_decay == 0.0 and loaded_ema_state is not None:
+            saved_d = float(loaded_ema_state.get("decay", 0.998))
+            if math.isfinite(saved_d) and 0.0 < saved_d < 1.0:
+                eff_ema_decay = saved_d
+        if world_size > 1:
+            ed_t = torch.tensor([eff_ema_decay], dtype=torch.float64, device=device)
+            dist.broadcast(ed_t, src=0)
+            eff_ema_decay = float(ed_t.item())
+
+        teacher_ema: TeacherEMA | None = TeacherEMA(teacher, decay=eff_ema_decay) if eff_ema_decay > 0.0 else None
+        if teacher_ema is not None:
+            if is_main and loaded_ema_state is not None:
+                teacher_ema.load_state_dict(loaded_ema_state)
+            elif world_size == 1 and loaded_ema_state is not None:
+                teacher_ema.load_state_dict(loaded_ema_state)
+            if world_size > 1:
+                teacher_ema.broadcast(src=0)
 
         if args.compile_train and device.type == "cuda":
             teacher.enable_compiled_training()
@@ -2380,6 +2506,7 @@ def main() -> None:
                 f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
                 f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} "
                 f"critic=hl_gauss(64) shp={annealer.scale:.2f} (hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
+                f"c_ent_scale={args.combat_ent_scale:.2f} ema={eff_ema_decay:.4f} "
                 f"grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
                 f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round} "
                 f"backup={args.backup_mode} global1468={args.global_memory_readout} is_ppo={args.is_ppo_on_searched}",
@@ -2616,6 +2743,7 @@ def main() -> None:
 
             prog_ent = min(1.0, float(max(0, r - 1)) / max(1, ent_decay_rounds))
             cur_ent = args.ent_start + (args.ent_end - args.ent_start) * prog_ent
+            cur_combat_ent = cur_ent * args.combat_ent_scale
             t_upd = ppo_update_teacher_stage2(
                 teacher, opt_adam, opt_muon,
                 round_prefixes=pbank.round_prefixes,
@@ -2633,12 +2761,14 @@ def main() -> None:
                 respect_32g_caps=not args.no_32g_microbatch_caps,
                 upper_policy_weight=args.upper_policy_weight,
                 ent_coef=cur_ent,
+                combat_ent_coef=cur_combat_ent,
                 prior_distill_coef=args.prior_distill_coef,
                 is_ppo_on_searched=args.is_ppo_on_searched,
                 is_ratio_cap=args.is_ratio_cap,
                 group_by_prefix=not args.no_group_by_prefix,
                 rng_seed=args.seed + r * 997 + rank * 37,
                 world_size=world_size,
+                teacher_ema=teacher_ema,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -2782,7 +2912,9 @@ def main() -> None:
                 row = {
                     "round": r, "col_s": t_col, "upd_s": t_upd_s,
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
-                    "lr": cur_lr_t, "ent_coef": cur_ent, "shaping_scale": annealer.scale,
+                    "lr": cur_lr_t, "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
+                    "ema_updates": teacher_ema.updates if teacher_ema is not None else 0,
+                    "shaping_scale": annealer.scale,
                     "nodes": avg_nodes, "pct_zero": pct_z, "eta": cur_eta,
                     "ep_n": g_ep_n, "ep_fl": ep_fl,
                     "ep_reward_sum": g_ep_rew_sum, "ep_reward_mean": ep_rew_mean,
@@ -2854,6 +2986,23 @@ def main() -> None:
                         f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} p50={ev0['floor_p50']:.0f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s){shp_note}",
                         flush=True,
                     )
+                if teacher_ema is not None:
+                    with teacher_ema.apply_to(teacher):
+                        ev0_ema = evaluate_stage2_whole_game(
+                            teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
+                            w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
+                            num_threads=args.num_threads, rank=rank, world_size=world_size,
+                        )
+                    ev_rec["no_search_ema"] = ev0_ema
+                    if is_main:
+                        dfl = ev0_ema["avg_floor"] - ev0["avg_floor"]
+                        drew = ev0_ema["avg_reward"] - ev0["avg_reward"]
+                        print(
+                            f"  >>> [EVAL R{r:03d} EMA({teacher_ema.updates}) ] A1={ev0_ema['act1_clears']}/{ev0_ema['games']} ({100*ev0_ema['act1_clears']/ev0_ema['games']:.1f}%) "
+                            f"A2={ev0_ema['act2_clears']} A3={ev0_ema['act3_clears']} HW={ev0_ema['heart_wins']} fl={ev0_ema['avg_floor']:.2f} p50={ev0_ema['floor_p50']:.0f} rew={ev0_ema['avg_reward']:.4f} "
+                            f"(dfl={dfl:+.2f} drew={drew:+.4f}, {ev0_ema['wall_s']:.1f}s)",
+                            flush=True,
+                        )
                 if use_search_now:
                     evw = evaluate_stage2_whole_game(
                         teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
@@ -2887,6 +3036,7 @@ def main() -> None:
                         "mcfg": asdict(mcfg),
                         "wcfg": asdict(wcfg),
                         "teacher": teacher.state_dict(),
+                        "teacher_ema": teacher_ema.state_dict() if teacher_ema is not None else None,
                         "ctrl": ctrl.state_dict(),
                         "opt_adam": opt_adam.state_dict(),
                         "opt_muon": opt_muon.state_dict() if opt_muon is not None else None,
@@ -2928,6 +3078,7 @@ def main() -> None:
                                 "mcfg": asdict(mcfg),
                                 "wcfg": asdict(wcfg),
                                 "teacher": teacher.state_dict(),
+                                "teacher_ema": teacher_ema.state_dict() if teacher_ema is not None else None,
                                 "ctrl": ctrl.state_dict(),
                                 "eta": eta,
                             },
