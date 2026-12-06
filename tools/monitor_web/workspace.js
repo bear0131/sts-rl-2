@@ -4,8 +4,17 @@ const workspace = (() => {
     ['search', '搜索与探针'], ['system', '速度与资源'], ['all', '全部指标']
   ]);
   const params = new URLSearchParams(location.search);
+  const rawFrom = params.get('from') || '';
+  const returnReportUrl = /^\/(?!\/)/.test(rawFrom) ? rawFrom : (document.body.dataset.reportHome || '');
   let group = groups.has(params.get('group')) ? params.get('group') : 'overview';
-  let restore = history.state?.workspace || {y: Number(params.get('y')) || 0};
+  let savedY = Number(params.get('y')) || 0;
+  try {
+    if (!savedY) {
+      const ss = Number(sessionStorage.getItem('ws.returnScroll') || '0');
+      if (ss > 0) { savedY = ss; sessionStorage.removeItem('ws.returnScroll'); }
+    }
+  } catch {}
+  let restore = history.state?.workspace || {y: savedY};
   let cards = [], firstSync = true, fetching = false;
   const navLink = () => document.querySelector('header a[href^="/trajectories"]');
 
@@ -28,6 +37,7 @@ const workspace = (() => {
       else url.searchParams.set(key,value);
     }
     url.searchParams.delete('y');
+    if (returnReportUrl && rawFrom) url.searchParams.set('from', returnReportUrl);
     if (state) {
       url.searchParams.set('run',state.run_id);
       if (state.run_id !== comparisonContext.run_id) url.searchParams.set('compare',comparisonContext.run_id);
@@ -168,10 +178,36 @@ const workspace = (() => {
     applyFilters(); saveUrl();
     if (state) renderCurves();
   }
+  function renderMobileHero() {
+    const hero = $('ws-mobile-hero');
+    if (!hero || !state) return;
+    const now = Date.now() / 1000;
+    const status = timelineActivity(state.training_activity, now);
+    const statusText = activityLabels[status] || '待确认';
+    const last = state.rows?.at(-1);
+    const round = last?.rollout_round;
+    const latestEval = state.rows?.findLast(r => r['v2/eval_games'] > 0);
+    const evalHw = latestEval && Number.isFinite(latestEval['v2/eval_heart_wins_rate'])
+      ? '冻结碎心 ' + (100 * latestEval['v2/eval_heart_wins_rate']).toFixed(1) + '% (R' + latestEval.rollout_round + ')'
+      : null;
+    const trainHw = last && Number.isFinite(last.training_win_rate)
+      ? '训练碎心 ' + (100 * last.training_win_rate).toFixed(1) + '%'
+      : '暂无碎心';
+    const act2 = latestEval && Number.isFinite(latestEval['v2/eval_act2_clears_rate'])
+      ? ' · A2 ' + (100 * latestEval['v2/eval_act2_clears_rate']).toFixed(1) + '%'
+      : '';
+    hero.dataset.activity = status;
+    hero.querySelector('.ws-mh-name').textContent = state.shortName || state.label || state.run_id;
+    hero.querySelector('.ws-mh-status span').textContent = statusText;
+    hero.querySelector('.ws-mh-round').textContent = round ? 'R' + round : '等待首轮';
+    hero.querySelector('.ws-mh-heart').textContent = (evalHw || trainHw) + act2;
+    hero.hidden = false;
+  }
   function synced() {
     const label = state.label || state.run_id;
     $('workspace-title').textContent = label;
     $('run').textContent = state.run_id;
+    renderMobileHero();
     renderTimeline();
     saveUrl();
     if (!firstSync) return;
@@ -198,7 +234,9 @@ const workspace = (() => {
     const shell = document.createElement('div');
     shell.className = 'ws-shell';
     shell.innerHTML = '<aside class="ws-sidebar" aria-label="训练和指标"><div class="ws-side-title">训练</div><div id="side-run"></div><div id="compare-slot"></div><div class="ws-side-title ws-group-heading">指标分组</div><div id="group-list"></div></aside>'
-      + '<main class="ws-main"><div class="ws-heading"><div><h1 id="workspace-title">训练监控</h1><div id="run-slot"></div></div><div id="status-slot"></div></div><nav id="training-timeline" aria-label="近期开训顺序，由旧到新" hidden></nav><div id="kpi-slot"></div>'
+      + '<main class="ws-main"><div class="ws-heading"><div><h1 id="workspace-title">训练监控</h1><div id="run-slot"></div></div><div id="status-slot"></div></div>'
+      + '<div id="ws-mobile-hero" class="ws-mobile-hero" hidden><div class="ws-mh-top"><strong class="ws-mh-name"></strong><span class="ws-mh-status"><i aria-hidden="true"></i><span></span></span></div><div class="ws-mh-metrics"><span class="ws-mh-round"></span><span class="ws-mh-heart"></span></div></div>'
+      + '<nav id="training-timeline" aria-label="近期开训顺序，由旧到新" hidden></nav><div id="kpi-slot"></div>'
       + '<details id="machine-panel" class="ws-detail"><summary>训练机器与统计口径</summary></details>'
       + '<div class="ws-charts-head"><div><h2 id="section-title"></h2><span id="panel-count"></span></div><div class="ws-tools"><label class="ws-mobile-label">分组<select id="group-mobile"></select></label><input id="panel-query" type="search" placeholder="搜索指标…" aria-label="按指标名称或日志字段搜索"><span id="axis-slot"></span><span id="range-slot"></span></div></div>'
       + '<p id="section-note"></p><div id="plots-slot"></div><p id="panel-empty" hidden>当前范围没有匹配的图表。</p><div id="extra-slot"></div><details id="history-panel" class="ws-detail"><summary>历史数据与统计说明</summary></details></main>';
@@ -218,11 +256,20 @@ const workspace = (() => {
     oldHeader.className='ws-bar';
     oldHeader.innerHTML='<span class="ws-brand"><i aria-hidden="true"></i>尖塔训练台</span><nav aria-label="主导航"><a href="/" aria-current="page">训练曲线</a></nav>';
     const nav=oldHeader.querySelector('nav');
+    if (returnReportUrl) {
+      const backReport = document.createElement('a');
+      backReport.href = returnReportUrl;
+      backReport.textContent = '← 返回报告';
+      backReport.className = 'ws-return-report';
+      nav.prepend(backReport);
+    }
+    const isReportHost = document.body.dataset.reportSite === 'true' || Boolean(returnReportUrl);
     const deck=links.find(a=>a.getAttribute('href')==='/trajectories');
     const sim=links.find(a=>a.getAttribute('href')==='/simulator');
     deck.textContent='卡组与遗物'; nav.append(deck);
-    if(sim){sim.textContent='实战模拟器';nav.append(sim);}
-    const log=links.find(a=>a.id==='worklog-link'); log.textContent='工作日志';nav.append(log);
+    if(sim && !isReportHost){sim.textContent='实战模拟器';nav.append(sim);}
+    const log=links.find(a=>a.id==='worklog-link');
+    if(log && !isReportHost){log.textContent='工作日志';nav.append(log);}
     document.body.classList.add('workspace-page');
     for (const [key,label] of groups) {
       const button=document.createElement('button');
@@ -250,6 +297,7 @@ const workspace = (() => {
     applyFilters();
     deck.addEventListener('click',()=>{
       remember();
+      try { if (scrollY > 0) sessionStorage.setItem('ws.returnScroll', String(Math.round(scrollY))); } catch {}
       const url = new URL(deck.href);
       if(scrollY)url.searchParams.set('y',Math.round(scrollY));
       deck.href=url.pathname+url.search;

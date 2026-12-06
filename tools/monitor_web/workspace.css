@@ -49,6 +49,7 @@ body.workspace-page,body.inventory-page {
 .ws-heading h1,.inventory-intro h1 {margin:0;font-size:clamp(19px,2vw,27px);font-weight:650;line-height:1.35;letter-spacing:-.025em}
 #run-slot p {font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--ws-secondary);margin:5px 0 0;overflow-wrap:anywhere}
 #status-slot {max-width:100%}
+.ws-mobile-hero {display:none}
 #training-timeline {display:flex;margin:12px 0 2px;padding:20px 0 0;max-width:920px}
 #training-timeline button {flex:1 1 0;min-width:0;position:relative;text-align:left;border:0;border-radius:4px;
   background:none;color:var(--ws-secondary);padding:0 4px 4px 2px;cursor:pointer;font:inherit}
@@ -165,6 +166,22 @@ html:has(.inventory-page) {color-scheme:dark;background:var(--ws-bg)}
   #compare-slot:has(details[open]) {width:100%}
   .ws-main {padding:16px 12px 30px}
   .ws-heading {gap:3px}
+  .ws-mobile-hero {display:grid;gap:6px;margin:10px 0 6px;padding:10px 12px;border:1px solid var(--ws-line);
+    border-left:3px solid var(--ws-accent);border-radius:7px;background:var(--ws-panel)}
+  .ws-mh-top,.ws-mh-metrics {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .ws-mh-name {font-size:14px;font-weight:650;color:var(--ws-text)}
+  .ws-mh-status {display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600}
+  .ws-mh-status i {box-sizing:border-box;width:9px;height:9px;border:2px solid currentColor;display:inline-block}
+  .ws-mobile-hero[data-activity=running] .ws-mh-status {color:#81e4ba}
+  .ws-mobile-hero[data-activity=running] .ws-mh-status i {background:currentColor;border-radius:50%}
+  .ws-mobile-hero[data-activity=stopped] .ws-mh-status {color:#9aa8b6}
+  .ws-mobile-hero[data-activity=stopped] .ws-mh-status i {background:currentColor;border-radius:1px}
+  .ws-mobile-hero[data-activity=pending] .ws-mh-status {color:#91c5fc}
+  .ws-mobile-hero[data-activity=pending] .ws-mh-status i {border-radius:50%;border-style:dashed}
+  .ws-mobile-hero[data-activity=unknown] .ws-mh-status {color:#efbe70}
+  .ws-mobile-hero[data-activity=unknown] .ws-mh-status i {transform:rotate(45deg)}
+  .ws-mh-round {font:650 13px ui-monospace,Consolas,monospace;color:var(--ws-accent)}
+  .ws-mh-heart {font-size:12px;color:var(--ws-secondary)}
   #training-timeline {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px 4px;padding-top:2px}
   #training-timeline button {padding:2px 4px 3px 6px;border-left:2px solid var(--ws-line)}
   #training-timeline button[aria-pressed=true] {border-left-color:var(--ws-accent);background:#1b2b2a}

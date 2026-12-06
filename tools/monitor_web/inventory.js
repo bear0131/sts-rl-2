@@ -19,12 +19,13 @@ for (const [id,key] of Object.entries(deckFields)) {
   });
 }
 const deckHeader=document.querySelector('header'), back=$('back-curves');
-const compare=new URL(location.href).searchParams.get('compare');
-if (compare) {
-  const url=new URL(back.href);
-  url.searchParams.set('compare',compare);
-  back.href=url.pathname+url.search;
+const curParams=new URL(location.href).searchParams;
+const backUrl=new URL(back.href);
+for (const key of ['compare','from','y']) {
+  const val=curParams.get(key);
+  if (val) backUrl.searchParams.set(key,val);
 }
+back.href=backUrl.pathname+backUrl.search;
 document.body.classList.add('inventory-page');
 const intro=document.createElement('div');
 intro.className='inventory-intro';
@@ -32,7 +33,9 @@ intro.innerHTML='<h1>卡组与遗物</h1>';
 intro.append($('run'));
 deckHeader.after(intro);
 deckHeader.className='ws-bar';
-deckHeader.innerHTML='<span class="ws-brand"><i aria-hidden="true"></i>尖塔训练台</span><nav aria-label="主导航"><a href="/trajectories" aria-current="page">卡组与遗物</a><a href="/simulator">实战模拟器</a><a href="/worklog">工作日志</a></nav>';
+const isReportHost=document.body.dataset.reportSite==='true'||Boolean(curParams.get('from'));
+deckHeader.innerHTML='<span class="ws-brand"><i aria-hidden="true"></i>尖塔训练台</span><nav aria-label="主导航"><a href="/trajectories" aria-current="page">卡组与遗物</a>'
+  +(isReportHost?'':'<a href="/simulator">实战模拟器</a><a href="/worklog">工作日志</a>')+'</nav>';
 const deckNav=deckHeader.querySelector('nav');
 deckNav.firstElementChild.href=location.href;
 deckNav.firstElementChild.onclick=e=>{if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey)e.preventDefault();};

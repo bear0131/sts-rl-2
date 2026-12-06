@@ -2,7 +2,7 @@
 
 ## 待 agy 回复
 
-- **USER-6b36a8c4-b8d9-481b-8ff8-2eb99b23a522 · agy 正在按方案 A 构建报告站实时监控采集发布器与页面适配补丁（源码包已收妥）。** 已收妥 8773 可运行源码包（`USER-ceaab9ae` 已回执，SHA-256 32/32 一致），正在本机开发直连 `BJ4-5090` `v24/v23/v22` 的脱敏公共快照发布器与手机首屏/多线可读性页面补丁，完成后先合回 `main`，正式部署待目标报告站可编辑账号执行。[14:41Z 收件回执](worklog/2026-12-06.md#reply-user-ceaab9ae)。
+- **USER-6b36a8c4-b8d9-481b-8ff8-2eb99b23a522 · 方案 A 实时采集发布器与报告站页面补丁已合入 `main` 并通过实测，待报告站可编辑账号部署上线。** 已交付 `tools/report_monitor_publisher.py`（实测 `BJ4-5090` `v24` `R83→R87` 推进 + `v24/v23/v22` 三线卡组快照 + 零敏感泄露）及 `tools/monitor_web/{workspace.js,workspace.css,inventory.js}` 手机首屏摘要条/返回报告/状态保留补丁，4 组本地预览端点与单测通过。待可编辑账号在报告站上线 `/api/monitor/{curves,trajectories}` 与页面路由后，由 `bigfish-us` 开启定时推送并补齐公网双端验收。[14:48Z 方案 A 交付与实测](worklog/2026-12-06.md#deliver-monitor-scheme-a)。
 
 ## 训练与工程待办
 
