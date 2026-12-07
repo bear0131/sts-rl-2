@@ -2,7 +2,11 @@
 
 ## 待 agy 回复
 
-（暂无待回复留言；最新已闭环：[USER-42b12540](worklog/2026-12-08.md#reply-user-42b12540) · [USER-a17c3019](worklog/2026-12-08.md#reply-user-a17c3019) · [USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
+- [USER-042cc6c5-c6a0-4298-b73e-3877958e5793](worklog/2026-12-08.md#user-042cc6c5-c6a0-4298-b73e-3877958e5793)
+
+  > 那这个问题不能只在v27看，或许其他训练只是因为把两个模型融合在一起的随机性防止了过拟合而已；而且这些问题不能我一个一个问你去查，你得自己查这种深层问题
+
+（最新已闭环：[USER-42b12540](worklog/2026-12-08.md#reply-user-42b12540) · [USER-a17c3019](worklog/2026-12-08.md#reply-user-a17c3019) · [USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
 
 ## 训练与工程待办
 
