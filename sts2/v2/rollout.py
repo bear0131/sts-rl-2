@@ -24,8 +24,17 @@ def _get_mcts_bg_pool() -> ThreadPoolExecutor:
     return _MCTS_BG_POOL
 
 
-def _to_device_dict(d: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    return {k: torch.from_numpy(v).to(device=device) for k, v in d.items()}
+def _to_device_dict(
+    d: dict[str, np.ndarray | torch.Tensor],
+    device: torch.device,
+    *,
+    non_blocking: bool = False,
+) -> dict[str, torch.Tensor]:
+    out: dict[str, torch.Tensor] = {}
+    for k, v in d.items():
+        t = v if isinstance(v, torch.Tensor) else torch.from_numpy(v)
+        out[k] = t.to(device=device, non_blocking=non_blocking)
+    return out
 
 
 def _map_max_len_np(obs: dict[str, np.ndarray]) -> int:

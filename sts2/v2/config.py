@@ -26,6 +26,7 @@ class ModelConfig:
     # Observation dimensions (None -> use live native C constants)
     player_flt_dim: int | None = None
     select_task_vocab: int | None = None
+    card_meta_dim: int | None = None
 
 
 @dataclass

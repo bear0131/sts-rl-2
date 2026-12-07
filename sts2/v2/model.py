@@ -14,17 +14,24 @@ from .prefix_attn import indexed_prefix_sdpa
 from .hl_gauss import HLGaussHead
 
 
+def _to_autocast_dtype(x: torch.Tensor) -> torch.Tensor:
+    """Keep the residual stream in the active CUDA autocast dtype (e.g. BF16) instead of FP32."""
+    if x.is_cuda and torch.is_autocast_enabled("cuda"):
+        return x.to(dtype=torch.get_autocast_dtype("cuda"))
+    return x
+
+
 @dataclass
 class PrefixCache:
-    """Cached per-layer Static Prefix (S) K/V + final hidden states + validity mask."""
-    s_hidden: torch.Tensor              # [B, S, d_model]
+    """Cached per-layer Static Prefix (S) K/V + optional final hidden states + validity mask."""
+    s_hidden: torch.Tensor | None       # [B, S, d_model] or None when Student is unused
     k_layers: list[torch.Tensor]        # list of [B, H, S, hd]
     v_layers: list[torch.Tensor]        # list of [B, H, S, hd]
     s_valid: torch.Tensor               # [B, S] bool
 
     def gather(self, indices: torch.Tensor) -> "PrefixCache":
         return PrefixCache(
-            s_hidden=self.s_hidden.index_select(0, indices),
+            s_hidden=None if self.s_hidden is None else self.s_hidden.index_select(0, indices),
             k_layers=[k.index_select(0, indices) for k in self.k_layers],
             v_layers=[v.index_select(0, indices) for v in self.v_layers],
             s_valid=self.s_valid.index_select(0, indices),
@@ -360,6 +367,19 @@ class TeacherV2(nn.Module):
         self.room_emb = nn.Embedding(C.ROOM_VOCAB, 32)
         self.player_flt_dim = int(cfg.player_flt_dim) if getattr(cfg, "player_flt_dim", None) is not None else int(C.PLAYER_FLT_DIM)
         self.select_task_vocab = int(cfg.select_task_vocab) if getattr(cfg, "select_task_vocab", None) is not None else int(C.SELECT_TASK_VOCAB)
+        native_meta_dim = int(getattr(C, "CARD_META_DIM", 0))
+        self.card_meta_dim = int(cfg.card_meta_dim) if getattr(cfg, "card_meta_dim", None) is not None else native_meta_dim
+        if self.card_meta_dim > 0:
+            if not hasattr(C, "card_static_meta_table"):
+                raise RuntimeError(
+                    f"TeacherV2 requires card_meta_dim={self.card_meta_dim} but native module lacks card_static_meta_table(); rebuild sts_v2_native."
+                )
+            meta_tbl = torch.from_numpy(C.card_static_meta_table()).float()
+            if meta_tbl.shape[-1] != self.card_meta_dim:
+                raise RuntimeError(f"CARD_META_DIM mismatch: table has {meta_tbl.shape[-1]}, config wants {self.card_meta_dim}")
+            self.register_buffer("_card_meta_table", meta_tbl, persistent=False)
+        else:
+            self._card_meta_table = None
         self.select_task_emb = nn.Embedding(self.select_task_vocab, 32)
         self.neow_bonus_emb = nn.Embedding(C.NEOW_BONUS_VOCAB, 32)
         self.neow_drawback_emb = nn.Embedding(C.NEOW_DRAWBACK_VOCAB, 16)
@@ -373,7 +393,7 @@ class TeacherV2(nn.Module):
         self.seltype_emb = nn.Embedding(12, 16)
         run_emb_dim = 16 + 16 + 48 + 24 + 48 + 16 + 16
         self.run_proj = SplitTokenProj(run_emb_dim, C.RUN_FLT_DIM, d)
-        self.deck_proj = SplitTokenProj(128, C.DECK_FLT_DIM, d, upg_idx=0)
+        self.deck_proj = SplitTokenProj(128, C.DECK_FLT_DIM + self.card_meta_dim, d, upg_idx=0)
         self.relic_proj = nn.Linear(64, d)
         self.map_dag = MapDAGEncoderV2(self.room_emb, d)
 
@@ -386,7 +406,7 @@ class TeacherV2(nn.Module):
 
         # Combat Board B encoders
         self.select_zone_emb = nn.Embedding(8, 16)
-        self.player_proj = SplitTokenProj(32 + 16, self.player_flt_dim + 3, d)
+        self.player_proj = SplitTokenProj(32 + 16, self.player_flt_dim + 3, d, flt_target_std=0.15)
         self.hand_proj = SplitTokenProj(128, C.HAND_FLT_DIM, d, upg_idx=0)
         self.enemy_slot_emb = nn.Embedding(5, d)
         en_emb_dim = 64 + 48 * 3 + 16
@@ -417,6 +437,10 @@ class TeacherV2(nn.Module):
         self.upper_obj_ent2_card = nn.Linear(128, d, bias=False)
         self.upper_obj_ent2_relic = nn.Linear(64, d, bias=False)
         self.upper_obj_ent2_pot = nn.Linear(64, d, bias=False)
+        if self.card_meta_dim > 0:
+            self.upper_obj_card_meta_proj = nn.Linear(self.card_meta_dim, d, bias=False)
+        else:
+            self.upper_obj_card_meta_proj = None
         # +1 explicit card-upgrade boolean for CARD_REWARD / SHOP_CARD / CARD_SELECT / card-event options
         self.upper_obj_base = SplitTokenProj(32 + 32, C.UPPER_OBJ_FLT_DIM + 1, d)
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
@@ -477,13 +501,33 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.budget_head[-1].weight)
         nn.init.zeros_(self.budget_head[-1].bias)
 
-        # Direct Map-DAG node -> MAP action binding
+        # Direct Map-DAG node -> MAP action binding (standard 1/sqrt(d) init prevents rank collapse)
         self.map_act_norm = FastRMSNorm(d)
         self.map_act_proj = nn.Linear(d, d, bias=False)
-        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=0.02 / math.sqrt(d))
+        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=1.0 / math.sqrt(d))
 
         # Direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
         self.card_sel_task_emb = nn.Embedding(12, d)
+
+        # V2-MRI-RESCALE: scale Pre-Norm residual output projections by 1/sqrt(2*L)
+        res_scale = 1.0 / math.sqrt(2.0 * max(1, cfg.n_layers))
+        for blk in self.blocks:
+            with torch.no_grad():
+                blk.proj.weight.mul_(res_scale)
+                blk.w2.weight.mul_(res_scale)
+        # Match MapDAGEncoderV2 output scale to deck/relic token projections (~0.06 RMS instead of ~0.35)
+        nn.init.normal_(self.map_dag.out_proj[-1].weight, mean=0.0, std=0.06 / math.sqrt(d))
+        if self.map_dag.out_proj[-1].bias is not None:
+            nn.init.zeros_(self.map_dag.out_proj[-1].bias)
+
+        flt_projs: list[nn.Linear] = [
+            self.hp_cur_proj,
+            self.hp_max_proj,
+            self.res_proj,
+            self.combat_act_flt_proj,
+        ]
+        if self.upper_obj_card_meta_proj is not None:
+            flt_projs.append(self.upper_obj_card_meta_proj)
 
         _apply_clean_embed_and_proj_init(
             self,
@@ -501,12 +545,7 @@ class TeacherV2(nn.Module):
                 self.upper_obj_ent2_relic,
                 self.upper_obj_ent2_pot,
             ),
-            pure_flt_projs=(
-                self.hp_cur_proj,
-                self.hp_max_proj,
-                self.res_proj,
-                self.combat_act_flt_proj,
-            ),
+            pure_flt_projs=tuple(flt_projs),
         )
 
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
@@ -539,7 +578,13 @@ class TeacherV2(nn.Module):
         deck_id = obs["deck_id"].long().clamp(0, C.CARD_VOCAB - 1)
         deck_flt = obs["deck_flt"].float()
         deck_ce = self.card_emb(deck_id)
-        deck_tok = self.deck_proj(torch.cat([deck_ce, deck_flt], dim=-1)) + self._role(self.ROLE_DECK, dev)
+        if self._card_meta_table is not None:
+            deck_upg = (deck_flt[..., 0] > 0.01).long()
+            deck_meta = self._card_meta_table[deck_id, deck_upg]
+            deck_flt_in = torch.cat([deck_flt, deck_meta], dim=-1)
+        else:
+            deck_flt_in = deck_flt
+        deck_tok = self.deck_proj(torch.cat([deck_ce, deck_flt_in], dim=-1)) + self._role(self.ROLE_DECK, dev)
         deck_valid = _idx_valid(obs["n_deck"].long(), deck_id.shape[1])
 
         relic_id = obs["relic_id"].long().clamp(0, C.RELIC_VOCAB - 1)
@@ -548,19 +593,16 @@ class TeacherV2(nn.Module):
 
         map_room = obs["map_room"].long().clamp(0, C.ROOM_VOCAB - 1)
         map_flt = obs["map_flt"].float()
-        if B >= 2:
-            if self.training:
-                comp_dag = self.__dict__.get("_compiled_train_map_dag")
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                wkey = "_compiled_train_map_dag"
-            else:
-                comp_dag = self.__dict__.get("_compiled_map_dag")
-                warmed = self.__dict__.get("_compiled_warmed")
-                wkey = "_compiled_map_dag"
+        if self.training:
+            comp_dag = self.__dict__.get("_compiled_train_map_dag")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_map_dag"
         else:
+            comp_dag = self.__dict__.get("_compiled_map_dag")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_map_dag"
+        if comp_dag is not None and warmed is not None and wkey not in warmed and B < 2:
             comp_dag = None
-            warmed = None
-            wkey = ""
         if comp_dag is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
@@ -609,25 +651,25 @@ class TeacherV2(nn.Module):
         self,
         prefix_obs: dict[str, torch.Tensor],
         map_max_len: int | None = None,
+        *,
+        need_hidden: bool = True,
     ) -> PrefixCache:
         """Encode Static Prefix S once per combat room and cache K/V across all layers."""
         x, s_valid = self._build_static_tokens(prefix_obs, map_max_len=map_max_len)
+        x = _to_autocast_dtype(x)
         # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
         allow = _make_safe_key_mask(s_valid)
 
-        if x.shape[0] >= 2:
-            if self.training:
-                comp_pb = self.__dict__.get("_compiled_train_prefix_blocks")
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                wkey = "_compiled_train_prefix_blocks"
-            else:
-                comp_pb = self.__dict__.get("_compiled_prefix_blocks")
-                warmed = self.__dict__.get("_compiled_warmed")
-                wkey = "_compiled_prefix_blocks"
+        if self.training:
+            comp_pb = self.__dict__.get("_compiled_train_prefix_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_prefix_blocks"
         else:
+            comp_pb = self.__dict__.get("_compiled_prefix_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_prefix_blocks"
+        if comp_pb is not None and warmed is not None and wkey not in warmed and x.shape[0] < 2:
             comp_pb = None
-            warmed = None
-            wkey = ""
         if comp_pb is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
@@ -639,7 +681,7 @@ class TeacherV2(nn.Module):
             out = comp_pb(x, allow)
             n = len(self.blocks)
             return PrefixCache(
-                s_hidden=out[0],
+                s_hidden=out[0] if need_hidden else None,
                 k_layers=list(out[1 : 1 + n]),
                 v_layers=list(out[1 + n :]),
                 s_valid=s_valid,
@@ -651,7 +693,7 @@ class TeacherV2(nn.Module):
             x, k, v = blk(x, attn_mask=allow, return_kv=True)
             k_layers.append(k)
             v_layers.append(v)
-        return PrefixCache(s_hidden=x, k_layers=k_layers, v_layers=v_layers, s_valid=s_valid)
+        return PrefixCache(s_hidden=x if need_hidden else None, k_layers=k_layers, v_layers=v_layers, s_valid=s_valid)
 
     def forward_exit(
         self,
@@ -667,7 +709,7 @@ class TeacherV2(nn.Module):
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
-        x = torch.cat([r_tok, v_tok], dim=1)  # [B, R+1, D]
+        x = _to_autocast_dtype(torch.cat([r_tok, v_tok], dim=1))  # [B, R+1, D]
         Q = R + 1
         S = prefix.s_valid.shape[1]
 
@@ -677,19 +719,16 @@ class TeacherV2(nn.Module):
         allow[:, :, :R, S + R] = False  # R does not attend to value_token
         allow = _make_safe_mask(allow)
 
-        if B >= 2:
-            if self.training:
-                comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                wkey = "_compiled_train_combat_blocks"
-            else:
-                comp_cb = self.__dict__.get("_compiled_combat_blocks")
-                warmed = self.__dict__.get("_compiled_warmed")
-                wkey = "_compiled_combat_blocks"
+        if self.training:
+            comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_combat_blocks"
         else:
+            comp_cb = self.__dict__.get("_compiled_combat_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_combat_blocks"
+        if comp_cb is not None and warmed is not None and wkey not in warmed and B < 2:
             comp_cb = None
-            warmed = None
-            wkey = ""
         if comp_cb is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
@@ -734,6 +773,9 @@ class TeacherV2(nn.Module):
         is_pot = (kind == 4) | (kind == 14) | (kind == 17)
 
         e1_card = self.upper_obj_ent1_card(self.card_emb(ent1.clamp(0, C.CARD_VOCAB - 1)))
+        if self._card_meta_table is not None and self.upper_obj_card_meta_proj is not None:
+            e1_upg = (flt[..., 1] > 0.01).long()
+            e1_card = e1_card + self.upper_obj_card_meta_proj(self._card_meta_table[ent1.clamp(0, C.CARD_VOCAB - 1), e1_upg])
         e1_relic = self.upper_obj_ent1_relic(self.relic_emb(ent1.clamp(0, C.RELIC_VOCAB - 1)))
         e1_pot = self.upper_obj_ent1_pot(self.potion_emb(ent1.clamp(0, C.POTION_VOCAB - 1)))
         e1_misc = self.upper_obj_ent1_misc(ent1.clamp(0, 63))
@@ -758,9 +800,13 @@ class TeacherV2(nn.Module):
         is_ev_relic = is_event & (ev_tag > 1.5) & (ev_tag < 2.5)
         is_ev_pot = is_event & (ev_tag > 2.5)
         is_ent2_semantic = is_neow | is_ev_card | is_ev_relic | is_ev_pot
+        e2_card = self.upper_obj_ent2_card(self.card_emb(ent2.clamp(0, C.CARD_VOCAB - 1)))
+        if self._card_meta_table is not None and self.upper_obj_card_meta_proj is not None:
+            e2_upg = (flt[..., 4] > 0.01).long()
+            e2_card = e2_card + self.upper_obj_card_meta_proj(self._card_meta_table[ent2.clamp(0, C.CARD_VOCAB - 1), e2_upg])
         e2_sem = (
             self.upper_obj_neow_drawback(self.neow_drawback_emb(ent2.clamp(0, C.NEOW_DRAWBACK_VOCAB - 1))) * is_neow.unsqueeze(-1)
-            + self.upper_obj_ent2_card(self.card_emb(ent2.clamp(0, C.CARD_VOCAB - 1))) * is_ev_card.unsqueeze(-1)
+            + e2_card * is_ev_card.unsqueeze(-1)
             + self.upper_obj_ent2_relic(self.relic_emb(ent2.clamp(0, C.RELIC_VOCAB - 1))) * is_ev_relic.unsqueeze(-1)
             + self.upper_obj_ent2_pot(self.potion_emb(ent2.clamp(0, C.POTION_VOCAB - 1))) * is_ev_pot.unsqueeze(-1)
         )
@@ -816,12 +862,11 @@ class TeacherV2(nn.Module):
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
-        x = torch.cat([s_tok, r_tok, o_tok, a_tok, v_tok], dim=1)
+        x = _to_autocast_dtype(torch.cat([s_tok, r_tok, o_tok, a_tok, v_tok], dim=1))
         all_valid = torch.cat([s_valid, r_valid, o_valid, a_valid, v_valid], dim=1)
         T = S + R + O + K + 1
 
         # Block-causal mask with strict critic isolation (V never attends to A!)
-        q_pos = torch.arange(T, device=dev)
         # Assign block ids: S=0, R=1, O=2, A=3, V=4
         blk_id = torch.empty(T, dtype=torch.long, device=dev)
         blk_id[:S] = 0
@@ -837,19 +882,16 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & all_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        if B >= 2:
-            if self.training:
-                comp_ub = self.__dict__.get("_compiled_train_upper_blocks")
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                wkey = "_compiled_train_upper_blocks"
-            else:
-                comp_ub = self.__dict__.get("_compiled_upper_blocks")
-                warmed = self.__dict__.get("_compiled_warmed")
-                wkey = "_compiled_upper_blocks"
+        if self.training:
+            comp_ub = self.__dict__.get("_compiled_train_upper_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_upper_blocks"
         else:
+            comp_ub = self.__dict__.get("_compiled_upper_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_upper_blocks"
+        if comp_ub is not None and warmed is not None and wkey not in warmed and B < 2:
             comp_ub = None
-            warmed = None
-            wkey = ""
         if comp_ub is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
@@ -995,7 +1037,7 @@ class TeacherV2(nn.Module):
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
-        x = torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1)
+        x = _to_autocast_dtype(torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1))
         Q = NB + NR + K + 1
         key_valid = torch.cat([prefix.s_valid, b_valid, r_valid, a_valid, v_valid], dim=1)
 
@@ -1019,19 +1061,16 @@ class TeacherV2(nn.Module):
         allow = causal[None, None, :, :] & key_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
-        if B >= 2:
-            if self.training:
-                comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
-                warmed = self.__dict__.get("_compiled_train_warmed")
-                wkey = "_compiled_train_combat_blocks"
-            else:
-                comp_cb = self.__dict__.get("_compiled_combat_blocks")
-                warmed = self.__dict__.get("_compiled_warmed")
-                wkey = "_compiled_combat_blocks"
+        if self.training:
+            comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_combat_blocks"
         else:
+            comp_cb = self.__dict__.get("_compiled_combat_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_combat_blocks"
+        if comp_cb is not None and warmed is not None and wkey not in warmed and B < 2:
             comp_cb = None
-            warmed = None
-            wkey = ""
         if comp_cb is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
@@ -1088,7 +1127,7 @@ class TeacherV2(nn.Module):
         any_seen = (search_feats[..., 7].amax(dim=-1, keepdim=True) > 0.5).float()  # [B, 1]
 
         s_emb = self.search_feat_proj(search_feats.to(dtype=action_hidden.dtype))
-        seq = torch.cat([root_summary.unsqueeze(1), action_hidden + s_emb], dim=1)  # [B, 1+K, D]
+        seq = _to_autocast_dtype(torch.cat([root_summary.unsqueeze(1), action_hidden + s_emb], dim=1))  # [B, 1+K, D]
         valid = torch.cat([torch.ones((B, 1), dtype=torch.bool, device=dev), legal_mask], dim=1)
         allow = _make_safe_key_mask(valid)
 
@@ -2011,6 +2050,12 @@ def load_v2_checkpoint_agent(
         m_raw["select_task_vocab"] = int(sd["teacher.select_task_emb.weight"].shape[0])
     if m_raw.get("player_flt_dim") is None and "teacher.player_proj.flt_proj.weight" in sd:
         m_raw["player_flt_dim"] = int(sd["teacher.player_proj.flt_proj.weight"].shape[1]) - 3
+    if m_raw.get("card_meta_dim") is None:
+        m_raw["card_meta_dim"] = (
+            int(sd["teacher.upper_obj_card_meta_proj.weight"].shape[1])
+            if "teacher.upper_obj_card_meta_proj.weight" in sd
+            else 0
+        )
     mcfg = ModelConfig(**m_raw)
     agent = AgentV2(mcfg).to(device)
     agent.load_state_dict(sd, strict=True)

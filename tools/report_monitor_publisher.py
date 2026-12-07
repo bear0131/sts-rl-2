@@ -52,6 +52,16 @@ _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]
 # Default Beijing Stage 2 runs (v25b live primary + v25, v24, v23 & v22 historical comparisons)
 DEFAULT_BEIJING_RUNS = (
     {
+        "run_id": "stage2_ddp4_v26_600m_balanced_meta_ppo",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v26_600m_balanced_meta_ppo",
+        "label": "北京 v26 600M 平衡主干+卡面",
+        "short_name": "北京 v26 600M",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
         "run_id": "stage2_ddp4_v25b_high_density_ema_pure_ppo",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v25b_high_density_ema_pure_ppo",
         "label": "北京 v25b 高频稳态 EMA",

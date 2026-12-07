@@ -399,13 +399,17 @@ def scheduled_stage2_lr_scale(
     warmup_rounds: int = 0,
     decay_rounds: int = 0,
     min_lr_ratio: float = 0.15,
+    decay_start_round: int = 0,
 ) -> float:
-    """Linear warmup + cosine decay LR multiplier (constant 1.0 when both warmup & decay are 0)."""
+    """Linear warmup + optional constant plateau + cosine decay LR multiplier."""
     if warmup_rounds > 0 and round_idx <= warmup_rounds:
         return max(0.05, float(round_idx) / float(warmup_rounds))
     if decay_rounds <= 0:
         return 1.0
-    prog = min(1.0, float(max(0, round_idx - warmup_rounds)) / float(decay_rounds))
+    start = max(int(warmup_rounds), int(decay_start_round))
+    if round_idx <= start:
+        return 1.0
+    prog = min(1.0, float(max(0, round_idx - start)) / float(decay_rounds))
     cosine = 0.5 * (1.0 + math.cos(math.pi * prog))
     return float(min_lr_ratio) + (1.0 - float(min_lr_ratio)) * cosine
 
@@ -479,14 +483,14 @@ def _eval_deferred_exit_records(
         pref_t = _to_device_dict(pref_np, device)
         inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
+            uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
             row_pref = uniq_pref.gather(inv_t)
             e_v = teacher.forward_exit(row_pref, obs_t)
         val_buf[ts_all[idx], slots_all[idx]] = e_v.float().cpu().numpy().astype(np.float32, copy=False)
 
 
 class TeacherPrefixBank:
-    """Lightweight Teacher-only Static-KV RoomPrefixBank (zero Student overhead)."""
+    """Lightweight Teacher-only Static-KV RoomPrefixBank (zero Student / s_hidden overhead)."""
 
     def __init__(self, num_envs: int, device: torch.device):
         self.num_envs = num_envs
@@ -497,7 +501,6 @@ class TeacherPrefixBank:
         self.round_prefixes: list[dict[str, np.ndarray]] = []
         self.s_cap = 0
         self.t_layers = 0
-        self.t_hidden: torch.Tensor | None = None
         self.t_kv: torch.Tensor | None = None
         self.s_valid: torch.Tensor | None = None
 
@@ -507,7 +510,6 @@ class TeacherPrefixBank:
         self.versions.fill(0)
 
     def release_gpu_cache(self) -> None:
-        self.t_hidden = None
         self.t_kv = None
         self.s_valid = None
         self.s_cap = 0
@@ -516,24 +518,20 @@ class TeacherPrefixBank:
         self.slot_s_len.fill(1)
 
     def _ensure_capacity(self, new_s: int, t_cache: PrefixCache) -> None:
-        if self.t_hidden is not None and new_s <= self.s_cap:
+        if self.t_kv is not None and new_s <= self.s_cap:
             return
         cap = max(new_s, 192, self.s_cap * 2 if self.s_cap > 0 else 192)
         N = self.num_envs
         dev = self.device
-        dtype = t_cache.s_hidden.dtype
         Lt = len(t_cache.k_layers)
         self.t_layers = Lt
         tk0 = t_cache.k_layers[0]
 
-        new_h = torch.zeros((N, cap, t_cache.s_hidden.shape[2]), dtype=dtype, device=dev)
         new_kv = torch.zeros((N, 2 * Lt, tk0.shape[1], cap, tk0.shape[3]), dtype=tk0.dtype, device=dev)
         new_val = torch.zeros((N, cap), dtype=torch.bool, device=dev)
-        if self.t_hidden is not None:
-            new_h[:, : self.s_cap] = self.t_hidden
+        if self.t_kv is not None and self.s_valid is not None:
             new_kv[:, :, :, : self.s_cap] = self.t_kv
             new_val[:, : self.s_cap] = self.s_valid
-        self.t_hidden = new_h
         self.t_kv = new_kv
         self.s_valid = new_val
         self.s_cap = cap
@@ -553,7 +551,7 @@ class TeacherPrefixBank:
         stale = [
             int(s)
             for s in slots
-            if versions[s] != self.versions[s] or self.t_hidden is None or (store_cpu and self.prefix_ref[s] < 0)
+            if versions[s] != self.versions[s] or self.t_kv is None or (store_cpu and self.prefix_ref[s] < 0)
         ]
         if not stale:
             return
@@ -563,17 +561,14 @@ class TeacherPrefixBank:
         true_lens_np = _prefix_true_lens_np(pref_np, p_map_max)
         pref_t = _to_device_dict(pref_np, self.device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
+            t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
         new_s = t_cache.s_valid.shape[1]
         self._ensure_capacity(new_s, t_cache)
 
         idx = torch.as_tensor(stale_arr, dtype=torch.long, device=self.device)
-        self.t_hidden[idx, :, :] = 0
-        self.t_hidden[idx, :new_s] = t_cache.s_hidden
         self.s_valid[idx, :] = False
         self.s_valid[idx, :new_s] = t_cache.s_valid
         kv_stack = torch.stack([*t_cache.k_layers, *t_cache.v_layers], dim=1)
-        self.t_kv[idx, :, :, :, :] = 0
         self.t_kv[idx, :, :, :new_s] = kv_stack
         self.slot_s_len[stale_arr] = np.minimum(true_lens_np, new_s)
 
@@ -590,7 +585,7 @@ class TeacherPrefixBank:
         kv = self.t_kv[idx, :, :, :max_s]
         Lt = self.t_layers
         return PrefixCache(
-            s_hidden=self.t_hidden[idx, :max_s],
+            s_hidden=None,
             k_layers=[kv[:, i] for i in range(Lt)],
             v_layers=[kv[:, Lt + i] for i in range(Lt)],
             s_valid=sv,
@@ -636,8 +631,15 @@ class TeacherEMA:
         self.updates += 1
         d_eff = min(self.decay, (1.0 + self.updates) / (10.0 + self.updates))
         alpha = 1.0 - d_eff
+        shadows: list[torch.Tensor] = []
+        targets: list[torch.Tensor] = []
         for name, p in model.named_parameters():
-            self.shadow[name].lerp_(p.detach().float(), alpha)
+            if not p.requires_grad:
+                continue
+            shadows.append(self.shadow[name])
+            targets.append(p.detach().float())
+        if shadows:
+            torch._foreach_lerp_(shadows, targets, alpha)
         return d_eff
 
     @contextmanager
@@ -689,7 +691,7 @@ class TeacherEMA:
 
 
 def _load_adamw_state_preserve_fused(opt: torch.optim.Optimizer, saved_state: dict[str, Any]) -> None:
-    """Load an AdamW state_dict while preserving the current optimizer's `fused` flag (legacy resume safe)."""
+    """Load an AdamW state_dict while preserving current `fused` and `lr_mult` flags."""
     saved_groups = saved_state.get("param_groups")
     if isinstance(saved_groups, list) and len(saved_groups) == len(opt.param_groups):
         patched_groups = []
@@ -697,6 +699,8 @@ def _load_adamw_state_preserve_fused(opt: torch.optim.Optimizer, saved_state: di
             ng = dict(old_g)
             if "fused" in cur_g:
                 ng["fused"] = cur_g["fused"]
+            if "lr_mult" in cur_g:
+                ng["lr_mult"] = cur_g["lr_mult"]
             patched_groups.append(ng)
         patched = dict(saved_state)
         patched["param_groups"] = patched_groups
@@ -715,8 +719,9 @@ def build_stage2_optimizers(
     weight_decay: float = 1e-4,
     muon_weight_decay: float = 0.0,
     use_muon: bool = True,
+    value_lr_mult: float = 1.0,
 ) -> tuple[torch.optim.AdamW, PureFloat32Muon | None, torch.optim.AdamW]:
-    """Build R1038-grade TeacherV2 optimizers (PureFloat32Muon + exact no_decay AdamW) + WMT AdamW."""
+    """Build TeacherV2 optimizers (PureFloat32Muon + exact no_decay AdamW + optional value_head LR mult) + WMT AdamW."""
     muon_params: list[torch.nn.Parameter] = []
     muon_ids: set[int] = set()
     if use_muon:
@@ -740,21 +745,32 @@ def build_stage2_optimizers(
             no_decay_ids.add(id(p))
 
     decay_p, no_decay_p = [], []
-    for _name, p in teacher.named_parameters():
+    val_decay_p, val_no_decay_p = [], []
+    use_val_mult = abs(float(value_lr_mult) - 1.0) > 1e-6
+    for name, p in teacher.named_parameters():
         if not p.requires_grad or id(p) in muon_ids:
             continue
+        is_val = use_val_mult and name.startswith("value_head.")
         if id(p) in no_decay_ids:
-            no_decay_p.append(p)
+            (val_no_decay_p if is_val else no_decay_p).append(p)
         else:
-            decay_p.append(p)
+            (val_decay_p if is_val else decay_p).append(p)
 
-    adam_params_all = decay_p + no_decay_p
+    adam_groups: list[dict[str, Any]] = [
+        {"params": decay_p, "lr": lr_teacher, "weight_decay": weight_decay, "lr_mult": 1.0},
+        {"params": no_decay_p, "lr": lr_teacher, "weight_decay": 0.0, "lr_mult": 1.0},
+    ]
+    if val_decay_p or val_no_decay_p:
+        vm = float(value_lr_mult)
+        if val_decay_p:
+            adam_groups.append({"params": val_decay_p, "lr": lr_teacher * vm, "weight_decay": weight_decay, "lr_mult": vm})
+        if val_no_decay_p:
+            adam_groups.append({"params": val_no_decay_p, "lr": lr_teacher * vm, "weight_decay": 0.0, "lr_mult": vm})
+
+    adam_params_all = decay_p + no_decay_p + val_decay_p + val_no_decay_p
     adam_fused = bool(adam_params_all) and all(p.is_cuda for p in adam_params_all)
     opt_adam = torch.optim.AdamW(
-        [
-            {"params": decay_p, "lr": lr_teacher, "weight_decay": weight_decay},
-            {"params": no_decay_p, "lr": lr_teacher, "weight_decay": 0.0},
-        ],
+        adam_groups,
         betas=(0.9, 0.95),
         eps=1e-5,
         fused=adam_fused,
@@ -1410,7 +1426,9 @@ def ppo_update_teacher_stage2(
     t_flat0 = time.perf_counter()
     eff_combat_ent = float(ent_coef) if combat_ent_coef is None else float(combat_ent_coef)
     if device.type == "cuda":
-        torch.cuda.empty_cache()
+        total_vram = int(torch.cuda.get_device_properties(device).total_memory)
+        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.85 * total_vram):
+            torch.cuda.empty_cache()
     upper_n = sum(len(rec["slots"]) for rec in upper_records)
     combat_n = sum(len(rec["slots"]) for rec in combat_records)
     exit_n = sum(len(rec["slots"]) for rec in exit_records)
@@ -1611,13 +1629,27 @@ def ppo_update_teacher_stage2(
             if opt_muon is not None:
                 opt_muon.zero_grad(set_to_none=True)
 
-            # 1. Upper microbatches (count-trimmed + 1-slot CPU prefetch)
+            # 1. Upper microbatches (count-trimmed + 1-slot CPU prefetch with pinned async H2D)
             t0 = time.perf_counter()
             if g_upper:
+                pin_host = device.type == "cuda"
+
+                def _pin_dict(d: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
+                    return {k: torch.from_numpy(v).pin_memory() for k, v in d.items()}
+
                 def _prep_upper(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
                     u_map_max = max(1, int(flat_upper_map_lens[idx_arr].max()))
+                    if pin_host:
+                        return (
+                            len(chunk), u_map_max, _pin_dict(obs_np),
+                            torch.from_numpy(flat_upper_act[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_upper_old_lp[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_upper_adv[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_upper_ret[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_upper_pg_valid[idx_arr].astype(np.float32, copy=False)).pin_memory(),
+                        )
                     return (
                         len(chunk), u_map_max, obs_np,
                         flat_upper_act[idx_arr], flat_upper_old_lp[idx_arr],
@@ -1637,12 +1669,12 @@ def ppo_update_teacher_stage2(
                     else:
                         prepped = _prep_upper(chunk)
                     B_u, u_map_max, obs_np, act_np, old_lp_np, adv_np, ret_np, pg_v_np = prepped
-                    obs_t = _to_device_dict(obs_np, device)
-                    act_t = torch.from_numpy(act_np).to(device=device)
-                    old_lp = torch.from_numpy(old_lp_np).to(device=device)
-                    adv_t = torch.from_numpy(adv_np).to(device=device)
-                    ret_t = torch.from_numpy(ret_np).to(device=device)
-                    pg_mask = torch.from_numpy(pg_v_np).to(device=device)
+                    obs_t = _to_device_dict(obs_np, device, non_blocking=pin_host)
+                    act_t = (act_np if isinstance(act_np, torch.Tensor) else torch.from_numpy(act_np)).to(device=device, non_blocking=pin_host)
+                    old_lp = (old_lp_np if isinstance(old_lp_np, torch.Tensor) else torch.from_numpy(old_lp_np)).to(device=device, non_blocking=pin_host)
+                    adv_t = (adv_np if isinstance(adv_np, torch.Tensor) else torch.from_numpy(adv_np)).to(device=device, non_blocking=pin_host)
+                    ret_t = (ret_np if isinstance(ret_np, torch.Tensor) else torch.from_numpy(ret_np)).to(device=device, non_blocking=pin_host)
+                    pg_mask = (pg_v_np if isinstance(pg_v_np, torch.Tensor) else torch.from_numpy(pg_v_np)).to(device=device, non_blocking=pin_host)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
@@ -1668,9 +1700,14 @@ def ppo_update_teacher_stage2(
                         m_gpu["cnt_pg_multi"] += pg_mask.sum()
             t_upper_s += time.perf_counter() - t0
 
-            # 2. Combat microbatches (prefix-dedup + count-trimmed + 1-slot CPU prefetch + zero host-sync!)
+            # 2. Combat microbatches (prefix-dedup + count-trimmed + 1-slot CPU prefetch with pinned async H2D!)
             t0 = time.perf_counter()
             if g_combat:
+                pin_host_c = device.type == "cuda"
+
+                def _pin_dict_c(d: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
+                    return {k: torch.from_numpy(v).pin_memory() for k, v in d.items()}
+
                 def _prep_combat(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
@@ -1683,6 +1720,18 @@ def ppo_update_teacher_stage2(
                     if flat_combat_tprobs is not None and srch_np.any():
                         max_leg = obs_np["legal_action_id"].shape[1]
                         tp_np = flat_combat_tprobs[idx_arr, :max_leg]
+                    if pin_host_c:
+                        return (
+                            len(chunk), _pin_dict_c(obs_np), _pin_dict_c(pref_np),
+                            torch.from_numpy(inv_raw.astype(np.int64, copy=False)).pin_memory(), p_map_max,
+                            torch.from_numpy(flat_combat_act[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_combat_pg_lp[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_combat_adv[idx_arr]).pin_memory(),
+                            torch.from_numpy(flat_combat_ret[idx_arr]).pin_memory(),
+                            torch.from_numpy(srch_np).pin_memory(),
+                            torch.from_numpy(flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False)).pin_memory(),
+                            torch.from_numpy(tp_np).pin_memory() if tp_np is not None else None,
+                        )
                     return (
                         len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
                         flat_combat_act[idx_arr], flat_combat_pg_lp[idx_arr],
@@ -1703,18 +1752,18 @@ def ppo_update_teacher_stage2(
                     else:
                         prepped = _prep_combat(chunk)
                     B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np, adv_np, ret_np, srch_np, pg_v_np, tp_np = prepped
-                    obs_t = _to_device_dict(obs_np, device)
-                    pref_t = _to_device_dict(pref_np, device)
-                    inv_t = torch.from_numpy(inv_np).to(device=device)
-                    act_t = torch.from_numpy(act_np).to(device=device)
-                    old_lp = torch.from_numpy(old_lp_np).to(device=device)
-                    adv_t = torch.from_numpy(adv_np).to(device=device)
-                    ret_t = torch.from_numpy(ret_np).to(device=device)
-                    searched_t = torch.from_numpy(srch_np).to(device=device)
-                    pg_mask = torch.from_numpy(pg_v_np).to(device=device)
+                    obs_t = _to_device_dict(obs_np, device, non_blocking=pin_host_c)
+                    pref_t = _to_device_dict(pref_np, device, non_blocking=pin_host_c)
+                    inv_t = (inv_np if isinstance(inv_np, torch.Tensor) else torch.from_numpy(inv_np)).to(device=device, non_blocking=pin_host_c)
+                    act_t = (act_np if isinstance(act_np, torch.Tensor) else torch.from_numpy(act_np)).to(device=device, non_blocking=pin_host_c)
+                    old_lp = (old_lp_np if isinstance(old_lp_np, torch.Tensor) else torch.from_numpy(old_lp_np)).to(device=device, non_blocking=pin_host_c)
+                    adv_t = (adv_np if isinstance(adv_np, torch.Tensor) else torch.from_numpy(adv_np)).to(device=device, non_blocking=pin_host_c)
+                    ret_t = (ret_np if isinstance(ret_np, torch.Tensor) else torch.from_numpy(ret_np)).to(device=device, non_blocking=pin_host_c)
+                    searched_t = (srch_np if isinstance(srch_np, torch.Tensor) else torch.from_numpy(srch_np)).to(device=device, non_blocking=pin_host_c)
+                    pg_mask = (pg_v_np if isinstance(pg_v_np, torch.Tensor) else torch.from_numpy(pg_v_np)).to(device=device, non_blocking=pin_host_c)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
+                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                         row_pref = uniq_pref.gather(inv_t)
                         out = teacher.forward_combat_prior(row_pref, obs_t)
 
@@ -1743,7 +1792,7 @@ def ppo_update_teacher_stage2(
 
                     dist_loss = lp_all.new_zeros(B_c)
                     if tp_np is not None and prior_distill_coef > 0.0:
-                        tgt_p = torch.from_numpy(tp_np).to(device=device)
+                        tgt_p = (tp_np if isinstance(tp_np, torch.Tensor) else torch.from_numpy(tp_np)).to(device=device, non_blocking=pin_host_c)
                         smask = lmask.float()
                         tgt_norm = tgt_p * smask
                         tgt_norm = tgt_norm / tgt_norm.sum(dim=-1, keepdim=True).clamp_min(1e-8)
@@ -1782,7 +1831,7 @@ def ppo_update_teacher_stage2(
                 ret_t = torch.from_numpy(flat_exit_ret[idx_arr]).to(device=device)
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
+                    uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                     row_pref = uniq_pref.gather(inv_t)
                     _, v_logits = teacher.forward_exit(row_pref, obs_t, return_logits=True)
                 vf_e = teacher.value_head.loss(v_logits, ret_t) * value_coef
@@ -2245,8 +2294,16 @@ def main() -> None:
     ap.add_argument("--weight-decay", type=float, default=1e-4)
     ap.add_argument("--muon-weight-decay", type=float, default=0.0)
     ap.add_argument("--lr-warmup-rounds", type=int, default=0)
+    ap.add_argument("--lr-decay-start-round", type=int, default=0, help="Round at which cosine LR decay begins (0 = right after warmup)")
     ap.add_argument("--lr-decay-rounds", type=int, default=0, help="Cosine LR decay horizon (0 = constant LR after warmup)")
     ap.add_argument("--min-lr-ratio", type=float, default=0.15)
+    ap.add_argument("--d-model", type=int, default=384)
+    ap.add_argument("--n-layers", type=int, default=6)
+    ap.add_argument("--n-heads", type=int, default=6)
+    ap.add_argument("--ffn-dim", type=int, default=1024)
+    ap.add_argument("--value-coef", type=float, default=0.15, help="Weight on HL-Gauss critic cross-entropy loss (0.15 balances ||g_VF||:||g_PG|| on shared trunk)")
+    ap.add_argument("--value-lr-mult", type=float, default=2.5, help="AdamW LR multiplier for value_head.* so critic learns fast under lower --value-coef")
+    ap.add_argument("--max-total-steps", type=int, default=0, help="Optional hard cap on total env steps across all ranks (0 = disabled)")
     ap.add_argument("--ppo-epochs", type=int, default=1)
     ap.add_argument("--macro-batch", type=int, default=4096)
     ap.add_argument("--micro-batch", type=int, default=512)
@@ -2330,7 +2387,14 @@ def main() -> None:
                 raise RuntimeError(
                     f"Stage2 eval-only schema mismatch for {args.eval_only_ckpt}: obsolete WMTConfig keys {unknown_w}."
                 )
-            mcfg_e = ModelConfig(**ck["mcfg"])
+            m_dict_e = dict(ck["mcfg"])
+            if "card_meta_dim" not in m_dict_e:
+                m_dict_e["card_meta_dim"] = (
+                    int(ck["teacher"]["upper_obj_card_meta_proj.weight"].shape[1])
+                    if "upper_obj_card_meta_proj.weight" in ck["teacher"]
+                    else 0
+                )
+            mcfg_e = ModelConfig(**m_dict_e)
             wcfg_dict = dict(ck["wcfg"])
             wcfg_dict["max_nodes"] = max(int(wcfg_dict.get("max_nodes", 4)), 1 + args.w_max * args.k_wave + 2)
             wcfg_e = WMTConfig(**wcfg_dict)
@@ -2403,10 +2467,94 @@ def main() -> None:
                         json.dump(payload, f, indent=2)
             return
 
-        mcfg = ModelConfig(
-            player_flt_dim=int(C.PLAYER_FLT_DIM),
-            select_task_vocab=int(C.SELECT_TASK_VOCAB),
-        )
+        if args.resume_dir and args.init_from_ckpt:
+            raise ValueError("Cannot combine --resume-dir and --init-from-ckpt")
+
+        # Resolve checkpoint ModelConfig up front when resuming or warm-starting so legacy checkpoints
+        # (e.g. card_meta_dim=0 or different d_model/n_layers) deserialize without shape mismatch.
+        preloaded_ck: dict[str, Any] | None = None
+        preloaded_ckpt_p: Path | None = None
+        if args.init_from_ckpt:
+            preloaded_ckpt_p = Path(args.init_from_ckpt)
+            if is_main or world_size == 1:
+                preloaded_ck = torch.load(preloaded_ckpt_p, map_location=device, weights_only=False)
+        elif args.resume_dir:
+            src_root = Path(args.resume_dir)
+            src_rdir = src_root / f"rank{rank}"
+            if args.resume_round > 0:
+                target_round = int(args.resume_round)
+            else:
+                manifest_p = src_root / "latest_committed.json"
+                if manifest_p.exists():
+                    man = json.loads(manifest_p.read_text())
+                    if int(man.get("world_size", world_size)) != world_size:
+                        raise RuntimeError(
+                            f"DDP resume world_size mismatch: checkpoint has {man.get('world_size')}, current is {world_size}"
+                        )
+                    target_round = int(man["round"])
+                elif world_size > 1:
+                    raise FileNotFoundError(
+                        f"Missing {manifest_p} for multi-rank DDP resume; pass explicit --resume-round to avoid rank divergence."
+                    )
+                else:
+                    cands = sorted(
+                        src_rdir.glob("stage2_r*.pt"),
+                        key=lambda p: int(p.stem.split("_r")[-1]),
+                    )
+                    if not cands:
+                        raise FileNotFoundError(f"No stage2_r*.pt checkpoints found in {src_rdir}")
+                    target_round = int(cands[-1].stem.split("_r")[-1])
+            preloaded_ckpt_p = src_rdir / f"stage2_r{target_round:03d}.pt"
+            preloaded_ck = torch.load(preloaded_ckpt_p, map_location=device, weights_only=False)
+
+        mcfg_dict: dict[str, Any] = {
+            "d_model": int(args.d_model),
+            "n_layers": int(args.n_layers),
+            "n_heads": int(args.n_heads),
+            "ffn_dim": int(args.ffn_dim),
+            "player_flt_dim": int(C.PLAYER_FLT_DIM),
+            "select_task_vocab": int(C.SELECT_TASK_VOCAB),
+            "card_meta_dim": int(getattr(C, "CARD_META_DIM", 0)),
+        }
+        if preloaded_ck is not None and isinstance(preloaded_ck.get("mcfg"), dict):
+            ck_m = dict(preloaded_ck["mcfg"])
+            if "card_meta_dim" not in ck_m:
+                t_sd = preloaded_ck.get("teacher") or {}
+                ck_m["card_meta_dim"] = (
+                    int(t_sd["upper_obj_card_meta_proj.weight"].shape[1])
+                    if "upper_obj_card_meta_proj.weight" in t_sd
+                    else 0
+                )
+            mcfg_dict.update(ck_m)
+        if world_size > 1 and args.init_from_ckpt:
+            obj_list = [mcfg_dict]
+            dist.broadcast_object_list(obj_list, src=0)
+            mcfg_dict = obj_list[0]
+
+        steps_per_round = int(world_size) * int(args.num_envs) * int(args.horizon)
+        resume_start_round = (int(preloaded_ck["round"]) + 1) if (args.resume_dir and preloaded_ck is not None) else 1
+        prior_steps = 0
+        if args.resume_dir and resume_start_round > 1:
+            rjsonl = Path(args.resume_dir) / "rounds.jsonl"
+            if rjsonl.is_file():
+                try:
+                    last_line = [ln for ln in rjsonl.read_text().splitlines() if ln.strip()][-1]
+                    rec_last = json.loads(last_line)
+                    if "global_timesteps" in rec_last:
+                        prior_steps = int(rec_last["global_timesteps"])
+                except Exception:
+                    prior_steps = 0
+            if prior_steps <= 0:
+                prior_steps = (resume_start_round - 1) * steps_per_round
+        remaining_rounds = max(0, int(args.rounds) - resume_start_round + 1)
+        planned_total_steps = prior_steps + remaining_rounds * steps_per_round
+        if args.max_total_steps > 0 and planned_total_steps > int(args.max_total_steps):
+            raise ValueError(
+                f"Planned total env steps ({planned_total_steps:,}) exceeds --max-total-steps ({args.max_total_steps:,}); "
+                f"reduce --rounds, --num-envs, or --horizon."
+            )
+
+        mcfg = ModelConfig(**mcfg_dict)
         wcfg = WMTConfig(
             d_model=256,
             n_layers=2,
@@ -2418,6 +2566,13 @@ def main() -> None:
             global_memory_readout=bool(args.global_memory_readout),
         )
         teacher = TeacherV2(mcfg).to(device)
+        if args.w_max == 0:
+            # Pure zero-search training: freeze dead search-only modules so AdamW/EMA/DDP skip 3.1M unused params.
+            for dead_attr in ("search_feat_proj", "fusion_blocks", "fusion_head", "budget_head"):
+                mod = getattr(teacher, dead_attr, None)
+                if isinstance(mod, nn.Module):
+                    for p in mod.parameters():
+                        p.requires_grad_(False)
         ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
         opt_adam, opt_muon, opt_wmt = build_stage2_optimizers(
             teacher,
@@ -2428,10 +2583,8 @@ def main() -> None:
             weight_decay=args.weight_decay,
             muon_weight_decay=args.muon_weight_decay,
             use_muon=not args.no_muon,
+            value_lr_mult=args.value_lr_mult,
         )
-
-        if args.resume_dir and args.init_from_ckpt:
-            raise ValueError("Cannot combine --resume-dir and --init-from-ckpt")
 
         eta = float(args.eta_init)
         start_round = 1
@@ -2441,7 +2594,8 @@ def main() -> None:
         if args.init_from_ckpt:
             src_round = "?"
             if is_main:
-                ck_init = torch.load(args.init_from_ckpt, map_location=device, weights_only=False)
+                ck_init = preloaded_ck
+                assert ck_init is not None
                 ck_obs_v = ck_init.get("obs_version")
                 if ck_obs_v is not None and int(ck_obs_v) != int(C.OBS_VERSION):
                     raise RuntimeError(
@@ -2472,33 +2626,9 @@ def main() -> None:
                     flush=True,
                 )
         elif args.resume_dir:
-            src_root = Path(args.resume_dir)
-            src_rdir = src_root / f"rank{rank}"
-            if args.resume_round > 0:
-                target_round = int(args.resume_round)
-            else:
-                manifest_p = src_root / "latest_committed.json"
-                if manifest_p.exists():
-                    man = json.loads(manifest_p.read_text())
-                    if int(man.get("world_size", world_size)) != world_size:
-                        raise RuntimeError(
-                            f"DDP resume world_size mismatch: checkpoint has {man.get('world_size')}, current is {world_size}"
-                        )
-                    target_round = int(man["round"])
-                elif world_size > 1:
-                    raise FileNotFoundError(
-                        f"Missing {manifest_p} for multi-rank DDP resume; pass explicit --resume-round to avoid rank divergence."
-                    )
-                else:
-                    cands = sorted(
-                        src_rdir.glob("stage2_r*.pt"),
-                        key=lambda p: int(p.stem.split("_r")[-1]),
-                    )
-                    if not cands:
-                        raise FileNotFoundError(f"No stage2_r*.pt checkpoints found in {src_rdir}")
-                    target_round = int(cands[-1].stem.split("_r")[-1])
-            ckpt_p = src_rdir / f"stage2_r{target_round:03d}.pt"
-            ck = torch.load(ckpt_p, map_location=device, weights_only=False)
+            ckpt_p = preloaded_ckpt_p
+            ck = preloaded_ck
+            assert ckpt_p is not None and ck is not None
             ck_obs_v = ck.get("obs_version")
             if ck_obs_v is not None and int(ck_obs_v) != int(C.OBS_VERSION):
                 raise RuntimeError(
@@ -2580,13 +2710,16 @@ def main() -> None:
             teacher.enable_compiled_inference()
 
         nt_p = sum(p.numel() for p in teacher.parameters())
+        nt_train_p = sum(p.numel() for p in teacher.parameters() if p.requires_grad)
         nw_p = sum(p.numel() for p in ctrl.parameters())
         if is_main:
             print(
-                f"[Wave-WMT Stage2 v2 From-Scratch | world={world_size} obs_v{C.OBS_VERSION} pflt={C.PLAYER_FLT_DIM}] "
-                f"TeacherV2={nt_p:,} + WMT={nw_p:,} (NO Student, NO MCTS!) | "
+                f"[Wave-WMT Stage2 v2 From-Scratch | world={world_size} obs_v{C.OBS_VERSION} pflt={C.PLAYER_FLT_DIM} "
+                f"meta={mcfg.card_meta_dim} plan={planned_total_steps/1e6:.1f}M] "
+                f"TeacherV2={nt_train_p:,}/{nt_p:,} (d={mcfg.d_model},L={mcfg.n_layers},H={mcfg.n_heads}) + WMT={nw_p:,} | "
                 f"opt={'Muon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
-                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} gae={args.gae_mode} "
+                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} "
+                f"vcoef={args.value_coef:.2f} vlr={args.value_lr_mult:.1f}x gae={args.gae_mode} "
                 f"critic=hl_gauss(64) shp={annealer.scale:.2f} (hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
                 f"c_ent_scale={args.combat_ent_scale:.2f} ema={eff_ema_decay:.4f} "
                 f"grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
@@ -2822,11 +2955,12 @@ def main() -> None:
                 warmup_rounds=args.lr_warmup_rounds,
                 decay_rounds=args.lr_decay_rounds,
                 min_lr_ratio=args.min_lr_ratio,
+                decay_start_round=args.lr_decay_start_round,
             )
             cur_lr_t = args.lr_teacher * lr_scale
             cur_lr_m = args.muon_lr * lr_scale
             for pg in opt_adam.param_groups:
-                pg["lr"] = cur_lr_t
+                pg["lr"] = cur_lr_t * float(pg.get("lr_mult", 1.0))
             if opt_muon is not None:
                 for pg in opt_muon.param_groups:
                     pg["lr"] = cur_lr_m
@@ -2849,6 +2983,7 @@ def main() -> None:
                 micro_batch=args.micro_batch,
                 combat_micro_batch=args.combat_micro_batch,
                 respect_32g_caps=not args.no_32g_microbatch_caps,
+                value_coef=args.value_coef,
                 upper_policy_weight=args.upper_policy_weight,
                 ent_coef=cur_ent,
                 combat_ent_coef=cur_combat_ent,
@@ -2901,7 +3036,8 @@ def main() -> None:
             exit_records.clear()
             pbank.round_prefixes = []
             g_dist_buf = None
-            _release_host_memory()
+            if r % 20 == 0 or r == args.rounds:
+                _release_host_memory()
 
             eps = env.drain_completed()
             beh = env.drain_behavior_counters() if hasattr(env, "drain_behavior_counters") else {}

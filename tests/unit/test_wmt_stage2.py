@@ -85,10 +85,12 @@ def test_prefix_bank_gather_preserves_tokens_after_interior_padding() -> None:
     k0 = torch.randn(2, 2, 7, 2)
     v0 = torch.randn(2, 2, 7, 2)
     cache = PrefixCache(s_hidden=t_hidden, k_layers=[k0], v_layers=[v0], s_valid=s_valid)
+    # PrefixCache.gather preserves s_hidden when present (Student path)
+    g_direct = cache.gather(torch.tensor([0], dtype=torch.long))
+    assert g_direct.s_hidden is not None and torch.equal(g_direct.s_hidden[0], t_hidden[0])
     bank._ensure_capacity(7, cache)
 
     idx = torch.tensor([0, 1], dtype=torch.long)
-    bank.t_hidden[idx, :7] = t_hidden
     bank.s_valid[idx, :7] = s_valid
     bank.t_kv[idx, :, :, :7] = torch.stack([k0, v0], dim=1)
     pos_idx = torch.arange(1, 8, dtype=torch.int32)
@@ -98,8 +100,9 @@ def test_prefix_bank_gather_preserves_tokens_after_interior_padding() -> None:
     gathered = bank.gather_teacher(np.array([0], dtype=np.int32))
     assert gathered.s_valid.shape == (1, 7)
     assert torch.equal(gathered.s_valid[0], s_valid[0])
-    assert torch.equal(gathered.s_hidden[0], t_hidden[0])
+    assert gathered.s_hidden is None
     assert torch.equal(gathered.k_layers[0][0], k0[0])
+    assert torch.equal(gathered.v_layers[0][0], v0[0])
 
 
 def test_whole_game_gae_neutralizes_truncations_without_zero_death_target() -> None:
@@ -726,3 +729,105 @@ def test_load_adamw_state_preserve_fused_flag() -> None:
     _load_adamw_state_preserve_fused(new_opt, legacy_sd)
     assert new_opt.param_groups[0]["fused"] is True
     assert legacy_sd["param_groups"][0]["fused"] is False  # did not mutate caller dict
+
+
+def test_card_static_meta_table_exact_public_properties() -> None:
+    tbl = C.card_static_meta_table()
+    assert tbl.shape == (C.CARD_VOCAB, 2, C.CARD_META_DIM)
+    assert tbl.dtype == np.float32
+    assert np.isfinite(tbl).all()
+    assert np.all(tbl[0] == 0.0) and np.all(tbl[371:] == 0.0)  # INVALID/padding slots strictly zero
+    # Every valid card (1..370) must have exact 1-hot type [0:5] and rarity [5:10] (catches uninitialized memory)
+    assert np.allclose(tbl[1:371, :, 0:5].sum(axis=-1), 1.0)
+    assert np.allclose(tbl[1:371, :, 5:10].sum(axis=-1), 1.0)
+    assert np.all((tbl[1:371, :, 0:10] == 0.0) | (tbl[1:371, :, 0:10] == 1.0))
+
+    bash = C.card_id_by_name("BASH")
+    # Attack, Basic, cost 2, dmg 8 -> 10 on upgrade
+    assert tbl[bash, 0, 0] == 1.0 and tbl[bash, 0, 8] == 1.0
+    assert np.isclose(tbl[bash, 0, 10], 2.0 / 4.0)
+    assert np.isclose(tbl[bash, 0, 13], 8.0 / 30.0)
+    assert np.isclose(tbl[bash, 1, 13], 10.0 / 30.0)
+
+    corr = C.card_id_by_name("CORRUPTION")
+    # Power, Rare, cost 3 -> 2 on upgrade
+    assert tbl[corr, 0, 2] == 1.0 and tbl[corr, 0, 7] == 1.0
+    assert np.isclose(tbl[corr, 0, 10], 3.0 / 4.0)
+    assert np.isclose(tbl[corr, 1, 10], 2.0 / 4.0)
+
+    imp = C.card_id_by_name("IMPERVIOUS")
+    # Skill, Rare, cost 2, block 30 -> 40, exhausts
+    assert tbl[imp, 0, 1] == 1.0 and tbl[imp, 0, 7] == 1.0 and tbl[imp, 0, 15] == 1.0
+    assert np.isclose(tbl[imp, 0, 14], 30.0 / 30.0)
+    assert np.isclose(tbl[imp, 1, 14], 40.0 / 30.0)
+
+    imm = C.card_id_by_name("IMMOLATE")
+    # Attack, Rare, AOE
+    assert tbl[imm, 0, 0] == 1.0 and tbl[imm, 0, 19] == 1.0
+
+
+def test_batched_muon_matches_scalar_newton_schulz() -> None:
+    from sts2.v2.ppo import PureFloat32Muon
+
+    torch.manual_seed(77)
+    shapes = [(16, 16), (16, 16), (32, 16), (32, 16), (16, 32)]
+    p_batch = [torch.nn.Parameter(torch.randn(*s)) for s in shapes]
+    p_ref = [torch.nn.Parameter(p.detach().clone()) for p in p_batch]
+    grads = [torch.randn_like(p) for p in p_batch]
+    for pb, pr, g in zip(p_batch, p_ref, grads):
+        pb.grad = g.clone()
+        pr.grad = g.clone()
+
+    opt_b = PureFloat32Muon(p_batch, lr=1e-3, weight_decay=0.01)
+    opt_b.step()
+    for pr in p_ref:
+        opt_single = PureFloat32Muon([pr], lr=1e-3, weight_decay=0.01)
+        opt_single.step()
+    for pb, pr in zip(p_batch, p_ref):
+        assert torch.allclose(pb.detach(), pr.detach(), atol=1e-6, rtol=1e-5)
+
+
+def test_value_lr_mult_and_delayed_cosine_lr_schedule() -> None:
+    from sts2.v2.wmt_stage2 import WMTConfig, WaveWMTController, build_stage2_optimizers, scheduled_stage2_lr_scale
+
+    cfg = ModelConfig(d_model=64, n_layers=2, n_heads=4, ffn_dim=128)
+    teacher = TeacherV2(cfg)
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=4, ffn_dim=64, d_node_in=64, d_act_in=64))
+    opt_adam, opt_muon, _ = build_stage2_optimizers(
+        teacher, ctrl, lr_teacher=2e-4, muon_lr=8e-4, value_lr_mult=2.5, muon_weight_decay=0.01
+    )
+    assert opt_muon is not None and opt_muon.param_groups[0]["weight_decay"] == 0.01
+    val_groups = [g for g in opt_adam.param_groups if abs(g.get("lr_mult", 1.0) - 2.5) < 1e-6]
+    assert len(val_groups) == 2  # value_head decay & no_decay
+    assert all(abs(g["lr"] - 5e-4) < 1e-9 for g in val_groups)
+
+    # Warmup 10, hold constant through 100, cosine decay over 50 rounds to 0.3
+    assert np.isclose(scheduled_stage2_lr_scale(5, warmup_rounds=10, decay_rounds=50, min_lr_ratio=0.3, decay_start_round=100), 0.5)
+    assert np.isclose(scheduled_stage2_lr_scale(50, warmup_rounds=10, decay_rounds=50, min_lr_ratio=0.3, decay_start_round=100), 1.0)
+    assert np.isclose(scheduled_stage2_lr_scale(100, warmup_rounds=10, decay_rounds=50, min_lr_ratio=0.3, decay_start_round=100), 1.0)
+    assert np.isclose(scheduled_stage2_lr_scale(125, warmup_rounds=10, decay_rounds=50, min_lr_ratio=0.3, decay_start_round=100), 0.65)
+    assert np.isclose(scheduled_stage2_lr_scale(150, warmup_rounds=10, decay_rounds=50, min_lr_ratio=0.3, decay_start_round=100), 0.3)
+
+
+def test_teacher_ema_foreach_skips_frozen_and_matches_scalar() -> None:
+    from sts2.v2.wmt_stage2 import TeacherEMA
+
+    torch.manual_seed(11)
+    cfg = ModelConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128)
+    teacher = TeacherV2(cfg)
+    for p in teacher.fusion_blocks.parameters():
+        p.requires_grad_(False)
+    ema = TeacherEMA(teacher, decay=0.99)
+    orig_frozen = {n: t.clone() for n, t in ema.shadow.items() if n.startswith("fusion_blocks.")}
+    with torch.no_grad():
+        for p in teacher.parameters():
+            p.add_(1.0)
+    d_eff = ema.update(teacher)
+    alpha = 1.0 - d_eff
+    for n, t in ema.shadow.items():
+        if n.startswith("fusion_blocks."):
+            assert torch.equal(t, orig_frozen[n])
+        else:
+            p = dict(teacher.named_parameters())[n]
+            # Initial shadow was p - 1.0, so after lerp_(p, alpha) shadow should equal (p - 1.0) + alpha
+            assert torch.allclose(t, (p.detach().float() - 1.0) + alpha, atol=1e-6)

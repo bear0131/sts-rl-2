@@ -56,6 +56,10 @@ class PureFloat32Muon(torch.optim.Optimizer):
             ns_steps = int(group["ns_steps"])
             eps = float(group["eps"])
             a, b, c = group["ns_coefficients"]
+
+            # Collect active 2D parameters grouped by normalized NS orientation (device, rows<=cols)
+            shape_buckets: dict[tuple[torch.device, int, int], list[tuple[torch.nn.Parameter, torch.Tensor, bool]]] = {}
+            has_cuda = False
             for param in group["params"]:
                 grad = param.grad
                 if grad is None:
@@ -63,34 +67,57 @@ class PureFloat32Muon(torch.optim.Optimizer):
                 g = grad.float()
                 if g.ndim != 2 or g.is_sparse:
                     raise ValueError("PureFloat32Muon requires dense 2D matrix gradients")
+                if g.device.type == "cuda":
+                    has_cuda = True
                 state = self.state[param]
                 if "momentum_buffer" not in state:
                     state["momentum_buffer"] = torch.zeros_like(g)
                 buf = state["momentum_buffer"]
                 buf.lerp_(g, 1.0 - beta)
                 direction = g.lerp(buf, beta) if nesterov else buf
-                prev_prec = torch.get_float32_matmul_precision()
-                prev_tf32 = torch.backends.cuda.matmul.allow_tf32
-                try:
-                    if g.device.type == "cuda":
-                        torch.set_float32_matmul_precision("highest")
-                        torch.backends.cuda.matmul.allow_tf32 = False
-                    x = direction.T if param.size(0) > param.size(1) else direction
-                    x = x / x.norm().clamp_min(eps)
-                    for _ in range(ns_steps):
-                        gram = x @ x.T
-                        poly = torch.addmm(gram, gram, gram, beta=b, alpha=c)
-                        x = torch.addmm(x, poly, x, beta=a)
-                    update = x.T if param.size(0) > param.size(1) else x
-                finally:
-                    if g.device.type == "cuda":
-                        torch.set_float32_matmul_precision(prev_prec)
-                        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-                # Moonlight / PyTorch match_rms_adamw scaling
-                adj_lr = lr * 0.2 * math.sqrt(float(max(param.shape[0], param.shape[1])))
-                if wd > 0.0:
-                    param.mul_(1.0 - lr * wd)
-                param.add_(update.to(param.dtype), alpha=-adj_lr)
+                transposed = param.size(0) > param.size(1)
+                x = direction.T if transposed else direction
+                key = (x.device, int(x.size(0)), int(x.size(1)))
+                shape_buckets.setdefault(key, []).append((param, x, transposed))
+
+            if not shape_buckets:
+                continue
+
+            prev_prec = torch.get_float32_matmul_precision()
+            prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+            try:
+                if has_cuda:
+                    torch.set_float32_matmul_precision("highest")
+                    torch.backends.cuda.matmul.allow_tf32 = False
+                for (_dev, m, n), items in shape_buckets.items():
+                    if len(items) == 1:
+                        param, x, transposed = items[0]
+                        x = x / x.norm().clamp_min(eps)
+                        for _ in range(ns_steps):
+                            gram = x @ x.T
+                            poly = torch.addmm(gram, gram, gram, beta=b, alpha=c)
+                            x = torch.addmm(x, poly, x, beta=a)
+                        updates = [x.T if transposed else x]
+                    else:
+                        xs = torch.stack([it[1] for it in items], dim=0)  # [K, m, n]
+                        norms = xs.flatten(1).norm(dim=1).clamp_min(eps).view(-1, 1, 1)
+                        xs = xs / norms
+                        for _ in range(ns_steps):
+                            gram = torch.bmm(xs, xs.transpose(1, 2))
+                            poly = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+                            xs = torch.baddbmm(xs, poly, xs, beta=a)
+                        updates = [xs[i].T if items[i][2] else xs[i] for i in range(len(items))]
+
+                    # Moonlight / PyTorch match_rms_adamw scaling
+                    adj_lr = lr * 0.2 * math.sqrt(float(max(m, n)))
+                    for (param, _x, _tr), upd in zip(items, updates):
+                        if wd > 0.0:
+                            param.mul_(1.0 - lr * wd)
+                        param.add_(upd.to(param.dtype), alpha=-adj_lr)
+            finally:
+                if has_cuda:
+                    torch.set_float32_matmul_precision(prev_prec)
+                    torch.backends.cuda.matmul.allow_tf32 = prev_tf32
         return loss
 
 

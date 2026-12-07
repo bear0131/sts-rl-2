@@ -697,6 +697,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
 
     m.attr("OBS_VERSION") = kObsVersion;
     m.attr("CARD_VOCAB") = kCardVocab;
+    m.attr("CARD_META_DIM") = 20;
     m.attr("RELIC_VOCAB") = kRelicVocab;
     m.attr("POTION_VOCAB") = kPotionVocab;
     m.attr("MONSTER_VOCAB") = kMonsterVocab;
@@ -758,6 +759,54 @@ PYBIND11_MODULE(sts_v2_native, m) {
     m.attr("UPPER_PROCEED") = kUpperProceed;
     m.attr("UPPER_POTION") = kUpperPotion;
     m.attr("UPPER_GRID_PICK") = kUpperGridPick;
+
+    // Static printed card-face attribute table: [CARD_VOCAB, 2 (unupg/upg), 20] float32.
+    // 100% objective public game-card text (type, rarity, cost, base dmg/block, keywords, AOE).
+    m.def("card_static_meta_table", []() {
+        constexpr int kMetaDim = 20;
+        auto arr = makeArr<float>({kCardVocab, 2, kMetaDim});
+        float *p = arr.mutable_data();
+        std::memset(p, 0, sizeof(float) * static_cast<std::size_t>(kCardVocab) * 2 * kMetaDim);
+        for (int i = 0; i < kCardVocab; ++i) {
+            if (i <= 0 || i >= 371) continue;
+            const auto cid = static_cast<sts::CardId>(i);
+            const auto ctype = sts::cardTypes[i];
+            const auto crar = sts::cardRarities[i];
+            const bool aoe = sts::v2::cardIsAoeAttack(cid);
+            const bool isX = sts::isXCost(cid);
+            for (int up = 0; up < 2; ++up) {
+                const bool u = (up != 0);
+                float *dst = p + (i * 2 + up) * kMetaDim;
+                if (ctype == sts::CardType::ATTACK) dst[0] = 1.0f;
+                else if (ctype == sts::CardType::SKILL) dst[1] = 1.0f;
+                else if (ctype == sts::CardType::POWER) dst[2] = 1.0f;
+                else if (ctype == sts::CardType::CURSE) dst[3] = 1.0f;
+                else if (ctype == sts::CardType::STATUS) dst[4] = 1.0f;
+
+                if (crar == sts::CardRarity::COMMON) dst[5] = 1.0f;
+                else if (crar == sts::CardRarity::UNCOMMON) dst[6] = 1.0f;
+                else if (crar == sts::CardRarity::RARE) dst[7] = 1.0f;
+                else if (crar == sts::CardRarity::BASIC) dst[8] = 1.0f;
+                else dst[9] = 1.0f;
+
+                const int cost = sts::getEnergyCost(cid, u);
+                dst[10] = (cost >= 0) ? (static_cast<float>(std::min(cost, 5)) / 4.0f) : 0.0f;
+                dst[11] = isX ? 1.0f : 0.0f;
+                dst[12] = (cost < 0 && !isX) ? 1.0f : 0.0f;
+
+                const int rawDmg = static_cast<int>(sts::cardBaseDamage[up][i]);
+                dst[13] = (rawDmg > 0) ? (static_cast<float>(rawDmg) / 30.0f) : 0.0f;
+                const sts::CardInstance ci(cid, u);
+                dst[14] = static_cast<float>(sts::v2::cardInstanceBaseBlock(ci)) / 30.0f;
+                dst[15] = sts::doesCardExhaust(cid, u) ? 1.0f : 0.0f;
+                dst[16] = sts::isCardInnate(cid, u) ? 1.0f : 0.0f;
+                dst[17] = sts::isCardEthereal(cid, u) ? 1.0f : 0.0f;
+                dst[18] = sts::doesCardSelfRetain(cid, u) ? 1.0f : 0.0f;
+                dst[19] = aoe ? 1.0f : 0.0f;
+            }
+        }
+        return arr;
+    });
 
     // Useful enum ID lookup helpers for unit tests
     m.def("card_id_by_name", [](const std::string &name) -> int {
