@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（暂无待回复留言；最新已闭环：[USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
+- [USER-90faba2e-0d3c-412f-9c86-befedcde69d3](worklog/2026-12-07.md#user-90faba2e-0d3c-412f-9c86-befedcde69d3)
+
+  > 现在的 ema 设计和没有一样，再好好考虑一下
 
 ## 训练与工程待办
 
