@@ -3,8 +3,8 @@ from pathlib import Path
 import json
 import re
 import subprocess
+import tempfile
 import unittest
-from urllib.parse import unquote
 
 from tools.monitor_catalog import CATALOG_VERSION, build_inventory_catalog
 from tools.report_monitor_publisher import sanitize_public_payload
@@ -15,54 +15,40 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MonitorCatalogAndStepAxisTest(unittest.TestCase):
-    def test_catalog_builds_chinese_names_and_safe_svg_and_preserves_real_png(self):
-        real_png = "/trajectory-assets/" + "a" * 64 + ".png"
+    def test_catalog_uses_official_8773_png_bundle_and_never_fabricates_svg(self):
+        bash_png = "/trajectory-assets/" + "a" * 64 + ".png"
+        blood_png = "/trajectory-assets/" + "b" * 64 + ".png"
+        war_png = "/trajectory-assets/" + "c" * 64 + ".png"
+        bundle = {
+            "cards": {
+                "Bash": {"name": "痛击", "image": bash_png},
+            },
+            "relics": {
+                "Burning Blood": {"name": "燃烧之血", "image": blood_png},
+                "Art of War": {"name": "孙子兵法", "image": war_png},
+            },
+        }
         rows = [
             {
-                "deck": [["Strike_R", 0], ["Perfected Strike", 1], ["Blood for Blood", 0], ["AscendersBane", 0], ["Ghostly", 0], ["UnknownCustomCard", 0]],
-                "relics": ["Burning Blood", "Art Of War", "Captains Wheel", "Lees Waffle", "Nloths Gift", "MysteryRelic"],
+                "deck": [["Bash", 1], ["UnknownCustomCard", 0]],
+                "relics": ["Burning Blood", "Art Of War", "MysteryRelic"],
             }
         ]
-        existing = {
-            "cards": {"Strike_R": {"name": "打击", "image": real_png}},
-            "relics": {"Burning Blood": {"name": "燃烧之血", "image": real_png}},
-        }
-        cat = build_inventory_catalog(rows, existing, preserve_real_assets=True)
-        self.assertEqual(cat["catalog_version"], CATALOG_VERSION)
-        self.assertEqual(cat["cards"]["Strike_R"]["image"], real_png)
-        self.assertEqual(cat["relics"]["Burning Blood"]["image"], real_png)
-        # Default public publisher mode must NOT retain /trajectory-assets/*.png (which 404 on the public Site)
-        pub_cat = build_inventory_catalog(rows, existing)
-        self.assertTrue(pub_cat["cards"]["Strike_R"]["image"].startswith("data:image/svg+xml;charset=utf-8,"))
-        self.assertTrue(pub_cat["relics"]["Burning Blood"]["image"].startswith("data:image/svg+xml;charset=utf-8,"))
-        self.assertEqual(cat["cards"]["Perfected Strike"]["name"], "完美打击")
-        self.assertEqual(cat["cards"]["Blood for Blood"]["name"], "以血还血")
-        self.assertEqual(cat["cards"]["AscendersBane"]["name"], "进阶之灾")
-        self.assertEqual(cat["cards"]["Ghostly"]["name"], "灵体")
-        self.assertEqual(cat["cards"]["UnknownCustomCard"]["name"], "UnknownCustomCard")
-        self.assertEqual(cat["relics"]["Art Of War"]["name"], "孙子兵法")
-        self.assertEqual(cat["relics"]["Captains Wheel"]["name"], "船长舵轮")
-        self.assertEqual(cat["relics"]["Lees Waffle"]["name"], "李氏华夫饼")
-        self.assertEqual(cat["relics"]["Nloths Gift"]["name"], "恩洛斯的礼物")
-        self.assertEqual(cat["relics"]["MysteryRelic"]["name"], "MysteryRelic")
+        with tempfile.TemporaryDirectory() as tmp:
+            cat_path = Path(tmp) / "catalog.json"
+            cat_path.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+            cat = build_inventory_catalog(rows, catalog_path=cat_path)
 
-        # Generated images must be valid inline SVG data URIs and survive public sanitization untouched.
-        for kind in ("cards", "relics"):
-            for entry in cat[kind].values():
-                img = entry["image"]
-                self.assertTrue(
-                    img == real_png or img.startswith("data:image/svg+xml;charset=utf-8,"),
-                    f"Unexpected image for {entry}: {img[:80]}",
-                )
-                if img.startswith("data:image/svg+xml;charset=utf-8,"):
-                    decoded = unquote(img.split(",", 1)[1])
-                    self.assertIn("<svg ", decoded)
-                    self.assertNotIn("<script", decoded.lower())
+        self.assertEqual(cat["catalog_version"], CATALOG_VERSION)
+        self.assertEqual(cat["cards"]["Bash"], {"name": "痛击", "image": bash_png})
+        self.assertEqual(cat["cards"]["UnknownCustomCard"], {"name": "UnknownCustomCard", "image": None})
+        self.assertEqual(cat["relics"]["Burning Blood"], {"name": "燃烧之血", "image": blood_png})
+        self.assertEqual(cat["relics"]["Art Of War"], {"name": "孙子兵法", "image": war_png})
+        self.assertEqual(cat["relics"]["MysteryRelic"], {"name": "MysteryRelic", "image": None})
         self.assertEqual(sanitize_public_payload(cat), cat)
 
-    def test_inventory_js_accepts_safe_svg_and_rejects_malicious_svg(self):
+    def test_inventory_js_accepts_only_real_png_and_shows_name_when_missing(self):
         inv_js = (ROOT / "tools/monitor_web/inventory.js").read_text(encoding="utf-8")
-        # Extract only helper + tile override section before DOM header manipulation
         prefix = inv_js[: inv_js.index("function restoreDeckFilters()")]
         script = f"""
 const assert = require('node:assert/strict');
@@ -70,34 +56,36 @@ const escapeHTML = v => String(v ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;',
 let data = {{
   catalog: {{
     cards: {{
-      'Strike_R': {{ name: '打击', kind: 'attack', image: 'data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3C/svg%3E' }},
-      'Evil': {{ name: 'Card#Evil', image: 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3Cscript%3Ealert(1)%3C/script%3E%3C/svg%3E' }},
-      'Real': {{ name: '痛击', image: '/trajectory-assets/{"b"*64}.png' }},
+      'Bash': {{ name: '痛击', image: '/trajectory-assets/{"a"*64}.png' }},
+      'FakeSvg': {{ name: '假图', image: 'data:image/svg+xml;charset=utf-8,%3Csvg/%3E' }},
+      'NoArt': {{ name: 'Card#NoArt', image: null }},
     }},
     relics: {{
-      'Burning Blood': {{ name: '燃烧之血', tier: 'starter', image: 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3Ccircle/%3E%3C/svg%3E' }},
+      'Burning Blood': {{ name: '燃烧之血', image: '/trajectory-assets/{"b"*64}.png' }},
     }}
   }}
 }};
 function item(kind, id) {{ return data.catalog?.[kind]?.[id] || {{ name: id, image: null }}; }}
 let tile = () => '';
 {prefix}
-const okCard = tile('cards', 'Strike_R', 1, 2);
-assert.match(okCard, /<img src="data:image\\/svg\\+xml;charset=utf-8,/);
-assert.match(okCard, /打击/);
+const okCard = tile('cards', 'Bash', 1, 2);
+assert.match(okCard, /<img src="\\/trajectory-assets\\/a{{64}}\\.png"/);
+assert.match(okCard, /痛击/);
 assert.match(okCard, /\\+1/);
 assert.match(okCard, /×2/);
 
-const realCard = tile('cards', 'Real', 0, 1);
-assert.match(realCard, /<img src="\\/trajectory-assets\\/b{{64}}\\.png"/);
+const fakeSvg = tile('cards', 'FakeSvg', 0, 1);
+assert.doesNotMatch(fakeSvg, /<img /);
+assert.match(fakeSvg, /text-only/);
+assert.match(fakeSvg, /假图/);
 
-const evilCard = tile('cards', 'Evil', 0, 1);
-assert.doesNotMatch(evilCard, /<img /);
-assert.match(evilCard, /class="placeholder"/);
-assert.doesNotMatch(evilCard, /Card#/);
+const noArt = tile('cards', 'NoArt', 0, 1);
+assert.doesNotMatch(noArt, /<img /);
+assert.doesNotMatch(noArt, /Card#/);
+assert.match(noArt, /NoArt/);
 
 const okRelic = tile('relics', 'Burning Blood');
-assert.match(okRelic, /<img src="data:image\\/svg\\+xml;charset=utf-8,/);
+assert.match(okRelic, /<img src="\\/trajectory-assets\\/b{{64}}\\.png"/);
 assert.match(okRelic, /燃烧之血/);
 """
         subprocess.run(["node"], input=script.encode("utf-8"), check=True)

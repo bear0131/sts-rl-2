@@ -139,8 +139,9 @@ body.workspace-page,body.inventory-page {
 .inventory-page .stats,.inventory-page .section-label,.inventory-page .seed {color:var(--ws-secondary)}
 .inventory-page .tile {background:#212a34;border-color:#424c58;color:var(--ws-text)}
 .inventory-page .tile img {background:#27313d;object-fit:cover}
-.inventory-page .relic img {object-fit:contain;padding:2px;background:transparent}
-.inventory-page .tile .placeholder {background:#27313d;color:#8fa6bd;font-size:20px}
+.inventory-page .relic img {object-fit:contain;padding:3px;background:transparent}
+.inventory-page .tile.text-only {display:flex;align-items:center;justify-content:center;padding:8px 4px}
+.inventory-page .tile.text-only .name {min-height:auto;font-size:11px}
 .inventory-page .relic .name,.inventory-page .relic-label {color:#e2c998}
 .inventory-page .tile.upgraded {border-color:#5da589}
 .inventory-page .tile.upgraded .name {color:#97dfbb}
