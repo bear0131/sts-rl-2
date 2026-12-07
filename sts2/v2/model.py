@@ -610,7 +610,7 @@ class TeacherV2(nn.Module):
             comp_dag = self.__dict__.get("_compiled_map_dag")
             warmed = self.__dict__.get("_compiled_warmed")
             wkey = "_compiled_map_dag"
-        if comp_dag is not None and warmed is not None and wkey not in warmed and B < 2:
+        if B < 2:
             comp_dag = None
         if comp_dag is not None:
             if warmed is not None and wkey not in warmed:
@@ -677,7 +677,7 @@ class TeacherV2(nn.Module):
             comp_pb = self.__dict__.get("_compiled_prefix_blocks")
             warmed = self.__dict__.get("_compiled_warmed")
             wkey = "_compiled_prefix_blocks"
-        if comp_pb is not None and warmed is not None and wkey not in warmed and x.shape[0] < 2:
+        if x.shape[0] < 2:
             comp_pb = None
         if comp_pb is not None:
             if warmed is not None and wkey not in warmed:
@@ -736,7 +736,7 @@ class TeacherV2(nn.Module):
             comp_cb = self.__dict__.get("_compiled_combat_blocks")
             warmed = self.__dict__.get("_compiled_warmed")
             wkey = "_compiled_combat_blocks"
-        if comp_cb is not None and warmed is not None and wkey not in warmed and B < 2:
+        if B < 2:
             comp_cb = None
         if comp_cb is not None:
             if warmed is not None and wkey not in warmed:
@@ -899,7 +899,7 @@ class TeacherV2(nn.Module):
             comp_ub = self.__dict__.get("_compiled_upper_blocks")
             warmed = self.__dict__.get("_compiled_warmed")
             wkey = "_compiled_upper_blocks"
-        if comp_ub is not None and warmed is not None and wkey not in warmed and B < 2:
+        if B < 2:
             comp_ub = None
         if comp_ub is not None:
             if warmed is not None and wkey not in warmed:
@@ -1094,7 +1094,7 @@ class TeacherV2(nn.Module):
             comp_cb = self.__dict__.get("_compiled_combat_blocks")
             warmed = self.__dict__.get("_compiled_warmed")
             wkey = "_compiled_combat_blocks"
-        if comp_cb is not None and warmed is not None and wkey not in warmed and B < 2:
+        if B < 2:
             comp_cb = None
         if comp_cb is not None:
             if warmed is not None and wkey not in warmed:
@@ -1220,8 +1220,12 @@ class TeacherV2(nn.Module):
         (upper blocks, combat prior prefix-KV blocks, fusion blocks) outside state_dict.
         """
         import torch._dynamo as _dynamo
+        import torch._inductor.config as _inductor_cfg
 
         _dynamo.config.cache_size_limit = max(32, int(_dynamo.config.cache_size_limit))
+        # Work around PyTorch 2.8 Inductor tiling_utils.analyze_memory_coalescing PowByNatural assertion crash
+        if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
+            _inductor_cfg.triton.coalesce_tiling_analysis = False
         comp_opts = {"shape_padding": False}
         n = len(self.blocks)
 
@@ -1269,8 +1273,11 @@ class TeacherV2(nn.Module):
         TeacherV2 block loops (prefix, upper, combat, fusion) outside state_dict.
         """
         import torch._dynamo as _dynamo
+        import torch._inductor.config as _inductor_cfg
 
         _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
+            _inductor_cfg.triton.coalesce_tiling_analysis = False
         comp_opts = {"shape_padding": False}
         n = len(self.blocks)
 
@@ -1467,8 +1474,12 @@ class SearchNetV2(nn.Module):
         so checkpoints, optimizers, and weights_sha256 stay 100% invariant.
         """
         import torch._dynamo as _dynamo
+        import torch._inductor.config as _inductor_cfg
 
         _dynamo.config.cache_size_limit = max(32, int(_dynamo.config.cache_size_limit))
+        # Work around PyTorch 2.8 Inductor tiling_utils.analyze_memory_coalescing PowByNatural assertion crash
+        if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
+            _inductor_cfg.triton.coalesce_tiling_analysis = False
         n = self.n_layers
         # Disable pad_mm shape_padding guards (which otherwise recompile at B<123, B*H<15, etc.!)
         comp_opts = {"shape_padding": False}
@@ -1542,8 +1553,11 @@ class SearchNetV2(nn.Module):
         strictly outside state_dict.
         """
         import torch._dynamo as _dynamo
+        import torch._inductor.config as _inductor_cfg
 
         _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
+            _inductor_cfg.triton.coalesce_tiling_analysis = False
         n = self.n_layers
         comp_opts = {"shape_padding": False}
 
