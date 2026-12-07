@@ -2,9 +2,7 @@
 
 ## 待 agy 回复
 
-- [USER-c270e727-1dc1-447a-84a8-49eb30c77694](worklog/2026-12-07.md#user-c270e727-1dc1-447a-84a8-49eb30c77694)
-
-  > 需要非常谨慎地考虑训练数学上的自洽性，认真考虑 actor 和 critic 的目标
+（暂无待回复留言；最新已闭环：[USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
 
 ## 训练与工程待办
 
