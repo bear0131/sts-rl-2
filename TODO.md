@@ -2,7 +2,11 @@
 
 ## 待 agy 回复
 
-（暂无待回复留言；最新已闭环：[USER-a17c3019](worklog/2026-12-08.md#reply-user-a17c3019) · [USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
+- [USER-42b12540-9aab-467e-96d9-5829e8cf1c83](worklog/2026-12-08.md#user-42b12540-9aab-467e-96d9-5829e8cf1c83)
+
+  > 现在的训练和v25b走势几乎一样，我们得想办法做一些有意义的改变啊，你应该先总体核查一下为什么分离模型更差，而不是只是归因于两者必须共用主干，比如是不是actor critic一边必须借助另一边的训练结果
+
+（最新已闭环：[USER-a17c3019](worklog/2026-12-08.md#reply-user-a17c3019) · [USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
 
 ## 训练与工程待办
 
