@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（暂无待回复留言；最新已闭环：[USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
+- [USER-e128000f-6b4f-4a92-b870-4bc56b2d5d22](worklog/2026-12-07.md#user-e128000f-6b4f-4a92-b870-4bc56b2d5d22)
+
+  > 再次全面评估一下现在的训练方法的隐患，比如之前有 horizon 过短有可能导致一些问题之类的
 
 ## 训练与工程待办
 
