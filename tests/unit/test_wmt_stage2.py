@@ -860,17 +860,20 @@ def test_split_chunk_muon_matches_independent_submatrices() -> None:
 def test_linear_hl_gauss_zero_bias_and_uniform_curvature() -> None:
     from sts2.v2.hl_gauss import HLGaussHead
 
-    head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=1.85, symlog_scale=0.0)
-    ys = torch.tensor([0.05, 0.30, 0.50, 0.772, 1.20, 1.70], dtype=torch.float32)
-    p = head.target_probs(ys)
-    dec = (p * head.centers).sum(dim=-1)
-    assert float((dec - ys).abs().max().item()) < 5e-4
+    for nb in (64, 128):
+        head = HLGaussHead(d_in=32, d_hidden=32, n_bins=nb, v_min=-0.05, v_max=1.85, symlog_scale=0.0)
+        ys = torch.tensor([0.05, 0.30, 0.50, 0.772, 1.20, 1.70], dtype=torch.float32)
+        p = head.target_probs(ys)
+        dec = (p * head.centers).sum(dim=-1)
+        assert float((dec - ys).abs().max().item()) < 5e-4
 
-    # Fixed linear shift dy=+0.05 must have uniform KL curvature across interior Act 1..Heart returns
-    p_shift = head.target_probs(ys + 0.05)
-    kls = (p_shift * (p_shift.clamp_min(1e-12).log() - p.clamp_min(1e-12).log())).sum(dim=-1)
-    ratio = float(kls.max().item() / kls.min().item())
-    assert ratio < 1.05, f"Expected uniform linear HL-Gauss curvature, got max/min ratio={ratio:.4f}"
+        # Local shift dy=sigma must have uniform KL curvature across interior Act 1..Heart returns
+        p_shift = head.target_probs(ys + float(head.sigma))
+        kls = (p_shift * (p_shift.clamp_min(1e-12).log() - p.clamp_min(1e-12).log())).sum(dim=-1)
+        ratio = float(kls.max().item() / kls.min().item())
+        assert ratio < 1.05, f"Expected uniform linear HL-Gauss(nb={nb}) curvature, got max/min ratio={ratio:.4f}"
+    m128 = TeacherV2(ModelConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128, value_n_bins=128))
+    assert m128.value_head.n_bins == 128 and m128.value_head.fc2.out_features == 128
 
 
 def test_power_function_ema_zero_early_lag_and_state_roundtrip() -> None:

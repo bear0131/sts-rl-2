@@ -29,6 +29,7 @@ class ModelConfig:
     card_meta_dim: int | None = None
 
     # Distributional HL-Gauss value support (linear symlog_scale=0.0 matches linear Actor GAE!)
+    value_n_bins: int = 64
     value_symlog_scale: float = 0.0
     value_v_max: float = 1.85
 

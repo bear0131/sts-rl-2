@@ -2614,6 +2614,7 @@ def main() -> None:
     ap.add_argument("--critic-ffn-dim", type=int, default=640)
     ap.add_argument("--lr-critic", type=float, default=3.0e-4, help="AdamW LR for decoupled Critic")
     ap.add_argument("--muon-lr-critic", type=float, default=1.0e-3, help="Muon LR for decoupled Critic blocks")
+    ap.add_argument("--value-n-bins", type=int, default=64, help="HL-Gauss bin count (e.g. 128 for fine linear Act1..Heart resolution)")
     ap.add_argument("--value-symlog-scale", type=float, default=0.0, help="HL-Gauss symlog scale (0.0 = exact linear support matching linear Actor GAE)")
     ap.add_argument("--value-v-max", type=float, default=1.85, help="HL-Gauss upper support bound")
     ap.add_argument("--value-coef", type=float, default=1.0, help="Weight on HL-Gauss critic cross-entropy loss (1.0 for decoupled Critic)")
@@ -2853,6 +2854,7 @@ def main() -> None:
             "player_flt_dim": int(C.PLAYER_FLT_DIM),
             "select_task_vocab": int(C.SELECT_TASK_VOCAB),
             "card_meta_dim": int(getattr(C, "CARD_META_DIM", 0)),
+            "value_n_bins": int(args.value_n_bins),
             "value_symlog_scale": float(args.value_symlog_scale),
             "value_v_max": float(args.value_v_max),
         }
@@ -2884,6 +2886,7 @@ def main() -> None:
                 "player_flt_dim": int(C.PLAYER_FLT_DIM),
                 "select_task_vocab": int(C.SELECT_TASK_VOCAB),
                 "card_meta_dim": int(mcfg_dict["card_meta_dim"]),
+                "value_n_bins": int(args.value_n_bins),
                 "value_symlog_scale": float(args.value_symlog_scale),
                 "value_v_max": float(args.value_v_max),
             }

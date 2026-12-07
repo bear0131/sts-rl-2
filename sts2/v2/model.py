@@ -493,6 +493,7 @@ class TeacherV2(nn.Module):
         self.value_head = HLGaussHead(
             d_in=d,
             d_hidden=d,
+            n_bins=int(getattr(cfg, "value_n_bins", 64)),
             v_max=float(getattr(cfg, "value_v_max", 1.85)),
             symlog_scale=float(getattr(cfg, "value_symlog_scale", 0.0)),
         )
