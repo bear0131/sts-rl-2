@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（当前无待回复留言；`USER-ebe330b0-95a6-49d0-b535-cdc1230369f1` 训练效率排查与 `v25b` 无损热升提速已完成上线，见 [2026-12-07.md#reply-user-ebe330b0](worklog/2026-12-07.md#reply-user-ebe330b0)。）
+- [USER-95b5537d-3bc6-4498-aa27-b202d1afdf19](worklog/2026-12-07.md#user-95b5537d-3bc6-4498-aa27-b202d1afdf19)
+
+  > 检查一下现在的训练，会不会训练的不好
 
 ## 训练与工程待办
 
