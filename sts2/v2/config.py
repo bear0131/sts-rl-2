@@ -32,6 +32,9 @@ class ModelConfig:
     value_n_bins: int = 64
     value_symlog_scale: float = 0.0
     value_v_max: float = 1.85
+    # Summarize MapDAG into 2 reachable-future tokens in Static Prefix S (eliminates 55-node run-ID barcode
+    # while keeping full MapDAGEncoderV2 node embeddings bound to legal MAP actions). Default False for legacy ckpts.
+    compact_map_prefix: bool = False
 
 
 @dataclass

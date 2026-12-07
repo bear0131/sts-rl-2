@@ -958,7 +958,9 @@ def test_decoupled_actor_critic_update_isolates_gradients_and_deferred_eval() ->
             exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
         if len(c_s):
             co = env.encode_combat_batch(c_s)
-            acts[c_s] = co["legal_action_id"][:, 0]
+            # Pick last legal action (plays cards instead of spamming action 0 = End Turn)
+            last_idx = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+            acts[c_s] = co["legal_action_id"][np.arange(len(c_s)), last_idx]
             combat_recs.append({
                 "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
                 "act": np.zeros(len(c_s), dtype=np.int32),
@@ -990,3 +992,180 @@ def test_decoupled_actor_critic_update_isolates_gradients_and_deferred_eval() ->
     assert torch.equal(actor.value_head.fc2.weight.detach(), a_vh_before)
     assert torch.equal(critic.upper_policy_head[-1].weight.detach(), c_up_before)
     assert not torch.equal(critic.value_head.fc2.weight.detach(), c_vh_before)
+
+
+def test_slot_grouped_splits_disjoint_balanced_and_fallback() -> None:
+    from sts2.v2.wmt_stage2 import _build_slot_grouped_splits
+
+    # 16 slots x 10 steps = 160 rows -> 4 disjoint groups of exact size 40 (4 slots each)
+    rng = np.random.default_rng(123)
+    u_slots = np.repeat(np.arange(16, dtype=np.intp), 3)
+    c_slots = np.repeat(np.arange(16, dtype=np.intp), 6)
+    e_slots = np.arange(16, dtype=np.intp)
+    c_prefs = [int(s) * 2 + (i % 2) for i, s in enumerate(c_slots.tolist())]
+    e_prefs = [int(s) * 2 for s in e_slots.tolist()]
+
+    splits = _build_slot_grouped_splits(u_slots, c_slots, e_slots, c_prefs, e_prefs, n_groups=4, rng=rng)
+    assert len(splits) == 4
+    seen_slots: set[int] = set()
+    all_u, all_c, all_e = [], [], []
+    for gu, gc, ge in splits:
+        assert len(gu) + len(gc) + len(ge) == 40
+        g_slots = set(u_slots[gu].tolist()) | set(c_slots[gc].tolist()) | set(e_slots[ge].tolist())
+        assert len(g_slots) == 4
+        assert seen_slots.isdisjoint(g_slots)
+        seen_slots.update(g_slots)
+        all_u.extend(gu)
+        all_c.extend(gc)
+        all_e.extend(ge)
+    assert sorted(all_u) == list(range(len(u_slots)))
+    assert sorted(all_c) == list(range(len(c_slots)))
+    assert sorted(all_e) == list(range(len(e_slots)))
+
+    # Fallback when unique slots < n_groups (tiny synthetic test) must still cover every row cleanly
+    fb = _build_slot_grouped_splits(
+        np.array([0, 1, 0, 1], dtype=np.intp),
+        np.array([0, 0, 1, 1], dtype=np.intp),
+        np.array([0, 1], dtype=np.intp),
+        [0, 0, 1, 1],
+        [0, 1],
+        n_groups=4,
+        rng=rng,
+    )
+    assert len(fb) == 4
+    assert sorted(i for gu, _, _ in fb for i in gu) == [0, 1, 2, 3]
+    assert sorted(i for _, gc, _ in fb for i in gc) == [0, 1, 2, 3]
+    assert sorted(i for _, _, ge in fb for i in ge) == [0, 1]
+
+
+def test_compact_map_prefix_length_and_unreachable_invariance() -> None:
+    from sts2.v2.wmt_stage2 import TeacherPrefixBank, _to_device_dict, build_stage2_optimizers
+
+    torch.manual_seed(42)
+    dev = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        value_n_bins=128, value_symlog_scale=0.0, value_v_max=1.85,
+        compact_map_prefix=True,
+    )
+    teacher = TeacherV2(mcfg).to(dev)
+    teacher.eval()
+    env = C.VecStsEnv(8, ascension=20, base_seed=555, num_threads=2, character="ironclad")
+    # Advance Neow -> MAP -> enter first combat and beyond so we observe real cur/reach/unreachable nodes
+    upper_map_obs = None
+    for _ in range(60):
+        phases, _, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            if (uo["map_flt"][:, :, 4] > 0.5).any() and (uo["map_flt"][:, :, 2] > 0.5).any():
+                upper_map_obs = uo
+                break
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            # Pick last legal action (plays cards instead of spamming action 0 = End Turn)
+            last_idx = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+            acts[c_s] = co["legal_action_id"][np.arange(len(c_s)), last_idx]
+        env.step_all(acts, True)
+
+    assert upper_map_obs is not None
+    # 1. Verify Static Prefix S shrinks to exact 1 + deck_cap + relic_cap + 2
+    obs_t = _to_device_dict(upper_map_obs, dev)
+    with torch.no_grad():
+        s_tok, s_valid, map_full = teacher._build_static_tokens(obs_t, return_map_grid=True)
+    expected_s = 1 + int(obs_t["deck_id"].shape[1]) + int(obs_t["relic_id"].shape[1]) + 2
+    assert s_tok.shape[1] == expected_s and s_valid.shape[1] == expected_s
+    assert map_full.shape[1] == 105
+
+    # 2. Strict unreachable-parent & dead-branch invariance across ALL 15 rows (including merging parents
+    #    that previously leaked through MapDAGEncoderV2's down pass!)
+    mod_obs = {k: v.copy() for k, v in upper_map_obs.items()}
+    mutated_cnt = 0
+    for b in range(mod_obs["map_room"].shape[0]):
+        mr = mod_obs["map_room"][b]
+        mf = mod_obs["map_flt"][b]
+        irrel = (mr > 0) & (mf[:, 2] < 0.5) & (mf[:, 3] < 0.5) & (mf[:, 4] < 0.5)
+        if irrel.any():
+            # Perturb ALL unreachable/passed nodes (both room type and edges!) across all 15 rows
+            mod_obs["map_room"][b, irrel] = np.where(mr[irrel] != 1, 1, 2)
+            mod_obs["map_flt"][b, irrel, 5:12] = 1.0  # force synthetic edges merging into reachable branches!
+            mutated_cnt += int(irrel.sum())
+    assert mutated_cnt > 0, "Expected unreachable/passed map nodes"
+    with torch.no_grad():
+        s_orig, sv_orig = teacher._build_static_tokens(_to_device_dict(upper_map_obs, dev))
+        s_mut, sv_mut = teacher._build_static_tokens(_to_device_dict(mod_obs, dev))
+        v_orig = teacher.forward_upper(_to_device_dict(upper_map_obs, dev))["value"]
+        v_mut = teacher.forward_upper(_to_device_dict(mod_obs, dev))["value"]
+    assert torch.equal(sv_orig, sv_mut)
+    assert torch.allclose(s_orig, s_mut, atol=1e-6), f"Unreachable parent leaked into static prefix: {(s_orig - s_mut).abs().max()}"
+    assert torch.allclose(v_orig, v_mut, atol=1e-6), f"Unreachable parent leaked into V: {(v_orig - v_mut).abs().max()}"
+
+    # 3. Terminal row / Boss approach (reach_m all False, only cur_m True): Token 2 must be masked False
+    #    and unrelated branches must NOT leak into V(s)!
+    boss_obs = {k: v.copy() for k, v in upper_map_obs.items()}
+    boss_obs["map_flt"][:, :, 3] = 0.0
+    boss_obs["map_flt"][:, :, 4] = 0.0
+    boss_mut = {k: v.copy() for k, v in boss_obs.items()}
+    for b in range(boss_mut["map_room"].shape[0]):
+        irrel = (boss_mut["map_room"][b] > 0) & (boss_mut["map_flt"][b, :, 2] < 0.5)
+        boss_mut["map_room"][b, irrel] = np.where(boss_mut["map_room"][b, irrel] != 3, 3, 4)
+    with torch.no_grad():
+        _, sv_b = teacher._build_static_tokens(_to_device_dict(boss_obs, dev))
+        vb1 = teacher.forward_upper(_to_device_dict(boss_obs, dev))["value"]
+        vb2 = teacher.forward_upper(_to_device_dict(boss_mut, dev))["value"]
+    assert not sv_b[:, -1].any(), "Token 2 (reach) must be masked False when reach_m is empty"
+    assert torch.allclose(vb1, vb2, atol=1e-6), f"Boss-row unrelated map branch leaked into V: {(vb1 - vb2).abs().max()}"
+
+    # 4. Empty map (all map_room == 0) must produce finite outputs with zero NaN
+    empty_obs = {k: v.copy() for k, v in upper_map_obs.items()}
+    empty_obs["map_room"][:] = 0
+    with torch.no_grad():
+        out_empty = teacher.forward_upper(_to_device_dict(empty_obs, dev))
+    assert torch.isfinite(out_empty["value"]).all() and torch.isfinite(out_empty["logits"][out_empty["legal_mask"]]).all()
+
+    # 4. End-to-end ppo_update_teacher_stage2 smoke with compact_map_prefix=True + slot-grouped splits
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=4, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+    opt_a, opt_m, _ = build_stage2_optimizers(teacher, ctrl, lr_teacher=1e-4, muon_lr=3e-4, use_muon=True, value_lr_mult=1.5)
+    pbank = TeacherPrefixBank(8, dev)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    for t in range(8):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, teacher, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            upper_recs.append({"t": t, "slots": u_s, "obs": uo, "act": np.zeros(len(u_s), dtype=np.int32), "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            # Pick last legal action (plays cards instead of spamming action 0 = End Turn)
+            last_idx = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+            acts[c_s] = co["legal_action_id"][np.arange(len(c_s)), last_idx]
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": np.zeros(len(c_s), dtype=np.int32),
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+    res = ppo_update_teacher_stage2(
+        teacher, opt_a, opt_m,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=np.full((8, 8), 0.3, dtype=np.float32),
+        advantages=np.random.default_rng(19).normal(size=(8, 8)).astype(np.float32),
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16, log_floor_weight=0.0,
+    )
+    assert res["n_steps"] == 2.0 and np.isfinite(res["grad_norm"]) and res["grad_norm"] > 0.0

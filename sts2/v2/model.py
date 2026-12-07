@@ -353,6 +353,7 @@ class TeacherV2(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
         self.cfg = cfg
+        self.compact_map_prefix = bool(getattr(cfg, "compact_map_prefix", False))
         d = cfg.d_model
 
         # Shared semantic entity embeddings
@@ -603,6 +604,19 @@ class TeacherV2(nn.Module):
 
         map_room = obs["map_room"].long().clamp(0, C.ROOM_VOCAB - 1)
         map_flt = obs["map_flt"].float()
+        map_valid_full = map_room > 0
+        if self.compact_map_prefix:
+            cur_m = map_valid_full & (map_flt[..., 2] > 0.5)
+            choice_m = map_valid_full & (map_flt[..., 3] > 0.5)
+            reach_m = map_valid_full & (map_flt[..., 4] > 0.5)
+            rel_m = cur_m | choice_m | reach_m
+            # Zero out unreachable/already-passed map nodes BEFORE MapDAGEncoderV2 so neither
+            # the upward nor downward message-passing path can leak dead-branch run-ID barcodes.
+            map_room_in = torch.where(rel_m, map_room, torch.zeros_like(map_room))
+            map_flt_in = map_flt * rel_m.to(map_flt.dtype).unsqueeze(-1)
+        else:
+            map_room_in = map_room
+            map_flt_in = map_flt
         if self.training:
             comp_dag = self.__dict__.get("_compiled_train_map_dag")
             warmed = self.__dict__.get("_compiled_train_warmed")
@@ -616,14 +630,31 @@ class TeacherV2(nn.Module):
         if comp_dag is not None:
             if warmed is not None and wkey not in warmed:
                 import torch._dynamo as _dynamo
-                _dynamo.mark_dynamic(map_room, 0)
-                _dynamo.mark_dynamic(map_flt, 0)
+                _dynamo.mark_dynamic(map_room_in, 0)
+                _dynamo.mark_dynamic(map_flt_in, 0)
                 warmed.add(wkey)
-            map_tok_full = comp_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
+            map_tok_full = comp_dag(map_room_in, map_flt_in) + self._role(self.ROLE_MAP, dev)
         else:
-            map_tok_full = self.map_dag(map_room, map_flt) + self._role(self.ROLE_MAP, dev)
-        map_valid_full = map_room > 0
-        map_tok, map_valid = _pack_active_tokens(map_tok_full, map_valid_full, max_len=map_max_len)
+            map_tok_full = self.map_dag(map_room_in, map_flt_in) + self._role(self.ROLE_MAP, dev)
+        if self.compact_map_prefix:
+            has_cur = cur_m.any(dim=1, keepdim=True)
+            has_choice = choice_m.any(dim=1, keepdim=True)
+            has_reach = reach_m.any(dim=1, keepdim=True)
+            # Token 1: current node DAG summary (or row-0 legal choices at floor 0, or reach)
+            m1 = torch.where(has_cur, cur_m, torch.where(has_choice, choice_m, reach_m))
+            v1 = m1.any(dim=1, keepdim=True)
+            # Token 2: strictly remaining reachable subgraph (NEVER falls back to whole-map barcode at Row 14 / Boss!)
+            m2 = reach_m
+            v2 = has_reach
+            mf = map_tok_full.float()
+            w1 = m1.float().unsqueeze(-1)
+            w2 = m2.float().unsqueeze(-1)
+            tok1 = ((mf * w1).sum(dim=1) / w1.sum(dim=1).clamp_min(1.0)).to(map_tok_full.dtype)
+            tok2 = ((mf * w2).sum(dim=1) / w2.sum(dim=1).clamp_min(1.0)).to(map_tok_full.dtype)
+            map_tok = torch.stack([tok1, tok2], dim=1)
+            map_valid = torch.cat([v1, v2], dim=1)
+        else:
+            map_tok, map_valid = _pack_active_tokens(map_tok_full, map_valid_full, max_len=map_max_len)
 
         s_tok = torch.cat([run_tok, deck_tok, relic_tok, map_tok], dim=1)
         s_valid = torch.cat([run_valid, deck_valid, relic_valid, map_valid], dim=1)

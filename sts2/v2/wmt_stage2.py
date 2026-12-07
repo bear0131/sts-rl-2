@@ -317,6 +317,56 @@ def _build_room_grouped_splits(
     return [(groups_u[g], groups_c[g], groups_e[g]) for g in range(n_groups)]
 
 
+def _build_slot_grouped_splits(
+    upper_slots: np.ndarray,
+    combat_slots: np.ndarray,
+    exit_slots: np.ndarray,
+    combat_pref_arr: list[int],
+    exit_pref_arr: list[int],
+    n_groups: int,
+    rng: np.random.Generator,
+) -> list[tuple[list[int], list[int], list[int]]]:
+    """Partition all transitions strictly by env_slot into n_groups disjoint macrobatches.
+
+    Every env_slot's upper, combat, and exit rows live in ONE single group:
+      1. Eliminates intra-round episode-prefix memorization (no episode is seen across
+         sequential optimizer steps inside an epoch).
+      2. Preserves 100% intact combat rooms (same slot => same prefix_ref KV sharing).
+      3. Guarantees exact balanced macrobatch sizes whenever each slot runs H steps.
+    Falls back to `_build_room_grouped_splits` only for tiny synthetic batches with fewer
+    unique slots than `n_groups`.
+    """
+    slot_arrays = [a for a in (upper_slots, combat_slots, exit_slots) if len(a) > 0]
+    if not slot_arrays or n_groups <= 1:
+        return [(list(range(len(upper_slots))), list(range(len(combat_slots))), list(range(len(exit_slots))))]
+
+    all_slots = np.concatenate(slot_arrays)
+    uniq_slots, counts = np.unique(all_slots, return_counts=True)
+    if len(uniq_slots) < n_groups:
+        return _build_room_grouped_splits(len(upper_slots), combat_pref_arr, exit_pref_arr, n_groups, rng)
+
+    order = rng.permutation(len(uniq_slots))
+    sizes = [0] * n_groups
+    slot_to_group: dict[int, int] = {}
+    for oi in order:
+        s = int(uniq_slots[int(oi)])
+        c = int(counts[int(oi)])
+        g_min = min(range(n_groups), key=sizes.__getitem__)
+        slot_to_group[s] = g_min
+        sizes[g_min] += c
+
+    groups_u: list[list[int]] = [[] for _ in range(n_groups)]
+    groups_c: list[list[int]] = [[] for _ in range(n_groups)]
+    groups_e: list[list[int]] = [[] for _ in range(n_groups)]
+    for i, s in enumerate(upper_slots.tolist()):
+        groups_u[slot_to_group[s]].append(i)
+    for i, s in enumerate(combat_slots.tolist()):
+        groups_c[slot_to_group[s]].append(i)
+    for i, s in enumerate(exit_slots.tolist()):
+        groups_e[slot_to_group[s]].append(i)
+    return [(groups_u[g], groups_c[g], groups_e[g]) for g in range(n_groups)]
+
+
 def _chunk_upper_indices(
     g_upper: list[int],
     upper_seq_lens: list[int],
@@ -511,7 +561,10 @@ def _eval_deferred_critic_rollout(
         flat_u = _flatten_obs_dicts([rec["obs"] for rec in upper_records])
         slots_u = np.concatenate([np.asarray(rec["slots"], dtype=np.int32) for rec in upper_records], axis=0)
         ts_u = np.concatenate([np.full(len(rec["slots"]), int(rec["t"]), dtype=np.int32) for rec in upper_records], axis=0)
-        u_map_lens = (flat_u["map_room"] > 0).sum(axis=1).astype(np.int32)
+        if getattr(critic, "compact_map_prefix", False):
+            u_map_lens = np.full(len(slots_u), 2, dtype=np.int32)
+        else:
+            u_map_lens = (flat_u["map_room"] > 0).sum(axis=1).astype(np.int32)
         u_lens = (
             5 + flat_u["n_deck"] + flat_u["n_relics"] + u_map_lens
             + flat_u["n_rcounters"] + flat_u["n_potions"] + flat_u["n_obj"] + flat_u["n_legal"]
@@ -532,7 +585,14 @@ def _eval_deferred_critic_rollout(
         slots_c = np.concatenate([np.asarray(rec["slots"], dtype=np.int32) for rec in combat_records], axis=0)
         ts_c = np.concatenate([np.full(len(rec["slots"]), int(rec["t"]), dtype=np.int32) for rec in combat_records], axis=0)
         flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
-        flat_pref_map = (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32) if flat_pref_obs else np.empty(0, dtype=np.int32)
+        if flat_pref_obs:
+            flat_pref_map = (
+                np.full(len(round_prefixes), 2, dtype=np.int32)
+                if getattr(critic, "compact_map_prefix", False)
+                else (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+            )
+        else:
+            flat_pref_map = np.empty(0, dtype=np.int32)
         pref_s_lens = (
             (1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + flat_pref_map).astype(np.int32).tolist()
             if flat_pref_obs
@@ -1624,11 +1684,15 @@ def ppo_update_teacher_stage2(
     combat_n = sum(len(rec["slots"]) for rec in combat_records)
     exit_n = sum(len(rec["slots"]) for rec in exit_records)
 
+    all_compact_map = bool(getattr(teacher, "compact_map_prefix", False)) and (
+        critic is None or critic is teacher or bool(getattr(critic, "compact_map_prefix", False))
+    )
     flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
     if flat_pref_obs:
         flat_pref_map_lens = (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+        eff_pref_map_lens = np.full(len(round_prefixes), 2, dtype=np.int32) if all_compact_map else flat_pref_map_lens
         prefix_s_lens = (
-            1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + flat_pref_map_lens
+            1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + eff_pref_map_lens
         ).astype(np.int32).tolist()
     else:
         flat_pref_map_lens = np.empty(0, dtype=np.int32)
@@ -1649,11 +1713,12 @@ def ppo_update_teacher_stage2(
         )
         flat_upper_pg_valid = (flat_upper_obs["n_legal"] >= 2) & (~flat_upper_trunc)
         flat_upper_map_lens = (flat_upper_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+        eff_upper_map_lens = np.full(upper_n, 2, dtype=np.int32) if all_compact_map else flat_upper_map_lens
         upper_seq_lens = (
             5
             + flat_upper_obs["n_deck"]
             + flat_upper_obs["n_relics"]
-            + flat_upper_map_lens
+            + eff_upper_map_lens
             + flat_upper_obs["n_rcounters"]
             + flat_upper_obs["n_potions"]
             + flat_upper_obs["n_obj"]
@@ -1663,6 +1728,7 @@ def ppo_update_teacher_stage2(
         flat_upper_obs = {}
         flat_upper_act = np.empty(0, dtype=np.int64)
         flat_upper_old_lp = np.empty(0, dtype=np.float32)
+        flat_upper_s = np.empty(0, dtype=np.intp)
         flat_upper_ret = np.empty(0, dtype=np.float32)
         flat_upper_adv_raw = np.empty(0, dtype=np.float32)
         flat_upper_trunc = np.empty(0, dtype=np.bool_)
@@ -1723,6 +1789,7 @@ def ppo_update_teacher_stage2(
         flat_combat_old_lp = np.empty(0, dtype=np.float32)
         flat_combat_beh_lp = np.empty(0, dtype=np.float32)
         flat_combat_searched = np.empty(0, dtype=np.bool_)
+        flat_combat_s = np.empty(0, dtype=np.intp)
         flat_combat_ret = np.empty(0, dtype=np.float32)
         flat_combat_adv_raw = np.empty(0, dtype=np.float32)
         flat_combat_trunc = np.empty(0, dtype=np.bool_)
@@ -1741,6 +1808,7 @@ def ppo_update_teacher_stage2(
     else:
         flat_exit_obs = {}
         flat_exit_pref = np.empty(0, dtype=np.int32)
+        flat_exit_s = np.empty(0, dtype=np.intp)
         flat_exit_ret = np.empty(0, dtype=np.float32)
         exit_pref_arr = []
         exit_sort_key = []
@@ -1795,7 +1863,9 @@ def ppo_update_teacher_stage2(
 
     for _ in range(epochs):
         if group_by_prefix:
-            group_splits = _build_room_grouped_splits(upper_n, combat_pref_arr, exit_pref_arr, n_groups, rng)
+            group_splits = _build_slot_grouped_splits(
+                flat_upper_s, flat_combat_s, flat_exit_s, combat_pref_arr, exit_pref_arr, n_groups, rng
+            )
         else:
             perm = rng.permutation(total_rows)
             group_splits = []
@@ -2608,6 +2678,7 @@ def main() -> None:
     ap.add_argument("--n-layers", type=int, default=6)
     ap.add_argument("--n-heads", type=int, default=6)
     ap.add_argument("--ffn-dim", type=int, default=1024)
+    ap.add_argument("--compact-map-prefix", action="store_true", default=False, help="Summarize MapDAG into 2 reachable-future tokens in Static Prefix S (removes 55-node run-ID barcode while keeping full MAP action bindings)")
     ap.add_argument("--critic-d-model", type=int, default=256, help="Decoupled Critic d_model (active when --critic-n-layers > 0)")
     ap.add_argument("--critic-n-layers", type=int, default=0, help="Decoupled Critic Transformer layers (0 = share trunk with Actor; e.g. 4 for decoupled v27)")
     ap.add_argument("--critic-n-heads", type=int, default=4)
@@ -2675,6 +2746,13 @@ def main() -> None:
         ap.error("Specify either --ema-sigma-rel or --ema-decay, not both")
     if args.critic_n_layers < 0:
         ap.error("--critic-n-layers must be >= 0")
+    steps_per_rank_plan = int(args.num_envs) * int(args.horizon)
+    n_groups_plan = max(1, (steps_per_rank_plan + int(args.macro_batch) - 1) // int(args.macro_batch))
+    if not args.no_group_by_prefix and int(args.num_envs) < n_groups_plan:
+        ap.error(
+            f"Slot-grouped macrobatches require --num-envs ({args.num_envs}) >= planned macrobatch groups "
+            f"({n_groups_plan} = ceil({args.num_envs}*{args.horizon}/{args.macro_batch})); increase --num-envs or --macro-batch."
+        )
     annealer = IntermediateRewardAnnealer(
         hw_start=args.shaping_hw_start,
         hw_full=args.shaping_hw_full,
@@ -2857,6 +2935,7 @@ def main() -> None:
             "value_n_bins": int(args.value_n_bins),
             "value_symlog_scale": float(args.value_symlog_scale),
             "value_v_max": float(args.value_v_max),
+            "compact_map_prefix": bool(args.compact_map_prefix),
         }
         if preloaded_ck is not None and isinstance(preloaded_ck.get("mcfg"), dict):
             ck_m = dict(preloaded_ck["mcfg"])
@@ -2871,6 +2950,8 @@ def main() -> None:
                 ck_m["value_symlog_scale"] = 0.20
             if "value_v_max" not in ck_m:
                 ck_m["value_v_max"] = 2.05
+            if "compact_map_prefix" not in ck_m:
+                ck_m["compact_map_prefix"] = False
             mcfg_dict.update(ck_m)
 
         decoupled_critic = int(args.critic_n_layers) > 0
@@ -2889,9 +2970,13 @@ def main() -> None:
                 "value_n_bins": int(args.value_n_bins),
                 "value_symlog_scale": float(args.value_symlog_scale),
                 "value_v_max": float(args.value_v_max),
+                "compact_map_prefix": bool(args.compact_map_prefix),
             }
             if preloaded_ck is not None and isinstance(preloaded_ck.get("critic_mcfg"), dict):
-                cm_dict.update(preloaded_ck["critic_mcfg"])
+                cm_ck = dict(preloaded_ck["critic_mcfg"])
+                if "compact_map_prefix" not in cm_ck:
+                    cm_ck["compact_map_prefix"] = False
+                cm_dict.update(cm_ck)
         if world_size > 1 and args.init_from_ckpt:
             obj_list = [mcfg_dict, decoupled_critic, cm_dict]
             dist.broadcast_object_list(obj_list, src=0)
@@ -3169,7 +3254,7 @@ def main() -> None:
                 f"vcoef={args.value_coef:.2f} gae={args.gae_mode} "
                 f"critic={val_owner.value_head.schema_id} shp={annealer.scale:.2f} (hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
                 f"c_ent_scale={args.combat_ent_scale:.2f} fl={args.log_floor_start:.4f}->{args.log_floor_end:.4f} {ema_desc} "
-                f"grp_pref={not args.no_group_by_prefix} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
+                f"grp_slot={not args.no_group_by_prefix} cmap={int(mcfg.compact_map_prefix)} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
                 f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round}",
                 flush=True,
             )
