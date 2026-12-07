@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.monitor_catalog import build_inventory_catalog
 from tools.stage2_inventories import inventory_means, read_checkpoint_inventories
 from tools.stage2_monitor import project, read_remote
 from tools.token_monitor import dashboard_html
@@ -243,21 +244,7 @@ def fetch_beijing_inventory(
         f"nice -n 15 {shlex.quote(run_spec['python'])} - <<'PY_INV'\n"
         f"{src}\n"
         "import gzip, json, sys\n"
-        "import sts_v2_native as C\n"
         f"data = read_checkpoint_inventories({run_spec['directory']!r}, {saved}, {world})\n"
-        "cards, relics = {}, {}\n"
-        "for r in data['rows']:\n"
-        "    for cid, *_ in r.get('deck', []):\n"
-        "        k = str(cid)\n"
-        "        if k not in cards:\n"
-        "            try: cards[k] = {'name': C.card_name(int(cid))}\n"
-        "            except Exception: cards[k] = {'name': f'Card#{cid}'}\n"
-        "    for rid in r.get('relics', []):\n"
-        "        k = str(rid)\n"
-        "        if k not in relics:\n"
-        "            try: relics[k] = {'name': C.relic_name(int(rid))}\n"
-        "            except Exception: relics[k] = {'name': f'Relic#{rid}'}\n"
-        "data['catalog'] = {'cards': cards, 'relics': relics}\n"
         "sys.stdout.buffer.write(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), compresslevel=1))\n"
         "PY_INV\n"
     )
@@ -299,7 +286,7 @@ def fetch_beijing_inventory(
             "terminal_count": sum(1 for r in all_rows if r.get("terminal")),
             "checkpoint_snapshot": True,
             "stale": not any(bool(r.get("alive")) for r in ranks),
-            "catalog": data.get("catalog", {"cards": {}, "relics": {}}),
+            "catalog": build_inventory_catalog(sampled, data.get("catalog")),
         }
     )
 

@@ -110,6 +110,11 @@ def workspace_html(html):
     html = html[:start] + html[start:end].replace("saveSelection();renderCurves()", "saveSelection();renderSelectedRuns()") + html[end:]
     html = html.replace(":state.training_curve_scopes[latest.training_win_scope]",
                         ":(state.training_curve_scopes?.[latest.training_win_scope]??'暂无本轮胜负统计')")
+    if '<option value="steps">' not in html:
+        html = html.replace(
+            '<option value="relative">分支后轮次</option></select>',
+            '<option value="relative">分支后轮次</option><option value="steps">总训练环境步</option></select>',
+        )
     if "const selectedRuns = orderedComparisonRuns(runs)" not in html:
         old_range = html.index(" const last=state.rows?.at(-1);", html.index("function datasets("))
         end_range = html.index("  const x=row=>chartRound", old_range)
@@ -123,6 +128,52 @@ def workspace_html(html):
                             " const visible=limit?rows.filter(r=>bounds&&r.rollout_round>=bounds[0]+offset&&r.rollout_round<=bounds[1]+offset):rows;")
         html = html.replace("const first=visible[0].rollout_round,last=visible.at(-1).rollout_round,span=",
                             "const first=bounds?bounds[0]+offset:visible[0].rollout_round,last=bounds?bounds[1]+offset:visible.at(-1).rollout_round,span=")
+    # Support plotting total environment steps (global_timesteps) on the X axis alongside round axes.
+    if "const axisMode=chartAxisMode()" not in html:
+        ds_old = (
+            " const relative=$('axis').value==='relative', n=Number($('range').value);\n"
+            " const selectedRuns = orderedComparisonRuns(runs).filter(isSelected);\n"
+            " const roundWindow = comparisonWindow(selectedRuns[0], relative, n);\n"
+            " return selectedRuns.map(run=>{\n"
+            "  const x=row=>chartRound(run,row,relative);\n"
+            "  let rows=run.rows||[];if(relative)rows=rows.filter(r=>r.global_timesteps>=run.branch_step);"
+        )
+        ds_new = (
+            " const axisMode=chartAxisMode(), relative=axisMode==='relative', bySteps=axisMode==='steps', n=Number($('range').value);\n"
+            " const selectedRuns = orderedComparisonRuns(runs).filter(isSelected);\n"
+            " const roundWindow = comparisonWindow(selectedRuns[0], axisMode, n);\n"
+            " return selectedRuns.map(run=>{\n"
+            "  const x=row=>chartXValue(run,row,axisMode);\n"
+            "  let rows=run.rows||[];if(relative)rows=rows.filter(r=>r.global_timesteps>=run.branch_step);if(bySteps)rows=rows.filter(r=>finite(x(r)));"
+        )
+        step_rewrites = [
+            (ds_old, ds_new),
+            (
+                "branch:(relative?0:roundAt(run,run.branch_step||0))}}",
+                "branch:(bySteps?(run.branch_step||0):relative?0:roundAt(run,run.branch_step||0))}}",
+            ),
+            (
+                "for(let t=0;t<=4;t++){let v=xmin+(xmax-xmin)*t/4;add('text',{x:x(v),y:h-13,'text-anchor':'middle',fill:'#96a7bf','font-size':11},Math.round(v))}",
+                "const axisMode=chartAxisMode(), bySteps=axisMode==='steps';\n"
+                " for(let t=0;t<=4;t++){let v=xmin+(xmax-xmin)*t/4;add('text',{x:x(v),y:h-13,'text-anchor':'middle',fill:'#96a7bf','font-size':11},bySteps?formatEnvSteps(v,xmax-xmin):Math.round(v))}",
+            ),
+            (
+                "$('axis').value==='relative'?'分支后轮次':'累计训练轮次'",
+                "axisMode==='steps'?'总训练环境步':axisMode==='relative'?'分支后轮次':'累计训练轮次'",
+            ),
+            (
+                "`分支 ${run.branch}`",
+                "`分支 ${bySteps?formatEnvSteps(run.branch,xmax-xmin):run.branch}`",
+            ),
+            (
+                "tip.textContent=`${$('axis').value==='relative'?'分支后':'累计'}第 ${closest.x} 轮\\n`+visible.map(run=>{const row=run.rows.find(r=>run.x(r)===closest.x);return run.label+(run.label.includes(' → ')&&row?' · 本轮进阶 '+(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')",
+                "tip.textContent=(bySteps?`总训练环境步 ${formatEnvSteps(closest.x,0)}（${Math.round(closest.x).toLocaleString('zh-CN')}）\\n`:`${axisMode==='relative'?'分支后':'累计'}第 ${closest.x} 轮\\n`)+visible.map(run=>{const row=nearestRowAtX(run,closest.x,xmax-xmin,bySteps,keys);const stepNote=bySteps&&row?(' · 第 '+row.rollout_round+' 轮'+(run.x(row)!==closest.x?' ('+formatEnvSteps(run.x(row),0)+')':'')):'';return run.label+stepNote+(run.label.includes(' → ')&&row?' · 本轮进阶 '+(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')",
+            ),
+        ]
+        for before, after in step_rewrites:
+            if html.count(before) != 1:
+                raise ValueError("unsupported step-axis template fragment: " + before[:80])
+            html = html.replace(before, after, 1)
     if 'id="monitor-workspace-style"' in html:
         start = html.index('<style id="monitor-workspace-style">')
         end = html.index("</style>", start) + len("</style>")

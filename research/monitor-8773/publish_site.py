@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools import report_monitor_publisher as monitor
+from tools.monitor_catalog import CATALOG_VERSION, build_inventory_catalog
 
 SITE = "https://sts-rl-2-training-metrics.bear0131188746.chatgpt.site"
 ACCESS = Path.home() / ".config/sts-training-metrics/access.json"
@@ -80,6 +81,10 @@ def refresh():
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
                 print(f"{rid}: inventory unavailable ({type(error).__name__})", flush=True)
         if inv:
+            if (inv.get("catalog") or {}).get("catalog_version") != CATALOG_VERSION:
+                inv = monitor.sanitize_public_payload(
+                    {**inv, "catalog": build_inventory_catalog(inv.get("rows") or [], inv.get("catalog"))}
+                )
             available[rid] = inv
         # Retain measured checkpoint inventory means across polls and history refreshes.
         means = {r["rollout_round"]:{k:v for k,v in r.items() if k.startswith("v2/inventory_")}
@@ -99,6 +104,15 @@ def main():
     if args.existing:
         _, inventories = read_previous()
         curves = json.loads((STATE / "curves.json").read_text())
+        upgraded = False
+        for run_id, inv in list(inventories.items()):
+            if (inv.get("catalog") or {}).get("catalog_version") != CATALOG_VERSION:
+                inventories[run_id] = monitor.sanitize_public_payload(
+                    {**inv, "catalog": build_inventory_catalog(inv.get("rows") or [], inv.get("catalog"))}
+                )
+                upgraded = True
+        if upgraded:
+            monitor.write_bundle_atomic(STATE, curves, inventories)
     else:
         curves, inventories = refresh()
     access = json.loads(ACCESS.read_text())

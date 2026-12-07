@@ -1,5 +1,33 @@
 const deckFields = {rank:'rank',floor:'act',result:'status',sort:'sort',search:'search'};
 let deckFiltersRestored = false;
+function safeInventoryImage(src) {
+  if (typeof src !== 'string' || !src) return null;
+  if (/^\/trajectory-assets\/[a-f0-9]{64}\.png$/.test(src)) return src;
+  if (/^data:image\/svg\+xml;charset=utf-8,/.test(src)) {
+    let decoded = src;
+    try { decoded = decodeURIComponent(src.slice('data:image/svg+xml;charset=utf-8,'.length)); } catch { return null; }
+    if (/<script|foreignObject|javascript:|on[a-z]+\s*=/i.test(decoded)) return null;
+    return src;
+  }
+  return null;
+}
+function cleanItemName(name, id) {
+  const raw = String(name || id || '');
+  return raw.replace(/^(?:Card|Relic)#/, '').replace(/_R$/, '');
+}
+function fallbackArtHTML(kind, name) {
+  const glyph = kind === 'relics' ? '✦' : '⚔';
+  return `<div class="placeholder" aria-label="${escapeHTML(name)}">${glyph}</div>`;
+}
+tile = function(kind, id, upgrade = 0, copies = 1) {
+  const asset = item(kind, id), relic = kind === 'relics';
+  const cleanName = cleanItemName(asset.name, id), name = escapeHTML(cleanName);
+  const src = safeInventoryImage(asset.image);
+  const image = src
+    ? `<img src="${escapeHTML(src)}" alt="${name}" loading="lazy" decoding="async" width="${relic ? 66 : 82}" height="${relic ? 48 : 59}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'placeholder',textContent:'${relic ? '✦' : '⚔'}'}))">`
+    : fallbackArtHTML(kind, cleanName);
+  return `<div class="tile ${relic ? 'relic' : ''} ${upgrade ? 'upgraded' : ''}" data-kind="${escapeHTML(asset.kind || asset.tier || '')}" title="${name}${upgrade ? ' +' + upgrade : ''} · ${escapeHTML(id)}${copies > 1 ? ' ×' + copies : ''}">${image}${upgrade ? `<span class="upgrade">+${upgrade}</span>` : ''}${copies > 1 ? `<span class="copies">×${copies}</span>` : ''}<span class="name">${name}</span></div>`;
+};
 function restoreDeckFilters() {
   if (deckFiltersRestored) return;
   const query = new URLSearchParams(location.search);
