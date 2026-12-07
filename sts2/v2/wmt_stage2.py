@@ -430,6 +430,61 @@ def _collate_obs_dicts(dicts: list[dict[str, np.ndarray]], device: torch.device)
     return out
 
 
+def _prefix_true_lens_np(pref_np: dict[str, np.ndarray], map_max_len: int) -> np.ndarray:
+    """Compute exact last-valid-token + 1 prefix lengths on CPU (matches TeacherV2._build_static_tokens)."""
+    d_cap = int(pref_np["deck_id"].shape[1])
+    r_cap = int(pref_np["relic_id"].shape[1])
+    m_cap = max(1, int(map_max_len))
+    n_deck = np.clip(np.asarray(pref_np["n_deck"], dtype=np.int32), 0, d_cap)
+    n_rel = np.clip(np.asarray(pref_np["n_relics"], dtype=np.int32), 0, r_cap)
+    n_map = np.clip((np.asarray(pref_np["map_room"]) > 0).sum(axis=1).astype(np.int32), 0, m_cap)
+    return np.where(
+        n_map > 0,
+        1 + d_cap + r_cap + n_map,
+        np.where(n_rel > 0, 1 + d_cap + n_rel, np.where(n_deck > 0, 1 + n_deck, 1)),
+    ).astype(np.int32)
+
+
+@torch.no_grad()
+def _eval_deferred_exit_records(
+    teacher: TeacherV2,
+    round_prefixes: list[dict[str, np.ndarray]],
+    exit_records: list[dict[str, Any]],
+    val_buf: np.ndarray,
+    *,
+    device: torch.device,
+    use_bf16: bool,
+    micro_batch: int = 1024,
+) -> None:
+    """Batch-evaluate all rollout PHASE_EXIT_ANCHOR rows once per round instead of syncing every step."""
+    if not exit_records:
+        return
+    flat_obs = _flatten_obs_dicts([rec["obs"] for rec in exit_records])
+    pref_refs = np.concatenate([np.asarray(rec["pref_refs"], dtype=np.int32) for rec in exit_records], axis=0)
+    slots_all = np.concatenate([np.asarray(rec["slots"], dtype=np.int32) for rec in exit_records], axis=0)
+    ts_all = np.concatenate(
+        [np.full(len(rec["slots"]), int(rec["t"]), dtype=np.int32) for rec in exit_records],
+        axis=0,
+    )
+    order = np.argsort(pref_refs, kind="mergesort")
+    chunk_sz = max(1, int(micro_batch))
+    for s0 in range(0, len(order), chunk_sz):
+        idx = order[s0 : s0 + chunk_sz]
+        obs_np = _gather_flat_obs_np(flat_obs, idx)
+        sub_refs = pref_refs[idx]
+        uniq_refs, inv_raw = np.unique(sub_refs, return_inverse=True)
+        pref_np = _flatten_obs_dicts([round_prefixes[int(r)] for r in uniq_refs])
+        p_map_max = _map_max_len_np(pref_np)
+        obs_t = _to_device_dict(obs_np, device)
+        pref_t = _to_device_dict(pref_np, device)
+        inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
+            row_pref = uniq_pref.gather(inv_t)
+            e_v = teacher.forward_exit(row_pref, obs_t)
+        val_buf[ts_all[idx], slots_all[idx]] = e_v.float().cpu().numpy().astype(np.float32, copy=False)
+
+
 class TeacherPrefixBank:
     """Lightweight Teacher-only Static-KV RoomPrefixBank (zero Student overhead)."""
 
@@ -495,12 +550,17 @@ class TeacherPrefixBank:
     ) -> None:
         if len(slots) == 0:
             return
-        stale = [int(s) for s in slots if versions[s] != self.versions[s] or self.t_hidden is None]
+        stale = [
+            int(s)
+            for s in slots
+            if versions[s] != self.versions[s] or self.t_hidden is None or (store_cpu and self.prefix_ref[s] < 0)
+        ]
         if not stale:
             return
         stale_arr = np.array(stale, dtype=np.int32)
         pref_np = env.encode_static_prefixes(stale_arr)
         p_map_max = _map_max_len_np(pref_np)
+        true_lens_np = _prefix_true_lens_np(pref_np, p_map_max)
         pref_t = _to_device_dict(pref_np, self.device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max)
@@ -515,16 +575,13 @@ class TeacherPrefixBank:
         kv_stack = torch.stack([*t_cache.k_layers, *t_cache.v_layers], dim=1)
         self.t_kv[idx, :, :, :, :] = 0
         self.t_kv[idx, :, :, :new_s] = kv_stack
-        # Track last valid index + 1 (prefix concatenates padded deck | relic | map blocks!)
-        pos_idx = torch.arange(1, new_s + 1, device=self.device, dtype=torch.int32)
-        true_lens = (t_cache.s_valid.to(torch.int32) * pos_idx.unsqueeze(0)).amax(dim=1).clamp_min(1)
-        self.slot_s_len[stale_arr] = true_lens.cpu().numpy()
+        self.slot_s_len[stale_arr] = np.minimum(true_lens_np, new_s)
 
         for pos, s in enumerate(stale):
             self.versions[s] = versions[s]
             if store_cpu:
                 self.prefix_ref[s] = len(self.round_prefixes)
-                self.round_prefixes.append({k: v[pos : pos + 1].copy() for k, v in pref_np.items()})
+                self.round_prefixes.append({k: v[pos : pos + 1] for k, v in pref_np.items()})
 
     def gather_teacher(self, slots: np.ndarray) -> PrefixCache:
         idx = torch.as_tensor(slots, dtype=torch.long, device=self.device)
@@ -631,6 +688,23 @@ class TeacherEMA:
         self.updates = int(state.get("updates", 0))
 
 
+def _load_adamw_state_preserve_fused(opt: torch.optim.Optimizer, saved_state: dict[str, Any]) -> None:
+    """Load an AdamW state_dict while preserving the current optimizer's `fused` flag (legacy resume safe)."""
+    saved_groups = saved_state.get("param_groups")
+    if isinstance(saved_groups, list) and len(saved_groups) == len(opt.param_groups):
+        patched_groups = []
+        for cur_g, old_g in zip(opt.param_groups, saved_groups):
+            ng = dict(old_g)
+            if "fused" in cur_g:
+                ng["fused"] = cur_g["fused"]
+            patched_groups.append(ng)
+        patched = dict(saved_state)
+        patched["param_groups"] = patched_groups
+        opt.load_state_dict(patched)
+    else:
+        opt.load_state_dict(saved_state)
+
+
 def build_stage2_optimizers(
     teacher: TeacherV2,
     ctrl: WaveWMTController,
@@ -674,6 +748,8 @@ def build_stage2_optimizers(
         else:
             decay_p.append(p)
 
+    adam_params_all = decay_p + no_decay_p
+    adam_fused = bool(adam_params_all) and all(p.is_cuda for p in adam_params_all)
     opt_adam = torch.optim.AdamW(
         [
             {"params": decay_p, "lr": lr_teacher, "weight_decay": weight_decay},
@@ -681,6 +757,7 @@ def build_stage2_optimizers(
         ],
         betas=(0.9, 0.95),
         eps=1e-5,
+        fused=adam_fused,
     )
     opt_muon = (
         PureFloat32Muon(muon_params, lr=muon_lr, momentum=0.95, nesterov=True, weight_decay=muon_weight_decay)
@@ -689,12 +766,15 @@ def build_stage2_optimizers(
     )
     scale_p = [ctrl.head.q_gain_scale]
     other_wmt = [p for p in ctrl.parameters() if p is not ctrl.head.q_gain_scale]
+    wmt_params_all = other_wmt + scale_p
+    wmt_fused = bool(wmt_params_all) and all(p.is_cuda for p in wmt_params_all)
     opt_wmt = torch.optim.AdamW(
         [
             {"params": other_wmt, "lr": lr_wmt, "weight_decay": 1e-4},
             {"params": scale_p, "lr": lr_wmt * 10.0, "weight_decay": 0.0},
         ],
         eps=1e-6,
+        fused=wmt_fused,
     )
     return opt_adam, opt_muon, opt_wmt
 
@@ -744,7 +824,7 @@ def run_stage2_combat_batch(
         if deterministic:
             a_slots = root_prior_all.argmax(dim=-1)
         else:
-            a_slots = torch.distributions.Categorical(logits=root_prior_all).sample()
+            a_slots = torch.distributions.Categorical(logits=root_prior_all, validate_args=False).sample()
         lp_sel = prior_lp_all.gather(1, a_slots.unsqueeze(-1)).squeeze(-1)
         # Single coalesced D2H transfer for (value, logp, action_slot) instead of 3 separate syncs
         packed = torch.stack([t_out["value"].float(), lp_sel, a_slots.float()], dim=0).cpu().numpy()
@@ -1730,7 +1810,9 @@ def ppo_update_teacher_stage2(
 
     teacher.eval()
     if device.type == "cuda":
-        torch.cuda.empty_cache()
+        total_vram = int(torch.cuda.get_device_properties(device).total_memory)
+        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.85 * total_vram):
+            torch.cuda.empty_cache()
     vec = torch.stack([m_gpu[k] for k in _mkeys])
     if world_size > 1:
         dist.all_reduce(vec, op=dist.ReduceOp.SUM)
@@ -2431,7 +2513,7 @@ def main() -> None:
             teacher.load_state_dict(ck["teacher"])
             if "opt_adam" in ck:
                 try:
-                    opt_adam.load_state_dict(ck["opt_adam"])
+                    _load_adamw_state_preserve_fused(opt_adam, ck["opt_adam"])
                 except ValueError as exc:
                     if not args.allow_opt_reset:
                         raise RuntimeError(
@@ -2455,7 +2537,7 @@ def main() -> None:
             else:
                 ctrl.load_state_dict(ck["ctrl"])
                 if "opt_wmt" in ck:
-                    opt_wmt.load_state_dict(ck["opt_wmt"])
+                    _load_adamw_state_preserve_fused(opt_wmt, ck["opt_wmt"])
                 eta = float(ck.get("eta", eta))
             start_round = int(ck["round"]) + 1
             loaded_ema_state = ck.get("teacher_ema")
@@ -2615,7 +2697,7 @@ def main() -> None:
                         u_out = teacher.forward_upper(_to_device_dict(uo, device), map_max_len=u_map_max)
                     u_logits = u_out["logits"].float()
                     u_lp_all = F.log_softmax(u_logits, dim=-1)
-                    u_choice = torch.distributions.Categorical(logits=u_logits).sample()
+                    u_choice = torch.distributions.Categorical(logits=u_logits, validate_args=False).sample()
                     u_lp_t = u_lp_all.gather(1, u_choice.unsqueeze(-1)).squeeze(-1)
                     u_pack = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0).cpu().numpy()
                     u_val_np = u_pack[0].astype(np.float32, copy=False)
@@ -2632,11 +2714,7 @@ def main() -> None:
                 if len(e_slots) > 0:
                     t0 = time.perf_counter()
                     e_obs_np = env.encode_exit_batch(e_slots)
-                    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        e_v = teacher.forward_exit(pbank.gather_teacher(e_slots), _to_device_dict(e_obs_np, device))
-                    e_v_np = e_v.float().cpu().numpy().astype(np.float32)
                     c_e_s += time.perf_counter() - t0
-                    v_step[e_slots] = e_v_np
                     exit_records.append({
                         "t": t, "slots": e_slots, "pref_refs": pbank.prefix_ref[e_slots].copy(), "obs": e_obs_np,
                     })
@@ -2676,6 +2754,18 @@ def main() -> None:
                 term_buf[t] = dones != 0
                 trunc_buf[t] = truncs != 0
                 val_buf[t] = v_step
+            if exit_records:
+                t0 = time.perf_counter()
+                _eval_deferred_exit_records(
+                    teacher,
+                    pbank.round_prefixes,
+                    exit_records,
+                    val_buf,
+                    device=device,
+                    use_bf16=use_bf16,
+                    micro_batch=args.micro_batch,
+                )
+                c_e_s += time.perf_counter() - t0
             c_gpu_s = c_u_s + c_c_s + c_e_s + c_pref_s
 
             # Bootstrap final values for untouched whole-game GAE (gamma=1.0)

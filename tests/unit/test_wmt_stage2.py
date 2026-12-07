@@ -599,3 +599,130 @@ def test_ppo_update_decoupled_combat_entropy_and_ema_steps() -> None:
         for n, p in t_low.named_parameters()
     )
     assert ema_diff > 1e-5, f"Expected EMA shadow to lag behind live weights, got diff={ema_diff}"
+
+
+
+def test_prefix_true_lens_np_matches_model_s_valid_exactly() -> None:
+    from sts2.v2.model import ModelConfig, TeacherV2
+    from sts2.v2.wmt_stage2 import _map_max_len_np, _prefix_true_lens_np, _to_device_dict
+
+    torch.manual_seed(19)
+    cfg = ModelConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128)
+    teacher = TeacherV2(cfg).eval()
+    B, D, R, M = 5, 6, 4, 105
+    pref_np = {
+        "run_int": np.zeros((B, 7), dtype=np.int32),
+        "run_flt": np.zeros((B, C.RUN_FLT_DIM), dtype=np.float32),
+        "n_deck": np.array([0, 3, 6, 2, 0], dtype=np.int32),
+        "deck_id": np.ones((B, D), dtype=np.int32),
+        "deck_flt": np.zeros((B, D, C.DECK_FLT_DIM), dtype=np.float32),
+        "n_relics": np.array([0, 0, 2, 4, 0], dtype=np.int32),
+        "relic_id": np.ones((B, R), dtype=np.int32),
+        "map_room": np.zeros((B, M), dtype=np.int32),
+        "map_flt": np.zeros((B, M, C.MAP_FLT_DIM), dtype=np.float32),
+    }
+    pref_np["map_room"][2, :3] = 1
+    pref_np["map_room"][4, :5] = 2
+
+    p_map_max = _map_max_len_np(pref_np)
+    got = _prefix_true_lens_np(pref_np, p_map_max)
+    with torch.no_grad():
+        t_cache = teacher.encode_prefix(_to_device_dict(pref_np, torch.device("cpu")), map_max_len=p_map_max)
+    new_s = t_cache.s_valid.shape[1]
+    pos_idx = torch.arange(1, new_s + 1, dtype=torch.int32)
+    expected = (t_cache.s_valid.to(torch.int32) * pos_idx.unsqueeze(0)).amax(dim=1).clamp_min(1).numpy()
+    assert np.array_equal(got, expected), f"Mismatch: got={got.tolist()} expected={expected.tolist()}"
+
+
+def test_eval_deferred_exit_records_matches_stepwise_forward_exit() -> None:
+    from sts2.v2.model import ModelConfig, TeacherV2
+    from sts2.v2.wmt_stage2 import _eval_deferred_exit_records, _map_max_len_np, _to_device_dict
+
+    torch.manual_seed(23)
+    cfg = ModelConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128)
+    teacher = TeacherV2(cfg).eval()
+    dev = torch.device("cpu")
+
+    def make_pref(seed_val: int, n_deck: int, n_map: int) -> dict[str, np.ndarray]:
+        rng = np.random.default_rng(seed_val)
+        p = {
+            "run_int": np.zeros((1, 7), dtype=np.int32),
+            "run_flt": rng.standard_normal((1, C.RUN_FLT_DIM)).astype(np.float32),
+            "n_deck": np.array([n_deck], dtype=np.int32),
+            "deck_id": np.ones((1, 4), dtype=np.int32),
+            "deck_flt": rng.standard_normal((1, 4, C.DECK_FLT_DIM)).astype(np.float32),
+            "n_relics": np.array([1], dtype=np.int32),
+            "relic_id": np.ones((1, 2), dtype=np.int32),
+            "map_room": np.zeros((1, 105), dtype=np.int32),
+            "map_flt": rng.standard_normal((1, 105, C.MAP_FLT_DIM)).astype(np.float32),
+        }
+        p["map_room"][0, :n_map] = 1
+        return p
+
+    def make_exit(seed_val: int, b: int) -> dict[str, np.ndarray]:
+        rng = np.random.default_rng(seed_val)
+        return {
+            "hp_cur_flt": rng.standard_normal((b, 3)).astype(np.float32),
+            "hp_max_flt": rng.standard_normal((b, 3)).astype(np.float32),
+            "res_flt": rng.standard_normal((b, C.RES_FLT_DIM)).astype(np.float32),
+            "n_rcounters": np.ones((b,), dtype=np.int32),
+            "rcounter_id": np.ones((b, 2), dtype=np.int32),
+            "rcounter_flt": rng.standard_normal((b, 2, C.RCOUNTER_FLT_DIM)).astype(np.float32),
+            "n_potions": np.ones((b,), dtype=np.int32),
+            "potion_set_id": np.ones((b, 2), dtype=np.int32),
+        }
+
+    round_prefixes = [make_pref(1, 2, 2), make_pref(2, 4, 4), make_pref(3, 3, 1)]
+    e0 = make_exit(10, 2)
+    e1 = make_exit(11, 2)
+    exit_records = [
+        {"t": 0, "slots": np.array([0, 2], dtype=np.int32), "pref_refs": np.array([0, 2], dtype=np.int32), "obs": e0},
+        {"t": 2, "slots": np.array([1, 2], dtype=np.int32), "pref_refs": np.array([1, 0], dtype=np.int32), "obs": e1},
+    ]
+
+    # Reference via TeacherPrefixBank cached-KV gather_teacher path (matches original per-step rollout)
+    from sts2.v2.wmt_stage2 import TeacherPrefixBank
+
+    class _DummyEnv:
+        def __init__(self, pref_by_slot: dict[int, dict[str, np.ndarray]]) -> None:
+            self.pref_by_slot = pref_by_slot
+
+        def encode_static_prefixes(self, slots: np.ndarray) -> dict[str, np.ndarray]:
+            from sts2.v2.wmt_stage2 import _flatten_obs_dicts
+            return _flatten_obs_dicts([self.pref_by_slot[int(s)] for s in slots])
+
+    val_ref = np.zeros((3, 3), dtype=np.float32)
+    pbank = TeacherPrefixBank(3, dev)
+    with torch.no_grad():
+        for rec in exit_records:
+            slots_r = rec["slots"]
+            prefs_r = {int(s): round_prefixes[int(pr)] for s, pr in zip(slots_r, rec["pref_refs"])}
+            vers = np.full(3, int(rec["t"]) + 1, dtype=np.int64)
+            pbank.sync_slots(_DummyEnv(prefs_r), teacher, slots_r, vers, use_bf16=False, store_cpu=True)
+            e_v = teacher.forward_exit(pbank.gather_teacher(slots_r), _to_device_dict(rec["obs"], dev))
+            val_ref[int(rec["t"]), slots_r] = e_v.float().cpu().numpy()
+
+    val_got = np.zeros((3, 3), dtype=np.float32)
+    _eval_deferred_exit_records(
+        teacher, round_prefixes, exit_records, val_got,
+        device=dev, use_bf16=False, micro_batch=2,
+    )
+    assert np.allclose(val_got, val_ref, atol=1e-5), f"Deferred exit mismatch:\ngot={val_got}\nref={val_ref}"
+
+
+def test_load_adamw_state_preserve_fused_flag() -> None:
+    from sts2.v2.wmt_stage2 import _load_adamw_state_preserve_fused
+
+    p1 = torch.nn.Parameter(torch.randn(4, 4))
+    old_opt = torch.optim.AdamW([p1], lr=1e-3, fused=False)
+    p1.grad = torch.ones_like(p1)
+    old_opt.step()
+    legacy_sd = old_opt.state_dict()
+    assert legacy_sd["param_groups"][0]["fused"] is False
+
+    p2 = torch.nn.Parameter(p1.detach().clone())
+    new_opt = torch.optim.AdamW([p2], lr=1e-3, fused=False)
+    new_opt.param_groups[0]["fused"] = True  # simulate target fused=True flag
+    _load_adamw_state_preserve_fused(new_opt, legacy_sd)
+    assert new_opt.param_groups[0]["fused"] is True
+    assert legacy_sd["param_groups"][0]["fused"] is False  # did not mutate caller dict

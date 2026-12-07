@@ -677,9 +677,40 @@ class TeacherV2(nn.Module):
         allow[:, :, :R, S + R] = False  # R does not attend to value_token
         allow = _make_safe_mask(allow)
 
-        for i, blk in enumerate(self.blocks):
-            x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
-        h_val = self.final_norm(x[:, -1])
+        if B >= 2:
+            if self.training:
+                comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
+                warmed = self.__dict__.get("_compiled_train_warmed")
+                wkey = "_compiled_train_combat_blocks"
+            else:
+                comp_cb = self.__dict__.get("_compiled_combat_blocks")
+                warmed = self.__dict__.get("_compiled_warmed")
+                wkey = "_compiled_combat_blocks"
+        else:
+            comp_cb = None
+            warmed = None
+            wkey = ""
+        if comp_cb is not None:
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(x, 1)
+                _dynamo.mark_dynamic(allow, 0)
+                _dynamo.mark_dynamic(allow, 2)
+                _dynamo.mark_dynamic(allow, 3)
+                for t in prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                for t in prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                    _dynamo.mark_dynamic(t, 2)
+                warmed.add(wkey)
+            x = comp_cb(x, allow, *prefix.k_layers, *prefix.v_layers)
+            h_val = x[:, -1]
+        else:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+            h_val = self.final_norm(x[:, -1])
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, _ = self.value_head.expectation_and_std(v_logits)
         if return_hidden and return_logits:
