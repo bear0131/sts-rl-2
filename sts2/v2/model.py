@@ -439,8 +439,10 @@ class TeacherV2(nn.Module):
         self.upper_obj_ent2_pot = nn.Linear(64, d, bias=False)
         if self.card_meta_dim > 0:
             self.upper_obj_card_meta_proj = nn.Linear(self.card_meta_dim, d, bias=False)
+            self.combat_card_meta_proj = nn.Linear(self.card_meta_dim, d, bias=False)
         else:
             self.upper_obj_card_meta_proj = None
+            self.combat_card_meta_proj = None
         # +1 explicit card-upgrade boolean for CARD_REWARD / SHOP_CARD / CARD_SELECT / card-event options
         self.upper_obj_base = SplitTokenProj(32 + 32, C.UPPER_OBJ_FLT_DIM + 1, d)
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
@@ -488,7 +490,12 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.fusion_head[-1].bias)
 
         # Distributional HL-Gauss Value Head (FP32, Farebrother et al., ICML 2024)
-        self.value_head = HLGaussHead(d_in=d, d_hidden=d)
+        self.value_head = HLGaussHead(
+            d_in=d,
+            d_hidden=d,
+            v_max=float(getattr(cfg, "value_v_max", 1.85)),
+            symlog_scale=float(getattr(cfg, "value_symlog_scale", 0.0)),
+        )
 
         # Learned Adaptive Search-Budget Controller (detached from game backbone)
         self.num_budget_tiers = len(cfg.budget_tiers)
@@ -528,6 +535,8 @@ class TeacherV2(nn.Module):
         ]
         if self.upper_obj_card_meta_proj is not None:
             flt_projs.append(self.upper_obj_card_meta_proj)
+        if self.combat_card_meta_proj is not None:
+            flt_projs.append(self.combat_card_meta_proj)
 
         _apply_clean_embed_and_proj_init(
             self,
@@ -942,6 +951,9 @@ class TeacherV2(nn.Module):
         hand_flt = obs["hand_flt"].float()
         hand_ce = self.card_emb(hand_id)
         hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self._role(self.ROLE_HAND, dev)
+        if self._card_meta_table is not None and self.combat_card_meta_proj is not None:
+            hand_upg = (hand_flt[..., 0] > 0.01).long()
+            hand_tok = hand_tok + self.combat_card_meta_proj(self._card_meta_table[hand_id, hand_upg])
         hand_valid = _idx_valid(obs["n_hand"].long(), hand_id.shape[1])
 
         en_int = obs["enemy_int"].long()
@@ -962,26 +974,39 @@ class TeacherV2(nn.Module):
         enemy_valid = _idx_valid(obs["n_enemies"].long(), E)
 
         top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        top_flt = obs["known_top_flt"].float()
         KT = top_id.shape[1]
         top_pos = torch.arange(KT, device=dev).clamp(0, C.MAX_KNOWN_TOP - 1)
         top_tok = (
-            self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
+            self.known_top_proj(torch.cat([self.card_emb(top_id), top_flt], dim=-1))
             + self.known_top_pos_emb(top_pos).unsqueeze(0)
             + self._role(self.ROLE_KNOWN_TOP, dev)
         )
+        if self._card_meta_table is not None and self.combat_card_meta_proj is not None:
+            top_tok = top_tok + self.combat_card_meta_proj(self._card_meta_table[top_id, (top_flt[..., 0] > 0.01).long()])
         top_valid = _idx_valid(obs["n_known_top"].long(), KT)
 
         st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self._role(self.ROLE_STASIS, dev)
+        st_flt = obs["stasis_flt"].float()
+        st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), st_flt], dim=-1)) + self._role(self.ROLE_STASIS, dev)
+        if self._card_meta_table is not None and self.combat_card_meta_proj is not None:
+            st_tok = st_tok + self.combat_card_meta_proj(self._card_meta_table[st_id, (st_flt[..., 0] > 0.01).long()])
         st_valid = _idx_valid(obs["n_stasis"].long(), st_id.shape[1])
 
         pile_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
+        pile_flt = obs["pile_flt"].float()
         pile_z = self.pile_zone_emb(obs["pile_zone"].long().clamp(0, 2))
-        pile_tok = self.pile_proj(torch.cat([self.card_emb(pile_id), pile_z, obs["pile_flt"].float()], dim=-1)) + self._role(self.ROLE_PILE, dev)
+        pile_tok = self.pile_proj(torch.cat([self.card_emb(pile_id), pile_z, pile_flt], dim=-1)) + self._role(self.ROLE_PILE, dev)
+        if self._card_meta_table is not None and self.combat_card_meta_proj is not None:
+            pile_tok = pile_tok + self.combat_card_meta_proj(self._card_meta_table[pile_id, (pile_flt[..., 1] > 0.01).long()])
         pile_valid = _idx_valid(obs["n_pile_entries"].long(), pile_id.shape[1])
 
         sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self._role(self.ROLE_SELECT, dev)
+        sel_flt = obs["select_flt"].float()
+        sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), sel_flt], dim=-1)) + self._role(self.ROLE_SELECT, dev)
+        if self._card_meta_table is not None and self.combat_card_meta_proj is not None:
+            sel_not_skip = (sel_flt[..., 3] < 0.5).to(sel_tok.dtype).unsqueeze(-1)
+            sel_tok = sel_tok + self.combat_card_meta_proj(self._card_meta_table[sel_id, (sel_flt[..., 0] > 0.01).long()]) * sel_not_skip
         sel_valid = _idx_valid(obs["n_select"].long(), sel_id.shape[1])
 
         b_tok = torch.cat([p_tok, hand_tok, enemy_tok, top_tok, st_tok, pile_tok, sel_tok], dim=1)
@@ -2056,6 +2081,10 @@ def load_v2_checkpoint_agent(
             if "teacher.upper_obj_card_meta_proj.weight" in sd
             else 0
         )
+    if "value_symlog_scale" not in m_raw:
+        m_raw["value_symlog_scale"] = 0.20
+    if "value_v_max" not in m_raw:
+        m_raw["value_v_max"] = 2.05
     mcfg = ModelConfig(**m_raw)
     agent = AgentV2(mcfg).to(device)
     agent.load_state_dict(sd, strict=True)

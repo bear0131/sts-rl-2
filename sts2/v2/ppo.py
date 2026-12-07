@@ -38,6 +38,7 @@ class PureFloat32Muon(torch.optim.Optimizer):
             weight_decay=weight_decay,
             ns_steps=ns_steps,
             eps=eps,
+            chunks=1,
             ns_coefficients=(3.4445, -4.7750, 2.0315),
         )
         super().__init__(params, defaults)
@@ -55,10 +56,18 @@ class PureFloat32Muon(torch.optim.Optimizer):
             wd = float(group["weight_decay"])
             ns_steps = int(group["ns_steps"])
             eps = float(group["eps"])
+            chunks = int(group.get("chunks", 1))
+            if chunks < 1:
+                raise ValueError(f"PureFloat32Muon chunks must be >= 1, got {chunks}")
             a, b, c = group["ns_coefficients"]
 
-            # Collect active 2D parameters grouped by normalized NS orientation (device, rows<=cols)
-            shape_buckets: dict[tuple[torch.device, int, int], list[tuple[torch.nn.Parameter, torch.Tensor, bool]]] = {}
+            # Collect active 2D parameters (optionally split along dim 0 into independent logical
+            # sub-matrices such as Q/K/V or SwiGLU gate/up) grouped by normalized NS shape.
+            shape_buckets: dict[
+                tuple[torch.device, int, int],
+                list[tuple[torch.nn.Parameter, int, int, torch.Tensor, bool]],
+            ] = {}
+            decayed_params: list[torch.nn.Parameter] = []
             has_cuda = False
             for param in group["params"]:
                 grad = param.grad
@@ -67,6 +76,10 @@ class PureFloat32Muon(torch.optim.Optimizer):
                 g = grad.float()
                 if g.ndim != 2 or g.is_sparse:
                     raise ValueError("PureFloat32Muon requires dense 2D matrix gradients")
+                if chunks > 1 and (g.size(0) % chunks != 0):
+                    raise ValueError(
+                        f"PureFloat32Muon param rows {g.size(0)} not divisible by chunks={chunks}"
+                    )
                 if g.device.type == "cuda":
                     has_cuda = True
                 state = self.state[param]
@@ -75,13 +88,23 @@ class PureFloat32Muon(torch.optim.Optimizer):
                 buf = state["momentum_buffer"]
                 buf.lerp_(g, 1.0 - beta)
                 direction = g.lerp(buf, beta) if nesterov else buf
-                transposed = param.size(0) > param.size(1)
-                x = direction.T if transposed else direction
-                key = (x.device, int(x.size(0)), int(x.size(1)))
-                shape_buckets.setdefault(key, []).append((param, x, transposed))
+                decayed_params.append(param)
+                row_step = g.size(0) // chunks
+                for ci in range(chunks):
+                    r0 = ci * row_step
+                    r1 = r0 + row_step
+                    sub = direction[r0:r1]
+                    transposed = sub.size(0) > sub.size(1)
+                    x = sub.T if transposed else sub
+                    key = (x.device, int(x.size(0)), int(x.size(1)))
+                    shape_buckets.setdefault(key, []).append((param, r0, r1, x, transposed))
 
             if not shape_buckets:
                 continue
+
+            if wd > 0.0:
+                for param in decayed_params:
+                    param.mul_(1.0 - lr * wd)
 
             prev_prec = torch.get_float32_matmul_precision()
             prev_tf32 = torch.backends.cuda.matmul.allow_tf32
@@ -91,7 +114,7 @@ class PureFloat32Muon(torch.optim.Optimizer):
                     torch.backends.cuda.matmul.allow_tf32 = False
                 for (_dev, m, n), items in shape_buckets.items():
                     if len(items) == 1:
-                        param, x, transposed = items[0]
+                        _param, _r0, _r1, x, transposed = items[0]
                         x = x / x.norm().clamp_min(eps)
                         for _ in range(ns_steps):
                             gram = x @ x.T
@@ -99,21 +122,19 @@ class PureFloat32Muon(torch.optim.Optimizer):
                             x = torch.addmm(x, poly, x, beta=a)
                         updates = [x.T if transposed else x]
                     else:
-                        xs = torch.stack([it[1] for it in items], dim=0)  # [K, m, n]
+                        xs = torch.stack([it[3] for it in items], dim=0)  # [K, m, n]
                         norms = xs.flatten(1).norm(dim=1).clamp_min(eps).view(-1, 1, 1)
                         xs = xs / norms
                         for _ in range(ns_steps):
                             gram = torch.bmm(xs, xs.transpose(1, 2))
                             poly = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
                             xs = torch.baddbmm(xs, poly, xs, beta=a)
-                        updates = [xs[i].T if items[i][2] else xs[i] for i in range(len(items))]
+                        updates = [xs[i].T if items[i][4] else xs[i] for i in range(len(items))]
 
-                    # Moonlight / PyTorch match_rms_adamw scaling
+                    # Moonlight / PyTorch match_rms_adamw scaling per logical sub-matrix
                     adj_lr = lr * 0.2 * math.sqrt(float(max(m, n)))
-                    for (param, _x, _tr), upd in zip(items, updates):
-                        if wd > 0.0:
-                            param.mul_(1.0 - lr * wd)
-                        param.add_(upd.to(param.dtype), alpha=-adj_lr)
+                    for (param, r0, r1, _x, _tr), upd in zip(items, updates):
+                        param[r0:r1].add_(upd.to(param.dtype), alpha=-adj_lr)
             finally:
                 if has_cuda:
                     torch.set_float32_matmul_precision(prev_prec)

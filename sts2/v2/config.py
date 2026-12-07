@@ -28,6 +28,10 @@ class ModelConfig:
     select_task_vocab: int | None = None
     card_meta_dim: int | None = None
 
+    # Distributional HL-Gauss value support (linear symlog_scale=0.0 matches linear Actor GAE!)
+    value_symlog_scale: float = 0.0
+    value_v_max: float = 1.85
+
 
 @dataclass
 class SearchConfig:

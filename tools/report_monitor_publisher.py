@@ -49,13 +49,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v25b live primary + v25, v24, v23 & v22 historical comparisons)
+# Default Beijing Stage 2 runs (v27 live primary + v26/v25b/v25/v24/v23/v22 historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v27_600m_decoupled_linear_ppo",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v27_600m_decoupled_linear_ppo",
+        "label": "北京 v27 600M 解耦线性+PEMA",
+        "short_name": "北京 v27 600M",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v26_600m_balanced_meta_ppo",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v26_600m_balanced_meta_ppo",
-        "label": "北京 v26 600M 平衡主干+卡面",
-        "short_name": "北京 v26 600M",
+        "label": "北京 v26 600M 共享主干(停R126)",
+        "short_name": "北京 v26(停)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

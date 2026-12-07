@@ -831,3 +831,159 @@ def test_teacher_ema_foreach_skips_frozen_and_matches_scalar() -> None:
             p = dict(teacher.named_parameters())[n]
             # Initial shadow was p - 1.0, so after lerp_(p, alpha) shadow should equal (p - 1.0) + alpha
             assert torch.allclose(t, (p.detach().float() - 1.0) + alpha, atol=1e-6)
+
+
+def test_split_chunk_muon_matches_independent_submatrices() -> None:
+    from sts2.v2.ppo import PureFloat32Muon
+
+    torch.manual_seed(2027)
+    for chunks, rows, cols in ((3, 48, 16), (2, 64, 16)):
+        w_cat = torch.nn.Parameter(torch.randn(rows, cols))
+        g_cat = torch.randn_like(w_cat)
+        w_cat.grad = g_cat.clone()
+
+        sub_rows = rows // chunks
+        w_subs = [torch.nn.Parameter(w_cat.detach()[i * sub_rows : (i + 1) * sub_rows].clone()) for i in range(chunks)]
+        for i, ws in enumerate(w_subs):
+            ws.grad = g_cat[i * sub_rows : (i + 1) * sub_rows].clone()
+
+        opt_cat = PureFloat32Muon([{"params": [w_cat], "chunks": chunks}], lr=2e-3, weight_decay=0.01)
+        opt_subs = PureFloat32Muon(w_subs, lr=2e-3, weight_decay=0.01)
+        opt_cat.step()
+        opt_subs.step()
+
+        for i, ws in enumerate(w_subs):
+            sl = w_cat.detach()[i * sub_rows : (i + 1) * sub_rows]
+            assert torch.allclose(sl, ws.detach(), atol=1e-6, rtol=1e-5)
+
+
+def test_linear_hl_gauss_zero_bias_and_uniform_curvature() -> None:
+    from sts2.v2.hl_gauss import HLGaussHead
+
+    head = HLGaussHead(d_in=32, d_hidden=32, n_bins=64, v_min=-0.05, v_max=1.85, symlog_scale=0.0)
+    ys = torch.tensor([0.05, 0.30, 0.50, 0.772, 1.20, 1.70], dtype=torch.float32)
+    p = head.target_probs(ys)
+    dec = (p * head.centers).sum(dim=-1)
+    assert float((dec - ys).abs().max().item()) < 5e-4
+
+    # Fixed linear shift dy=+0.05 must have uniform KL curvature across interior Act 1..Heart returns
+    p_shift = head.target_probs(ys + 0.05)
+    kls = (p_shift * (p_shift.clamp_min(1e-12).log() - p.clamp_min(1e-12).log())).sum(dim=-1)
+    ratio = float(kls.max().item() / kls.min().item())
+    assert ratio < 1.05, f"Expected uniform linear HL-Gauss curvature, got max/min ratio={ratio:.4f}"
+
+
+def test_power_function_ema_zero_early_lag_and_state_roundtrip() -> None:
+    from sts2.v2.wmt_stage2 import TeacherEMA
+
+    torch.manual_seed(99)
+    cfg = ModelConfig(d_model=64, n_layers=1, n_heads=4, ffn_dim=128)
+    m = TeacherV2(cfg)
+    ema = TeacherEMA(m, sigma_rel=0.06)
+    with torch.no_grad():
+        for p in m.parameters():
+            p.fill_(3.0)
+    # Step 1: exact d_eff=0.0 -> zero init bias!
+    d1 = ema.update(m)
+    assert d1 == 0.0
+    assert all(torch.allclose(t, torch.full_like(t, 3.0)) for t in ema.shadow.values())
+
+    # Simulate step 1000 vs step 30000: window scales proportionally with progress
+    ema.updates = 999
+    d_early = ema.update(m)
+    ema.updates = 29999
+    d_late = ema.update(m)
+    assert 0.98 < d_early < 0.992
+    assert d_late > 0.9993
+
+    sd = ema.state_dict()
+    ema2 = TeacherEMA(m, sigma_rel=0.06)
+    ema2.load_state_dict(sd)
+    assert ema2.updates == ema.updates and abs(ema2.sigma_rel - 0.06) < 1e-9 and abs(ema2.gamma - ema.gamma) < 1e-9
+
+
+def test_decoupled_actor_critic_update_isolates_gradients_and_deferred_eval() -> None:
+    from sts2.v2.wmt_stage2 import (
+        _eval_deferred_critic_rollout,
+        _make_vec_env,
+        build_critic_optimizers,
+        build_stage2_optimizers,
+        ppo_update_teacher_stage2,
+    )
+
+    torch.manual_seed(123)
+    dev = torch.device("cpu")
+    a_cfg = ModelConfig(d_model=64, n_layers=2, n_heads=4, ffn_dim=128, card_meta_dim=int(getattr(C, "CARD_META_DIM", 0)))
+    c_cfg = ModelConfig(d_model=48, n_layers=2, n_heads=4, ffn_dim=96, card_meta_dim=int(getattr(C, "CARD_META_DIM", 0)))
+    actor = TeacherV2(a_cfg).to(dev)
+    critic = TeacherV2(c_cfg).to(dev)
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=4, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+
+    for p in actor.value_head.parameters():
+        p.requires_grad_(False)
+    actor.value_token.requires_grad_(False)
+    for dead_a in ("search_feat_proj", "fusion_blocks", "fusion_head", "budget_head"):
+        for p in getattr(actor, dead_a).parameters():
+            p.requires_grad_(False)
+    for dead_c in ("upper_policy_head", "combat_prior_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head"):
+        for p in getattr(critic, dead_c).parameters():
+            p.requires_grad_(False)
+
+    opt_a, opt_am, _ = build_stage2_optimizers(actor, ctrl, lr_teacher=1e-3, muon_lr=2e-3, use_muon=True)
+    opt_c, opt_cm = build_critic_optimizers(critic, lr_critic=1e-3, muon_lr_critic=2e-3, use_muon=True)
+    assert opt_am is not None and len(opt_am.param_groups) == 3  # qkv(3), w13(2), proj+w2(1)
+    assert opt_cm is not None and len(opt_cm.param_groups) == 3
+
+    env = C.VecStsEnv(4, 20, 2027, 2, C.RewardConfig(), "ironclad")
+    pbank = TeacherPrefixBank(4, dev)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    val_buf = np.zeros((16, 4), dtype=np.float32)
+    for t in range(16):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(4, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, actor, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            upper_recs.append({"t": t, "slots": u_s, "obs": uo, "act": np.zeros(len(u_s), dtype=np.int32), "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            acts[c_s] = co["legal_action_id"][:, 0]
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": np.zeros(len(c_s), dtype=np.int32),
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+
+    _eval_deferred_critic_rollout(critic, pbank.round_prefixes, upper_recs, combat_recs, exit_recs, val_buf, device=dev, use_bf16=False, micro_batch=8)
+    assert np.isfinite(val_buf).all() and (val_buf > 0.0).any()
+
+    a_vh_before = actor.value_head.fc2.weight.detach().clone()
+    c_up_before = critic.upper_policy_head[-1].weight.detach().clone()
+    c_vh_before = critic.value_head.fc2.weight.detach().clone()
+
+    tgts = np.full((16, 4), 0.4, dtype=np.float32)
+    advs = np.random.default_rng(7).normal(size=(16, 4)).astype(np.float32)
+    res = ppo_update_teacher_stage2(
+        actor, opt_a, opt_am,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=tgts, advantages=advs,
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16,
+        critic=critic, opt_critic_adam=opt_c, opt_critic_muon=opt_cm, log_floor_weight=0.0,
+    )
+    assert res["n_steps"] >= 1.0 and res["critic_grad_norm"] > 0.0
+    assert torch.equal(actor.value_head.fc2.weight.detach(), a_vh_before)
+    assert torch.equal(critic.upper_policy_head[-1].weight.detach(), c_up_before)
+    assert not torch.equal(critic.value_head.fc2.weight.detach(), c_vh_before)
