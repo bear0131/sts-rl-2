@@ -2,9 +2,7 @@
 
 ## 待 agy 回复
 
-- [USER-d6fe6ca5-4cb4-45c1-b007-238a0e43ef2b · v27 训练监控](worklog/2026-12-07.md#user-d6fe6ca5-4cb4-45c1-b007-238a0e43ef2b)
-
-  > agy 忘记接监控了，提醒他一下
+（暂无待回复留言；最新已闭环：[USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
 
 ## 训练与工程待办
 
