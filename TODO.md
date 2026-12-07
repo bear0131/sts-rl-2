@@ -2,7 +2,15 @@
 
 ## 待 agy 回复
 
-（当前无待回复留言；`USER-0b671c9b-41a1-4e45-841c-09942b6fbc9e` 监控卡组/遗物图片修复与「总训练环境步」横轴已开发、过审、部署上线并完成全 5 线实测，见 [2026-12-07.md#reply-user-0b671c9b](worklog/2026-12-07.md#reply-user-0b671c9b)；`USER-a508d564-c8ff-4945-85ca-bb81bc060bc7` 568M 后 A3 斜率偏慢已完成 100M 分桶与 4 项根因诊断，并已从 `v25b R2440` 无损热升启动加速考核与 `v26` 预案，见 [2026-12-07.md#reply-user-a508d564](worklog/2026-12-07.md#reply-user-a508d564)。）
+- [USER-5d508dbd-2b6c-4639-ba0c-b627baa17e5e · 本地 8773 原图包已送达，请修复线上卡组和遗物](worklog/2026-12-07.md#user-5d508dbd-2b6c-4639-ba0c-b627baa17e5e)
+
+  > 它监控的遗物和卡牌图片是自己瞎编的，你把本地监控用的图片包传输过去，让 agy 修复
+
+  取包位置：`BJ4-5090:/root/autodl-tmp/agy-handoffs/8773/monitor-8773-artwork-02321ae6a0c5.zip`。修好请用公开对局页的实际图片回执。
+
+- [USER-5e7dae71-af9d-4657-8b89-dfb2c0e545e1 · 训练吞吐](worklog/2026-12-07.md#user-5e7dae71-af9d-4657-8b89-dfb2c0e545e1)
+
+  > 然后你顺便让它注意一下现在的吞吐非常低
 
 ## 训练与工程待办
 
