@@ -2568,14 +2568,27 @@ def compute_dual_clock_gae(
 
 
 class IntermediateRewardAnnealer:
-    """Monotonically anneal intermediate shaping rewards (floor/act1/act2/act3/key)
-    toward `min_scale` (default 0.0 -> pure terminal Heart Win probability) once the
-    frozen no-search Heart Win rate proves reliable Heart-kill capability.
+    """Monotonically anneal intermediate shaping rewards in downstream-gated stages
+    toward `min_scale` (default 0.0 -> pure terminal Heart Win probability) as each
+    downstream milestone proves dense, reliable credit-assignment signal:
 
-    - Smooths frozen no-search Heart Win rate with an EMA (`ema_alpha`, initialized on
-      the first eval) so single-eval noise cannot cause erratic drops.
-    - Monotonic non-increasing `scale` in `[min_scale, 1.0]` with bounded per-eval drop
-      `max_drop` so the scalar value head and Dual-Clock GAE transition smoothly.
+    - Stage 1 (`act1_scale` -> `act1_bonus`): gated on smoothed frozen Act 2 clear
+      rate (`a2_ema` in `[a2_start, a2_full]`). Once Act 2 clears provide abundant
+      downstream signal, Act 1 survival & deck quality are directly rewarded by
+      Act 2+ clears, removing Act-1 over-conservatism ("protect Act 1 at Act 2's
+      expense").
+    - Stage 2 (`act2_scale` -> `act2_bonus`): gated on smoothed frozen Act 3 clear
+      rate (`a3_ema` in `[a3_start, a3_full]`).
+    - Stage 3 (`act3_scale` -> `act3_bonus`, `act4_entry_bonus`): gated on smoothed
+      frozen Heart Win rate (`hw_ema` in `[hw_start, hw_full]`).
+    - Cross-act shaping (`floor_reward`, `key_bonus`) scales by the 3-act mean
+      `floor_scale = (act1_scale + act2_scale + act3_scale) / 3` so per-floor and
+      key shaping taper smoothly across all three acts without zeroing late-act
+      key credit before Act 3/Heart wins mature (while `force_last_chance_keys=True`
+      preserves Act 4 entry).
+    - Cascading invariant: `act1_scale <= act2_scale <= act3_scale`, and each stage
+      is monotonically non-increasing with bounded per-eval drop `max_drop` so the
+      HL-Gauss value head and Dual-Clock GAE transition smoothly.
     - Frozen evaluation always keeps unscaled original rewards; only training `VecStsEnv`
       updates in-place via `env.set_reward_config(...)` with zero env resets.
     """
@@ -2583,6 +2596,10 @@ class IntermediateRewardAnnealer:
     def __init__(
         self,
         *,
+        a2_start: float = 0.15,
+        a2_full: float = 0.55,
+        a3_start: float = 0.08,
+        a3_full: float = 0.35,
         hw_start: float = 0.05,
         hw_full: float = 0.25,
         min_scale: float = 0.0,
@@ -2590,6 +2607,10 @@ class IntermediateRewardAnnealer:
         ema_alpha: float = 0.5,
     ):
         for name, val in (
+            ("a2_start", a2_start),
+            ("a2_full", a2_full),
+            ("a3_start", a3_start),
+            ("a3_full", a3_full),
             ("hw_start", hw_start),
             ("hw_full", hw_full),
             ("min_scale", min_scale),
@@ -2598,6 +2619,10 @@ class IntermediateRewardAnnealer:
         ):
             if not math.isfinite(float(val)):
                 raise ValueError(f"{name} must be finite, got {val}")
+        if not (0.0 <= a2_start < a2_full <= 1.0):
+            raise ValueError(f"Expected 0 <= a2_start < a2_full <= 1, got {a2_start}, {a2_full}")
+        if not (0.0 <= a3_start < a3_full <= 1.0):
+            raise ValueError(f"Expected 0 <= a3_start < a3_full <= 1, got {a3_start}, {a3_full}")
         if not (0.0 <= hw_start < hw_full <= 1.0):
             raise ValueError(f"Expected 0 <= hw_start < hw_full <= 1, got {hw_start}, {hw_full}")
         if not (0.0 <= min_scale <= 1.0):
@@ -2606,37 +2631,93 @@ class IntermediateRewardAnnealer:
             raise ValueError(f"Expected 0 < max_drop <= 1, got {max_drop}")
         if not (0.0 < ema_alpha <= 1.0):
             raise ValueError(f"Expected 0 < ema_alpha <= 1, got {ema_alpha}")
+        self.a2_start = float(a2_start)
+        self.a2_full = float(a2_full)
+        self.a3_start = float(a3_start)
+        self.a3_full = float(a3_full)
         self.hw_start = float(hw_start)
         self.hw_full = float(hw_full)
         self.min_scale = float(min_scale)
         self.max_drop = float(max_drop)
         self.ema_alpha = float(ema_alpha)
-        self.scale: float = 1.0
+        self.act1_scale: float = 1.0
+        self.act2_scale: float = 1.0
+        self.act3_scale: float = 1.0
+        self.a2_ema: float | None = None
+        self.a3_ema: float | None = None
         self.hw_ema: float | None = None
 
-    def update(self, frozen_hw_rate: float) -> float:
-        rate = float(min(1.0, max(0.0, float(frozen_hw_rate))))
-        if self.hw_ema is None:
-            self.hw_ema = rate
-        else:
-            self.hw_ema = self.ema_alpha * rate + (1.0 - self.ema_alpha) * self.hw_ema
-        if self.hw_ema >= self.hw_start:
-            frac = min(1.0, max(0.0, (self.hw_ema - self.hw_start) / (self.hw_full - self.hw_start)))
-            target = 1.0 - frac * (1.0 - self.min_scale)
-            stepped = max(target, self.scale - self.max_drop)
-            self.scale = min(self.scale, max(self.min_scale, stepped))
+    @property
+    def floor_scale(self) -> float:
+        return (self.act1_scale + self.act2_scale + self.act3_scale) / 3.0
+
+    @property
+    def key_scale(self) -> float:
+        return self.floor_scale
+
+    @property
+    def scale(self) -> float:
+        return self.floor_scale
+
+    @scale.setter
+    def scale(self, value: float) -> None:
+        v = float(min(1.0, max(0.0, float(value))))
+        self.act1_scale = v
+        self.act2_scale = v
+        self.act3_scale = v
+
+    def scales_tuple(self) -> tuple[float, float, float]:
+        return (self.act1_scale, self.act2_scale, self.act3_scale)
+
+    def _update_ema(self, cur: float | None, raw_rate: float) -> float:
+        if not math.isfinite(float(raw_rate)):
+            raise ValueError(f"Eval rate must be finite, got {raw_rate}")
+        rate = float(min(1.0, max(0.0, float(raw_rate))))
+        if cur is None:
+            return rate
+        return self.ema_alpha * rate + (1.0 - self.ema_alpha) * cur
+
+    def _target_from_ema(self, ema_val: float | None, start: float, full: float) -> float:
+        if ema_val is None or ema_val < start:
+            return 1.0
+        frac = min(1.0, max(0.0, (ema_val - start) / (full - start)))
+        return 1.0 - frac * (1.0 - self.min_scale)
+
+    def _step_stage(self, cur_scale: float, target: float) -> float:
+        stepped = max(target, cur_scale - self.max_drop)
+        return min(cur_scale, max(self.min_scale, stepped))
+
+    def update(
+        self,
+        frozen_hw_rate: float,
+        *,
+        frozen_a2_rate: float | None = None,
+        frozen_a3_rate: float | None = None,
+    ) -> float:
+        self.hw_ema = self._update_ema(self.hw_ema, frozen_hw_rate)
+        if frozen_a2_rate is not None:
+            self.a2_ema = self._update_ema(self.a2_ema, frozen_a2_rate)
+        if frozen_a3_rate is not None:
+            self.a3_ema = self._update_ema(self.a3_ema, frozen_a3_rate)
+
+        t3 = self._target_from_ema(self.hw_ema, self.hw_start, self.hw_full)
+        t2 = min(t3, self._target_from_ema(self.a3_ema, self.a3_start, self.a3_full))
+        t1 = min(t2, self._target_from_ema(self.a2_ema, self.a2_start, self.a2_full))
+
+        self.act3_scale = self._step_stage(self.act3_scale, t3)
+        self.act2_scale = min(self.act3_scale, self._step_stage(self.act2_scale, t2))
+        self.act1_scale = min(self.act2_scale, self._step_stage(self.act1_scale, t1))
         return self.scale
 
     def build_reward_config(self, base: RewardSettings | None = None) -> C.RewardConfig:
         b = base if base is not None else RewardSettings()
-        s = float(self.scale)
         rc = C.RewardConfig()
-        rc.floor_reward = float(b.floor_reward) * s
-        rc.act1_bonus = float(b.act1_bonus) * s
-        rc.act2_bonus = float(b.act2_bonus) * s
-        rc.act3_bonus = float(b.act3_bonus) * s
-        rc.key_bonus = float(b.key_bonus) * s
-        rc.act4_entry_bonus = float(b.act4_entry_bonus) * s
+        rc.floor_reward = float(b.floor_reward) * float(self.floor_scale)
+        rc.act1_bonus = float(b.act1_bonus) * float(self.act1_scale)
+        rc.act2_bonus = float(b.act2_bonus) * float(self.act2_scale)
+        rc.act3_bonus = float(b.act3_bonus) * float(self.act3_scale)
+        rc.key_bonus = float(b.key_bonus) * float(self.key_scale)
+        rc.act4_entry_bonus = float(b.act4_entry_bonus) * float(self.act3_scale)
         rc.heart_bonus = float(b.heart_bonus)
         rc.enable_act4 = True
         rc.force_last_chance_keys = True
@@ -2646,7 +2727,18 @@ class IntermediateRewardAnnealer:
     def state_dict(self) -> dict[str, Any]:
         return {
             "scale": self.scale,
+            "act1_scale": self.act1_scale,
+            "act2_scale": self.act2_scale,
+            "act3_scale": self.act3_scale,
+            "floor_scale": self.floor_scale,
+            "key_scale": self.key_scale,
+            "a2_ema": self.a2_ema,
+            "a3_ema": self.a3_ema,
             "hw_ema": self.hw_ema,
+            "a2_start": self.a2_start,
+            "a2_full": self.a2_full,
+            "a3_start": self.a3_start,
+            "a3_full": self.a3_full,
             "hw_start": self.hw_start,
             "hw_full": self.hw_full,
             "min_scale": self.min_scale,
@@ -2657,15 +2749,41 @@ class IntermediateRewardAnnealer:
     def load_state_dict(self, state: dict[str, Any] | None) -> None:
         if not state:
             return
-        if "scale" in state and state["scale"] is not None:
-            saved_scale = float(min(1.0, max(0.0, float(state["scale"]))))
+        if all(k in state and state[k] is not None for k in ("act1_scale", "act2_scale", "act3_scale")):
+            raw_vals = [float(state[k]) for k in ("act1_scale", "act2_scale", "act3_scale")]
+            if not all(math.isfinite(v) for v in raw_vals):
+                raise ValueError(f"Non-finite stage scale in annealer state: {raw_vals}")
+            a1, a2, a3 = (float(min(1.0, max(0.0, v))) for v in raw_vals)
+            min_saved = min(a1, a2, a3)
+            if min_saved < self.min_scale - 1e-9:
+                raise ValueError(
+                    f"Cannot resume annealer with saved stage scale={min_saved:.4f} < requested min_scale={self.min_scale:.4f}"
+                )
+            self.act3_scale = a3
+            self.act2_scale = min(a3, a2)
+            self.act1_scale = min(self.act2_scale, a1)
+        elif "scale" in state and state["scale"] is not None:
+            raw_s = float(state["scale"])
+            if not math.isfinite(raw_s):
+                raise ValueError(f"Non-finite scale in annealer state: {raw_s}")
+            saved_scale = float(min(1.0, max(0.0, raw_s)))
             if saved_scale < self.min_scale - 1e-9:
                 raise ValueError(
                     f"Cannot resume annealer with saved scale={saved_scale:.4f} < requested min_scale={self.min_scale:.4f}"
                 )
-            self.scale = saved_scale
-        if "hw_ema" in state:
-            self.hw_ema = None if state["hw_ema"] is None else float(state["hw_ema"])
+            self.act1_scale = saved_scale
+            self.act2_scale = saved_scale
+            self.act3_scale = saved_scale
+        for ema_key in ("a2_ema", "a3_ema", "hw_ema"):
+            if ema_key in state:
+                val = state[ema_key]
+                if val is None:
+                    setattr(self, ema_key, None)
+                else:
+                    fval = float(val)
+                    if not math.isfinite(fval):
+                        raise ValueError(f"Non-finite {ema_key} in annealer state: {fval}")
+                    setattr(self, ema_key, float(min(1.0, max(0.0, fval))))
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stage 2 From-Scratch Unified TeacherV2 + Wave-WMT v2.4 Trainer")
@@ -2728,10 +2846,14 @@ def main() -> None:
     ap.add_argument("--ema-decay", type=float, default=0.0, help="Legacy fixed per-step EMA decay (0 = disabled; prefer --ema-sigma-rel)")
     ap.add_argument("--ema-sigma-rel", type=float, default=0.0, help="EDM2 Power-Function EMA relative width sigma_rel (0 = disabled, e.g. 0.06)")
     ap.add_argument("--gae-mode", type=str, default="single", choices=["single", "dual"])
-    ap.add_argument("--shaping-hw-start", type=float, default=0.05, help="Smoothed frozen Heart-win rate threshold to begin decaying intermediate rewards")
-    ap.add_argument("--shaping-hw-full", type=float, default=0.25, help="Smoothed frozen Heart-win rate at which intermediate rewards reach --shaping-min-scale")
+    ap.add_argument("--shaping-a2-start", type=float, default=0.15, help="Smoothed frozen Act-2 clear rate threshold to begin decaying Act-1 shaping")
+    ap.add_argument("--shaping-a2-full", type=float, default=0.55, help="Smoothed frozen Act-2 clear rate at which Act-1 shaping reaches --shaping-min-scale")
+    ap.add_argument("--shaping-a3-start", type=float, default=0.08, help="Smoothed frozen Act-3 clear rate threshold to begin decaying Act-2 shaping")
+    ap.add_argument("--shaping-a3-full", type=float, default=0.35, help="Smoothed frozen Act-3 clear rate at which Act-2 shaping reaches --shaping-min-scale")
+    ap.add_argument("--shaping-hw-start", type=float, default=0.05, help="Smoothed frozen Heart-win rate threshold to begin decaying Act-3/Act-4 shaping")
+    ap.add_argument("--shaping-hw-full", type=float, default=0.25, help="Smoothed frozen Heart-win rate at which all intermediate rewards reach --shaping-min-scale")
     ap.add_argument("--shaping-min-scale", type=float, default=0.0, help="Floor multiplier for intermediate shaping rewards (0.0 = pure terminal Heart win)")
-    ap.add_argument("--shaping-max-drop", type=float, default=0.05, help="Max reduction in intermediate reward scale per eval cycle")
+    ap.add_argument("--shaping-max-drop", type=float, default=0.05, help="Max reduction in any stage reward scale per eval cycle")
     ap.add_argument("--combat-lambda", type=float, default=0.95)
     ap.add_argument("--outer-lambda", type=float, default=0.95)
     ap.add_argument("--outer-value-lambda", type=float, default=0.985)
@@ -2776,6 +2898,10 @@ def main() -> None:
             f"({n_groups_plan} = ceil({args.num_envs}*{args.horizon}/{args.macro_batch})); increase --num-envs or --macro-batch."
         )
     annealer = IntermediateRewardAnnealer(
+        a2_start=args.shaping_a2_start,
+        a2_full=args.shaping_a2_full,
+        a3_start=args.shaping_a3_start,
+        a3_full=args.shaping_a3_full,
         hw_start=args.shaping_hw_start,
         hw_full=args.shaping_hw_full,
         min_scale=args.shaping_min_scale,
@@ -3277,7 +3403,10 @@ def main() -> None:
                 f"opt={'SplitMuon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
                 f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} "
                 f"vcoef={args.value_coef:.2f} gae={args.gae_mode} "
-                f"critic={val_owner.value_head.schema_id} shp={annealer.scale:.2f} (hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
+                f"critic={val_owner.value_head.schema_id} shp={annealer.scale:.2f} "
+                f"(a1/a2/a3={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}, "
+                f"a2={annealer.a2_start:.0%}->{annealer.a2_full:.0%}, a3={annealer.a3_start:.0%}->{annealer.a3_full:.0%}, "
+                f"hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
                 f"c_ent_scale={args.combat_ent_scale:.2f} fl={args.log_floor_start:.4f}->{args.log_floor_end:.4f} {ema_desc} "
                 f"grp_slot={not args.no_group_by_prefix} cmap={int(mcfg.compact_map_prefix)} comp={int(args.compile_train)}/{int(args.compile_infer)} | "
                 f"W_max={args.w_max} K={args.k_wave} B={args.target_budget} eta0={eta:.1e} search_start={args.search_start_round}",
@@ -3740,6 +3869,11 @@ def main() -> None:
                     "lr": cur_lr_t, "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
                     "ema_updates": teacher_ema.updates if teacher_ema is not None else 0,
                     "shaping_scale": annealer.scale,
+                    "shaping_a1": annealer.act1_scale,
+                    "shaping_a2": annealer.act2_scale,
+                    "shaping_a3": annealer.act3_scale,
+                    "shaping_fl": annealer.floor_scale,
+                    "shaping_key": annealer.key_scale,
                     "nodes": avg_nodes, "pct_zero": pct_z, "eta": cur_eta,
                     "ep_n": g_ep_n, "ep_fl": ep_fl,
                     "ep_reward_sum": g_ep_rew_sum, "ep_reward_mean": ep_rew_mean,
@@ -3765,7 +3899,7 @@ def main() -> None:
                     f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
                     f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
-                    f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f}"
+                    f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f} shp_s={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
                 )
                 if use_search_now:
                     line += (
@@ -3799,28 +3933,65 @@ def main() -> None:
                             w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
                             num_threads=args.num_threads, rank=rank, world_size=world_size,
                         )
+                prev_scales = annealer.scales_tuple()
                 prev_scale = annealer.scale
                 if is_main:
-                    # Feed smoother EMA Heart-win rate into annealer when EMA is active (falls back to raw otherwise)
-                    hw_src = ev0_ema if ev0_ema is not None else ev0
-                    hw_rate = float(hw_src["heart_wins"]) / max(1, int(hw_src["games"]))
-                    annealer.update(hw_rate)
+                    # Feed smoother EMA frozen clear rates into staged annealer when EMA is active (falls back to raw otherwise)
+                    rate_src = ev0_ema if ev0_ema is not None else ev0
+                    n_ev = max(1, int(rate_src["games"]))
+                    a2_rate = float(rate_src["act2_clears"]) / n_ev
+                    a3_rate = float(rate_src["act3_clears"]) / n_ev
+                    hw_rate = float(rate_src["heart_wins"]) / n_ev
+                    annealer.update(hw_rate, frozen_a2_rate=a2_rate, frozen_a3_rate=a3_rate)
                 if world_size > 1:
                     shp_vec = torch.tensor(
-                        [annealer.scale, -1.0 if annealer.hw_ema is None else annealer.hw_ema],
+                        [
+                            annealer.act1_scale,
+                            annealer.act2_scale,
+                            annealer.act3_scale,
+                            -1.0 if annealer.a2_ema is None else annealer.a2_ema,
+                            -1.0 if annealer.a3_ema is None else annealer.a3_ema,
+                            -1.0 if annealer.hw_ema is None else annealer.hw_ema,
+                        ],
                         dtype=torch.float64,
                         device=device,
                     )
                     dist.broadcast(shp_vec, src=0)
-                    annealer.scale = float(shp_vec[0].item())
-                    annealer.hw_ema = None if float(shp_vec[1].item()) < 0.0 else float(shp_vec[1].item())
-                if annealer.scale != prev_scale:
+                    annealer.act1_scale = float(shp_vec[0].item())
+                    annealer.act2_scale = float(shp_vec[1].item())
+                    annealer.act3_scale = float(shp_vec[2].item())
+                    annealer.a2_ema = None if float(shp_vec[3].item()) < 0.0 else float(shp_vec[3].item())
+                    annealer.a3_ema = None if float(shp_vec[4].item()) < 0.0 else float(shp_vec[4].item())
+                    annealer.hw_ema = None if float(shp_vec[5].item()) < 0.0 else float(shp_vec[5].item())
+                if annealer.scales_tuple() != prev_scales:
                     env.set_reward_config(annealer.build_reward_config(base_reward_settings))
-                ev_rec = {"round": r, "no_search": ev0, "shaping_scale": annealer.scale, "hw_ema": annealer.hw_ema}
+                ev_rec = {
+                    "round": r,
+                    "no_search": ev0,
+                    "shaping_scale": annealer.scale,
+                    "shaping_a1": annealer.act1_scale,
+                    "shaping_a2": annealer.act2_scale,
+                    "shaping_a3": annealer.act3_scale,
+                    "shaping_fl": annealer.floor_scale,
+                    "shaping_key": annealer.key_scale,
+                    "a2_ema": annealer.a2_ema,
+                    "a3_ema": annealer.a3_ema,
+                    "hw_ema": annealer.hw_ema,
+                }
                 if ev0_ema is not None:
                     ev_rec["no_search_ema"] = ev0_ema
                 if is_main:
-                    shp_note = f" | shp {prev_scale:.2f}->{annealer.scale:.2f} (hw_ema={annealer.hw_ema:.1%})" if annealer.scale != prev_scale else f" | shp={annealer.scale:.2f}"
+                    stage_str = f"{annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
+                    ema_str = (
+                        f"a2={annealer.a2_ema:.1%} a3={annealer.a3_ema:.1%} hw={annealer.hw_ema:.1%}"
+                        if (annealer.a2_ema is not None and annealer.a3_ema is not None and annealer.hw_ema is not None)
+                        else f"hw_ema={annealer.hw_ema:.1%}"
+                    )
+                    shp_note = (
+                        f" | shp {prev_scale:.2f}->{annealer.scale:.2f} [{stage_str}] ({ema_str})"
+                        if annealer.scales_tuple() != prev_scales
+                        else f" | shp={annealer.scale:.2f} [{stage_str}]"
+                    )
                     print(
                         f"  >>> [EVAL R{r:03d} NO-SEARCH] A1={ev0['act1_clears']}/{ev0['games']} ({100*ev0['act1_clears']/ev0['games']:.1f}%) "
                         f"A2={ev0['act2_clears']} A3={ev0['act3_clears']} HW={ev0['heart_wins']} fl={ev0['avg_floor']:.2f} p50={ev0['floor_p50']:.0f} rew={ev0['avg_reward']:.4f} ({ev0['wall_s']:.1f}s){shp_note}",

@@ -132,13 +132,17 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         with self.assertRaisesRegex(ValueError, "observation version"):
             project(dict(ref, obs_version=23), data)
         history.update(obs_version=23)
-        history["evals"][0].update(hw_ema=0.0, shaping_scale=0.75)
+        history["evals"][0].update(a2_ema=0.50, a3_ema=0.02, hw_ema=0.0, shaping_scale=0.75)
         point["shaping_scale"] = 1.0
-        data["tail"] = [line.replace("ep=0", "ep=3") + " shp=0.75 ep_reward_sum=1.5 | prof: time=2"]
+        data["tail"] = [line.replace("ep=0", "ep=3") + " shp=0.75 shp_s=0.25/1.00/1.00 ep_reward_sum=1.5 | prof: time=2"]
         first, second = project(dict(ref, obs_version=23), data)["rows"]
         self.assertEqual(first["v2/stage2_shaping_scale"], 1.0)
+        self.assertEqual(first["v2/eval_a2_ema"], 0.50)
+        self.assertEqual(first["v2/eval_a3_ema"], 0.02)
         self.assertEqual(first["v2/eval_hw_ema"], 0.0)
         self.assertEqual(second["v2/stage2_shaping_scale"], 0.75)
+        self.assertEqual((second["v2/stage2_shaping_a1"], second["v2/stage2_shaping_a2"], second["v2/stage2_shaping_a3"]),
+                         (0.25, 1.0, 1.0))
         self.assertEqual(second["v2/mean_return"], 0.5)
         self.assertNotIn("v2/eval_hw_ema", second)
         history["args"].update(lr_teacher=0.001, muon_lr=0.002, no_muon=False)

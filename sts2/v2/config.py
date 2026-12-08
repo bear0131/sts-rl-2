@@ -95,7 +95,11 @@ class RewardSettings:
     force_last_chance_keys: bool = True
     heavenly_punishment: bool = False  # heavenly-punishment-v1: 20 unblockable HP loss at turn>=20 or >100 cards/turn
     max_episode_steps: int = 4000
-    # Heart-win-gated intermediate reward annealing (applied to training envs only; frozen eval always uses base rewards)
+    # Downstream-gated staged intermediate reward annealing (applied to training envs only; frozen eval always uses base rewards)
+    shaping_a2_start: float = 0.15
+    shaping_a2_full: float = 0.55
+    shaping_a3_start: float = 0.08
+    shaping_a3_full: float = 0.35
     shaping_hw_start: float = 0.05
     shaping_hw_full: float = 0.25
     shaping_min_scale: float = 0.0

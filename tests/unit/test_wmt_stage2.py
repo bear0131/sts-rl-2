@@ -384,6 +384,105 @@ def test_intermediate_reward_annealer_gating_monotonicity_and_persistence() -> N
     assert rc.force_last_chance_keys is True
 
 
+def test_intermediate_reward_annealer_staged_downstream_gating_and_legacy_resume() -> None:
+    from sts2.v2.config import RewardSettings
+    from sts2.v2.wmt_stage2 import IntermediateRewardAnnealer
+
+    ann = IntermediateRewardAnnealer(
+        a2_start=0.15,
+        a2_full=0.55,
+        a3_start=0.08,
+        a3_full=0.35,
+        hw_start=0.03,
+        hw_full=0.25,
+        min_scale=0.0,
+        max_drop=0.08,
+        ema_alpha=0.5,
+    )
+    # 1. Early training: A2=0.10 (<0.15), A3=0, HW=0 -> all stages remain 1.0
+    ann.update(0.0, frozen_a2_rate=0.10, frozen_a3_rate=0.0)
+    assert ann.scales_tuple() == (1.0, 1.0, 1.0)
+    assert abs(ann.floor_scale - 1.0) < 1e-9
+
+    # 2. v31-like regime: A2 surges to 0.50 while A3=0.01 (<0.08), HW=0.0 (<0.03)
+    #    a2_ema = 0.5*0.50 + 0.5*0.10 = 0.30 -> target_a1 = 1 - (0.30-0.15)/0.40 = 0.625 -> capped by max_drop=0.08 -> 0.92
+    ann.update(0.0, frozen_a2_rate=0.50, frozen_a3_rate=0.01)
+    assert abs(ann.act1_scale - 0.92) < 1e-9
+    assert abs(ann.act2_scale - 1.00) < 1e-9
+    assert abs(ann.act3_scale - 1.00) < 1e-9
+    expected_fl = (0.92 + 1.0 + 1.0) / 3.0
+    assert abs(ann.floor_scale - expected_fl) < 1e-9
+    assert abs(ann.key_scale - expected_fl) < 1e-9
+    rc = ann.build_reward_config(RewardSettings())
+    assert abs(rc.act1_bonus - 0.10 * 0.92) < 1e-6
+    assert abs(rc.key_bonus - 0.02 * expected_fl) < 1e-6
+    assert abs(rc.act2_bonus - 0.20) < 1e-6
+    assert abs(rc.act3_bonus - 0.30) < 1e-6
+    assert abs(rc.floor_reward - 0.002 * expected_fl) < 1e-7
+    assert abs(rc.heart_bonus - 1.0) < 1e-6
+
+    # 3. Sustained A2=0.60 with A3=0.02 drives act1_scale all the way to 0.0 while keeping act2/act3 intact
+    #    and retaining 2/3 cross-act key/floor shaping until Act 3 & Heart clears mature
+    for _ in range(15):
+        ann.update(0.0, frozen_a2_rate=0.60, frozen_a3_rate=0.02)
+    assert abs(ann.act1_scale - 0.0) < 1e-9
+    assert abs(ann.act2_scale - 1.0) < 1e-9
+    assert abs(ann.act3_scale - 1.0) < 1e-9
+    assert abs(ann.floor_scale - 2.0 / 3.0) < 1e-9
+    assert abs(ann.key_scale - 2.0 / 3.0) < 1e-9
+
+    # 4. Act 3 clears mature (A3=0.30) -> act2_scale decays monotonically by <= max_drop while act3 stays 1.0
+    prev_a2 = ann.act2_scale
+    ann.update(0.0, frozen_a2_rate=0.70, frozen_a3_rate=0.30)
+    assert ann.act2_scale < prev_a2 and abs(prev_a2 - ann.act2_scale) <= 0.08 + 1e-9
+    assert abs(ann.act3_scale - 1.0) < 1e-9
+    # Noisy low A3 eval MUST NOT bounce act2_scale back up
+    after_high = ann.act2_scale
+    ann.update(0.0, frozen_a2_rate=0.10, frozen_a3_rate=0.0)
+    assert ann.act1_scale == 0.0
+    assert ann.act2_scale <= after_high
+    assert ann.act1_scale <= ann.act2_scale <= ann.act3_scale
+
+    # 5. Round-trip staged checkpoint persistence
+    st = ann.state_dict()
+    ann_re = IntermediateRewardAnnealer(
+        a2_start=0.15, a2_full=0.55, a3_start=0.08, a3_full=0.35, hw_start=0.03, hw_full=0.25, max_drop=0.08
+    )
+    ann_re.load_state_dict(st)
+    assert ann_re.scales_tuple() == ann.scales_tuple()
+    assert ann_re.a2_ema == ann.a2_ema and ann_re.a3_ema == ann.a3_ema and ann_re.hw_ema == ann.hw_ema
+
+    # 6. Legacy checkpoint (only scalar `scale` + `hw_ema`) upgrades cleanly without resetting or erroring
+    legacy_state = {"scale": 0.85, "hw_ema": 0.02, "hw_start": 0.03, "hw_full": 0.25, "min_scale": 0.0, "max_drop": 0.08}
+    ann_leg = IntermediateRewardAnnealer(max_drop=0.08)
+    ann_leg.load_state_dict(legacy_state)
+    assert ann_leg.scales_tuple() == (0.85, 0.85, 0.85)
+    assert ann_leg.a2_ema is None and ann_leg.a3_ema is None and abs(ann_leg.hw_ema - 0.02) < 1e-9
+
+    # 7. Heart Wins mature -> all stages converge to 0.0 (pure Heart Win probability)
+    for _ in range(20):
+        ann_re.update(0.30, frozen_a2_rate=0.80, frozen_a3_rate=0.50)
+    assert ann_re.scales_tuple() == (0.0, 0.0, 0.0)
+    rc_pure = ann_re.build_reward_config(RewardSettings())
+    assert rc_pure.floor_reward == 0.0 and rc_pure.act1_bonus == 0.0 and rc_pure.act2_bonus == 0.0
+    assert rc_pure.act3_bonus == 0.0 and rc_pure.key_bonus == 0.0 and abs(rc_pure.heart_bonus - 1.0) < 1e-6
+
+
+def test_stage2_monitor_parses_staged_shaping_console_line() -> None:
+    from tools.stage2_monitor import console_round
+
+    line = (
+        "[R361] col=12.0s upd=14.1s (16st) | ep=1300 fl=37.5 rew=0.2950 a1=1200 a2=610 a3=15 hw=0 tr=0 | "
+        "ev(u/c/e)=0.66/0.97/0.68 ent(u/c)=0.22/0.51 kl=0.0070 clp=0.05 kl_uc=0.0040/0.0080 clp_uc=0.03/0.06 "
+        "gn=2.50 lr=2.0e-04 shp=0.97 shp_s=0.92/1.00/1.00 | prof: col(enc=0.4)"
+    )
+    pt = console_round(line)
+    assert abs(pt["shaping_scale"] - 0.97) < 1e-9
+    assert abs(pt["shaping_a1"] - 0.92) < 1e-9
+    assert abs(pt["shaping_a2"] - 1.00) < 1e-9
+    assert abs(pt["shaping_a3"] - 1.00) < 1e-9
+
+
 def test_stage2_env_set_reward_config_and_legal_act_flt_flatten() -> None:
     rc_init = C.RewardConfig()
     env = C.VecStsEnv(2, 20, 4242, 2, rc_init, "ironclad")

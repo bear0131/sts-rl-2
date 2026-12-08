@@ -112,7 +112,11 @@ def console_round(line):
             point[key + "_s"] = float(fields[key].removesuffix("s"))
     if count := re.search(r"\((\d+)st\)", summary):
         point["n_steps"] = int(count[1])
-    for key, names in (("ev(u/c/e)", ("ev_u","ev_c","ev_e")), ("ent(u/c)", ("ent_u","ent_c"))):
+    for key, names in (
+        ("ev(u/c/e)", ("ev_u","ev_c","ev_e")),
+        ("ent(u/c)", ("ent_u","ent_c")),
+        ("shp_s", ("shaping_a1", "shaping_a2", "shaping_a3")),
+    ):
         if key in fields:
             point.update(zip(names, map(float, fields[key].split("/")), strict=True))
     return point
@@ -215,6 +219,7 @@ def project(ref, data):
                     "flat_s", "upper_s", "combat_s", "exit_s", "opt_s", "ev_u", "ev_c", "ev_e",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
+                    "shaping_a1", "shaping_a2", "shaping_a3", "shaping_fl", "shaping_key",
                     "c_pref_s", "c_u_s", "c_c_s", "c_e_s", "eta", "nodes", "pct_zero", "w_qft", "s_adv", "c_dist"):
             if key in point:
                 row["v2/stage2_" + key] = point[key]
@@ -223,8 +228,9 @@ def project(ref, data):
             row["v2/stage2_muon_lr"] = point["lr"] * args["muon_lr"] / args["lr_teacher"]
         if n in evals:
             ev = evals[n]["no_search"]
-            if evals[n].get("hw_ema") is not None:
-                row["v2/eval_hw_ema"] = evals[n]["hw_ema"]
+            for ema_key in ("a2_ema", "a3_ema", "hw_ema"):
+                if evals[n].get(ema_key) is not None:
+                    row["v2/eval_" + ema_key] = evals[n][ema_key]
             total = ev["games"]
             row["v2/eval_games"] = total
             for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
