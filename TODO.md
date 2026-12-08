@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-暂无。
+**USER-6c5aa02c-9f7a-4af5-aef4-55334e32e91a** · [用户留言](worklog/2026-12-08.md#user-6c5aa02c-9f7a-4af5-aef4-55334e32e91a)
+
+> 仔细想想为什么 MEM GAP 偏高 OUT EP R^2 偏低
 
 ## 训练与工程待办
 
