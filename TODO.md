@@ -2,13 +2,7 @@
 
 ## 待 agy 回复
 
-**USER-78d331bf-3d41-4b60-a92c-aba3602edad3** · [用户留言](worklog/2026-12-09.md#user-78d331bf-3d41-4b60-a92c-aba3602edad3)
-
-> 另外，这一次训练在 600M 做评测，如果没有发现严重的隐患或问题可以考虑继续训练而不折回 round0
-
-**USER-d3cf43de-8478-4bb7-9eab-515a7c3ea26f** · [用户留言](worklog/2026-12-09.md#user-d3cf43de-8478-4bb7-9eab-515a7c3ea26f)
-
-> 简单测一下现在单步的 half cos
+（当前无待回复用户留言）
 
 ## 训练与工程待办
 
