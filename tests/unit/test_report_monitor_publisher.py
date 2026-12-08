@@ -12,6 +12,8 @@ from tools.report_monitor_publisher import (
     DEFAULT_HISTORY_DIR,
     build_public_bundle,
     load_archived_runs,
+    load_history_catalog,
+    reconcile_live_and_archived,
     sanitize_public_payload,
     sanitize_text,
     select_default_run,
@@ -263,6 +265,81 @@ class TestReportMonitorPublisher(unittest.TestCase):
             self.assertEqual([r["global_timesteps"] for r in run["rows"]], [100, 300])
             self.assertEqual(run["rows"][1]["v2/eval_floor"], 18.5)
             self.assertNotIn("secret_ip", run["rows"][1])
+
+    def test_full_72_run_catalog_and_eval_mode_isolation(self) -> None:
+        runs = load_archived_runs((DEFAULT_HISTORY_DIR,))
+        by_id = {r["run_id"]: r for r in runs}
+        catalog = load_history_catalog(DEFAULT_HISTORY_DIR, available_runs=runs)
+        self.assertEqual(len(catalog), 72)
+        self.assertEqual(len(by_id), 70)
+        cat_by_id = {c["run_id"]: c for c in catalog}
+        # Non-plottable benchmark/window-only runs remain transparently indexed
+        self.assertFalse(cat_by_id["smoke5090"]["plottable"])
+        self.assertEqual(len(cat_by_id["smoke5090"]["benchmarks"]), 2)
+        self.assertFalse(cat_by_id["cont600_map_cs_bind"]["plottable"])
+        self.assertEqual(len(cat_by_id["cont600_map_cs_bind"]["windows"]), 1)
+        # Dual-mode Stage-2 WMT experiment keeps zero-search and search evals strictly separate
+        loweta = {r["rollout_round"]: r for r in by_id["stage2_ddp2_loweta_isppo_200r"]["rows"]}
+        self.assertEqual(loweta[15]["v2/eval_games"], 256)
+        self.assertEqual(loweta[15]["v2/eval_act1_clears"], 14)
+        self.assertEqual(loweta[15]["v2/eval_search_games"], 256)
+        self.assertEqual(loweta[15]["v2/eval_search_act1_clears"], 16)
+        # Wave-WMT closed-loop search eval NEVER populates zero-search v2/eval_games or Stage 2 combat PPO fields
+        wmt = {r["rollout_round"]: r for r in by_id["v22b_closed_b8_s12_30r"]["rows"]}
+        self.assertNotIn("v2/eval_games", wmt[15])
+        self.assertEqual(wmt[15]["v2/eval_search_games"], 256)
+        self.assertEqual(wmt[15]["v2/eval_search_heart_wins"], 40)
+        self.assertIn("v2/wmt_pg_loss", wmt[1])
+        self.assertIn("v2/wmt_vf_loss", wmt[1])
+        self.assertIn("v2/wmt_ent", wmt[1])
+        self.assertNotIn("v2/stage2_c_pg", wmt[1])
+        self.assertNotIn("v2/stage2_c_vf", wmt[1])
+        self.assertNotIn("v2/stage2_ent_c", wmt[1])
+        self.assertIn("base_eval", cat_by_id["v22b_closed_b8_s12_30r"])
+        # Multi-character reported points keep all 3 modes strictly separate & expose real round gaps
+        silent = {r["rollout_round"]: r for r in by_id["a20heart-v2-silent"]["rows"]}
+        self.assertEqual(silent[500]["v2/eval_games"], 256)
+        self.assertEqual(silent[500]["v2/eval_act1_clears"], 182)
+        self.assertEqual(silent[500]["v2/eval_adaptive_games"], 256)
+        self.assertEqual(silent[500]["v2/eval_search_games"], 256)
+        self.assertEqual(len(cat_by_id["a20heart-v2-silent"]["windows"]), 2)
+        self.assertEqual(cat_by_id["a20heart-v2-silent"]["gaps"], [[148, 219], [221, 499]])
+        # Reconcile live stale cache with fuller archive & keep live state + archive-only evals
+        stale_live = [
+            {
+                "run_id": "v31_test",
+                "label": "Live v31",
+                "training_activity": {"state": "unknown", "source": "ranks", "checked_at": 100.0},
+                "archived": False,
+                "ranks": [{"rank": 0, "alive": True}],
+                "rows": [{"rollout_round": 1, "global_timesteps": 100, "game/floor_mean": 5.0}],
+            }
+        ]
+        newer_arch = [
+            {
+                "run_id": "v31_test",
+                "label": "Arch v31",
+                "training_activity": {"state": "stopped", "source": "archive", "checked_at": 90.0},
+                "archived": True,
+                "ranks": [],
+                "rows": [
+                    {"rollout_round": 1, "global_timesteps": 100, "game/floor_mean": 5.0, "v2/eval_games": 64, "v2/eval_floor": 12.0},
+                    {"rollout_round": 2, "global_timesteps": 200, "game/floor_mean": 6.0},
+                ],
+            }
+        ]
+        rec = reconcile_live_and_archived(stale_live, newer_arch)
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(len(rec[0]["rows"]), 2)
+        self.assertEqual(rec[0]["rows"][0]["v2/eval_floor"], 12.0)
+        self.assertEqual(rec[0]["training_activity"]["state"], "unknown")
+        self.assertFalse(rec[0]["archived"])
+        # Overflowed float becomes None in sanitize_public_payload
+        self.assertIsNone(sanitize_public_payload({"bad": float("inf")})["bad"])
+        # Full bundle serializes as strict JSON with zero NaN/Inf
+        bundle = build_public_bundle(runs, history_catalog=catalog)
+        encoded = json.dumps(bundle, ensure_ascii=False, allow_nan=False)
+        self.assertGreater(len(encoded), 100000)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,10 @@ specs.splice(2, 0,
   ['训练 · 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
   ['累计结束局数', ['v2/completed_total'], ['含截断局'], false],
   ['冻结评测 · 每局回报', ['v2/eval_return'], ['零搜索'], false],
+  ['冻结评测（带搜索 / WMT）· 各幕通关率与碎心率', ['v2/eval_search_act1_clears_rate', 'v2/eval_search_act2_clears_rate', 'v2/eval_search_act3_clears_rate', 'v2/eval_search_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
+  ['冻结评测（带搜索 / WMT）· 楼层与回报', ['v2/eval_search_floor', 'v2/eval_search_return'], ['平均楼层', '每局回报'], false],
+  ['冻结评测（自适应搜索）· 各幕通关率与碎心率', ['v2/eval_adaptive_act1_clears_rate', 'v2/eval_adaptive_act2_clears_rate', 'v2/eval_adaptive_act3_clears_rate', 'v2/eval_adaptive_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
+  ['冻结评测（自适应搜索）· 楼层与回报', ['v2/eval_adaptive_floor', 'v2/eval_adaptive_return'], ['平均楼层', '每局回报'], false],
   ['中途奖励倍率', ['v2/stage2_shaping_scale'], ['本轮训练'], false],
   ['冻结评测 · 碎心率移动平均', ['v2/eval_hw_ema'], ['奖励退火依据'], true],
   ['采样与更新耗时（秒）', ['v2/stage2_col_s', 'v2/stage2_upd_s'], ['采样', '更新（含同步）'], false],
@@ -28,6 +32,8 @@ specs.splice(2, 0,
   ['策略熵系数', ['v2/stage2_ent_coef'], ['训练系数'], false],
   ['纯 PPO 梯度范数', ['v2/stage2_grad_norm'], ['教师'], false],
   ['纯 PPO 学习率', ['v2/stage2_lr','v2/stage2_muon_lr'], ['AdamW','Muon'], false],
+  ['Wave-WMT 控制器损失与熵', ['v2/wmt_pg_loss', 'v2/wmt_vf_loss', 'v2/wmt_qf_loss', 'v2/wmt_ent'], ['策略(per-root)', '价值(per-wave)', 'Q_tree', '策略熵'], false],
+  ['Wave-WMT 搜索树统计', ['v2/wmt_nodes', 'v2/wmt_waves', 'v2/wmt_pct_zero', 'v2/wmt_flip_pct'], ['平均节点', '平均波次', '零搜索率(%)', '改判率(%)'], false],
   ['V2 资源探针 · 机器 1',
     ['v2/probe_hp_plus10_mean', 'v2/probe_hp250_vs_200_mean', 'v2/probe_gold_plus100_mean', 'v2/probe_potion_gain_mean',
       'v2/probe_pen_nib_9_vs_0_mean', 'v2/probe_lizard_tail_diff_mean', 'v2/probe_potion_slot_max_err'],
@@ -66,6 +72,10 @@ if (typeof plot === 'function') {
     }
     if (spec[1][0].startsWith('v2/inventory_')) {
       sets = sets.map(run => ({...run, rows:run.rows.filter(row => row['v2/inventory_slots'] > 0)}));
+    } else if (spec[1][0].startsWith('v2/eval_search_')) {
+      sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_search_games'] > 0)}));
+    } else if (spec[1][0].startsWith('v2/eval_adaptive_')) {
+      sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_adaptive_games'] > 0)}));
     } else if (spec[1][0].startsWith('v2/eval_')) {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_games'] > 0)}));
     }
@@ -218,10 +228,11 @@ function renderV2Summary() {
   }
   $('run').textContent = state.label + ' · ' + state.run_id;
   $('source-note').hidden = false;
-  const milestoneOnly = latest && !Number.isFinite(latest.training_games) && Number.isFinite(latest['v2/eval_games']);
+  const anyEvalGames = latest && (latest['v2/eval_games'] || latest['v2/eval_search_games'] || latest['v2/eval_adaptive_games']);
+  const milestoneOnly = latest && !Number.isFinite(latest.training_games) && Number.isFinite(anyEvalGames);
   $('source-note').textContent = milestoneOnly
-    ? '本归档当前仅含工作日志核实的零搜索冻结评测里程碑（完整逐轮训练曲线待 8773 归档补齐），可在「冻结评测」分组及总步数轴对照。'
-    : '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。各幕通关率分别统计第一、二、三幕，心脏胜率统计击败心脏的对局。';
+    ? '本归档当前仅含工作日志核实的独立测点或冻结评测（按零搜索 / 带搜索 / 自适应各自独立口径记录），完整说明见下方「历史数据与统计说明」。'
+    : '胜率和平均楼层按本轮全部结束局汇总，包含截断局。各幕通关率分别统计第一、二、三幕，心脏胜率统计击败心脏的对局。';
   $('win-label').textContent = '本轮心脏胜率';
   $('floor-label').textContent = '本轮平均楼层';
   $('win').textContent = fmt(latest?.training_win_rate, true);
@@ -235,8 +246,12 @@ function renderV2Summary() {
       : Number.isFinite(latest.training_games)
         ? '本轮结束 ' + latest.training_games + ' 局'
         : Number.isFinite(latest['v2/eval_games'])
-          ? '冻结里程碑 · 最近 ' + latest['v2/eval_games'] + ' 局'
-          : '本轮无逐轮训练汇总';
+          ? '零搜索冻结评测 · 最近 ' + latest['v2/eval_games'] + ' 局'
+          : Number.isFinite(latest['v2/eval_search_games'])
+            ? '带搜索冻结评测 · 最近 ' + latest['v2/eval_search_games'] + ' 局'
+            : Number.isFinite(latest['v2/eval_adaptive_games'])
+              ? '自适应冻结评测 · 最近 ' + latest['v2/eval_adaptive_games'] + ' 局'
+              : '本轮无逐轮训练汇总';
   $('seconds').textContent = (latest && Number.isFinite(latest.iteration_wall_sec))
     ? '整轮 ' + fmt(latest.iteration_wall_sec) + ' 秒 · 四机最慢值' : '—';
   if (!latest) {

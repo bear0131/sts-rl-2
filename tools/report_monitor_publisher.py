@@ -184,6 +184,8 @@ def sanitize_text(value: str) -> str:
 
 def sanitize_public_payload(obj):
     """Recursively sanitize a monitor JSON object before public publication."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
     if isinstance(obj, str):
         return sanitize_text(obj)
     if isinstance(obj, list):
@@ -527,10 +529,385 @@ def _merge_archived_runs(base: dict, incoming: dict) -> dict:
     return primary
 
 
+_EXPERIMENT_META: dict[str, tuple[str, str, str]] = {
+    "v2_closed_30r": ("2026-12-04", "WMT v2 闭环", "Wave-WMT v2 闭环 30R（R1038 底座）"),
+    "v2_openloop_prior4x2_20r": ("2026-12-04", "WMT v2 开环", "Wave-WMT v2 开环 20R（R1038 底座）"),
+    "v22b_closed_b8_s12_30r": ("2026-12-05T03:20", "WMT v22b b8s12", "Wave-WMT v2.2b 闭环 b8/s12 30R"),
+    "v22b_closed_b8_s20_30r": ("2026-12-05T03:20", "WMT v22b b8s20", "Wave-WMT v2.2b 闭环 b8/s20 30R"),
+    "v22b_closed_b16_s12_w6_30r": ("2026-12-05T03:20", "WMT v22b b16w6", "Wave-WMT v2.2b 闭环 b16/s12/w6 30R"),
+    "v22b_closed_b8_s12_qreal005_30r": ("2026-12-05T03:20", "WMT v22b q005", "Wave-WMT v2.2b 闭环 q_real005 30R"),
+    "v23_replica_b8_s12_seed9137_30r": ("2026-12-05T05:50", "WMT v23 复现", "Wave-WMT v2.3 复现 seed9137 30R"),
+    "v23_w4_k6_b16_s14_60r": ("2026-12-05T06:00", "WMT v23 w4k6", "Wave-WMT v2.3 w4/k6/b16 60R"),
+    "v23_deep_w8_k4_b20_loweta_35r": ("2026-12-05T06:30", "WMT v23 deep", "Wave-WMT v2.3 深树 w8/k4 35R"),
+    "v23_wide_w6_k6_b24_loweta_35r": ("2026-12-05T06:30", "WMT v23 wide", "Wave-WMT v2.3 宽树 w6/k6 35R"),
+    "v24_kl_w4_k6_b16_s14_30r": ("2026-12-05T08:38", "WMT v24-KL w4k6", "Wave-WMT v2.4-KL w4/k6 30R"),
+    "v24_kl_deep_w8_k4_b20_35r": ("2026-12-05T09:30", "WMT v24-KL deep", "Wave-WMT v2.4-KL 深树 w8/k4 35R"),
+    "v24_kl_wide_w6_k6_b24_35r": ("2026-12-05T10:38", "WMT v24-KL wide", "Wave-WMT v2.4-KL 宽树 w6/k6 35R"),
+    "smoke_stage2": ("2026-12-05T08:40", "Stage2 冒烟1", "Stage 2 单卡冒烟 2R"),
+    "smoke_stage2_v2": ("2026-12-05T08:45", "Stage2 冒烟2", "Stage 2 v2 单卡冒烟 2R"),
+    "smoke_ddp2": ("2026-12-05T11:40", "Stage2 DDP2冒烟", "Stage 2 双卡 DDP2 冒烟 3R"),
+    "stage2_scratch60_wmt_kl": ("2026-12-05T08:55", "Stage2 60R WMT", "Stage 2 从零 60R WMT-KL（停 R18）"),
+    "stage2_scratch60_nosearch": ("2026-12-05T09:10", "Stage2 60R 无搜", "Stage 2 从零 60R 无搜索（停 R32）"),
+    "stage2_v2_scratch80_nosearch": ("2026-12-05T09:54", "Stage2 80R 无搜", "Stage 2 v2 从零 80R 无搜索对照"),
+    "stage2_v2_scratch80_wmt_kl": ("2026-12-05T10:49", "Stage2 80R WMT", "Stage 2 v2 从零 80R WMT-KL"),
+    "stage2_v2_scratch80_wmt_kl_isppo_s24_g1468": ("2026-12-05T11:22", "Stage2 80R ISPPO", "Stage 2 v2 从零 80R WMT-KL IS-PPO s24"),
+    "stage2_v2_scratch80_wmt_kl_loweta_isppo_s16_g1468": ("2026-12-05T11:51", "Stage2 80R 低eta", "Stage 2 v2 从零 80R WMT-KL 低eta IS-PPO"),
+    "stage2_ddp2_loweta_isppo_200r": ("2026-12-05T12:00", "双卡 WMT-KL 60R", "北京 pre-v22 双卡 WMT-KL 低eta IS-PPO（R1–R60）"),
+    "stage2_ddp2_fork120_wmt_local_200r": ("2026-12-05T14:00", "双卡 R120分叉WMT", "北京 pre-v22 双卡 R120 分叉 WMT（R121–R135）"),
+}
+
+_REPORTED_LABELS: dict[str, tuple[str, str]] = {
+    "a20heart-v2-silent": ("猎手 Silent(测点)", "agy V2 猎手 Silent（日志测点+R500三模式评测）"),
+    "a20heart-v2-defect": ("机器人 Defect(测点)", "agy V2 机器人 Defect（日志测点+R300三模式评测）"),
+    "a20heart-v2-watcher": ("观者 Watcher(测点)", "agy V2 观者 Watcher（日志测点+R300三模式评测）"),
+    "closed_30r": ("WMT v1 闭环(测点)", "Wave-WMT Stage 1B 闭环 30R（日志测点）"),
+    "openloop_30r": ("WMT v1 开环(测点)", "Wave-WMT Stage 1B 开环 30R（日志测点）"),
+}
+
+
+def _apply_eval_dict(row: dict, ev: dict, prefix: str) -> None:
+    """Project a frozen evaluation dict into row under prefix (e.g. v2/eval_, v2/eval_search_, v2/eval_adaptive_)."""
+    games = ev.get("games")
+    if not isinstance(games, int) or games <= 0:
+        return
+    row[prefix + "games"] = games
+    for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
+        val = ev.get(key)
+        if isinstance(val, int) and 0 <= val <= games:
+            row[prefix + key] = val
+            row[prefix + key + "_rate"] = val / games
+    for src_k, dst_k in (
+        ("avg_floor", "floor"),
+        ("floor_p50", "floor_p50"),
+        ("avg_reward", "return"),
+        ("wall_s", "wall_s"),
+        ("avg_nodes", "avg_nodes"),
+        ("avg_sim_nodes_per_root", "avg_nodes"),
+        ("avg_worlds", "avg_worlds"),
+        ("avg_worlds_per_root", "avg_worlds"),
+        ("pct_zero", "pct_zero"),
+        ("pct_zero_search", "pct_zero"),
+        ("flip_pct", "flip_pct"),
+        ("commit_flip_rate_pct", "flip_pct"),
+    ):
+        val = ev.get(src_k)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            row.setdefault(prefix + dst_k, float(val))
+
+
+def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
+    """Project a trainer-format history/experiments/*.json.gz archive into 8773 monitor schema."""
+    rid = str(data["run_id"])
+    raw_rounds = data.get("rounds") or []
+    if not raw_rounds:
+        raise ValueError(f"Empty trainer experiment archive: {rid}")
+    cfg = data.get("config") or {}
+    evals_by_r: dict[int, dict] = {}
+    for ev in data.get("evals") or ():
+        if isinstance(ev, dict) and isinstance(ev.get("round"), int):
+            evals_by_r[ev["round"]] = ev
+
+    world = cfg.get("world_size")
+    num_envs = cfg.get("num_envs")
+    horizon = cfg.get("horizon")
+    step_size = (
+        int(world) * int(num_envs) * int(horizon)
+        if all(isinstance(v, int) and v > 0 for v in (world, num_envs, horizon))
+        else None
+    )
+
+    sorted_rds = sorted((r for r in raw_rounds if isinstance(r, dict) and isinstance(r.get("round"), int)), key=lambda x: x["round"])
+    contiguous_from_1 = bool(sorted_rds) and [r["round"] for r in sorted_rds] == list(range(1, len(sorted_rds) + 1))
+    all_have_ep_n = all(isinstance(r.get("ep_n"), (int, float)) and not isinstance(r.get("ep_n"), bool) for r in sorted_rds)
+    # Distinguish Stage 2 pure/hybrid PPO vs Stage 1 Wave-WMT controller runs (different loss denominators!)
+    is_stage2 = rid.startswith(("stage2_", "smoke_")) or any(
+        any(k in r for k in ("u_pg", "c_pg", "u_vf", "c_vf", "e_vf")) for r in sorted_rds[:3]
+    )
+
+    rows: list[dict] = []
+    completed = 0
+    heart_wins_total = 0
+    for rd in sorted_rds:
+        n = int(rd["round"])
+        row: dict = {
+            "rollout_round": n,
+            "ascension": 20,
+            "training_source": rid,
+            "training_win_scope": "v2_heart_completed",
+        }
+        if is_stage2:
+            row["v2/stage2"] = 1
+        else:
+            row["v2/wmt_stage1"] = 1
+        gs = rd.get("global_timesteps")
+        if type(gs) is int and gs > 0:
+            row["global_timesteps"] = gs
+        if step_size is not None:
+            row["v2/sampling_rows"] = step_size
+
+        games = int(rd["ep_n"]) if isinstance(rd.get("ep_n"), (int, float)) and not isinstance(rd.get("ep_n"), bool) else None
+        if games is not None:
+            row["training_games"] = games
+            if contiguous_from_1 and all_have_ep_n:
+                completed += games
+                row["v2/completed_total"] = completed
+        hw = int(rd["ep_hw"]) if isinstance(rd.get("ep_hw"), (int, float)) and not isinstance(rd.get("ep_hw"), bool) else None
+        if hw is not None and games is not None:
+            row["training_wins"] = hw
+            row["training_win_rate"] = row["v2/heart_win_rate"] = hw / games if games else None
+            if contiguous_from_1 and all_have_ep_n:
+                heart_wins_total += hw
+                row["v2/heart_wins_total"] = heart_wins_total
+        if isinstance(rd.get("ep_fl"), (int, float)) and math.isfinite(rd["ep_fl"]):
+            row["game/floor_mean"] = float(rd["ep_fl"])
+        if games:
+            if isinstance(rd.get("ep_reward_sum"), (int, float)) and math.isfinite(rd["ep_reward_sum"]):
+                row["v2/mean_return"] = float(rd["ep_reward_sum"]) / games
+            elif isinstance(rd.get("ep_reward_mean"), (int, float)) and math.isfinite(rd["ep_reward_mean"]):
+                row["v2/mean_return"] = float(rd["ep_reward_mean"])
+        for act in (1, 2, 3):
+            val = rd.get(f"ep_a{act}")
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and games is not None:
+                cnt = int(val)
+                row[f"v2/act{act}_clears"] = cnt
+                row[f"game/act_{act}_won_mean"] = row[f"v2/act{act}_clear_rate"] = cnt / games if games else None
+
+        col_s = rd.get("col_s")
+        upd_s = rd.get("upd_s")
+        if isinstance(col_s, (int, float)) and math.isfinite(col_s):
+            row["rollout_sec"] = float(col_s)
+            row["v2/stage2_col_s" if is_stage2 else "v2/wmt_col_s"] = float(col_s)
+            if is_stage2 and step_size and col_s > 0:
+                row["v2/stage2_collect_sps"] = step_size / float(col_s)
+        if isinstance(upd_s, (int, float)) and math.isfinite(upd_s):
+            row["v2/stage2_upd_s" if is_stage2 else "v2/wmt_upd_s"] = float(upd_s)
+        if isinstance(col_s, (int, float)) and isinstance(upd_s, (int, float)) and math.isfinite(col_s + upd_s):
+            dur = float(col_s) + float(upd_s)
+            row["iteration_wall_sec"] = dur
+            if is_stage2 and step_size and dur > 0:
+                row["v2/stage2_sps"] = step_size / dur
+        if isinstance(rd.get("n_steps"), (int, float)) and not isinstance(rd.get("n_steps"), bool):
+            row["optimizer_steps"] = int(rd["n_steps"])
+
+        stage2_field_map = (
+            ("approx_kl", "v2/stage2_approx_kl"),
+            ("clip_frac", "v2/stage2_clip_frac"),
+            ("u_pg", "v2/stage2_u_pg"),
+            ("c_pg", "v2/stage2_c_pg"),
+            ("u_vf", "v2/stage2_u_vf"),
+            ("c_vf", "v2/stage2_c_vf"),
+            ("e_vf", "v2/stage2_e_vf"),
+            ("ent_u", "v2/stage2_ent_u"),
+            ("ent_c", "v2/stage2_ent_c"),
+            ("ev_u", "v2/stage2_ev_u"),
+            ("ev_c", "v2/stage2_ev_c"),
+            ("ev_e", "v2/stage2_ev_e"),
+            ("grad_norm", "v2/stage2_grad_norm"),
+            ("lr", "v2/stage2_lr"),
+            ("eta", "v2/stage2_eta"),
+            ("nodes", "v2/stage2_nodes"),
+            ("pct_zero", "v2/stage2_pct_zero"),
+            ("zero", "v2/stage2_pct_zero"),
+            ("w_qft", "v2/stage2_w_qft"),
+            ("qft", "v2/stage2_w_qft"),
+            ("s_adv", "v2/stage2_s_adv"),
+            ("c_dist", "v2/stage2_c_dist"),
+            ("c_kl", "v2/stage2_c_dist"),
+        )
+        wmt_stage1_field_map = (
+            ("approx_kl", "v2/wmt_approx_kl"),
+            ("pg_loss", "v2/wmt_pg_loss"),
+            ("vf_loss", "v2/wmt_vf_loss"),
+            ("qf_loss", "v2/wmt_qf_loss"),
+            ("ent", "v2/wmt_ent"),
+            ("avg_nodes", "v2/wmt_nodes"),
+            ("avg_waves", "v2/wmt_waves"),
+            ("pct_zero", "v2/wmt_pct_zero"),
+            ("flip_pct", "v2/wmt_flip_pct"),
+            ("eta", "v2/wmt_eta"),
+            ("roots", "v2/wmt_roots"),
+            ("max_replay_err", "v2/wmt_max_replay_err"),
+        )
+        for src_k, dst_k in (stage2_field_map if is_stage2 else wmt_stage1_field_map):
+            val = rd.get(src_k)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                row.setdefault(dst_k, float(val))
+
+        if n in evals_by_r:
+            ev = evals_by_r[n]
+            if isinstance(ev.get("no_search"), dict):
+                _apply_eval_dict(row, ev["no_search"], "v2/eval_")
+            if isinstance(ev.get("wave_wmt"), dict):
+                _apply_eval_dict(row, ev["wave_wmt"], "v2/eval_search_")
+            elif "no_search" not in ev and isinstance(ev.get("games"), int):
+                # Wave-WMT closed/openloop search evaluation (never conflate with zero-search v2/eval_*)
+                _apply_eval_dict(row, ev, "v2/eval_search_")
+        rows.append(row)
+
+    start_bjt, short_name, label = _EXPERIMENT_META.get(
+        rid,
+        ("2026-12-05", rid[:22], f"实验存档 · {rid}"),
+    )
+    first_r = rows[0]["rollout_round"]
+    branch_round = first_r - 1 if first_r > 1 else 0
+    return {
+        "run_id": rid,
+        "label": label,
+        "training_short_name": short_name,
+        "training_start_bjt": start_bjt,
+        "monitor_kind": "v2",
+        "ascension": 20,
+        "iteration_steps": step_size,
+        "rollout_mode": "fixed_steps",
+        "branch_round": branch_round,
+        "branch_step": 0,
+        "archived": True,
+        "inventory_available": False,
+        "poll_error": None,
+        "updated_at": checked_at,
+        "training_activity": {"state": "stopped", "source": "archive", "checked_at": checked_at},
+        "training_curve_scopes": {"v2_heart_completed": "本轮全部结束局 · 击败心脏"},
+        "ranks": [],
+        "rows": _normalize_archive_rows(rows),
+    }
+
+
+def _evidence_date(item: dict) -> str:
+    dates: list[str] = []
+    for key in ("rounds", "evals", "windows", "benchmarks", "probes"):
+        for rec in item.get(key) or ():
+            ev = str(rec.get("evidence") or "") if isinstance(rec, dict) else ""
+            m = re.search(r"(20\d{2}-\d{2}-\d{2})", ev)
+            if m:
+                dates.append(m.group(1))
+    return min(dates) if dates else "2026-12-01"
+
+
+def project_reported_point_run(item: dict, *, checked_at: float) -> dict | None:
+    """Project a round-indexed entry from milestones/reported-points.json into 8773 monitor schema."""
+    rid = str(item.get("run_id") or "")
+    if not rid:
+        return None
+    by_r: dict[int, dict] = {}
+    for rd in item.get("rounds") or ():
+        if not isinstance(rd, dict) or type(rd.get("round")) is not int or rd["round"] <= 0:
+            continue
+        r = rd["round"]
+        row = by_r.setdefault(
+            r,
+            {
+                "rollout_round": r,
+                "ascension": 20,
+                "training_source": rid,
+                "training_win_scope": "v2_heart_completed",
+            },
+        )
+        if isinstance(rd.get("avg_floor"), (int, float)) and math.isfinite(rd["avg_floor"]):
+            row["game/floor_mean"] = float(rd["avg_floor"])
+        if isinstance(rd.get("mean_return"), (int, float)) and math.isfinite(rd["mean_return"]):
+            row["v2/mean_return"] = float(rd["mean_return"])
+        if isinstance(rd.get("mean_keys"), (int, float)) and math.isfinite(rd["mean_keys"]):
+            row["v2/mean_keys"] = float(rd["mean_keys"])
+        for ek in ("ev_all", "ev_all_approx"):
+            if isinstance(rd.get(ek), (int, float)) and math.isfinite(rd[ek]):
+                row.setdefault("v2/rank0_ev_all", float(rd[ek]))
+        if isinstance(rd.get("ev_exit"), (int, float)) and math.isfinite(rd["ev_exit"]):
+            row["v2/rank0_ev_exit"] = float(rd["ev_exit"])
+        games = rd.get("ep_n") if isinstance(rd.get("ep_n"), int) else rd.get("count")
+        if isinstance(games, int) and games >= 0:
+            row["training_games"] = games
+            hw = rd.get("heart_wins")
+            if isinstance(hw, int) and 0 <= hw <= games:
+                row["training_wins"] = hw
+                row["training_win_rate"] = row["v2/heart_win_rate"] = hw / games if games else None
+            for act in (1, 2, 3):
+                ac = rd.get(f"act{act}_clears")
+                if isinstance(ac, int) and 0 <= ac <= games:
+                    row[f"v2/act{act}_clears"] = ac
+                    row[f"game/act_{act}_won_mean"] = row[f"v2/act{act}_clear_rate"] = ac / games if games else None
+        if isinstance(rd.get("col_s"), (int, float)) and math.isfinite(rd["col_s"]):
+            row["v2/stage2_col_s"] = float(rd["col_s"])
+            row["rollout_sec"] = float(rd["col_s"])
+        if isinstance(rd.get("upd_s"), (int, float)) and math.isfinite(rd["upd_s"]):
+            row["v2/stage2_upd_s"] = float(rd["upd_s"])
+        if isinstance(rd.get("wall_s"), (int, float)) and math.isfinite(rd["wall_s"]):
+            row["iteration_wall_sec"] = float(rd["wall_s"])
+        elif isinstance(rd.get("col_s"), (int, float)) and isinstance(rd.get("upd_s"), (int, float)):
+            row["iteration_wall_sec"] = float(rd["col_s"]) + float(rd["upd_s"])
+        if isinstance(rd.get("avg_nodes"), (int, float)) and math.isfinite(rd["avg_nodes"]):
+            row["v2/stage2_nodes"] = float(rd["avg_nodes"])
+        if isinstance(rd.get("pct_zero"), (int, float)) and math.isfinite(rd["pct_zero"]):
+            row["v2/stage2_pct_zero"] = float(rd["pct_zero"])
+
+    for ev in item.get("evals") or ():
+        if not isinstance(ev, dict) or type(ev.get("round")) is not int or ev["round"] <= 0:
+            continue
+        r = ev["round"]
+        row = by_r.setdefault(
+            r,
+            {
+                "rollout_round": r,
+                "ascension": 20,
+                "training_source": rid,
+                "training_win_scope": "v2_heart_completed",
+            },
+        )
+        mode = str(ev.get("mode") or "")
+        if mode == "no-search":
+            _apply_eval_dict(row, ev, "v2/eval_")
+        elif mode.startswith("adaptive"):
+            _apply_eval_dict(row, ev, "v2/eval_adaptive_")
+        else:
+            _apply_eval_dict(row, ev, "v2/eval_search_")
+
+    if not by_r:
+        return None
+    rows = _normalize_archive_rows([by_r[k] for k in sorted(by_r)])
+    short_name, label = _REPORTED_LABELS.get(
+        rid,
+        (f"{rid[:18]}(测点)", f"早期实验 · {rid}（日志测点）"),
+    )
+    m_cont = re.match(r"^cont(\d+)_", rid)
+    branch_round = int(m_cont.group(1)) if m_cont else 0
+    return {
+        "run_id": rid,
+        "label": label,
+        "training_short_name": short_name,
+        "training_start_bjt": _evidence_date(item),
+        "monitor_kind": "v2",
+        "ascension": 20,
+        "iteration_steps": None,
+        "rollout_mode": "fixed_steps",
+        "branch_round": branch_round,
+        "branch_step": 0,
+        "archived": True,
+        "inventory_available": False,
+        "poll_error": None,
+        "updated_at": checked_at,
+        "training_activity": {"state": "stopped", "source": "archive", "checked_at": checked_at},
+        "training_curve_scopes": {"v2_heart_completed": "本轮全部结束局 · 击败心脏"},
+        "ranks": [],
+        "rows": rows,
+    }
+
+
+def _polish_archive_label(run: dict) -> None:
+    """Keep full-resolution R1/R2 labels accurate without modifying SHA-256-indexed archive files."""
+    rid = run.get("run_id")
+    n = len(run.get("rows") or [])
+    if rid == "a20heart-v2-r1" and n >= 900:
+        run["label"] = f"agy V2 战士 R1（完整逐轮 R1–R{run['rows'][-1]['rollout_round']}）"
+    elif rid == "a20heart-v2-r2" and n >= 1000:
+        run["label"] = f"agy V2 战士 R2（完整逐轮 R1–R{run['rows'][-1]['rollout_round']}）"
+
+
 def load_archived_runs(
     history_dirs: tuple[Path, ...] = (DEFAULT_HISTORY_DIR, DEFAULT_LOCAL_HISTORY_DIR),
+    *,
+    include_experiments: bool = True,
+    include_reported_points: bool = True,
 ) -> list[dict]:
-    """Load sanitized static historical run archives (supports .json and .json.gz)."""
+    """Load sanitized static historical run archives (top-level 8773, experiments/, and reported-points)."""
     merged: dict[str, dict] = {}
     for directory in history_dirs:
         if not directory or not directory.is_dir():
@@ -566,7 +943,207 @@ def load_archived_runs(
                 merged[rid] = _merge_archived_runs(merged[rid], cleaned)
             else:
                 merged[rid] = cleaned
+            _polish_archive_label(merged[rid])
+
+        if include_experiments:
+            exp_dir = directory / "experiments"
+            if exp_dir.is_dir():
+                for path in sorted(exp_dir.iterdir()):
+                    if not path.is_file() or not (path.name.endswith(".json") or path.name.endswith(".json.gz")):
+                        continue
+                    try:
+                        raw = path.read_bytes()
+                        if path.suffix == ".gz":
+                            raw = gzip.decompress(raw)
+                        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+                        if not isinstance(data, dict) or not data.get("run_id"):
+                            continue
+                        rid = str(data["run_id"])
+                        if rid in merged:
+                            continue  # Top-level 8773 format takes precedence
+                        proj = sanitize_public_payload(project_experiment_archive(data, checked_at=path.stat().st_mtime))
+                        merged[rid] = proj
+                    except (OSError, EOFError, ValueError, json.JSONDecodeError, gzip.BadGzipFile, UnicodeDecodeError):
+                        continue
+
+        if include_reported_points:
+            rp_file = directory / "milestones" / "reported-points.json"
+            if rp_file.is_file():
+                try:
+                    items = json.loads(rp_file.read_text(encoding="utf-8"), parse_constant=_reject_non_finite)
+                except (OSError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+                    items = []
+                mtime = rp_file.stat().st_mtime
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        rid = str(item.get("run_id") or "")
+                        if not rid or rid in merged:
+                            continue
+                        try:
+                            proj = project_reported_point_run(item, checked_at=mtime)
+                        except ValueError:
+                            continue
+                        if proj is not None:
+                            merged[rid] = sanitize_public_payload(proj)
     return list(merged.values())
+
+
+def _filter_dict_allowlist(rec: dict, allowed_keys: tuple[str, ...]) -> dict:
+    out: dict = {}
+    for k in allowed_keys:
+        if k in rec and _is_finite_scalar(rec[k]):
+            v = rec[k]
+            out[k] = sanitize_text(v) if isinstance(v, str) else v
+    return out
+
+
+def _compute_round_gaps(rounds: list[int]) -> list[list[int]]:
+    gaps: list[list[int]] = []
+    for a, b in zip(rounds, rounds[1:]):
+        if b > a + 1:
+            gaps.append([a + 1, b - 1])
+    return gaps
+
+
+def reconcile_live_and_archived(live_runs: list[dict], archived_runs: list[dict]) -> list[dict]:
+    """Reconcile live/cached runs with static archives by run_id without hiding newer archive rounds or archive-only evals."""
+    arch_by_id = {r["run_id"]: r for r in archived_runs if isinstance(r, dict) and r.get("run_id")}
+    reconciled: list[dict] = []
+    seen: set[str] = set()
+    for live in live_runs:
+        rid = live["run_id"]
+        seen.add(rid)
+        arch = arch_by_id.get(rid)
+        if arch is None:
+            reconciled.append(live)
+            continue
+        merged = _merge_archived_runs(arch, live)
+        # Always preserve live operational state, ranks, inventory flag, and live metadata
+        for live_key in (
+            "training_activity",
+            "ranks",
+            "archived",
+            "inventory_available",
+            "label",
+            "training_short_name",
+            "training_start_bjt",
+            "updated_at",
+            "poll_error",
+        ):
+            if live_key in live and live[live_key] is not None:
+                merged[live_key] = live[live_key]
+        reconciled.append(merged)
+    for arch in archived_runs:
+        rid = arch.get("run_id")
+        if rid and rid not in seen:
+            reconciled.append(arch)
+    return reconciled
+
+
+def load_history_catalog(
+    history_dir: Path = DEFAULT_HISTORY_DIR,
+    *,
+    available_runs: list[dict] | None = None,
+) -> list[dict]:
+    """Build a strictly allowlisted catalog covering every run in history/catalog/index.json."""
+    idx_path = history_dir / "catalog" / "index.json"
+    if not idx_path.is_file():
+        return []
+    try:
+        idx = json.loads(idx_path.read_text(encoding="utf-8"), parse_constant=_reject_non_finite)
+    except (OSError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+        return []
+
+    rp_by_id: dict[str, dict] = {}
+    rp_path = history_dir / "milestones" / "reported-points.json"
+    if rp_path.is_file():
+        try:
+            for item in json.loads(rp_path.read_text(encoding="utf-8"), parse_constant=_reject_non_finite):
+                if isinstance(item, dict) and item.get("run_id"):
+                    rp_by_id[str(item["run_id"])] = item
+        except (OSError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+            pass
+
+    live_map = {r["run_id"]: r for r in (available_runs or []) if isinstance(r, dict) and r.get("run_id")}
+    eval_keys = ("round", "mode", "games", "act1_clears", "act2_clears", "act3_clears", "heart_wins", "avg_floor", "avg_reward", "evidence")
+    window_keys = ("first_round", "last_round", "games", "act1_clears", "act2_clears", "act3_clears", "heart_wins", "avg_floor", "evidence")
+    bench_keys = ("mode", "wall_s", "steps_per_s", "evidence")
+    probe_keys = ("round", "name", "metric", "value", "evidence")
+    base_eval_keys = ("games", "heart_wins", "act3_clears", "act2_clears", "act1_clears", "avg_floor", "avg_reward", "pct_zero_search")
+
+    catalog: list[dict] = []
+    for entry in idx.get("runs") or ():
+        if not isinstance(entry, dict) or not entry.get("run_id"):
+            continue
+        rid = str(entry["run_id"])
+        live = live_map.get(rid)
+        mon = entry.get("monitor") or {}
+        exp = entry.get("experiment") or {}
+        mil = entry.get("milestones") or {}
+        if live is not None:
+            rows = live.get("rows") or []
+            round_nums = [r["rollout_round"] for r in rows if isinstance(r.get("rollout_round"), int)]
+            r_first = round_nums[0] if round_nums else None
+            r_last = round_nums[-1] if round_nums else None
+            n_rows = len(rows)
+            state = (live.get("training_activity") or {}).get("state") or "stopped"
+            source_kind = "live" if not live.get("archived") else (
+                "8773" if mon else ("trainer" if exp else "reported_points")
+            )
+            label = live.get("label") or rid
+            start_bjt = live.get("training_start_bjt")
+            gaps = _compute_round_gaps(round_nums) if round_nums else list(mon.get("gaps") or exp.get("gaps") or [])
+        else:
+            r_first = mon.get("first") or exp.get("first")
+            r_last = mon.get("last") or exp.get("last")
+            n_rows = int(mon.get("rows") or exp.get("rows") or mil.get("rows") or 0)
+            state = "stopped"
+            source_kind = "8773" if mon else ("trainer" if exp else "reported_points")
+            _, lbl = _REPORTED_LABELS.get(rid, (rid, f"早期实验 · {rid}"))
+            label = lbl
+            start_bjt = _evidence_date(rp_by_id[rid]) if rid in rp_by_id else None
+            gaps = list(mon.get("gaps") or exp.get("gaps") or [])
+
+        rec: dict = {
+            "run_id": rid,
+            "label": label,
+            "training_start_bjt": start_bjt,
+            "state": state,
+            "source_kind": source_kind,
+            "plottable": live is not None and bool(live.get("rows")),
+            "rows": n_rows,
+            "first_round": r_first,
+            "last_round": r_last,
+            "gaps": gaps,
+            "eval_records": int(mon.get("eval_rounds") or exp.get("eval_records") or mil.get("eval_records") or 0),
+        }
+        if rid in rp_by_id:
+            rp = rp_by_id[rid]
+            if rp.get("evals"):
+                rec["eval_modes"] = sorted({str(e.get("mode") or "") for e in rp["evals"] if isinstance(e, dict)})
+                rec["evals"] = [_filter_dict_allowlist(e, eval_keys) for e in rp["evals"] if isinstance(e, dict)]
+            if rp.get("windows"):
+                rec["windows"] = [_filter_dict_allowlist(w, window_keys) for w in rp["windows"] if isinstance(w, dict)]
+            if rp.get("benchmarks"):
+                rec["benchmarks"] = [_filter_dict_allowlist(b, bench_keys) for b in rp["benchmarks"] if isinstance(b, dict)]
+            if rp.get("probes"):
+                rec["probes"] = [_filter_dict_allowlist(p, probe_keys) for p in rp["probes"] if isinstance(p, dict)]
+        elif exp and exp.get("path"):
+            epath = history_dir / exp["path"]
+            if epath.is_file():
+                try:
+                    raw = epath.read_bytes()
+                    if epath.suffix == ".gz":
+                        raw = gzip.decompress(raw)
+                    edata = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+                    if isinstance(edata.get("base_eval"), dict):
+                        rec["base_eval"] = _filter_dict_allowlist(edata["base_eval"], base_eval_keys)
+                except (OSError, EOFError, ValueError, json.JSONDecodeError, gzip.BadGzipFile, UnicodeDecodeError):
+                    pass
+        catalog.append(sanitize_public_payload(rec))
+    return catalog
 
 
 def select_default_run(runs: list[dict]) -> dict:
@@ -587,6 +1164,7 @@ def select_default_run(runs: list[dict]) -> dict:
 def build_public_bundle(
     runs: list[dict],
     inventories: dict[str, dict] | None = None,
+    history_catalog: list[dict] | None = None,
 ) -> dict:
     """Assemble the top-level 8773-compatible curves payload from projected runs."""
     inventories = inventories or {}
@@ -598,10 +1176,12 @@ def build_public_bundle(
     primary = select_default_run(enriched)
     comparisons = [r for r in enriched if r["run_id"] != primary["run_id"]]
     # Order comparisons newest-started first
-    comparisons.sort(key=lambda r: str(r.get("training_start_bjt") or ""), reverse=True)
+    comparisons.sort(key=lambda r: (str(r.get("training_start_bjt") or ""), len(r.get("rows") or [])), reverse=True)
     payload = dict(primary)
     payload["default_monitor_run"] = primary["run_id"]
     payload["comparisons"] = comparisons
+    if history_catalog is not None:
+        payload["history_catalog"] = history_catalog
     payload["updated_at"] = time.time()
     return sanitize_public_payload(payload)
 
@@ -645,11 +1225,9 @@ def collect_live_bundle(
             if inv is not None:
                 inventories[proj["run_id"]] = inv
         projected_runs.append(proj)
-    live_ids = {r["run_id"] for r in projected_runs}
-    for archived in load_archived_runs():
-        if archived["run_id"] not in live_ids:
-            projected_runs.append(archived)
-    curves = build_public_bundle(projected_runs, inventories)
+    projected_runs = reconcile_live_and_archived(projected_runs, load_archived_runs())
+    catalog = load_history_catalog(available_runs=projected_runs)
+    curves = build_public_bundle(projected_runs, inventories, history_catalog=catalog)
     return curves, inventories
 
 

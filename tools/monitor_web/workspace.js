@@ -203,12 +203,135 @@ const workspace = (() => {
     hero.querySelector('.ws-mh-heart').textContent = (evalHw || trainHw) + act2;
     hero.hidden = false;
   }
+  function renderHistoryCatalog() {
+    const box = $('ws-history-catalog');
+    const items = monitorPayload?.history_catalog;
+    if (!box || !Array.isArray(items) || !items.length) return;
+    const sig = JSON.stringify(items);
+    if (box.dataset.signature === sig) return;
+    const prevQuery = box.querySelector('.ws-cat-filter')?.value || '';
+    box.dataset.signature = sig;
+    const plottableCount = items.filter(x => x.plottable).length;
+    box.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'ws-cat-head';
+    const title = document.createElement('strong');
+    title.textContent = '全量历史实验索引（共 ' + items.length + ' 条 · 可绘图 ' + plottableCount + ' 条 · 含独立评测/区间汇总/测速/缺口）';
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    filter.placeholder = '按实验 ID、来源或口径筛选…';
+    filter.className = 'ws-cat-filter';
+    filter.value = prevQuery;
+    head.append(title, filter);
+    const wrap = document.createElement('div');
+    wrap.className = 'ws-cat-wrap';
+    const table = document.createElement('table');
+    table.className = 'ws-cat-table';
+    table.innerHTML = '<thead><tr><th>训练 / 实验 ID</th><th>来源</th><th>轮次与缺口</th><th>独立评测 / 区间汇总 / 测速与基准</th></tr></thead><tbody></tbody>';
+    const tbody = table.querySelector('tbody');
+    const sourceLabels = {live:'实时', '8773':'8773逐轮', trainer:'训练器逐轮', reported_points:'日志测点'};
+    const rowNodes = [];
+    for (const item of items) {
+      const tr = document.createElement('tr');
+      const tdId = document.createElement('td');
+      if (item.plottable) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ws-cat-jump';
+        btn.textContent = item.run_id;
+        btn.title = '切换到 ' + (item.label || item.run_id);
+        btn.onclick = () => {
+          const runs = orderedComparisonRuns(displayRuns());
+          const target = runs.find(r => r.run_id === item.run_id);
+          if (!target) return;
+          const rest = runs.filter(r => isSelected(r) && r.curveKey !== target.curveKey);
+          selection.set(target.curveKey, true);
+          saveSelection();
+          saveComparisonOrder([target.curveKey, ...rest.map(r => r.curveKey)]);
+          renderSelectedRuns();
+          scrollTo({top: 0, behavior: 'smooth'});
+        };
+        tdId.append(btn);
+      } else {
+        const code = document.createElement('code');
+        code.textContent = item.run_id;
+        tdId.append(code);
+      }
+      if (item.label && item.label !== item.run_id) {
+        const sub = document.createElement('div');
+        sub.className = 'ws-cat-sub';
+        sub.textContent = item.label;
+        tdId.append(sub);
+      }
+      const tdSrc = document.createElement('td');
+      tdSrc.textContent = (sourceLabels[item.source_kind] || item.source_kind || '归档') +
+        (item.training_start_bjt ? ' · ' + item.training_start_bjt.slice(0, 10) : '');
+      const tdRange = document.createElement('td');
+      const rangeStr = item.first_round != null ? ('R' + item.first_round + '–R' + item.last_round + ' (' + item.rows + '点)') : (item.rows + '点');
+      const gapStr = Array.isArray(item.gaps) && item.gaps.length
+        ? (' · 缺口 ' + item.gaps.map(g => Array.isArray(g) && g.length === 2 ? ('R' + g[0] + '–' + g[1]) : String(g)).join(','))
+        : '';
+      tdRange.textContent = rangeStr + gapStr + (item.plottable ? '' : ' · 仅非逐轮摘要');
+      const tdDetail = document.createElement('td');
+      const parts = [];
+      if (Array.isArray(item.evals) && item.evals.length) {
+        parts.push(item.evals.map(e => {
+          const segs = ['R' + e.round + ' ' + (e.mode || 'eval')];
+          if (e.games != null) segs.push(e.games + 'g');
+          if (e.avg_floor != null) segs.push('fl=' + Number(e.avg_floor).toFixed(2));
+          if (e.act1_clears != null) segs.push('A1=' + e.act1_clears);
+          if (e.act2_clears != null) segs.push('A2=' + e.act2_clears);
+          if (e.act3_clears != null) segs.push('A3=' + e.act3_clears);
+          if (e.heart_wins != null) segs.push('HW=' + e.heart_wins);
+          if (e.avg_reward != null) segs.push('rew=' + Number(e.avg_reward).toFixed(4));
+          return segs.join(' ');
+        }).join('；'));
+      } else if (item.eval_records > 0) {
+        parts.push('冻结评测 ' + item.eval_records + ' 次');
+      }
+      if (item.base_eval && item.base_eval.games) {
+        const b = item.base_eval;
+        parts.push('底座零搜索(' + b.games + 'g): HW=' + b.heart_wins + ' A3=' + b.act3_clears + ' fl=' + Number(b.avg_floor).toFixed(2));
+      }
+      if (Array.isArray(item.windows) && item.windows.length) {
+        parts.push(item.windows.map(w => {
+          const wSegs = [];
+          if (w.games != null) wSegs.push(w.games + '局');
+          if (w.avg_floor != null) wSegs.push('fl=' + Number(w.avg_floor).toFixed(2));
+          if (w.act1_clears != null) wSegs.push('A1=' + w.act1_clears);
+          if (w.act2_clears != null) wSegs.push('A2=' + w.act2_clears);
+          if (w.act3_clears != null) wSegs.push('A3=' + w.act3_clears);
+          if (w.heart_wins != null) wSegs.push('HW=' + w.heart_wins);
+          return '区间 R' + w.first_round + '–R' + w.last_round + (wSegs.length ? '(' + wSegs.join(' ') + ')' : '');
+        }).join('；'));
+      }
+      if (Array.isArray(item.benchmarks) && item.benchmarks.length) {
+        parts.push(item.benchmarks.map(b => '测速 ' + b.mode + ': ' + b.steps_per_s + ' sps / ' + b.wall_s + 's').join('；'));
+      }
+      if (Array.isArray(item.probes) && item.probes.length) {
+        parts.push('探针记录 ' + item.probes.length + ' 项');
+      }
+      tdDetail.textContent = parts.length ? parts.join(' | ') : '—';
+      tr.append(tdId, tdSrc, tdRange, tdDetail);
+      tbody.append(tr);
+      rowNodes.push({tr, text: [item.run_id, item.label, tdSrc.textContent, tdRange.textContent, tdDetail.textContent].join(' ').toLocaleLowerCase()});
+    }
+    const applyCatFilter = () => {
+      const q = filter.value.trim().toLocaleLowerCase();
+      for (const n of rowNodes) n.tr.hidden = Boolean(q && !n.text.includes(q));
+    };
+    filter.oninput = applyCatFilter;
+    if (prevQuery) applyCatFilter();
+    wrap.append(table);
+    box.append(head, wrap);
+  }
   function synced() {
     const label = state.label || state.run_id;
     $('workspace-title').textContent = label;
     $('run').textContent = state.run_id;
     renderMobileHero();
     renderTimeline();
+    renderHistoryCatalog();
     saveUrl();
     if (!firstSync) return;
     firstSync = false;
@@ -248,7 +371,7 @@ const workspace = (() => {
     $('axis-slot').append($('axis').parentElement); $('range-slot').append($('range').parentElement);
     $('kpi-slot').append($('cards'));
     $('machine-panel').append($('run'),$('ranks'),$('window-trend'),$('source-note'));
-    $('history-panel').append($('comparison-status'),$('notice'));
+    $('history-panel').append($('comparison-status'),$('notice'),wrap('ws-history-catalog',document.createElement('div')));
     $('plots-slot').append($('no-curves'),$('charts'));
     $('extra-slot').append(wrap('budget-block',$('search-budget')),wrap('smith-block',$('smith-events')),wrap('raw-block',$('raw-panel')));
     const historyDetails = [...document.querySelectorAll('body > details')].find(d=>d.querySelector('summary')?.textContent==='历史数据说明');
