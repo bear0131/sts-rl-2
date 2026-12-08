@@ -49,16 +49,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v29 live primary + v28/v27/v26/v25b/v25/v24/v23/v22 historical comparisons)
+# Default Beijing Stage 2 runs (v30 live primary + v29/v28/v27/v26/v25b/v25/v24/v23/v22 historical comparisons)
 DEFAULT_BEIJING_RUNS = (
     {
-        "run_id": "stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo",
-        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo",
-        "label": "北京 v29 600M 按局分组+紧凑图+2048并发",
-        "short_name": "北京 v29 600M",
+        "run_id": "stage2_ddp4_v30_600m_512h_2048e_slotgrp_cmap_ppo",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v30_600m_512h_2048e_slotgrp_cmap_ppo",
+        "label": "北京 v30 600M 512长视野+按局分组+紧凑图+2048并发",
+        "short_name": "北京 v30 512H",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo",
+        "label": "北京 v29 600M H=128(停R240)",
+        "short_name": "北京 v29(停)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
         "run_id": "stage2_ddp4_v28_600m_shared128_pema_ppo",
