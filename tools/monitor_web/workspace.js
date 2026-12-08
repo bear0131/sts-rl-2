@@ -379,6 +379,12 @@ const workspace = (() => {
     oldHeader.className='ws-bar';
     oldHeader.innerHTML='<span class="ws-brand"><i aria-hidden="true"></i>尖塔训练台</span><nav aria-label="主导航"><a href="/" aria-current="page">训练曲线</a></nav>';
     const nav=oldHeader.querySelector('nav');
+    if (location.port === '8773' && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      const inbox = document.createElement('a');
+      inbox.href = '/worklog#message';
+      inbox.textContent = '发给 agy';
+      nav.append(inbox);
+    }
     if (returnReportUrl) {
       const backReport = document.createElement('a');
       backReport.href = returnReportUrl;
