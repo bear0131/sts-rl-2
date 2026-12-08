@@ -1830,6 +1830,7 @@ def ppo_update_teacher_stage2(
         return {
             "u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0,
             "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0,
+            "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
             "grad_norm": 0.0, "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
         }
@@ -1852,8 +1853,9 @@ def ppo_update_teacher_stage2(
     rng = np.random.default_rng(rng_seed)
     _mkeys = (
         "u_pg", "u_vf", "c_pg", "c_vf", "c_kl", "e_vf",
-        "ent_u", "ent_c", "kl", "clip",
+        "ent_u", "ent_c", "kl", "clip", "kl_u", "kl_c", "clip_u", "clip_c",
         "cnt_u", "cnt_c", "cnt_c_dist", "cnt_e", "cnt_u_multi", "cnt_c_multi", "cnt_pg_multi",
+        "cnt_u_pg", "cnt_c_pg",
     )
     m_gpu = {k: torch.zeros((), dtype=torch.float64, device=device) for k in _mkeys}
     grad_norms: list[torch.Tensor] = []
@@ -1982,10 +1984,13 @@ def ppo_update_teacher_stage2(
                     lp_all = F.log_softmax(out["logits"].float(), dim=-1)
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
                     ratio = (new_lp - old_lp).clamp(-20.0, 20.0).exp()
-                    p_loss = -torch.minimum(ratio * adv_t, ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t) * pg_mask * upper_policy_weight
-                    ent = _masked_entropy(lp_all, lmask) * multi
-                    fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight)
-                    actor_loss = (p_loss - ent_coef * ent + fl_loss).sum() / pg_denom
+                    p_loss = -torch.minimum(ratio * adv_t, ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t) * pg_mask
+                    ent_all = _masked_entropy(lp_all, lmask) * multi
+                    ent_pg = ent_all * pg_mask
+                    fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight) * pg_mask
+                    # Scale the entire upper actor objective uniformly by upper_policy_weight so AdamW
+                    # never sees a silently diluted ent_coef / log_floor_weight ratio on upper heads!
+                    actor_loss = ((p_loss - ent_coef * ent_pg + fl_loss) * upper_policy_weight).sum() / pg_denom
                     if not decoupled:
                         v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
                         (actor_loss + v_loss.sum() / vf_denom).backward()
@@ -1993,15 +1998,21 @@ def ppo_update_teacher_stage2(
                         actor_loss.backward()
 
                     with torch.no_grad():
-                        m_gpu["u_pg"] += p_loss.sum()
+                        m_gpu["u_pg"] += (p_loss * upper_policy_weight).sum()
                         if not decoupled:
                             m_gpu["u_vf"] += v_loss.sum()
                             m_gpu["cnt_u"] += float(B_u)
-                        m_gpu["ent_u"] += ent.sum()
-                        m_gpu["kl"] += ((old_lp - new_lp) * pg_mask).sum()
-                        m_gpu["clip"] += (((ratio - 1.0).abs() > clip_eps).float() * pg_mask).sum()
+                        m_gpu["ent_u"] += ent_all.sum()
+                        u_kl_sum = ((old_lp - new_lp) * pg_mask).sum()
+                        u_clp_sum = (((ratio - 1.0).abs() > clip_eps).float() * pg_mask).sum()
+                        u_pg_cnt = pg_mask.sum()
+                        m_gpu["kl"] += u_kl_sum
+                        m_gpu["clip"] += u_clp_sum
+                        m_gpu["kl_u"] += u_kl_sum
+                        m_gpu["clip_u"] += u_clp_sum
                         m_gpu["cnt_u_multi"] += multi.sum()
-                        m_gpu["cnt_pg_multi"] += pg_mask.sum()
+                        m_gpu["cnt_pg_multi"] += u_pg_cnt
+                        m_gpu["cnt_u_pg"] += u_pg_cnt
             t_upper_s += time.perf_counter() - t0
 
             # 2. Combat microbatches (Actor; plus shared Critic when not decoupled)
@@ -2074,8 +2085,9 @@ def ppo_update_teacher_stage2(
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
                     lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
-                    ent = _masked_entropy(lp_all, lmask) * multi
-                    fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight)
+                    ent_all = _masked_entropy(lp_all, lmask) * multi
+                    ent_pg = ent_all * pg_mask
+                    fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight) * pg_mask
 
                     # Fully on-device masked surrogate (zero .any() / nonzero() CUDA host syncs!)
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
@@ -2089,9 +2101,15 @@ def ppo_update_teacher_stage2(
                         )
                     p_loss = p_raw * pg_mask
                     with torch.no_grad():
-                        m_gpu["kl"] += ((old_lp - new_lp) * pg_mask).sum()
-                        m_gpu["clip"] += (((ratio - 1.0).abs() > clip_eps).float() * pg_mask).sum()
-                        m_gpu["cnt_pg_multi"] += pg_mask.sum()
+                        c_kl_sum = ((old_lp - new_lp) * pg_mask).sum()
+                        c_clp_sum = (((ratio - 1.0).abs() > clip_eps).float() * pg_mask).sum()
+                        c_pg_cnt = pg_mask.sum()
+                        m_gpu["kl"] += c_kl_sum
+                        m_gpu["clip"] += c_clp_sum
+                        m_gpu["kl_c"] += c_kl_sum
+                        m_gpu["clip_c"] += c_clp_sum
+                        m_gpu["cnt_pg_multi"] += c_pg_cnt
+                        m_gpu["cnt_c_pg"] += c_pg_cnt
 
                     dist_loss = lp_all.new_zeros(B_c)
                     if tp_np is not None and prior_distill_coef > 0.0:
@@ -2107,7 +2125,7 @@ def ppo_update_teacher_stage2(
                             m_gpu["c_kl"] += (kl_s * srch_f).sum()
                             m_gpu["cnt_c_dist"] += srch_f.sum()
 
-                    actor_c_loss = (p_loss - eff_combat_ent * ent + fl_loss).sum() / pg_denom + dist_loss.sum() / vf_denom
+                    actor_c_loss = (p_loss - eff_combat_ent * ent_pg + fl_loss).sum() / pg_denom + dist_loss.sum() / vf_denom
                     if not decoupled:
                         v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
                         (actor_c_loss + v_loss.sum() / vf_denom).backward()
@@ -2119,7 +2137,7 @@ def ppo_update_teacher_stage2(
                         if not decoupled:
                             m_gpu["c_vf"] += v_loss.sum()
                             m_gpu["cnt_c"] += float(B_c)
-                        m_gpu["ent_c"] += ent.sum()
+                        m_gpu["ent_c"] += ent_all.sum()
                         m_gpu["cnt_c_multi"] += multi.sum()
             t_combat_s += time.perf_counter() - t0
 
@@ -2259,6 +2277,10 @@ def ppo_update_teacher_stage2(
         "ent_c": vals["ent_c"] / max(vals["cnt_c_multi"], 1.0),
         "approx_kl": vals["kl"] / max(vals["cnt_pg_multi"], 1.0),
         "clip_frac": vals["clip"] / max(vals["cnt_pg_multi"], 1.0),
+        "kl_u": vals["kl_u"] / max(vals["cnt_u_pg"], 1.0),
+        "kl_c": vals["kl_c"] / max(vals["cnt_c_pg"], 1.0),
+        "clip_u": vals["clip_u"] / max(vals["cnt_u_pg"], 1.0),
+        "clip_c": vals["clip_c"] / max(vals["cnt_c_pg"], 1.0),
         "grad_norm": gn_mean,
         "critic_grad_norm": c_gn_mean,
         "n_steps": float(n_steps),
@@ -2994,10 +3016,13 @@ def main() -> None:
             rjsonl = Path(args.resume_dir) / "rounds.jsonl"
             if rjsonl.is_file():
                 try:
-                    last_line = [ln for ln in rjsonl.read_text().splitlines() if ln.strip()][-1]
-                    rec_last = json.loads(last_line)
-                    if "global_timesteps" in rec_last:
-                        prior_steps = int(rec_last["global_timesteps"])
+                    target_r = resume_start_round - 1
+                    for ln in rjsonl.read_text().splitlines():
+                        if not ln.strip():
+                            continue
+                        rec_r = json.loads(ln)
+                        if int(rec_r.get("round", -1)) == target_r and "global_timesteps" in rec_r:
+                            prior_steps = int(rec_r["global_timesteps"])
                 except Exception:
                     prior_steps = 0
             if prior_steps <= 0:
@@ -3709,7 +3734,8 @@ def main() -> None:
 
             if is_main:
                 row = {
-                    "round": r, "col_s": t_col, "upd_s": t_upd_s,
+                    "round": r, "global_timesteps": int(prior_steps + (r - resume_start_round + 1) * steps_per_round),
+                    "col_s": t_col, "upd_s": t_upd_s,
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
                     "lr": cur_lr_t, "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
                     "ema_updates": teacher_ema.updates if teacher_ema is not None else 0,
@@ -3737,7 +3763,9 @@ def main() -> None:
                     f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | "
                     f"ep={g_ep_n} fl={ep_fl:.1f} rew={ep_rew_mean:.4f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "
                     f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
-                    f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} {gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f}"
+                    f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
+                    f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
+                    f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f}"
                 )
                 if use_search_now:
                     line += (

@@ -1169,3 +1169,113 @@ def test_compact_map_prefix_length_and_unreachable_invariance() -> None:
         device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16, log_floor_weight=0.0,
     )
     assert res["n_steps"] == 2.0 and np.isfinite(res["grad_norm"]) and res["grad_norm"] > 0.0
+    for k in ("kl_u", "kl_c", "clip_u", "clip_c"):
+        assert k in res and np.isfinite(res[k])
+
+
+def test_upper_policy_weight_scales_entropy_and_log_floor_uniformly_and_masks_trunc() -> None:
+    """Verify upper_policy_weight scales PG + entropy + log_floor independently and uniformly
+    (no silent AdamW dilution), and that truncated / searched combat rows yield exact 0.0 actor grad."""
+    from sts2.v2.wmt_stage2 import TeacherPrefixBank
+
+    torch.manual_seed(77)
+    dev = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        value_n_bins=32, value_symlog_scale=0.0, value_v_max=1.85,
+        compact_map_prefix=True,
+    )
+    base_teacher = TeacherV2(mcfg).to(dev)
+    # Strongly sharpen upper & combat policy heads so log_floor (eps=0.02 -> p < 0.02/K) is guaranteed active!
+    with torch.no_grad():
+        torch.nn.init.normal_(base_teacher.upper_policy_head[-1].weight, mean=0.0, std=4.0)
+        torch.nn.init.normal_(base_teacher.combat_prior_head[-1].weight, mean=0.0, std=4.0)
+    base_sd = {k: v.detach().clone() for k, v in base_teacher.state_dict().items()}
+
+    env = C.VecStsEnv(4, ascension=20, base_seed=321, num_threads=2, character="ironclad")
+    pbank = TeacherPrefixBank(4, dev)
+    phases, _, _, _, _ = env.get_phases_and_versions()
+    u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+    assert len(u_s) == 4
+    uo = env.encode_upper_batch(u_s)
+    assert (uo["n_legal"] >= 2).all()
+    upper_recs = [{
+        "t": 0, "slots": u_s, "obs": uo,
+        "act": np.zeros(len(u_s), dtype=np.int32),
+        "old_lp": np.full(len(u_s), -1.0, dtype=np.float32),
+    }]
+
+    # Also advance to a real K>=2 combat step to test searched=True combat masking!
+    combat_recs = []
+    for _ in range(30):
+        ph, vers, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(4, dtype=np.int32)
+        us = np.nonzero(ph == C.PHASE_UPPER)[0].astype(np.int32)
+        cs = np.nonzero(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(us):
+            uo2 = env.encode_upper_batch(us)
+            acts[us] = uo2["legal_action_id"][:, 0]
+        if len(cs):
+            co = env.encode_combat_batch(cs)
+            if (co["n_legal"] >= 2).all():
+                pbank.sync_slots(env, base_teacher, cs, vers, False, store_cpu=True)
+                combat_recs.append({
+                    "t": 0, "slots": cs, "pref_refs": pbank.prefix_ref[cs].copy(), "obs": co,
+                    "act": np.zeros(len(cs), dtype=np.int32),
+                    "old_lp": np.full(len(cs), -1.0, dtype=np.float32),
+                    "beh_lp": np.full(len(cs), -1.0, dtype=np.float32),
+                    "searched": np.ones(len(cs), dtype=bool),
+                    "target_probs": None,
+                })
+                break
+            acts[cs] = co["legal_action_id"][:, 0]
+        env.step_all(acts, True)
+    assert combat_recs, "Expected to reach a K>=2 combat step"
+
+    tgts = np.full((1, 4), 0.25, dtype=np.float32)
+    advs = np.zeros((1, 4), dtype=np.float32)  # zero PG advantage -> isolate pure ent / log_floor grads
+
+    class _NoStepOpt(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+        def step(self, closure=None):
+            return None
+
+    def _capture_grad(up_w: float, *, ent_c: float, fl_w: float, trunc_all: bool, use_combat: bool = False) -> torch.Tensor:
+        m = TeacherV2(mcfg).to(dev)
+        m.load_state_dict(base_sd, strict=True)
+        opt = _NoStepOpt(m.parameters())
+        trunc_buf = np.full((1, 4), trunc_all, dtype=np.bool_)
+        ppo_update_teacher_stage2(
+            m, opt, None,
+            round_prefixes=pbank.round_prefixes if use_combat else [],
+            upper_records=[] if use_combat else upper_recs,
+            combat_records=combat_recs if use_combat else [],
+            exit_records=[],
+            targets=tgts, advantages=advs, trunc_buf=trunc_buf,
+            device=dev, use_bf16=False, epochs=1, macro_batch=16, micro_batch=16,
+            value_coef=0.0, upper_policy_weight=up_w, ent_coef=ent_c,
+            log_floor_weight=fl_w, prior_distill_coef=0.0, is_ppo_on_searched=False,
+        )
+        head = m.combat_prior_head[-1].weight if use_combat else m.upper_policy_head[-1].weight
+        return torch.zeros_like(head) if head.grad is None else head.grad.detach().clone()
+
+    # 1. Pure entropy scales strictly by upper_policy_weight (keep grad norm << 1.0 so clip_grad_norm_ is inactive)
+    ge1 = _capture_grad(1.0, ent_c=1e-4, fl_w=0.0, trunc_all=False)
+    ge25 = _capture_grad(2.5, ent_c=1e-4, fl_w=0.0, trunc_all=False)
+    assert ge1.abs().max().item() > 1e-8
+    assert torch.allclose(ge25, ge1 * 2.5, rtol=1e-5, atol=1e-7)
+
+    # 2. Pure log_floor (guaranteed active!) scales strictly by upper_policy_weight
+    gf1 = _capture_grad(1.0, ent_c=0.0, fl_w=1e-4, trunc_all=False)
+    gf25 = _capture_grad(2.5, ent_c=0.0, fl_w=1e-4, trunc_all=False)
+    assert gf1.abs().max().item() > 1e-8, "Expected active log_floor gradient on sharpened logits"
+    assert torch.allclose(gf25, gf1 * 2.5, rtol=1e-5, atol=1e-7)
+
+    # 3. Truncated upper rows produce exact 0.0 actor grad
+    g_tr = _capture_grad(2.5, ent_c=0.02, fl_w=0.05, trunc_all=True)
+    assert g_tr.abs().max().item() == 0.0
+
+    # 4. Searched combat rows (is_ppo_on_searched=False, prior_distill_coef=0.0) produce exact 0.0 combat actor grad
+    g_srch = _capture_grad(1.0, ent_c=0.02, fl_w=0.05, trunc_all=False, use_combat=True)
+    assert g_srch.abs().max().item() == 0.0
