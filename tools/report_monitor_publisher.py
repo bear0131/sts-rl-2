@@ -57,7 +57,7 @@ DEFAULT_BEIJING_RUNS = (
     {
         "run_id": "stage2_ddp4_v35_600m_4L_4096e_64k_ep1_mri_sr125",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35_600m_4L_4096e_64k_ep1_mri_sr125",
-        "label": "北京 v35 600M 4Lx384+4096槽+64k+1ep(55k sps)+MRI",
+        "label": "北京 v35 1.2B 4Lx384+4096槽+64k→131k→262k+1ep+MRI",
         "short_name": "北京 v35 4L",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",

@@ -54,12 +54,12 @@ def refresh():
     if any(not previous.get(s["run_id"], {}).get("training_start_bjt") for s in specs):
         starts = monitor._detect_start_epoch_remote(HOST, monitor.DEFAULT_BJ4_SSH_CONFIG, specs[0]["python"],
                                                     [s["directory"] for s in specs])
-    for spec in specs:
+    for idx, spec in enumerate(specs):
         rid = spec["run_id"]
         old = previous.get(rid, {})
         last_check = old.get("training_activity", {}).get("checked_at", 0)
         run = old
-        if not old.get("archived") or time.time() - last_check >= 600:
+        if idx == 0 or not old.get("archived") or time.time() - last_check >= 600:
             try:
                 run = monitor.fetch_beijing_run(spec, host_alias=HOST, ssh_config=monitor.DEFAULT_BJ4_SSH_CONFIG,
                     start_bjt=old.get("training_start_bjt") or monitor._format_bjt(starts.get(spec["directory"])))
