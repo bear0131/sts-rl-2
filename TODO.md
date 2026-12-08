@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（当前无待回复用户留言）
+**USER-d3cf43de-8478-4bb7-9eab-515a7c3ea26f** · [用户留言](worklog/2026-12-09.md#user-d3cf43de-8478-4bb7-9eab-515a7c3ea26f)
+
+> 简单测一下现在单步的 half cos
 
 ## 训练与工程待办
 
