@@ -1378,3 +1378,116 @@ def test_upper_policy_weight_scales_entropy_and_log_floor_uniformly_and_masks_tr
     # 4. Searched combat rows (is_ppo_on_searched=False, prior_distill_coef=0.0) produce exact 0.0 combat actor grad
     g_srch = _capture_grad(1.0, ent_c=0.02, fl_w=0.05, trunc_all=False, use_combat=True)
     assert g_srch.abs().max().item() == 0.0
+
+
+def test_dual_clock_gae_skips_k1_combat_and_decouples_combat_value_lambda() -> None:
+    """Combat micro-clock skips K==1 forced combat steps and supports decoupled combat_value_lambda."""
+    # 4 steps, 1 env:
+    # t=0: COMBAT K>=2 (v=0.1)
+    # t=1: COMBAT K==1 forced END_TURN (v=0.9, noisy bootstrap!)
+    # t=2: COMBAT K>=2 (v=0.2)
+    # t=3: EXIT_ANCHOR (v=0.5, rew=0.0) -> next_ph=UPPER, v_next=1.0
+    phases = np.array([[C.PHASE_COMBAT], [C.PHASE_COMBAT], [C.PHASE_COMBAT], [C.PHASE_EXIT_ANCHOR]], dtype=np.int8)
+    rew = np.zeros((4, 1), dtype=np.float32)
+    val = np.array([[0.1], [0.9], [0.2], [0.5]], dtype=np.float32)
+    v_next = np.array([1.0], dtype=np.float32)
+    term = np.zeros((4, 1), dtype=bool)
+    trunc = np.zeros((4, 1), dtype=bool)
+    combat_multi = np.array([[True], [False], [True], [False]], dtype=bool)
+
+    tgt, adv = compute_dual_clock_gae(
+        phases, rew, val, v_next, term, trunc,
+        combat_lambda=0.5,
+        combat_value_lambda=1.0,
+        outer_lambda=0.95,
+        outer_value_lambda=0.985,
+        combat_multi_buf=combat_multi,
+        skip_trivial_combat_lambda=True,
+        next_phases=np.array([C.PHASE_UPPER], dtype=np.int8),
+    )
+    # t=2 (K>=2) sees full exit return 1.0 (EXIT_ANCHOR is transparent -> cut to v_next=1.0)
+    assert abs(float(tgt[2, 0]) - 1.0) < 1e-6
+    assert abs(float(adv[2, 0]) - (1.0 - 0.2)) < 1e-6
+    # t=1 (K==1) is transparent: micro_v_tail stays 1.0, micro_a_tail stays 0.2 + 0.5*(1.0 - 0.2) = 0.6!
+    # So t=0 NEVER gets polluted by val[1]=0.9!
+    assert abs(float(tgt[0, 0]) - 1.0) < 1e-6
+    assert abs(float(adv[0, 0]) - (0.6 - 0.1)) < 1e-6
+
+
+def test_map_act_proj_init_and_compact_prefix_len_and_ema_preserve() -> None:
+    from sts2.v2.wmt_stage2 import _prefix_true_lens_np
+
+    cfg = ModelConfig(
+        d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
+        value_n_bins=128, value_v_max=1.85, value_symlog_scale=0.0,
+    )
+    t_net = TeacherV2(cfg)
+    # map_act_proj weight std matches ~0.06 / sqrt(d) (not 1.0 / sqrt(d))
+    w_std = float(t_net.map_act_proj.weight.std().item())
+    assert w_std < 0.15 / math.sqrt(cfg.d_model)
+    assert t_net.value_head.centers.numel() == 128
+
+    # _prefix_true_lens_np keeps both compact map tokens even when n_map == 1
+    pref_np = {
+        "deck_id": np.zeros((2, 10), dtype=np.int16),
+        "relic_id": np.zeros((2, 4), dtype=np.int16),
+        "n_deck": np.array([5, 5], dtype=np.int32),
+        "n_relics": np.array([2, 2], dtype=np.int32),
+        "map_room": np.array([[1, 0, 0], [0, 0, 0]], dtype=np.int16),
+    }
+    lens_c = _prefix_true_lens_np(pref_np, map_max_len=1, compact_map_prefix=True)
+    assert list(lens_c) == [1 + 10 + 4 + 2, 1 + 10 + 4 + 2]
+
+    # TeacherEMA preserve_schedule=True keeps explicit CLI sigma_rel
+    ema_old = TeacherEMA(t_net, sigma_rel=0.06)
+    ema_old.update(t_net)
+    sd = ema_old.state_dict()
+    ema_new = TeacherEMA(t_net, sigma_rel=0.03)
+    ema_new.load_state_dict(sd, preserve_schedule=True)
+    assert abs(ema_new.sigma_rel - 0.03) < 1e-9
+    assert ema_new.updates == 1
+
+
+def test_ppo_update_independent_adam_muon_clip_and_combat_value_weight() -> None:
+    torch.manual_seed(17)
+    dev = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=64, n_layers=1, n_heads=2, ffn_dim=128,
+        value_n_bins=64, value_v_max=1.85, value_symlog_scale=0.0,
+    )
+    m = TeacherV2(mcfg).to(dev)
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+    opt_a, opt_m, _ = build_stage2_optimizers(m, ctrl, lr_teacher=1e-4, muon_lr=1e-4, use_muon=True)
+    assert opt_m is not None
+
+    env = C.VecStsEnv(2, 20, 444, 1, character="ironclad")
+    pbank = TeacherPrefixBank(2, dev)
+    jw = C.encounter_id_by_name("JAW_WORM")
+    env.test_enter_battle(0, jw)
+    env.test_enter_battle(1, jw)
+    _, vers, _, _, _ = env.get_phases_and_versions()
+    slots = np.array([0, 1], dtype=np.int32)
+    pbank.sync_slots(env, m, slots, vers, False, store_cpu=True)
+    co = env.encode_combat_batch(slots)
+    crec = [{
+        "t": 0, "slots": slots, "pref_refs": pbank.prefix_ref[slots].copy(), "obs": co,
+        "act": np.zeros(2, dtype=np.int32),
+        "old_lp": np.full(2, -1.0, dtype=np.float32),
+        "beh_lp": np.full(2, -1.0, dtype=np.float32),
+        "searched": np.zeros(2, dtype=bool),
+        "target_probs": None,
+    }]
+    tgts = np.full((1, 2), 0.5, dtype=np.float32)
+    advs = np.zeros((1, 2), dtype=np.float32)
+
+    out1 = ppo_update_teacher_stage2(
+        m, opt_a, opt_m,
+        round_prefixes=pbank.round_prefixes, upper_records=[], combat_records=crec, exit_records=[],
+        targets=tgts, advantages=advs, device=dev, use_bf16=False,
+        epochs=1, macro_batch=4, micro_batch=4, value_coef=0.5, combat_value_weight=0.25,
+        max_grad_norm=5.0, ent_coef=0.0, log_floor_weight=0.0, prior_distill_coef=0.0,
+    )
+    assert out1["c_vf"] > 0.0
+    assert out1["adam_grad_norm"] > 0.0 and out1["muon_grad_norm"] > 0.0
+    assert abs(out1["grad_norm"] - math.hypot(out1["adam_grad_norm"], out1["muon_grad_norm"])) < 1e-4
+    assert 0.0 <= out1["grad_clip_frac"] <= 1.0

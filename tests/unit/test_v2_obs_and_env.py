@@ -1220,6 +1220,62 @@ class TestV2ObsAndEnv(unittest.TestCase):
         rep2 = env_rw2.get_replay_state()
         self.assertAlmostEqual(float(rep2["episode_rewards"][0]), orig_ep_rew, places=6)
 
+    def test_obs_audit_fixes_relic_ready_and_corruption_fnp(self):
+        # 1. overworldRelicCounter ready thresholds match combatRelicCounter
+        env = C.VecStsEnv(2, ascension=20, base_seed=515, num_threads=1, character="ironclad")
+        ib = C.relic_id_by_name("INCENSE_BURNER")
+        hf = C.relic_id_by_name("HAPPY_FLOWER")
+        nun = C.relic_id_by_name("NUNCHAKU")
+        ink = C.relic_id_by_name("INK_BOTTLE")
+        sun = C.relic_id_by_name("SUNDIAL")
+        jw = C.encounter_id_by_name("JAW_WORM")
+        env.test_add_relic(0, ib, 2)
+        env.test_add_relic(0, hf, 1)
+        env.test_add_relic(0, nun, 4)
+        env.test_add_relic(0, ink, 5)
+        env.test_add_relic(0, sun, 1)
+        env.test_add_relic(1, ib, 5)
+        env.test_add_relic(1, hf, 2)
+        env.test_add_relic(1, nun, 9)
+        env.test_add_relic(1, ink, 9)
+        env.test_add_relic(1, sun, 2)
+        uo = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+        for s_i, exp in [(0, 0.0), (1, 1.0)]:
+            u_ids = list(uo["rcounter_id"][s_i, :uo["n_rcounters"][s_i]])
+            for rid in (ib, hf, nun, ink, sun):
+                self.assertAlmostEqual(float(uo["rcounter_flt"][s_i, u_ids.index(rid + 1), 2]), exp, places=5)
+        # Cross-screen parity with combat for relics that do NOT auto-tick on turn 1
+        env.test_enter_battle(0, jw)
+        env.test_enter_battle(1, jw)
+        cb = env.encode_combat_batch(np.array([0, 1], dtype=np.int32))
+        for s_i in (0, 1):
+            u_ids = list(uo["rcounter_id"][s_i, :uo["n_rcounters"][s_i]])
+            c_ids = list(cb["rcounter_id"][s_i, :cb["n_rcounters"][s_i]])
+            for rid in (nun, ink, sun):
+                np.testing.assert_allclose(
+                    uo["rcounter_flt"][s_i, u_ids.index(rid + 1)],
+                    cb["rcounter_flt"][s_i, c_ids.index(rid + 1)],
+                    atol=1e-6,
+                )
+
+        # 2. Corruption sets Skill hf[11] (doesExhaust=1) & Feel No Pain adds to legal_act_flt[3] (effBlk)
+        env2 = C.VecStsEnv(1, ascension=20, base_seed=516, num_threads=1, character="ironclad")
+        env2.test_enter_battle(0, jw)
+        env2.test_set_energy(0, 6)
+        corr = C.card_id_by_name("CORRUPTION")
+        fnp = C.card_id_by_name("FEEL_NO_PAIN")
+        defend = C.card_id_by_name("DEFEND_RED")
+        env2.test_set_hand(0, [(corr, 0, 0), (fnp, 0, 0), (defend, 0, 0)])
+        env2.step_all(np.array([C.COMBAT_PLAY_UNTARGETED + 0], dtype=np.int32), False)
+        env2.step_all(np.array([C.COMBAT_PLAY_UNTARGETED + 0], dtype=np.int32), False)
+        cb2 = env2.encode_combat_batch(_slot_arr(0))
+        self.assertAlmostEqual(float(cb2["hand_flt"][0, 0, 1]), 0.0, places=5)   # effCost == 0 under Corruption
+        self.assertAlmostEqual(float(cb2["hand_flt"][0, 0, 11]), 1.0, places=5)  # doesExhaust == 1 under Corruption
+        n_leg = int(cb2["n_legal"][0])
+        d_pos = [int(cb2["legal_action_id"][0, k]) for k in range(n_leg)].index(C.COMBAT_PLAY_UNTARGETED + 0)
+        # Defend (5 block) + Feel No Pain (3 block) = 8 block!
+        self.assertAlmostEqual(float(cb2["legal_act_flt"][0, d_pos, 3]) * 50.0, 8.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

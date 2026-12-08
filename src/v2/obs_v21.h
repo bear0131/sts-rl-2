@@ -240,9 +240,12 @@ inline int intentCategoryFromName(const char *cname) {
     if (has("MEGA_DEBUFF") || has("HEX") || has("DEBILITATE")) return 5;
     if (has("DEBUFF") || has("ENTANGLE") || has("SPORES") || has("ENFEEBL") ||
         has("CONSTRICT") || has("SPIT_WEB") || has("GLARE") || has("MOCK") ||
-        has("TAUNT") || has("SCREAM") || has("WITHER") || has("PERPLEXING")) return 4;
+        has("TAUNT") || has("SCREAM") || has("WITHER") || has("PERPLEXING") ||
+        has("RIPPLE") || has("SIPHON_SOUL") || has("GOOP_SPRAY") || has("BOLT") ||
+        has("DRAIN") || has("STASIS") || has("_LICK") || has("BEAR_HUG") ||
+        has("REPULSE") || has("IMPLANT")) return 4;
     if (has("DEFEND") || has("HARDEN") || has("PROTECT") || has("FORTIFY") ||
-        has("DEFENSIVE") || has("STANCE")) return 2;
+        has("DEFENSIVE") || has("STANCE") || has("SUPPORT_BEAM")) return 2;
     if (has("BUFF") || has("BELLOW") || has("INCANTATION") || has("RITUAL") ||
         has("GROW") || has("BOOST") || has("CHARG") || has("RALLY") ||
         has("ENCOURAGE") || has("PREPARING") || has("ACTIVATE") || has("REGROW") ||
@@ -251,7 +254,8 @@ inline int intentCategoryFromName(const char *cname) {
         has("GLOAT") || has("FURY") || has("CIRCLE_OF_POWER") ||
         has("SQUARE_OF_PROTECTION") || has("VENT_STEAM") || has("COUNT") ||
         has("IT_IS_TIME") || has("ROAR") || has("DROOL") || has("FLY") ||
-        has("CAW") || has("IMPLANT") || has("ECHO")) return 3;
+        has("CAW") || has("ECHO") || has("PIERCER") ||
+        has("SPIKER_SPIKE")) return 3;
     return 0;
 }
 
@@ -598,7 +602,7 @@ inline void encodeCombatBoard(
     const bool isMulti = inSelect && bc.cardSelectInfo.isMultiSelection();
     int selectedCount = 0;
     if (isMulti) {
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 16; ++i) {
             if (pendingMultiMask & (1u << i)) ++selectedCount;
         }
     }
@@ -701,12 +705,14 @@ inline void encodeCombatBoard(
         const auto &c = bc.cards.hand[i];
         out.hand_id[i] = static_cast<std::int16_t>(std::clamp(static_cast<int>(c.getId()), 0, kCardVocab - 1));
         auto &hf = out.hand_flt[i];
-        const int effCost = c.freeToPlayOnce ? 0 : static_cast<int>(c.costForTurn);
+        const int effCost = c.isFreeToPlay(bc) ? 0 : static_cast<int>(c.costForTurn);
         const int effBaseDmg = cardEffectiveBaseDamage(c, bc);
         const int effDmg = playerSideCardDamage(c, bc, effBaseDmg);
         const int effBlk = cardEffectiveBlockGain(c, bc);
         const int hits = cardHitCount(c, bc);
         const CardType ctype = c.getType();
+        const bool cardExhausts = c.doesExhaust() ||
+            (ctype == CardType::SKILL && p.hasStatus<PlayerStatus::CORRUPTION>());
         hf[0] = static_cast<float>(c.getUpgradeCount()) / 5.0f;
         hf[1] = static_cast<float>(effCost) / 5.0f;
         hf[2] = static_cast<float>(c.cost) / 5.0f;
@@ -718,7 +724,7 @@ inline void encodeCombatBoard(
         hf[8] = static_cast<float>(c.specialData) / 50.0f;
         hf[9] = static_cast<float>(c.cachedBaseDamage) / 50.0f;
         hf[10] = c.retain ? 1.0f : 0.0f;
-        hf[11] = c.doesExhaust() ? 1.0f : 0.0f;
+        hf[11] = cardExhausts ? 1.0f : 0.0f;
         hf[12] = c.isEthereal() ? 1.0f : 0.0f;
         hf[13] = (isMulti && (pendingMultiMask & (1u << i))) ? 1.0f : 0.0f;
         hf[14] = static_cast<float>(effDmg) / 50.0f;
@@ -738,26 +744,27 @@ inline void encodeCombatBoard(
     for (int i = 0; i < msz; ++i) {
         const auto &m = bc.monsters.arr[i];
         if (m.id == MonsterId::INVALID) continue;
+        const bool alive = !m.isDeadOrEscaped();
         const auto dmgInfo = m.getMoveBaseDamage(bc);
-        const int baseDmg = std::max(0, dmgInfo.damage);
+        const int baseDmg = (alive && dmgInfo.damage > 0) ? dmgInfo.damage : 0;
         const int adjDmg = baseDmg > 0 ? m.getIntentDamage(bc, baseDmg) : 0;
-        const int enemyTotalDmg = (!m.isDeadOrEscaped() && adjDmg > 0)
+        const int enemyTotalDmg = (alive && adjDmg > 0)
             ? (adjDmg * std::max(1, dmgInfo.attackCount)) : 0;
         if (!hasDome) {
             totalIncomingDmg += enemyTotalDmg;
         }
 
         out.enemy_int[i][0] = static_cast<std::int16_t>(std::clamp(static_cast<int>(m.id), 0, kMonsterVocab - 1));
-        out.enemy_int[i][1] = hasDome ? 0
+        out.enemy_int[i][1] = (hasDome || !alive) ? 0
             : static_cast<std::int16_t>(std::clamp(static_cast<int>(m.moveHistory[0]), 0, kMoveVocab - 1));
         out.enemy_int[i][2] = static_cast<std::int16_t>(std::clamp(static_cast<int>(m.moveHistory[1]), 0, kMoveVocab - 1));
         out.enemy_int[i][3] = static_cast<std::int16_t>(std::clamp(static_cast<int>(m.moveHistory[2]), 0, kMoveVocab - 1));
-        out.enemy_int[i][4] = hasDome ? 0 : static_cast<std::int16_t>(getIntentCategory(m, baseDmg));
+        out.enemy_int[i][4] = (hasDome || !alive) ? 0 : static_cast<std::int16_t>(getIntentCategory(m, baseDmg));
 
         auto &ef = out.enemy_flt[i];
         const float mhp = static_cast<float>(std::max(1, m.maxHp));
         const float chp = static_cast<float>(std::max(0, m.curHp));
-        ef[0] = m.isDeadOrEscaped() ? 0.0f : 1.0f;
+        ef[0] = alive ? 1.0f : 0.0f;
         ef[1] = m.isTargetable() ? 1.0f : 0.0f;
         ef[2] = chp / 200.0f;                 // Unclamped!
         ef[3] = std::log1p(chp) / 7.0f;
@@ -765,8 +772,8 @@ inline void encodeCombatBoard(
         ef[5] = std::log1p(mhp) / 7.0f;
         ef[6] = chp / mhp;
         ef[7] = static_cast<float>(m.block) / 50.0f;
-        ef[8] = hasDome ? 0.0f : static_cast<float>(adjDmg) / 50.0f;
-        ef[9] = hasDome ? 0.0f : static_cast<float>(dmgInfo.attackCount) / 10.0f;
+        ef[8] = (hasDome || !alive) ? 0.0f : static_cast<float>(adjDmg) / 50.0f;
+        ef[9] = (hasDome || !alive) ? 0.0f : static_cast<float>(dmgInfo.attackCount) / 10.0f;
         ef[10] = m.isHalfDead() ? 1.0f : 0.0f;
         ef[11] = (m.statusBits & (1ULL << static_cast<int>(MonsterStatus::ASLEEP))) ? 1.0f : 0.0f;
         ef[12] = (p.hasStatus<PlayerStatus::SURROUNDED>() &&

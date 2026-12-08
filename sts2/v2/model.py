@@ -510,10 +510,10 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.budget_head[-1].weight)
         nn.init.zeros_(self.budget_head[-1].bias)
 
-        # Direct Map-DAG node -> MAP action binding (standard 1/sqrt(d) init prevents rank collapse)
+        # Direct Map-DAG node -> MAP action binding (matched to ~0.06 token RMS after FastRMSNorm)
         self.map_act_norm = FastRMSNorm(d)
         self.map_act_proj = nn.Linear(d, d, bias=False)
-        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=1.0 / math.sqrt(d))
+        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=0.06 / math.sqrt(d))
 
         # Direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
         self.card_sel_task_emb = nn.Embedding(12, d)

@@ -484,10 +484,17 @@ def _collate_obs_dicts(dicts: list[dict[str, np.ndarray]], device: torch.device)
     return out
 
 
-def _prefix_true_lens_np(pref_np: dict[str, np.ndarray], map_max_len: int) -> np.ndarray:
+def _prefix_true_lens_np(
+    pref_np: dict[str, np.ndarray],
+    map_max_len: int,
+    *,
+    compact_map_prefix: bool = False,
+) -> np.ndarray:
     """Compute exact last-valid-token + 1 prefix lengths on CPU (matches TeacherV2._build_static_tokens)."""
     d_cap = int(pref_np["deck_id"].shape[1])
     r_cap = int(pref_np["relic_id"].shape[1])
+    if compact_map_prefix:
+        return np.full(len(pref_np["n_deck"]), 1 + d_cap + r_cap + 2, dtype=np.int32)
     m_cap = max(1, int(map_max_len))
     n_deck = np.clip(np.asarray(pref_np["n_deck"], dtype=np.int32), 0, d_cap)
     n_rel = np.clip(np.asarray(pref_np["n_relics"], dtype=np.int32), 0, r_cap)
@@ -702,7 +709,9 @@ class TeacherPrefixBank:
         stale_arr = np.array(stale, dtype=np.int32)
         pref_np = env.encode_static_prefixes(stale_arr)
         p_map_max = _map_max_len_np(pref_np)
-        true_lens_np = _prefix_true_lens_np(pref_np, p_map_max)
+        true_lens_np = _prefix_true_lens_np(
+            pref_np, p_map_max, compact_map_prefix=bool(getattr(teacher, "compact_map_prefix", False))
+        )
         pref_t = _to_device_dict(pref_np, self.device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
@@ -856,7 +865,7 @@ class TeacherEMA:
             "shadow": {name: t.detach().cpu() for name, t in self.shadow.items()},
         }
 
-    def load_state_dict(self, state: dict[str, Any]) -> None:
+    def load_state_dict(self, state: dict[str, Any], *, preserve_schedule: bool = False) -> None:
         sh = state.get("shadow")
         if not isinstance(sh, dict):
             raise ValueError("Invalid TeacherEMA state_dict: missing 'shadow' dict")
@@ -871,7 +880,7 @@ class TeacherEMA:
                 raise ValueError(f"TeacherEMA shape mismatch for {name}: got {tuple(src_t.shape)}, expected {tuple(cur.shape)}")
             cur.copy_(src_t.to(device=cur.device, dtype=torch.float32))
         self.updates = int(state.get("updates", 0))
-        if "sigma_rel" in state and float(state["sigma_rel"]) > 0.0:
+        if not preserve_schedule and "sigma_rel" in state and float(state["sigma_rel"]) > 0.0:
             self.sigma_rel = float(state["sigma_rel"])
             self.gamma = float(state.get("gamma") or _solve_power_ema_gamma(self.sigma_rel))
             self.decay = 0.0
@@ -1649,6 +1658,8 @@ def ppo_update_teacher_stage2(
     respect_32g_caps: bool = True,
     clip_eps: float = 0.2,
     value_coef: float = 1.0,
+    combat_value_weight: float = 1.0,
+    max_grad_norm: float = 5.0,
     upper_policy_weight: float = 1.5,
     ent_coef: float = 0.012,
     combat_ent_coef: float | None = None,
@@ -1831,7 +1842,8 @@ def ppo_update_teacher_stage2(
             "u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0,
             "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0,
             "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
-            "grad_norm": 0.0, "critic_grad_norm": 0.0,
+            "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
+            "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
         }
     t_flat_s = time.perf_counter() - t_flat0
@@ -1859,7 +1871,28 @@ def ppo_update_teacher_stage2(
     )
     m_gpu = {k: torch.zeros((), dtype=torch.float64, device=device) for k in _mkeys}
     grad_norms: list[torch.Tensor] = []
+    adam_grad_norms: list[torch.Tensor] = []
+    muon_grad_norms: list[torch.Tensor] = []
+    grad_clip_hits: list[torch.Tensor] = []
     critic_grad_norms: list[torch.Tensor] = []
+    teacher_adam_params = [p for pg in opt_adam.param_groups for p in pg["params"] if p.requires_grad]
+    teacher_muon_params = (
+        [p for pg in opt_muon.param_groups for p in pg["params"] if p.requires_grad]
+        if opt_muon is not None
+        else []
+    )
+    critic_adam_params = (
+        [p for pg in opt_critic_adam.param_groups for p in pg["params"] if p.requires_grad]
+        if (decoupled and opt_critic_adam is not None)
+        else []
+    )
+    critic_muon_params = (
+        [p for pg in opt_critic_muon.param_groups for p in pg["params"] if p.requires_grad]
+        if (decoupled and opt_critic_muon is not None)
+        else []
+    )
+    eff_c_vcoef = float(value_coef) * float(combat_value_weight)
+    clip_cap = float(max_grad_norm) if float(max_grad_norm) > 0.0 else float("inf")
     n_steps = 0
     t_upper_s = t_combat_s = t_exit_s = t_sync_s = t_opt_s = 0.0
 
@@ -2127,8 +2160,11 @@ def ppo_update_teacher_stage2(
 
                     actor_c_loss = (p_loss - eff_combat_ent * ent_pg + fl_loss).sum() / pg_denom + dist_loss.sum() / vf_denom
                     if not decoupled:
-                        v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
-                        (actor_c_loss + v_loss.sum() / vf_denom).backward()
+                        v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * eff_c_vcoef
+                        if eff_c_vcoef > 0.0:
+                            (actor_c_loss + v_loss.sum() / vf_denom).backward()
+                        else:
+                            actor_c_loss.backward()
                     else:
                         actor_c_loss.backward()
 
@@ -2165,7 +2201,7 @@ def ppo_update_teacher_stage2(
                 t_upper_s += time.perf_counter() - t0
 
                 t0 = time.perf_counter()
-                if g_combat:
+                if g_combat and eff_c_vcoef > 0.0:
                     c_v_chunks = _chunk_combat_indices(
                         g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
                         respect_32g_caps=respect_32g_caps,
@@ -2185,7 +2221,7 @@ def ppo_update_teacher_stage2(
                             uniq_pref = critic.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                             row_pref = uniq_pref.gather(inv_t)
                             out_v = critic.forward_combat_prior(row_pref, obs_t)
-                        v_loss = critic.value_head.loss(out_v["value_logits"], ret_t) * value_coef
+                        v_loss = critic.value_head.loss(out_v["value_logits"], ret_t) * eff_c_vcoef
                         (v_loss.sum() / vf_denom).backward()
                         with torch.no_grad():
                             m_gpu["c_vf"] += v_loss.sum()
@@ -2231,7 +2267,20 @@ def ppo_update_teacher_stage2(
             t_sync_s += time.perf_counter() - t0
 
             t0 = time.perf_counter()
-            grad_norms.append(torch.nn.utils.clip_grad_norm_(teacher.parameters(), 1.0).detach())
+            if teacher_muon_params:
+                gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                gn_m = torch.nn.utils.clip_grad_norm_(teacher_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                gn_tot = torch.hypot(gn_a, gn_m)
+                hit = ((gn_a > clip_cap) | (gn_m > clip_cap)).float()
+            else:
+                gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params or list(teacher.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32)
+                gn_m = torch.zeros((), dtype=torch.float32, device=device)
+                gn_tot = gn_a
+                hit = (gn_a > clip_cap).float()
+            grad_norms.append(gn_tot)
+            adam_grad_norms.append(gn_a)
+            muon_grad_norms.append(gn_m)
+            grad_clip_hits.append(hit)
             opt_adam.step()
             if opt_muon is not None:
                 opt_muon.step()
@@ -2239,7 +2288,12 @@ def ppo_update_teacher_stage2(
                 teacher_ema.update(teacher)
             if decoupled:
                 assert critic is not None and opt_critic_adam is not None
-                critic_grad_norms.append(torch.nn.utils.clip_grad_norm_(critic.parameters(), 1.0).detach())
+                if critic_muon_params:
+                    c_gn_a = torch.nn.utils.clip_grad_norm_(critic_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                    c_gn_m = torch.nn.utils.clip_grad_norm_(critic_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                    critic_grad_norms.append(torch.hypot(c_gn_a, c_gn_m))
+                else:
+                    critic_grad_norms.append(torch.nn.utils.clip_grad_norm_(critic_adam_params or list(critic.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32))
                 opt_critic_adam.step()
                 if opt_critic_muon is not None:
                     opt_critic_muon.step()
@@ -2259,17 +2313,23 @@ def ppo_update_teacher_stage2(
         dist.all_reduce(vec, op=dist.ReduceOp.SUM)
     vals = {k: float(vec[i].item()) for i, k in enumerate(_mkeys)}
     gn_mean = float(torch.stack(grad_norms).float().mean().item()) if grad_norms else 0.0
+    a_gn_mean = float(torch.stack(adam_grad_norms).float().mean().item()) if adam_grad_norms else 0.0
+    m_gn_mean = float(torch.stack(muon_grad_norms).float().mean().item()) if muon_grad_norms else 0.0
+    gclip_mean = float(torch.stack(grad_clip_hits).float().mean().item()) if grad_clip_hits else 0.0
     c_gn_mean = float(torch.stack(critic_grad_norms).float().mean().item()) if critic_grad_norms else 0.0
     if world_size > 1:
-        gn_t = torch.tensor([gn_mean, c_gn_mean], dtype=torch.float64, device=device)
+        gn_t = torch.tensor([gn_mean, a_gn_mean, m_gn_mean, gclip_mean, c_gn_mean], dtype=torch.float64, device=device)
         dist.all_reduce(gn_t, op=dist.ReduceOp.AVG)
         gn_mean = float(gn_t[0].item())
-        c_gn_mean = float(gn_t[1].item())
+        a_gn_mean = float(gn_t[1].item())
+        m_gn_mean = float(gn_t[2].item())
+        gclip_mean = float(gn_t[3].item())
+        c_gn_mean = float(gn_t[4].item())
 
     return {
-        "u_pg": vals["u_pg"] / max(vals["cnt_u_multi"], 1.0),
+        "u_pg": vals["u_pg"] / max(vals["cnt_u_pg"], 1.0),
         "u_vf": vals["u_vf"] / max(vals["cnt_u"], 1.0),
-        "c_pg": vals["c_pg"] / max(vals["cnt_c_multi"], 1.0),
+        "c_pg": vals["c_pg"] / max(vals["cnt_c_pg"], 1.0),
         "c_vf": vals["c_vf"] / max(vals["cnt_c"], 1.0),
         "c_dist": vals["c_kl"] / max(vals["cnt_c_dist"], 1.0),
         "e_vf": vals["e_vf"] / max(vals["cnt_e"], 1.0),
@@ -2282,6 +2342,9 @@ def ppo_update_teacher_stage2(
         "clip_u": vals["clip_u"] / max(vals["cnt_u_pg"], 1.0),
         "clip_c": vals["clip_c"] / max(vals["cnt_c_pg"], 1.0),
         "grad_norm": gn_mean,
+        "adam_grad_norm": a_gn_mean,
+        "muon_grad_norm": m_gn_mean,
+        "grad_clip_frac": gclip_mean,
         "critic_grad_norm": c_gn_mean,
         "n_steps": float(n_steps),
         "flat_s": t_flat_s,
@@ -2488,16 +2551,20 @@ def compute_dual_clock_gae(
     trunc_buf: np.ndarray,
     *,
     combat_lambda: float = 0.95,
+    combat_value_lambda: float | None = None,
     outer_lambda: float = 0.95,
     outer_value_lambda: float | None = 0.985,
     upper_multi_buf: np.ndarray | None = None,
     skip_trivial_upper_lambda: bool = True,
+    combat_multi_buf: np.ndarray | None = None,
+    skip_trivial_combat_lambda: bool = True,
     next_phases: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute untouched whole-game Dual-Clock GAE (gamma=1.0), matching sts2.v2.ppo.
 
-    - Combat micro-clock (`combat_lambda`) runs inside each fight, cutting cleanly on exit into
-      upper or next fight while treating `PHASE_EXIT_ANCHOR` as transparent.
+    - Combat micro-clock (`combat_lambda` for actor, `combat_value_lambda` for critic) runs inside
+      each fight, cutting cleanly on exit into upper or next fight while treating `PHASE_EXIT_ANCHOR`
+      and optional K==1 forced combat clicks as transparent.
     - Upper/Exit macro-clock (`outer_lambda` for actor, `outer_value_lambda` for critic) treats
       intervening combat actions, exit anchors, and optional K==1 upper clicks as transparent so
       Act 2-4 returns propagate cleanly back to Act 1-3 upper decisions without combat-length decay.
@@ -2506,8 +2573,10 @@ def compute_dual_clock_gae(
     H, B = rew_buf.shape
     targets = np.zeros((H, B), dtype=np.float32)
     advantages = np.zeros((H, B), dtype=np.float32)
+    cv_lam = combat_lambda if combat_value_lambda is None else float(combat_value_lambda)
     ov_lam = outer_lambda if outer_value_lambda is None else float(outer_value_lambda)
     use_multi_clock = bool(skip_trivial_upper_lambda and upper_multi_buf is not None)
+    use_multi_combat = bool(skip_trivial_combat_lambda and combat_multi_buf is not None)
 
     next_val = v_next.astype(np.float64, copy=True)
     next_ph = (
@@ -2515,7 +2584,8 @@ def compute_dual_clock_gae(
         if next_phases is not None
         else np.full(B, C.PHASE_UPPER, dtype=np.int8)
     )
-    micro_tail = next_val.copy()
+    micro_v_tail = next_val.copy()
+    micro_a_tail = next_val.copy()
     macro_v_tail = next_val.copy()
     macro_a_tail = next_val.copy()
 
@@ -2530,24 +2600,36 @@ def compute_dual_clock_gae(
         is_exit = ph == C.PHASE_EXIT_ANCHOR
         is_upper = ph == C.PHASE_UPPER
         step_macro = (is_upper & upper_multi_buf[t].astype(bool)) if use_multi_clock else is_upper
+        step_micro = (is_combat & combat_multi_buf[t].astype(bool)) if use_multi_combat else is_combat
 
         next_is_combat = next_ph == C.PHASE_COMBAT
         cut = (is_exit & (next_ph == C.PHASE_UPPER)) | (next_is_combat & ~is_combat)
-        next_micro = np.where(done, 0.0, np.where(cut, next_val, micro_tail))
-        micro_ret = np.where(trunc, val, rew + next_micro)
+        next_micro_v = np.where(done, 0.0, np.where(cut, next_val, micro_v_tail))
+        micro_v_ret = np.where(trunc, val, rew + next_micro_v)
+        next_micro_a = np.where(done, 0.0, np.where(cut, next_val, micro_a_tail))
+        micro_a_ret = np.where(trunc, val, rew + next_micro_a)
 
         next_macro_v = np.where(done, 0.0, macro_v_tail)
         macro_v_ret = np.where(trunc, val, rew + next_macro_v)
         next_macro_a = np.where(done, 0.0, macro_a_tail)
         macro_a_ret = np.where(trunc, val, rew + next_macro_a)
 
-        tgt = np.where(is_combat, micro_ret, macro_v_ret)
-        adv_ret = np.where(is_combat, micro_ret, macro_a_ret)
+        tgt = np.where(is_combat, micro_v_ret, macro_v_ret)
+        adv_ret = np.where(is_combat, micro_a_ret, macro_a_ret)
         targets[t] = tgt.astype(np.float32)
         advantages[t] = np.where(is_exit | trunc, 0.0, adv_ret - val).astype(np.float32)
 
-        new_micro = np.where(is_exit, micro_ret, val + combat_lambda * (micro_ret - val))
-        micro_tail = np.where(trunc, val, new_micro)
+        if cv_lam >= 1.0 - 1e-7:
+            new_micro_v = micro_v_ret
+        else:
+            new_micro_v = np.where(step_micro, val + cv_lam * (micro_v_ret - val), micro_v_ret)
+        micro_v_tail = np.where(trunc, val, new_micro_v)
+
+        if combat_lambda >= 1.0 - 1e-7:
+            new_micro_a = micro_a_ret
+        else:
+            new_micro_a = np.where(step_micro, val + combat_lambda * (micro_a_ret - val), micro_a_ret)
+        micro_a_tail = np.where(trunc, val, new_micro_a)
 
         if ov_lam >= 1.0 - 1e-7:
             new_macro_v = macro_v_ret
@@ -2829,6 +2911,8 @@ def main() -> None:
     ap.add_argument("--value-symlog-scale", type=float, default=0.0, help="HL-Gauss symlog scale (0.0 = exact linear support matching linear Actor GAE)")
     ap.add_argument("--value-v-max", type=float, default=1.85, help="HL-Gauss upper support bound")
     ap.add_argument("--value-coef", type=float, default=1.0, help="Weight on HL-Gauss critic cross-entropy loss (1.0 for decoupled Critic)")
+    ap.add_argument("--combat-value-weight", type=float, default=1.0, help="Relative multiplier on combat HL-Gauss v_loss vs upper/exit (e.g. 0.25 to prevent combat_vf trunk hijacking)")
+    ap.add_argument("--max-grad-norm", type=float, default=5.0, help="Independent gradient-norm guardrail for AdamW and Muon parameter groups")
     ap.add_argument("--value-lr-mult", type=float, default=1.0, help="AdamW LR multiplier for value_head/value_token in shared-trunk mode")
     ap.add_argument("--max-total-steps", type=int, default=0, help="Optional hard cap on total env steps across all ranks (0 = disabled)")
     ap.add_argument("--ppo-epochs", type=int, default=1)
@@ -2855,6 +2939,7 @@ def main() -> None:
     ap.add_argument("--shaping-min-scale", type=float, default=0.0, help="Floor multiplier for intermediate shaping rewards (0.0 = pure terminal Heart win)")
     ap.add_argument("--shaping-max-drop", type=float, default=0.05, help="Max reduction in any stage reward scale per eval cycle")
     ap.add_argument("--combat-lambda", type=float, default=0.95)
+    ap.add_argument("--combat-value-lambda", type=float, default=None, help="Decoupled critic GAE lambda inside combat (default: matches --combat-lambda)")
     ap.add_argument("--outer-lambda", type=float, default=0.95)
     ap.add_argument("--outer-value-lambda", type=float, default=0.985)
     ap.add_argument("--no-skip-trivial-upper-lambda", action="store_true", default=False)
@@ -2888,6 +2973,12 @@ def main() -> None:
         ap.error("--ema-sigma-rel must be finite and in [0.0, 0.28)")
     if args.ema_decay > 0.0 and args.ema_sigma_rel > 0.0:
         ap.error("Specify either --ema-sigma-rel or --ema-decay, not both")
+    if not math.isfinite(args.combat_value_weight) or args.combat_value_weight < 0.0:
+        ap.error("--combat-value-weight must be finite and non-negative")
+    if not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0.0:
+        ap.error("--max-grad-norm must be finite and positive")
+    if args.combat_value_lambda is not None and (not math.isfinite(args.combat_value_lambda) or not (0.0 <= args.combat_value_lambda <= 1.0)):
+        ap.error("--combat-value-lambda must be finite and in [0.0, 1.0]")
     if args.critic_n_layers < 0:
         ap.error("--critic-n-layers must be >= 0")
     steps_per_rank_plan = int(args.num_envs) * int(args.horizon)
@@ -3362,11 +3453,12 @@ def main() -> None:
             teacher_ema = TeacherEMA(teacher, sigma_rel=eff_ema_sigma_rel)
         elif eff_ema_decay > 0.0:
             teacher_ema = TeacherEMA(teacher, decay=eff_ema_decay)
+        explicit_ema_cli = (float(args.ema_decay) > 0.0) or (float(args.ema_sigma_rel) > 0.0)
         if teacher_ema is not None:
             if is_main and loaded_ema_state is not None:
-                teacher_ema.load_state_dict(loaded_ema_state)
+                teacher_ema.load_state_dict(loaded_ema_state, preserve_schedule=explicit_ema_cli)
             elif world_size == 1 and loaded_ema_state is not None:
-                teacher_ema.load_state_dict(loaded_ema_state)
+                teacher_ema.load_state_dict(loaded_ema_state, preserve_schedule=explicit_ema_cli)
             if world_size > 1:
                 teacher_ema.broadcast(src=0)
 
@@ -3464,6 +3556,7 @@ def main() -> None:
             B, H = args.num_envs, args.horizon
             phases_buf = np.zeros((H, B), dtype=np.int8)
             upper_multi_buf = np.zeros((H, B), dtype=bool)
+            combat_multi_buf = np.zeros((H, B), dtype=bool)
             rew_buf = np.zeros((H, B), dtype=np.float32)
             term_buf = np.zeros((H, B), dtype=bool)
             trunc_buf = np.zeros((H, B), dtype=bool)
@@ -3553,6 +3646,7 @@ def main() -> None:
                     c_c_s += time.perf_counter() - t0
                     actions[c_slots] = cres["chosen_action_ids"]
                     v_step[c_slots] = cres["root_v_np"]
+                    combat_multi_buf[t, c_slots] = cres["root_obs_np"]["n_legal"] >= 2
                     wmt_records.extend(cres["records"])
                     srch_f = cres["searched_flags"]
                     combat_records.append({
@@ -3639,10 +3733,13 @@ def main() -> None:
                 g_real_buf, adv_buf = compute_dual_clock_gae(
                     phases_buf, rew_buf, val_buf, v_next, term_buf, trunc_buf,
                     combat_lambda=args.combat_lambda,
+                    combat_value_lambda=args.combat_value_lambda,
                     outer_lambda=args.outer_lambda,
                     outer_value_lambda=args.outer_value_lambda,
                     upper_multi_buf=upper_multi_buf,
                     skip_trivial_upper_lambda=not args.no_skip_trivial_upper_lambda,
+                    combat_multi_buf=combat_multi_buf,
+                    skip_trivial_combat_lambda=True,
                     next_phases=phases_end,
                 )
             else:
@@ -3707,6 +3804,8 @@ def main() -> None:
                 combat_micro_batch=args.combat_micro_batch,
                 respect_32g_caps=not args.no_32g_microbatch_caps,
                 value_coef=args.value_coef,
+                combat_value_weight=args.combat_value_weight,
+                max_grad_norm=args.max_grad_norm,
                 upper_policy_weight=args.upper_policy_weight,
                 ent_coef=cur_ent,
                 combat_ent_coef=cur_combat_ent,
@@ -3892,7 +3991,11 @@ def main() -> None:
                 rounds_jsonl = os.path.join(args.out_dir, "rounds.jsonl")
                 with open(rounds_jsonl, "a", encoding="utf-8") as jf:
                     jf.write(json.dumps(row, separators=(",", ":")) + "\n")
-                gn_str = f"gn={t_upd['grad_norm']:.2f}/{t_upd['critic_grad_norm']:.2f}" if decoupled_critic else f"gn={t_upd['grad_norm']:.2f}"
+                gn_str = (
+                    f"gn={t_upd['grad_norm']:.2f}/{t_upd['critic_grad_norm']:.2f}"
+                    if decoupled_critic
+                    else f"gn={t_upd['grad_norm']:.2f}(a={t_upd['adam_grad_norm']:.2f}/m={t_upd['muon_grad_norm']:.2f},gc={t_upd['grad_clip_frac']:.2f})"
+                )
                 line = (
                     f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | "
                     f"ep={g_ep_n} fl={ep_fl:.1f} rew={ep_rew_mean:.4f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "

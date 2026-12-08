@@ -520,6 +520,12 @@ inline void fillPlayCardActionFeatures(
     if (p.hasStatus<PlayerStatus::AFTER_IMAGE>()) {
         effBlk += std::max(0, p.getStatus<PlayerStatus::AFTER_IMAGE>());
     }
+    const bool cardExhausts = c.doesExhaust() ||
+        (c.getType() == CardType::SKILL && p.hasStatus<PlayerStatus::CORRUPTION>());
+    if (cardExhausts && p.hasStatus<PlayerStatus::FEEL_NO_PAIN>() &&
+        !p.hasRelic<RelicId::STRANGE_SPOON>()) {
+        effBlk += std::max(0, p.getStatus<PlayerStatus::FEEL_NO_PAIN>());
+    }
     const int capRem = std::max(0, 999 - std::clamp(p.block, 0, 999));
     effBlk = std::min(std::max(0, effBlk), capRem);
 
@@ -602,6 +608,36 @@ inline CanonicalRelicCounter overworldRelicCounter(const RelicInstance &r) {
             out.value = (r.data != 0) ? 1.0f : 0.0f;
             out.ready = (r.data != 0) ? 1.0f : 0.0f;
             break;
+        case RelicId::HAPPY_FLOWER: {
+            const int c = std::max(0, r.data);
+            out.value = static_cast<float>(c);
+            out.ready = (c >= 2) ? 1.0f : 0.0f;
+            break;
+        }
+        case RelicId::INCENSE_BURNER: {
+            const int c = std::max(0, r.data);
+            out.value = static_cast<float>(c);
+            out.ready = (c >= 5) ? 1.0f : 0.0f;
+            break;
+        }
+        case RelicId::INK_BOTTLE: {
+            const int c = std::max(0, r.data);
+            out.value = static_cast<float>(c);
+            out.ready = (c >= 9) ? 1.0f : 0.0f;
+            break;
+        }
+        case RelicId::NUNCHAKU: {
+            const int c = std::max(0, r.data);
+            out.value = static_cast<float>(c);
+            out.ready = (c >= 9) ? 1.0f : 0.0f;
+            break;
+        }
+        case RelicId::SUNDIAL: {
+            const int c = std::max(0, r.data);
+            out.value = static_cast<float>(c);
+            out.ready = (c >= 2) ? 1.0f : 0.0f;
+            break;
+        }
         default:
             out.value = static_cast<float>(std::max(0, r.data));
             out.ready = (r.data > 0) ? 1.0f : 0.0f;
