@@ -1,0 +1,785 @@
+[
+  {
+    "run_id": "smoke5090",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [],
+    "benchmarks": [
+      {
+        "mode": "no-search",
+        "wall_s": 38.5,
+        "steps_per_s": 1704,
+        "evidence": "worklog/2026-12-01.md#L77"
+      },
+      {
+        "mode": "MCTS",
+        "wall_s": 138.0,
+        "steps_per_s": 475,
+        "evidence": "worklog/2026-12-01.md#L77"
+      }
+    ]
+  },
+  {
+    "run_id": "bench5090_v2",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 5,
+        "avg_floor": 4.69,
+        "ev_all_approx": 0.0001,
+        "evidence": "worklog/2026-12-01.md#L164"
+      }
+    ],
+    "evals": []
+  },
+  {
+    "run_id": "bench5090_symlog",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 2,
+        "ev_all": 0.009,
+        "evidence": "worklog/2026-12-01.md#L80"
+      },
+      {
+        "round": 5,
+        "avg_floor": 5.89,
+        "ev_all": -0.0114,
+        "evidence": "worklog/2026-12-01.md#L164"
+      },
+      {
+        "round": 6,
+        "avg_floor": 6.6,
+        "mean_keys": 0.29,
+        "ev_all": 0.0341,
+        "ev_exit": 0.019,
+        "evidence": "worklog/2026-12-01.md#L80"
+      }
+    ],
+    "evals": []
+  },
+  {
+    "run_id": "ablate_cap_15m",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 7,
+        "avg_floor": 6.83,
+        "mean_keys": 0.407,
+        "evidence": "worklog/2026-12-01.md#L165"
+      }
+    ],
+    "evals": [
+      {
+        "round": 15,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 11.23,
+        "evidence": "worklog/2026-12-01.md#L165"
+      }
+    ]
+  },
+  {
+    "run_id": "ablate_deferred_keys_qnorm",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 7,
+        "avg_floor": 6.75,
+        "mean_keys": 0.211,
+        "evidence": "worklog/2026-12-01.md#L165"
+      }
+    ],
+    "evals": [
+      {
+        "round": 15,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 9.24,
+        "evidence": "worklog/2026-12-01.md#L165"
+      }
+    ]
+  },
+  {
+    "run_id": "ablate_cap_30m",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 15,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 10.88,
+        "evidence": "worklog/2026-12-01.md#L127"
+      },
+      {
+        "round": 15,
+        "mode": "MCTS",
+        "games": 128,
+        "avg_floor": 10.82,
+        "evidence": "worklog/2026-12-01.md#L127"
+      }
+    ]
+  },
+  {
+    "run_id": "scratch20_clean",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 20,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 10.51,
+        "evidence": "worklog/2026-12-01.md#L1176"
+      },
+      {
+        "round": 20,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 10.34,
+        "evidence": "worklog/2026-12-01.md#L1176"
+      }
+    ]
+  },
+  {
+    "run_id": "scratch20_old",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 20,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 8.7,
+        "evidence": "worklog/2026-12-01.md#L1176"
+      },
+      {
+        "round": 20,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 8.74,
+        "evidence": "worklog/2026-12-01.md#L1176"
+      }
+    ]
+  },
+  {
+    "run_id": "cont100_latekey_lam985",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 120,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 19.33,
+        "act2_clears": 0,
+        "act1_clears": 69,
+        "evidence": "worklog/2026-12-01.md#L285"
+      },
+      {
+        "round": 120,
+        "mode": "adaptive",
+        "games": 128,
+        "avg_floor": 20.8,
+        "act2_clears": 0,
+        "act1_clears": 86,
+        "evidence": "worklog/2026-12-01.md#L285"
+      },
+      {
+        "round": 120,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 22.02,
+        "act2_clears": 2,
+        "act1_clears": 86,
+        "evidence": "worklog/2026-12-01.md#L285"
+      }
+    ]
+  },
+  {
+    "run_id": "cont125_zerokey_lam985",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 150,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 20.4,
+        "act2_clears": 1,
+        "act1_clears": 76,
+        "evidence": "worklog/2026-12-01.md#L324"
+      }
+    ]
+  },
+  {
+    "run_id": "cont150_fastupd",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 165,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 21.51,
+        "act2_clears": 2,
+        "act1_clears": 80,
+        "evidence": "worklog/2026-12-01.md#L351"
+      }
+    ]
+  },
+  {
+    "run_id": "cont175_ufloor10",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 195,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 24.71,
+        "act2_clears": 4,
+        "act1_clears": 101,
+        "evidence": "worklog/2026-12-01.md#L391"
+      }
+    ]
+  },
+  {
+    "run_id": "cont200_pdist60_lam995",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 217,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 21.85,
+        "act2_clears": 2,
+        "evidence": "worklog/2026-12-01.md#L450"
+      },
+      {
+        "round": 217,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 24.83,
+        "act2_clears": 7,
+        "evidence": "worklog/2026-12-01.md#L450"
+      },
+      {
+        "round": 217,
+        "mode": "adaptive",
+        "games": 128,
+        "avg_floor": 23.97,
+        "act2_clears": 6,
+        "evidence": "worklog/2026-12-01.md#L450"
+      }
+    ]
+  },
+  {
+    "run_id": "cont225_upper_la",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 245,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 23.64,
+        "act2_clears": 4,
+        "act1_clears": 93,
+        "evidence": "worklog/2026-12-01.md#L483"
+      },
+      {
+        "round": 245,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 26.55,
+        "act2_clears": 10,
+        "act1_clears": 111,
+        "evidence": "worklog/2026-12-01.md#L483"
+      },
+      {
+        "round": 245,
+        "mode": "adaptive",
+        "games": 128,
+        "avg_floor": 27.05,
+        "act2_clears": 11,
+        "act1_clears": 115,
+        "evidence": "worklog/2026-12-01.md#L483"
+      }
+    ]
+  },
+  {
+    "run_id": "cont275_boltz_key1e3",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 295,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 24.73,
+        "act2_clears": 8,
+        "evidence": "worklog/2026-12-01.md#L537"
+      },
+      {
+        "round": 295,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 26.18,
+        "act2_clears": 9,
+        "evidence": "worklog/2026-12-01.md#L537"
+      },
+      {
+        "round": 295,
+        "mode": "adaptive",
+        "games": 128,
+        "avg_floor": 27.04,
+        "act2_clears": 11,
+        "evidence": "worklog/2026-12-01.md#L537"
+      }
+    ]
+  },
+  {
+    "run_id": "cont300_vlam985_vw15",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 320,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 27.47,
+        "act2_clears": 16,
+        "evidence": "worklog/2026-12-01.md#L555"
+      },
+      {
+        "round": 320,
+        "mode": "fixed-mcts",
+        "games": 128,
+        "avg_floor": 30.14,
+        "act2_clears": 31,
+        "evidence": "worklog/2026-12-01.md#L555"
+      },
+      {
+        "round": 320,
+        "mode": "adaptive",
+        "games": 128,
+        "avg_floor": 30.46,
+        "act2_clears": 26,
+        "evidence": "worklog/2026-12-01.md#L555"
+      }
+    ]
+  },
+  {
+    "run_id": "cont325_flt_adapters_snr",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 345,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 25.57,
+        "act2_clears": 15,
+        "evidence": "worklog/2026-12-01.md#L598"
+      },
+      {
+        "round": 345,
+        "mode": "fixed-mcts+texit",
+        "games": 128,
+        "avg_floor": 29.09,
+        "act2_clears": 23,
+        "evidence": "worklog/2026-12-01.md#L598"
+      },
+      {
+        "round": 345,
+        "mode": "adaptive+texit",
+        "games": 128,
+        "avg_floor": 28.3,
+        "act2_clears": 21,
+        "evidence": "worklog/2026-12-01.md#L598"
+      }
+    ]
+  },
+  {
+    "run_id": "cont375_texit_vmean25",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 385,
+        "mode": "fixed+texit",
+        "games": 128,
+        "avg_floor": 31.23,
+        "act2_clears": 32,
+        "evidence": "worklog/2026-12-01.md#L620"
+      }
+    ]
+  },
+  {
+    "run_id": "cont400_deck_only_gb32k",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 409,
+        "count": 187,
+        "avg_floor": 28.288770053475936,
+        "act1_clears": 150,
+        "act2_clears": 41,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "evidence": "worklog/2026-12-01.md#L636"
+      }
+    ],
+    "evals": [],
+    "probes": [
+      {
+        "round": 420,
+        "hp_plus10_mean": -0.000143,
+        "gold_plus100_mean": 0.00157,
+        "pen_nib_9_vs_0_mean": 0.00103,
+        "evidence": "worklog/2026-12-01.md#L659"
+      }
+    ]
+  },
+  {
+    "run_id": "cont400_upper_deck_clean",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 420,
+        "mode": "no-search",
+        "games": 128,
+        "avg_floor": 29.71,
+        "act2_clears": 27,
+        "evidence": "worklog/2026-12-01.md#L701"
+      }
+    ]
+  },
+  {
+    "run_id": "cont500_mapbind",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 511,
+        "avg_floor": 27.7,
+        "mean_return": 0.178,
+        "evidence": "worklog/2026-12-01.md#L890"
+      }
+    ],
+    "evals": []
+  },
+  {
+    "run_id": "cont550_tight_explore",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 552,
+        "avg_floor": 30.4,
+        "mean_return": 0.21,
+        "evidence": "worklog/2026-12-01.md#L946"
+      }
+    ],
+    "evals": [
+      {
+        "round": 570,
+        "mode": "no-search",
+        "games": 256,
+        "avg_floor": 33.68,
+        "act2_clears": 100,
+        "act1_clears": 231,
+        "evidence": "worklog/2026-12-01.md#L965"
+      },
+      {
+        "round": 570,
+        "mode": "adaptive",
+        "games": 256,
+        "avg_floor": 36.08,
+        "act2_clears": 126,
+        "act1_clears": 238,
+        "evidence": "worklog/2026-12-01.md#L965"
+      }
+    ]
+  },
+  {
+    "run_id": "cont600_map_cs_bind",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [],
+    "windows": [
+      {
+        "first_round": 601,
+        "last_round": 620,
+        "act3_clears": 6,
+        "evidence": "worklog/2026-12-01.md#L983"
+      }
+    ]
+  },
+  {
+    "run_id": "cont650_det_budget",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 651,
+        "wall_s": 73.2,
+        "avg_floor": 32.4,
+        "evidence": "worklog/2026-12-01.md#L1029"
+      }
+    ],
+    "evals": [
+      {
+        "round": 670,
+        "mode": "no-search",
+        "games": 256,
+        "avg_floor": 33.66,
+        "evidence": "worklog/2026-12-01.md#L1102"
+      },
+      {
+        "round": 670,
+        "mode": "adaptive",
+        "games": 256,
+        "avg_floor": 37.43,
+        "evidence": "worklog/2026-12-01.md#L1102"
+      },
+      {
+        "round": 670,
+        "mode": "fixed-mcts",
+        "games": 256,
+        "avg_floor": 36.8,
+        "evidence": "worklog/2026-12-01.md#L1102"
+      }
+    ]
+  },
+  {
+    "run_id": "closed_30r",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 11,
+        "roots": 21937,
+        "avg_nodes": 2.79,
+        "pct_zero": 58.8,
+        "ep_n": 54,
+        "col_s": 41.4,
+        "upd_s": 35.8,
+        "evidence": "worklog/2026-12-04.md#L451"
+      }
+    ],
+    "evals": [
+      {
+        "round": 15,
+        "mode": "closed",
+        "games": 256,
+        "heart_wins": 33,
+        "act3_clears": 101,
+        "avg_reward": 0.6158,
+        "evidence": "worklog/2026-12-04.md#L488"
+      },
+      {
+        "round": 30,
+        "mode": "closed",
+        "games": 256,
+        "heart_wins": 32,
+        "act3_clears": 96,
+        "avg_reward": 0.5984,
+        "evidence": "worklog/2026-12-04.md#L488"
+      }
+    ]
+  },
+  {
+    "run_id": "openloop_30r",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 15,
+        "mode": "uniform_openloop",
+        "games": 256,
+        "heart_wins": 33,
+        "act3_clears": 91,
+        "avg_reward": 0.5945,
+        "evidence": "worklog/2026-12-04.md#L489"
+      },
+      {
+        "round": 30,
+        "mode": "uniform_openloop",
+        "games": 256,
+        "heart_wins": 25,
+        "act3_clears": 95,
+        "avg_reward": 0.5743,
+        "evidence": "worklog/2026-12-04.md#L489"
+      }
+    ]
+  },
+  {
+    "run_id": "a20heart-v2-silent",
+    "coverage": "published_points",
+    "rounds": [
+      {
+        "round": 147,
+        "avg_floor": 17.3,
+        "mean_return": 0.081,
+        "evidence": "worklog/2026-12-03.md#L618"
+      },
+      {
+        "round": 220,
+        "mean_return": 0.097,
+        "evidence": "worklog/2026-12-03.md#L704"
+      }
+    ],
+    "evals": [
+      {
+        "round": 500,
+        "mode": "no-search",
+        "games": 256,
+        "act1_clears": 182,
+        "act2_clears": 1,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "avg_floor": 21.46,
+        "evidence": "worklog/2026-12-04.md#L129"
+      },
+      {
+        "round": 500,
+        "mode": "adaptive",
+        "games": 256,
+        "act1_clears": 200,
+        "act2_clears": 1,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "avg_floor": 22.23,
+        "evidence": "worklog/2026-12-04.md#L129"
+      },
+      {
+        "round": 500,
+        "mode": "fixed-mcts",
+        "games": 256,
+        "act1_clears": 202,
+        "act2_clears": 6,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "avg_floor": 23.11,
+        "evidence": "worklog/2026-12-04.md#L129"
+      }
+    ],
+    "windows": [
+      {
+        "first_round": 439,
+        "last_round": 470,
+        "games": 20029,
+        "act1_clears": 12994,
+        "act2_clears": 78,
+        "avg_floor": 21.08,
+        "evidence": "worklog/2026-12-04.md#L105"
+      },
+      {
+        "first_round": 471,
+        "last_round": 500,
+        "games": 18937,
+        "act1_clears": 12175,
+        "act2_clears": 59,
+        "avg_floor": 20.88,
+        "evidence": "worklog/2026-12-04.md#L122"
+      }
+    ]
+  },
+  {
+    "run_id": "a20heart-v2-defect",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 300,
+        "mode": "no-search",
+        "games": 256,
+        "act1_clears": 238,
+        "act2_clears": 17,
+        "avg_floor": 28.57,
+        "evidence": "worklog/2026-12-04.md#L257"
+      },
+      {
+        "round": 300,
+        "mode": "adaptive",
+        "games": 256,
+        "act1_clears": 239,
+        "act2_clears": 26,
+        "avg_floor": 28.9,
+        "evidence": "worklog/2026-12-04.md#L257"
+      },
+      {
+        "round": 300,
+        "mode": "fixed-mcts",
+        "games": 256,
+        "act1_clears": 242,
+        "act2_clears": 34,
+        "avg_floor": 30.13,
+        "evidence": "worklog/2026-12-04.md#L257"
+      }
+    ],
+    "windows": [
+      {
+        "first_round": 259,
+        "last_round": 300,
+        "games": 26006,
+        "act1_clears": 22790,
+        "act2_clears": 1198,
+        "avg_floor": 26.97,
+        "evidence": "worklog/2026-12-04.md#L256"
+      }
+    ]
+  },
+  {
+    "run_id": "a20heart-v2-watcher",
+    "coverage": "published_points",
+    "rounds": [],
+    "evals": [
+      {
+        "round": 300,
+        "mode": "no-search",
+        "games": 256,
+        "act1_clears": 192,
+        "act2_clears": 20,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "avg_floor": 24.71,
+        "evidence": "worklog/2026-12-05.md#L70"
+      },
+      {
+        "round": 300,
+        "mode": "adaptive",
+        "games": 256,
+        "act1_clears": 224,
+        "act2_clears": 46,
+        "act3_clears": 0,
+        "heart_wins": 0,
+        "avg_floor": 28.82,
+        "evidence": "worklog/2026-12-05.md#L70"
+      },
+      {
+        "round": 300,
+        "mode": "fixed-mcts",
+        "games": 256,
+        "act1_clears": 222,
+        "act2_clears": 45,
+        "act3_clears": 1,
+        "heart_wins": 0,
+        "avg_floor": 28.7,
+        "evidence": "worklog/2026-12-05.md#L70"
+      }
+    ],
+    "windows": [
+      {
+        "first_round": 27,
+        "last_round": 31,
+        "games": 7182,
+        "act1_clears": 17,
+        "act2_clears": 0,
+        "avg_floor": 9.34,
+        "evidence": "worklog/2026-12-04.md#L308"
+      }
+    ]
+  }
+]

@@ -155,11 +155,19 @@ class TestReportMonitorPublisher(unittest.TestCase):
                     if isinstance(val, float):
                         self.assertTrue(math.isfinite(val))
         # Spot-check exact verified anchor points
-        r2_last = runs["a20heart-v2-r2"]["rows"][-1]
-        self.assertEqual(r2_last["rollout_round"], 1000)
-        self.assertEqual(r2_last["global_timesteps"], 1148583936)
-        self.assertEqual(r2_last["v2/eval_heart_wins"], 35)
-        self.assertEqual(r2_last["v2/eval_games"], 256)
+        for rid, last_round in (("a20heart-v2-r1", 924), ("a20heart-v2-r2", 1038)):
+            rows = runs[rid]["rows"]
+            self.assertEqual([r["rollout_round"] for r in rows], list(range(1, last_round + 1)))
+            self.assertTrue(all("training_games" in r for r in rows))
+        r2 = {r["rollout_round"]: r for r in runs["a20heart-v2-r2"]["rows"]}
+        self.assertEqual(r2[1000]["global_timesteps"], 1148583936)
+        self.assertEqual(r2[1000]["v2/eval_heart_wins"], 35)
+        self.assertEqual(r2[1000]["v2/eval_games"], 256)
+        self.assertEqual(r2[1038]["global_timesteps"], 1193410560)
+        self.assertEqual((r2[1038]["training_wins"], r2[1038]["training_games"]), (178, 1687))
+        for rid, start, end in (("a20heart-v2-r1-pre-rollback-400", 400, 430),
+                                ("a20heart-v2-r1-before-second-rollback", 401, 432)):
+            self.assertEqual([r["rollout_round"] for r in runs[rid]["rows"]], list(range(start, end + 1)))
 
     def test_load_archived_runs_merges_full_dropin_and_preserves_evals(self) -> None:
         with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:

@@ -1,0 +1,1192 @@
+{
+  "snapshot_date_bjt": "2026-12-08",
+  "runs": [
+    {
+      "run_id": "a20heart-v2-r1-before-second-rollback",
+      "monitor": {
+        "path": "a20heart-v2-r1-before-second-rollback.json.gz",
+        "sha256": "ddb517db14e7887761acf0791e94b797104bc1538e580831a7af64c588cce87d",
+        "kind": "8773",
+        "rows": 32,
+        "first": 401,
+        "last": 432,
+        "gaps": [],
+        "eval_rounds": 1
+      }
+    },
+    {
+      "run_id": "a20heart-v2-r1-pre-rollback-400",
+      "monitor": {
+        "path": "a20heart-v2-r1-pre-rollback-400.json.gz",
+        "sha256": "b70bf4e5ab582d767b155e43283b7993d6ea345823bc64bf539868d906ff4020",
+        "kind": "8773",
+        "rows": 31,
+        "first": 400,
+        "last": 430,
+        "gaps": [],
+        "eval_rounds": 1
+      }
+    },
+    {
+      "run_id": "a20heart-v2-r1",
+      "monitor": {
+        "path": "a20heart-v2-r1.json.gz",
+        "sha256": "b5232bebe0861a54edd77405acaa4da549be5939ecd70752912c6bd4e44dd82e",
+        "kind": "8773",
+        "rows": 924,
+        "first": 1,
+        "last": 924,
+        "gaps": [],
+        "eval_rounds": 31
+      }
+    },
+    {
+      "run_id": "a20heart-v2-r2",
+      "monitor": {
+        "path": "a20heart-v2-r2.json.gz",
+        "sha256": "3e41170afb25eb3e91acaca76db3e141ab7f376ba64039ff8ebdbd135eb4bc51",
+        "kind": "8773",
+        "rows": 1038,
+        "first": 1,
+        "last": 1038,
+        "gaps": [],
+        "eval_rounds": 20
+      }
+    },
+    {
+      "run_id": "stage2_ddp2_nosearch_200r",
+      "monitor": {
+        "path": "stage2_ddp2_nosearch_200r.json.gz",
+        "sha256": "408dab3e45176ff634ab90a9e5acf9a397ae5085598a6b508bd44213b0ec717a",
+        "kind": "8773",
+        "rows": 189,
+        "first": 1,
+        "last": 189,
+        "gaps": [],
+        "eval_rounds": 12
+      },
+      "experiment": {
+        "path": "experiments/stage2_ddp2_nosearch_200r.json.gz",
+        "sha256": "425fe6cdf0cc8cfec85a4903af918b25185cc39ab7b3080b18bf3a489e59512f",
+        "kind": "trainer",
+        "rows": 189,
+        "first": 1,
+        "last": 189,
+        "gaps": [],
+        "eval_records": 12,
+        "sources": {
+          "history": 180,
+          "console": 9
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp2_v2aligned_pure_ppo_gmac",
+      "monitor": {
+        "path": "stage2_ddp2_v2aligned_pure_ppo_gmac.json.gz",
+        "sha256": "ee070beeba2bfc7a3251854e944f5588aa5ba5213e14801eaff384ab70ad667d",
+        "kind": "8773",
+        "rows": 21,
+        "first": 1,
+        "last": 21,
+        "gaps": [],
+        "eval_rounds": 2
+      },
+      "experiment": {
+        "path": "experiments/stage2_ddp2_v2aligned_pure_ppo_gmac.json.gz",
+        "sha256": "bc3446c5d49946525e9d18b05c5178c19df6d2fbea5c912f772f0d946c4ac761",
+        "kind": "trainer",
+        "rows": 21,
+        "first": 1,
+        "last": 21,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 20,
+          "console": 1
+        },
+        "location": "开封训练目录"
+      }
+    },
+    {
+      "run_id": "stage2_ddp2_v2aligned_pure_ppo_gmac128",
+      "monitor": {
+        "path": "stage2_ddp2_v2aligned_pure_ppo_gmac128.json.gz",
+        "sha256": "ee4f37b236975543a8bc22138bda77919be791933f882dd9461a99e0fbd24189",
+        "kind": "8773",
+        "rows": 478,
+        "first": 1,
+        "last": 478,
+        "gaps": [],
+        "eval_rounds": 47
+      },
+      "experiment": {
+        "path": "experiments/stage2_ddp2_v2aligned_pure_ppo_gmac128.json.gz",
+        "sha256": "8e5969ef9393ad93597a41f1eccc2be58379cc36ccc77c6cf1dd04c9c4322ffc",
+        "kind": "trainer",
+        "rows": 478,
+        "first": 1,
+        "last": 478,
+        "gaps": [],
+        "eval_records": 47,
+        "sources": {
+          "history": 470,
+          "console": 8
+        },
+        "location": "开封训练目录"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v23_pure_ppo_24h_pre_softplus",
+      "monitor": {
+        "path": "stage2_ddp4_v23_pure_ppo_24h_pre_softplus.json.gz",
+        "sha256": "36ea48c1fd0595166f78c0852cec7fcd8e02b91b0b2ceab10fc9f5726d2f35b4",
+        "kind": "8773",
+        "rows": 53,
+        "first": 1,
+        "last": 53,
+        "gaps": [],
+        "eval_rounds": 5
+      },
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v23_pure_ppo_24h_pre_softplus.json.gz",
+        "sha256": "a58bcb7df0a35ad66cf380a4e24a9a7fd23cd388fe52324506ae462f3debd704",
+        "kind": "trainer",
+        "rows": 53,
+        "first": 1,
+        "last": 53,
+        "gaps": [],
+        "eval_records": 5,
+        "sources": {
+          "history": 50,
+          "console": 3
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "smoke_ddp2",
+      "experiment": {
+        "path": "experiments/smoke_ddp2.json.gz",
+        "sha256": "3319aa2d319f1f55ee134f6efbd6f8de1b96a21815b714cb4da622d5ac0ec840",
+        "kind": "trainer",
+        "rows": 3,
+        "first": 1,
+        "last": 3,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 3
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "smoke_stage2",
+      "experiment": {
+        "path": "experiments/smoke_stage2.json.gz",
+        "sha256": "49c4e7fe518f33a5ce4707b61af5f458f9ecf86631f65993aff361201ef40a4e",
+        "kind": "trainer",
+        "rows": 2,
+        "first": 1,
+        "last": 2,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 2
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "smoke_stage2_v2",
+      "experiment": {
+        "path": "experiments/smoke_stage2_v2.json.gz",
+        "sha256": "04f6c464de1d13b94b6456ecaf04b3b7dbc1089d55bb53541e1822399c2a4dc7",
+        "kind": "trainer",
+        "rows": 2,
+        "first": 1,
+        "last": 2,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 2
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp2_fork120_wmt_local_200r",
+      "experiment": {
+        "path": "experiments/stage2_ddp2_fork120_wmt_local_200r.json.gz",
+        "sha256": "f4c6aa0ab968d02cca2f77c205cdffe7827a6183b0cc0eebc1bbce5761579889",
+        "kind": "trainer",
+        "rows": 15,
+        "first": 121,
+        "last": 135,
+        "gaps": [],
+        "eval_records": 0,
+        "sources": {
+          "console": 15
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp2_loweta_isppo_200r",
+      "experiment": {
+        "path": "experiments/stage2_ddp2_loweta_isppo_200r.json.gz",
+        "sha256": "d3da2ed38eff0c8ebd5523c4cb2b9a2b2561eabe2633d09265c2c6e9bf88c14e",
+        "kind": "trainer",
+        "rows": 60,
+        "first": 1,
+        "last": 60,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 60
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v23_pure_ppo_24h",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v23_pure_ppo_24h.json.gz",
+        "sha256": "69f8e6b843ccb01ddb270eb27d0e5a10dcad672cfc78bb125e666a8a100b6d6f",
+        "kind": "trainer",
+        "rows": 337,
+        "first": 1,
+        "last": 337,
+        "gaps": [],
+        "eval_records": 33,
+        "sources": {
+          "history": 330,
+          "journal": 7
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v24_hlgauss_pure_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v24_hlgauss_pure_ppo.json.gz",
+        "sha256": "f60442b8ef15b908435e0659b609019120a6021ecf052422f4b3f949a6926d3a",
+        "kind": "trainer",
+        "rows": 660,
+        "first": 1,
+        "last": 660,
+        "gaps": [],
+        "eval_records": 65,
+        "sources": {
+          "history": 650,
+          "journal": 10
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v25_high_density_ema_pure_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v25_high_density_ema_pure_ppo.json.gz",
+        "sha256": "1113160928b02c7121932f60a22fcc5dd0856959c800daedb7eeb08fbf686668",
+        "kind": "trainer",
+        "rows": 118,
+        "first": 1,
+        "last": 118,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 80,
+          "journal": 38
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v25b_high_density_ema_pure_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v25b_high_density_ema_pure_ppo.json.gz",
+        "sha256": "da7109a884fe4025092b4179c4857b96ac9bd1db0426bc3c0834d89561adc33a",
+        "kind": "trainer",
+        "rows": 2501,
+        "first": 1,
+        "last": 2501,
+        "gaps": [],
+        "eval_records": 62,
+        "sources": {
+          "history": 2480,
+          "journal": 21
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v26_600m_balanced_meta_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v26_600m_balanced_meta_ppo.json.gz",
+        "sha256": "46a19ad2d69804970529e28c8e6f7f5643668314d023da535a364cf1f8217c54",
+        "kind": "trainer",
+        "rows": 127,
+        "first": 1,
+        "last": 127,
+        "gaps": [],
+        "eval_records": 8,
+        "sources": {
+          "history": 120,
+          "journal": 7
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v27_600m_decoupled_linear_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v27_600m_decoupled_linear_ppo.json.gz",
+        "sha256": "33ba6e0b210ea6d177bfcef8ba3b59fea64383b70ee91fba284807838045d32f",
+        "kind": "trainer",
+        "rows": 132,
+        "first": 1,
+        "last": 132,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 120,
+          "journal": 12
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v28_600m_shared128_pema_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v28_600m_shared128_pema_ppo.json.gz",
+        "sha256": "b1dc4273edca54b5fd36ba4fd40385081f3277ee8ffed2d764d1b69673497281",
+        "kind": "trainer",
+        "rows": 1295,
+        "first": 1,
+        "last": 1295,
+        "gaps": [],
+        "eval_records": 21,
+        "sources": {
+          "history": 1260,
+          "journal": 35
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v29_600m_slotgrp_cmap_2048e_ppo.json.gz",
+        "sha256": "472ddea21a928d372e241161f7d75559ad196274d3995ac3845ef68c5a030ff4",
+        "kind": "trainer",
+        "rows": 259,
+        "first": 1,
+        "last": 259,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 240,
+          "journal": 19
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v2aligned_pure_ppo_24h",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v2aligned_pure_ppo_24h.json.gz",
+        "sha256": "495e236702ebec7e051b078278a9f0217908dbb33ba17c64dbfc7fbb8578c6b8",
+        "kind": "trainer",
+        "rows": 1200,
+        "first": 1,
+        "last": 1200,
+        "gaps": [],
+        "eval_records": 120,
+        "sources": {
+          "history": 1200
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v30_600m_512h_2048e_slotgrp_cmap_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v30_600m_512h_2048e_slotgrp_cmap_ppo.json.gz",
+        "sha256": "6350e047af53c607054d75fa091c5ac8d56b5ce718d81342884184aa91b09987",
+        "kind": "trainer",
+        "rows": 241,
+        "first": 1,
+        "last": 241,
+        "gaps": [],
+        "eval_records": 16,
+        "sources": {
+          "history": 240,
+          "journal": 1
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_ddp4_v31_600m_512h_16st_uregfix_ppo",
+      "experiment": {
+        "path": "experiments/stage2_ddp4_v31_600m_512h_16st_uregfix_ppo.json.gz",
+        "sha256": "296f1a48b02b5cb5856f5833a60f6d4decb466a6e4f311f64d8ce4f6c1a2a1bb",
+        "kind": "trainer",
+        "rows": 198,
+        "first": 1,
+        "last": 198,
+        "gaps": [],
+        "eval_records": 6,
+        "sources": {
+          "history": 180,
+          "journal": 18
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_scratch60_nosearch",
+      "experiment": {
+        "path": "experiments/stage2_scratch60_nosearch.json.gz",
+        "sha256": "e69cd1a3b50680ac43bf1f58029707431fda86e940c1ed6a4c7770b860a77ab9",
+        "kind": "trainer",
+        "rows": 32,
+        "first": 1,
+        "last": 32,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 20,
+          "console": 12
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_scratch60_wmt_kl",
+      "experiment": {
+        "path": "experiments/stage2_scratch60_wmt_kl.json.gz",
+        "sha256": "dada7f94ed3a3e218f011e998ee5ba09371b90a42abd30e4b59370104573e81d",
+        "kind": "trainer",
+        "rows": 18,
+        "first": 1,
+        "last": 18,
+        "gaps": [],
+        "eval_records": 0,
+        "sources": {
+          "console": 18
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_v2_scratch80_nosearch",
+      "experiment": {
+        "path": "experiments/stage2_v2_scratch80_nosearch.json.gz",
+        "sha256": "8b4b8653830f1443ca0a669df3fea9214acf03b659a47d239743327e2bbbe9c9",
+        "kind": "trainer",
+        "rows": 80,
+        "first": 1,
+        "last": 80,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 80
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_v2_scratch80_wmt_kl",
+      "experiment": {
+        "path": "experiments/stage2_v2_scratch80_wmt_kl.json.gz",
+        "sha256": "ceac497ecb6e833ce38d191f370bdddfbdb2c4c9cf6030bda5ae4df121f7c9d9",
+        "kind": "trainer",
+        "rows": 80,
+        "first": 1,
+        "last": 80,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 80
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_v2_scratch80_wmt_kl_isppo_s24_g1468",
+      "experiment": {
+        "path": "experiments/stage2_v2_scratch80_wmt_kl_isppo_s24_g1468.json.gz",
+        "sha256": "78dbdcdef3ef71858645cf43a1a70f3acbc2d6a38a92cdeb1866653c98d9c8fe",
+        "kind": "trainer",
+        "rows": 80,
+        "first": 1,
+        "last": 80,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 80
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "stage2_v2_scratch80_wmt_kl_loweta_isppo_s16_g1468",
+      "experiment": {
+        "path": "experiments/stage2_v2_scratch80_wmt_kl_loweta_isppo_s16_g1468.json.gz",
+        "sha256": "8280311bdf5c3a0e8e2a39e282bd116e865ff87fd58a7223cbea8b8df5b1771a",
+        "kind": "trainer",
+        "rows": 80,
+        "first": 1,
+        "last": 80,
+        "gaps": [],
+        "eval_records": 4,
+        "sources": {
+          "history": 80
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v22b_closed_b16_s12_w6_30r",
+      "experiment": {
+        "path": "experiments/v22b_closed_b16_s12_w6_30r.json.gz",
+        "sha256": "cce88b6b642bc4be2f3a64e1ca8f1d0dfe7d9ed1a4073fb4d72c7ba9e4b85806",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v22b_closed_b8_s12_30r",
+      "experiment": {
+        "path": "experiments/v22b_closed_b8_s12_30r.json.gz",
+        "sha256": "43b142e60b925ebd2b77d45978eca526772c9c58c2a0dfacd057bc1abe0a0ff4",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v22b_closed_b8_s12_qreal005_30r",
+      "experiment": {
+        "path": "experiments/v22b_closed_b8_s12_qreal005_30r.json.gz",
+        "sha256": "a100d781323ac922e1050f4c097caf2200cdc16c3749450fa31cc5e688ec662b",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v22b_closed_b8_s20_30r",
+      "experiment": {
+        "path": "experiments/v22b_closed_b8_s20_30r.json.gz",
+        "sha256": "378259c55936d554abe8506a5584b88d40e9bf7d153f33100fbc4e0c4f1d184f",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v23_deep_w8_k4_b20_loweta_35r",
+      "experiment": {
+        "path": "experiments/v23_deep_w8_k4_b20_loweta_35r.json.gz",
+        "sha256": "f25f019bd3a5f2e9b49c24cb81e2566444f9878484deecbef13135cd93a3cc1e",
+        "kind": "trainer",
+        "rows": 35,
+        "first": 1,
+        "last": 35,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 35
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v23_replica_b8_s12_seed9137_30r",
+      "experiment": {
+        "path": "experiments/v23_replica_b8_s12_seed9137_30r.json.gz",
+        "sha256": "d199137c5df9dfd225f7ac6d5aba18388ba50df580541f552d22ab2eff8df671",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v23_w4_k6_b16_s14_60r",
+      "experiment": {
+        "path": "experiments/v23_w4_k6_b16_s14_60r.json.gz",
+        "sha256": "6d24d21c7e2ec05f9618f27577d1a2863c23692d42a78e96a43c25a0e3b84d14",
+        "kind": "trainer",
+        "rows": 60,
+        "first": 1,
+        "last": 60,
+        "gaps": [],
+        "eval_records": 3,
+        "sources": {
+          "history": 60
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v23_wide_w6_k6_b24_loweta_35r",
+      "experiment": {
+        "path": "experiments/v23_wide_w6_k6_b24_loweta_35r.json.gz",
+        "sha256": "144a53ecbb792a53ccc3253dce08a9e8eb2aac3203d4bd1f32133fef0e4b894b",
+        "kind": "trainer",
+        "rows": 35,
+        "first": 1,
+        "last": 35,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 35
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v24_kl_deep_w8_k4_b20_35r",
+      "experiment": {
+        "path": "experiments/v24_kl_deep_w8_k4_b20_35r.json.gz",
+        "sha256": "2edcd25217047306d5a2472c060eb9a1bb5c431de37653d929ba12f72c0e1944",
+        "kind": "trainer",
+        "rows": 35,
+        "first": 1,
+        "last": 35,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 35
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v24_kl_w4_k6_b16_s14_30r",
+      "experiment": {
+        "path": "experiments/v24_kl_w4_k6_b16_s14_30r.json.gz",
+        "sha256": "429eff36c58820d2b2e79343c7b81c3c9c87e92556f35cc3df2026ee5b5986fc",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v24_kl_wide_w6_k6_b24_35r",
+      "experiment": {
+        "path": "experiments/v24_kl_wide_w6_k6_b24_35r.json.gz",
+        "sha256": "b727660bff4709baf02769a8ef75671cce3f250e6e21dff90cb34fc05134e9bb",
+        "kind": "trainer",
+        "rows": 35,
+        "first": 1,
+        "last": 35,
+        "gaps": [],
+        "eval_records": 1,
+        "sources": {
+          "history": 35
+        },
+        "location": "北京训练机"
+      }
+    },
+    {
+      "run_id": "v2_closed_30r",
+      "experiment": {
+        "path": "experiments/v2_closed_30r.json.gz",
+        "sha256": "0986591b041749e57b57dce97fc99c1479769daec7e027d87b90674f747fdaa0",
+        "kind": "trainer",
+        "rows": 30,
+        "first": 1,
+        "last": 30,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 30
+        },
+        "location": "原实验机的本地逐轮备份"
+      }
+    },
+    {
+      "run_id": "v2_openloop_prior4x2_20r",
+      "experiment": {
+        "path": "experiments/v2_openloop_prior4x2_20r.json.gz",
+        "sha256": "ae4fc17f9d284c2bf0cb27f385a8a90e4d3766f3727357c842b6a07abe57f047",
+        "kind": "trainer",
+        "rows": 20,
+        "first": 1,
+        "last": 20,
+        "gaps": [],
+        "eval_records": 2,
+        "sources": {
+          "history": 20
+        },
+        "location": "原实验机的本地逐轮备份"
+      }
+    },
+    {
+      "run_id": "smoke5090",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 0,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 2
+      }
+    },
+    {
+      "run_id": "bench5090_v2",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 5,
+        "last": 5,
+        "gaps": [],
+        "eval_records": 0,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "bench5090_symlog",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 3,
+        "first": 2,
+        "last": 6,
+        "gaps": [
+          [
+            3,
+            4
+          ]
+        ],
+        "eval_records": 0,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "ablate_cap_15m",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 7,
+        "last": 7,
+        "gaps": [],
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "ablate_deferred_keys_qnorm",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 7,
+        "last": 7,
+        "gaps": [],
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "ablate_cap_30m",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "scratch20_clean",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "scratch20_old",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont100_latekey_lam985",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont125_zerokey_lam985",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont150_fastupd",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont175_ufloor10",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont200_pdist60_lam995",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont225_upper_la",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont275_boltz_key1e3",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont300_vlam985_vw15",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont325_flt_adapters_snr",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont375_texit_vmean25",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont400_deck_only_gb32k",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 409,
+        "last": 409,
+        "gaps": [],
+        "eval_records": 0,
+        "window_records": 0,
+        "probe_records": 1,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont400_upper_deck_clean",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 1,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont500_mapbind",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 511,
+        "last": 511,
+        "gaps": [],
+        "eval_records": 0,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont550_tight_explore",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 552,
+        "last": 552,
+        "gaps": [],
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont600_map_cs_bind",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 0,
+        "window_records": 1,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "cont650_det_budget",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 651,
+        "last": 651,
+        "gaps": [],
+        "eval_records": 3,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "closed_30r",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 1,
+        "first": 11,
+        "last": 11,
+        "gaps": [],
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "openloop_30r",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 2,
+        "window_records": 0,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "a20heart-v2-silent",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 2,
+        "first": 147,
+        "last": 220,
+        "gaps": [
+          [
+            148,
+            219
+          ]
+        ],
+        "eval_records": 3,
+        "window_records": 2,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "a20heart-v2-defect",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 1,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    },
+    {
+      "run_id": "a20heart-v2-watcher",
+      "milestones": {
+        "path": "milestones/reported-points.json",
+        "sha256": "d4f096a3975c04ba90abb0c02de0e84577f59d5539304e7539d951fdd58e1a1f",
+        "kind": "reported_points",
+        "rows": 0,
+        "eval_records": 3,
+        "window_records": 1,
+        "probe_records": 0,
+        "benchmark_records": 0
+      }
+    }
+  ]
+}
