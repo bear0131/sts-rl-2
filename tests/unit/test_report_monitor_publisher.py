@@ -1,13 +1,17 @@
 """Unit tests for tools/report_monitor_publisher.py."""
 from __future__ import annotations
 
+import gzip
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
 
 from tools.report_monitor_publisher import (
+    DEFAULT_HISTORY_DIR,
     build_public_bundle,
+    load_archived_runs,
     sanitize_public_payload,
     sanitize_text,
     select_default_run,
@@ -120,6 +124,137 @@ class TestReportMonitorPublisher(unittest.TestCase):
             self.assertTrue((out / "trajectories" / "stage2_ddp4_v24_hlgauss_pure_ppo.json").is_file())
             manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(manifest["runs"]), 2)
+
+    def test_load_tracked_pre_v22_history_archives(self) -> None:
+        runs = {r["run_id"]: r for r in load_archived_runs((DEFAULT_HISTORY_DIR,))}
+        expected = {
+            "a20heart-v2-r1",
+            "a20heart-v2-r2",
+            "stage2_ddp2_nosearch_200r",
+            "stage2_ddp2_v2aligned_pure_ppo_gmac",
+            "stage2_ddp2_v2aligned_pure_ppo_gmac128",
+            "stage2_ddp4_v23_pure_ppo_24h_pre_softplus",
+        }
+        self.assertTrue(expected <= set(runs), f"Missing archives: {expected - set(runs)}")
+        for rid in expected:
+            run = runs[rid]
+            self.assertEqual(run["monitor_kind"], "v2")
+            self.assertTrue(run["archived"])
+            self.assertEqual(run["training_activity"]["state"], "stopped")
+            self.assertEqual(run["training_activity"]["source"], "archive")
+            self.assertTrue(run.get("training_start_bjt"))
+            self.assertIsNone(run["poll_error"])
+            rows = run["rows"]
+            self.assertGreater(len(rows), 0)
+            prev_r, prev_s = 0, 0
+            for row in rows:
+                self.assertGreater(row["rollout_round"], prev_r)
+                self.assertGreater(row["global_timesteps"], prev_s)
+                prev_r, prev_s = row["rollout_round"], row["global_timesteps"]
+                for val in row.values():
+                    if isinstance(val, float):
+                        self.assertTrue(math.isfinite(val))
+        # Spot-check exact verified anchor points
+        r2_last = runs["a20heart-v2-r2"]["rows"][-1]
+        self.assertEqual(r2_last["rollout_round"], 1000)
+        self.assertEqual(r2_last["global_timesteps"], 1148583936)
+        self.assertEqual(r2_last["v2/eval_heart_wins"], 35)
+        self.assertEqual(r2_last["v2/eval_games"], 256)
+
+    def test_load_archived_runs_merges_full_dropin_and_preserves_evals(self) -> None:
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            d1, d2 = Path(td1), Path(td2)
+            milestone = {
+                "run_id": "a20heart-v2-r1",
+                "label": "R1 里程碑",
+                "training_short_name": "战士 R1",
+                "training_start_bjt": "2026-12-01",
+                "rows": [
+                    {"rollout_round": 25, "global_timesteps": 25 * 262144, "v2/eval_games": 128, "v2/eval_floor": 13.68},
+                    {"rollout_round": 50, "global_timesteps": 50 * 262144, "v2/eval_games": 128, "v2/eval_floor": 15.55},
+                ],
+            }
+            full_8773 = {
+                "run_id": "a20heart-v2-r1",
+                "label": "R1 完整逐轮",
+                "rows": [
+                    {"rollout_round": r, "global_timesteps": r * 262144, "game/floor_mean": 3.0 + 0.2 * r, "training_games": 1000, "training_wins": 0}
+                    for r in range(1, 51)
+                ],
+            }
+            (d1 / "a20heart-v2-r1.json.gz").write_bytes(gzip.compress(json.dumps(milestone).encode()))
+            (d2 / "a20heart-v2-r1.json").write_text(json.dumps(full_8773), encoding="utf-8")
+
+            loaded = load_archived_runs((d1, d2))
+            self.assertEqual(len(loaded), 1)
+            run = loaded[0]
+            self.assertEqual(len(run["rows"]), 50)
+            self.assertEqual(run["training_start_bjt"], "2026-12-01")
+            self.assertEqual(run["training_short_name"], "战士 R1")
+            by_r = {r["rollout_round"]: r for r in run["rows"]}
+            self.assertEqual(by_r[25]["v2/eval_floor"], 13.68)
+            self.assertEqual(by_r[25]["training_games"], 1000)
+            self.assertEqual(by_r[50]["v2/eval_floor"], 15.55)
+
+    def test_load_archived_runs_hardening_against_malformed_and_leaked_dropins(self) -> None:
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            d1, d2 = Path(td1), Path(td2)
+            # 1. NaN / Infinity file must be skipped, not poison snapshot
+            (d1 / "bad_nan.json").write_text(
+                '{"run_id":"bad_nan","rows":[{"rollout_round":1,"global_timesteps":100,"game/floor_mean":NaN}]}',
+                encoding="utf-8",
+            )
+            # 2. Truncated gzip (EOFError) must be skipped
+            good_gz = gzip.compress(b'{"run_id":"trunc","rows":[{"rollout_round":1}]}')
+            (d1 / "trunc.json.gz").write_bytes(good_gz[:-6])
+            # 3. Unknown secret top-level & row keys must be stripped; valid ascension=0 preserved
+            (d1 / "a0_base.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "a0_run",
+                        "ascension": 0,
+                        "password": "opaque-secret-value",
+                        "rows": [
+                            {"rollout_round": 3, "global_timesteps": 300, "v2/eval_games": 64, "v2/eval_floor": None, "secret_ip": "2001:db8::1"},
+                            {"rollout_round": 1, "global_timesteps": 100, "game/floor_mean": 5.0},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # 4. Second archive has a real eval at R3 (replaces None); third has internally valid R2 (step=400 > R3's 300 -> rejected on merge)
+            (d2 / "a0_eval_fix.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "a0_run",
+                        "ascension": 20,
+                        "rows": [
+                            {"rollout_round": 3, "global_timesteps": 300, "v2/eval_games": 64, "v2/eval_floor": 18.5},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (d2 / "a0_bad_merge.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "a0_run",
+                        "rows": [
+                            {"rollout_round": 2, "global_timesteps": 400, "game/floor_mean": 9.0},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_archived_runs((d1, d2))
+            self.assertEqual([r["run_id"] for r in loaded], ["a0_run"])
+            run = loaded[0]
+            self.assertNotIn("password", run)
+            self.assertEqual(run["ascension"], 0)
+            self.assertEqual([r["rollout_round"] for r in run["rows"]], [1, 3])
+            self.assertEqual([r["global_timesteps"] for r in run["rows"]], [100, 300])
+            self.assertEqual(run["rows"][1]["v2/eval_floor"], 18.5)
+            self.assertNotIn("secret_ip", run["rows"][1])
 
 
 if __name__ == "__main__":

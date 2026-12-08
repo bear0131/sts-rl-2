@@ -93,6 +93,10 @@ def refresh():
             for k,v in means.get(row["rollout_round"], {}).items():
                 row.setdefault(k,v)
         projected.append(run)
+    live_ids = {r["run_id"] for r in projected}
+    for archived in monitor.load_archived_runs():
+        if archived["run_id"] not in live_ids:
+            projected.append(archived)
     curves = monitor.build_public_bundle(projected, available)
     monitor.write_bundle_atomic(STATE, curves, available)
     return curves, available

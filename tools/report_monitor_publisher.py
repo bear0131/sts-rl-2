@@ -12,6 +12,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,8 @@ BJT = timezone(timedelta(hours=8))
 DEFAULT_SITE = "https://sts-rl-2-agy-reports.bear0131188746.chatgpt.site"
 DEFAULT_KEY_FILE = Path.home() / ".config/sts-agy-reports/writer"
 DEFAULT_BJ4_SSH_CONFIG = Path.home() / ".ssh/agy-bj4.conf"
+DEFAULT_HISTORY_DIR = ROOT / "research/monitor-8773/history"
+DEFAULT_LOCAL_HISTORY_DIR = Path("/var/lib/sts-training-metrics/history")
 
 # Strict public sanitization rules (mirrors tools/agy_session_reports.py boundaries)
 _SENSITIVE_RE = re.compile(
@@ -351,6 +354,221 @@ def fetch_beijing_inventory(
     )
 
 
+_ALLOWED_ARCHIVE_TOP_KEYS = frozenset(
+    {
+        "run_id",
+        "label",
+        "training_short_name",
+        "training_start_bjt",
+        "monitor_kind",
+        "ascension",
+        "iteration_steps",
+        "rollout_mode",
+        "branch_round",
+        "branch_step",
+        "updated_at",
+        "training_activity",
+        "training_curve_scopes",
+        "ranks",
+        "rows",
+    }
+)
+_ALLOWED_ARCHIVE_ROW_KEYS = frozenset(
+    {
+        "rollout_round",
+        "global_timesteps",
+        "ascension",
+        "training_source",
+        "training_win_scope",
+        "training_games",
+        "training_wins",
+        "training_win_rate",
+        "iteration_wall_sec",
+        "rollout_sec",
+        "backward_sec",
+        "sync_sec",
+        "checkpoint_sec",
+        "optimizer_steps",
+        "transitions_global",
+        "completed_full_games_global",
+        "games_per_rollout_global",
+    }
+)
+_ALLOWED_ARCHIVE_ROW_PREFIXES = ("v2/", "game/", "upper/", "pure_rl/", "episode_rollout/", "sts2/", "token/")
+_ALLOWED_RANK_KEYS = frozenset({"rank", "alive", "saved_round", "reported_round"})
+
+
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant in history archive: {token}")
+
+
+def _is_finite_scalar(val) -> bool:
+    if val is None or isinstance(val, (bool, int, str)):
+        return True
+    if isinstance(val, float):
+        return math.isfinite(val)
+    return False
+
+
+def _project_archive_row(row: dict) -> dict | None:
+    if not isinstance(row, dict):
+        return None
+    r = row.get("rollout_round")
+    if type(r) is not int or r <= 0:
+        return None
+    out: dict = {}
+    for k, v in row.items():
+        if not isinstance(k, str):
+            continue
+        if k not in _ALLOWED_ARCHIVE_ROW_KEYS and not k.startswith(_ALLOWED_ARCHIVE_ROW_PREFIXES):
+            continue
+        if not _is_finite_scalar(v):
+            raise ValueError(f"Non-finite or nested value in archive row field: {k}")
+        out[k] = sanitize_text(v) if isinstance(v, str) else v
+    return out
+
+
+def _normalize_archive_rows(raw_rows: list) -> list[dict]:
+    by_round: dict[int, dict] = {}
+    for raw in raw_rows:
+        row = _project_archive_row(raw)
+        if row is not None:
+            by_round[row["rollout_round"]] = row
+    ordered = [by_round[k] for k in sorted(by_round)]
+    prev_step: int | None = None
+    for row in ordered:
+        step = row.get("global_timesteps")
+        if step is not None:
+            if type(step) is not int or step <= 0:
+                raise ValueError("Invalid global_timesteps in archive row")
+            if prev_step is not None and step <= prev_step:
+                raise ValueError("Non-monotonic global_timesteps in archive rows")
+            prev_step = step
+    return ordered
+
+
+def _read_history_file(path: Path) -> dict:
+    raw = path.read_bytes()
+    if path.suffix == ".gz":
+        raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+    if not isinstance(data, dict) or not isinstance(data.get("run_id"), str) or not data["run_id"] or not isinstance(data.get("rows"), list):
+        raise ValueError(f"Invalid monitor history archive: {path.name}")
+    rows = _normalize_archive_rows(data["rows"])
+    if not rows:
+        raise ValueError(f"Empty monitor history archive: {path.name}")
+    filtered: dict = {}
+    for key in _ALLOWED_ARCHIVE_TOP_KEYS:
+        if key not in data or key in ("rows", "ranks"):
+            continue
+        val = data[key]
+        if key in ("training_activity", "training_curve_scopes"):
+            if isinstance(val, dict):
+                filtered[key] = sanitize_public_payload(val)
+        elif _is_finite_scalar(val):
+            filtered[key] = sanitize_text(val) if isinstance(val, str) else val
+    ranks = []
+    for item in data.get("ranks") or ():
+        if isinstance(item, dict):
+            ranks.append({k: v for k, v in item.items() if k in _ALLOWED_RANK_KEYS and _is_finite_scalar(v)})
+    filtered["ranks"] = ranks
+    filtered["rows"] = rows
+    return filtered
+
+
+def _merge_archived_runs(base: dict, incoming: dict) -> dict:
+    """Merge two archives for the same run_id, preferring fuller per-round rows while preserving eval points."""
+    base_rows = base.get("rows") or []
+    inc_rows = incoming.get("rows") or []
+    if len(inc_rows) > len(base_rows):
+        primary, secondary = dict(incoming), base
+    else:
+        primary, secondary = dict(base), incoming
+
+    by_round: dict[int, dict] = {row["rollout_round"]: dict(row) for row in primary.get("rows") or []}
+    sorted_primary_rounds = sorted(by_round)
+
+    def _step_fits_monotonic(r: int, step: int | None) -> bool:
+        if step is None:
+            return True
+        prev_r = max((k for k in sorted_primary_rounds if k < r), default=None)
+        next_r = min((k for k in sorted_primary_rounds if k > r), default=None)
+        if prev_r is not None:
+            ps = by_round[prev_r].get("global_timesteps")
+            if ps is not None and step <= ps:
+                return False
+        if next_r is not None:
+            ns = by_round[next_r].get("global_timesteps")
+            if ns is not None and step >= ns:
+                return False
+        return True
+
+    for row in secondary.get("rows") or []:
+        r = row["rollout_round"]
+        target = by_round.get(r)
+        if target is None:
+            if _step_fits_monotonic(r, row.get("global_timesteps")):
+                by_round[r] = dict(row)
+                sorted_primary_rounds = sorted(by_round)
+            continue
+        p_step = target.get("global_timesteps")
+        s_step = row.get("global_timesteps")
+        if p_step is not None and s_step is not None and p_step != s_step:
+            continue
+        for k, v in row.items():
+            if k.startswith("v2/eval_") and v is not None and target.get(k) is None:
+                target[k] = v
+
+    primary["rows"] = [by_round[k] for k in sorted(by_round)]
+    for meta_key in ("training_start_bjt", "training_short_name", "label", "ascension", "iteration_steps"):
+        cur = primary.get(meta_key)
+        if (cur is None or cur == "") and secondary.get(meta_key) is not None:
+            primary[meta_key] = secondary[meta_key]
+    return primary
+
+
+def load_archived_runs(
+    history_dirs: tuple[Path, ...] = (DEFAULT_HISTORY_DIR, DEFAULT_LOCAL_HISTORY_DIR),
+) -> list[dict]:
+    """Load sanitized static historical run archives (supports .json and .json.gz)."""
+    merged: dict[str, dict] = {}
+    for directory in history_dirs:
+        if not directory or not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if not path.is_file():
+                continue
+            if not (path.name.endswith(".json") or path.name.endswith(".json.gz")):
+                continue
+            try:
+                data = _read_history_file(path)
+            except (OSError, EOFError, ValueError, json.JSONDecodeError, gzip.BadGzipFile, UnicodeDecodeError):
+                continue
+            rid = str(data["run_id"])
+            cleaned = sanitize_public_payload(data)
+            cleaned["monitor_kind"] = cleaned.get("monitor_kind") or "v2"
+            cleaned["archived"] = True
+            cleaned["inventory_available"] = False
+            cleaned["poll_error"] = None
+            raw_checked = (cleaned.get("training_activity") or {}).get("checked_at")
+            checked_at = float(raw_checked) if isinstance(raw_checked, (int, float)) and math.isfinite(raw_checked) else path.stat().st_mtime
+            cleaned["training_activity"] = {
+                "state": "stopped",
+                "source": "archive",
+                "checked_at": checked_at,
+            }
+            cleaned.setdefault("ranks", [])
+            cleaned.setdefault("rollout_mode", "fixed_steps")
+            cleaned.setdefault("branch_round", 0)
+            cleaned.setdefault("branch_step", 0)
+            cleaned.setdefault("training_curve_scopes", {"v2_heart_completed": "本轮全部结束局 · 击败心脏"})
+            if rid in merged:
+                merged[rid] = _merge_archived_runs(merged[rid], cleaned)
+            else:
+                merged[rid] = cleaned
+    return list(merged.values())
+
+
 def select_default_run(runs: list[dict]) -> dict:
     """Pick latest-started running training; fall back to latest-started archived training."""
     if not runs:
@@ -427,6 +645,10 @@ def collect_live_bundle(
             if inv is not None:
                 inventories[proj["run_id"]] = inv
         projected_runs.append(proj)
+    live_ids = {r["run_id"] for r in projected_runs}
+    for archived in load_archived_runs():
+        if archived["run_id"] not in live_ids:
+            projected_runs.append(archived)
     curves = build_public_bundle(projected_runs, inventories)
     return curves, inventories
 
@@ -439,7 +661,7 @@ def write_bundle_atomic(out_dir: Path, curves: dict, inventories: dict[str, dict
 
     def _atomic_write(path: Path, data: dict) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
         os.replace(tmp, path)
 
     for run_id, inv in inventories.items():

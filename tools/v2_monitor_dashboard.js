@@ -218,7 +218,10 @@ function renderV2Summary() {
   }
   $('run').textContent = state.label + ' · ' + state.run_id;
   $('source-note').hidden = false;
-  $('source-note').textContent = '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。各幕通关率分别统计第一、二、三幕，心脏胜率统计击败心脏的对局。';
+  const milestoneOnly = latest && !Number.isFinite(latest.training_games) && Number.isFinite(latest['v2/eval_games']);
+  $('source-note').textContent = milestoneOnly
+    ? '本归档当前仅含工作日志核实的零搜索冻结评测里程碑（完整逐轮训练曲线待 8773 归档补齐），可在「冻结评测」分组及总步数轴对照。'
+    : '胜率和平均楼层按四台机器本轮全部结束局汇总，包含截断局。各幕通关率分别统计第一、二、三幕，心脏胜率统计击败心脏的对局。';
   $('win-label').textContent = '本轮心脏胜率';
   $('floor-label').textContent = '本轮平均楼层';
   $('win').textContent = fmt(latest?.training_win_rate, true);
@@ -226,8 +229,16 @@ function renderV2Summary() {
   const completed = completedV2Games(state.rows);
   $('games').textContent = completed === null ? '—' : completed.toLocaleString('zh-CN');
   gamesNote.textContent = completed === null ? '缺少完整历史' : '自第 1 轮起 · 含截断局';
-  $('winavg').textContent = latest ? latest.training_wins + ' 胜 / ' + latest.training_games + ' 局' : '等待四机同轮回执';
-  $('seconds').textContent = latest ? '整轮 ' + fmt(latest.iteration_wall_sec) + ' 秒 · 四机最慢值' : '—';
+  $('winavg').textContent = !latest ? '等待四机同轮回执'
+    : (Number.isFinite(latest.training_wins) && Number.isFinite(latest.training_games))
+      ? latest.training_wins + ' 胜 / ' + latest.training_games + ' 局'
+      : Number.isFinite(latest.training_games)
+        ? '本轮结束 ' + latest.training_games + ' 局'
+        : Number.isFinite(latest['v2/eval_games'])
+          ? '冻结里程碑 · 最近 ' + latest['v2/eval_games'] + ' 局'
+          : '本轮无逐轮训练汇总';
+  $('seconds').textContent = (latest && Number.isFinite(latest.iteration_wall_sec))
+    ? '整轮 ' + fmt(latest.iteration_wall_sec) + ' 秒 · 四机最慢值' : '—';
   if (!latest) {
     $('round').textContent = '—';
     $('ongoing').textContent = '等待首轮回执';
@@ -249,7 +260,8 @@ function renderV2Summary() {
       (measured ? '训练每局回报从第 ' + measured.rollout_round + ' 轮有记录。' : '当前训练日志缺少每局回报。') +
       (behavior ? '选牌、奖励领取和营火计数从第 ' + behavior.rollout_round + ' 轮起记录。'
                 : '当前逐轮日志缺少选牌、奖励领取和营火计数。');
-    $('seconds').textContent = '采样与更新 ' + fmt(latest.iteration_wall_sec) + ' 秒';
+    $('seconds').textContent = (latest && Number.isFinite(latest.iteration_wall_sec))
+      ? '采样与更新 ' + fmt(latest.iteration_wall_sec) + ' 秒' : '—';
     state.ranks.forEach((rank, i) => {
       const card = $('ranks').children[i];
       const status = rank.alive == null ? '通过训练日志同步' : rank.alive ? '运行中' : '已停止';
