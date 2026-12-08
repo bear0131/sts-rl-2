@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-023b275e-0ff1-4efe-9494-2a0661aa1d33** · [用户留言](worklog/2026-12-08.md#user-023b275e-0ff1-4efe-9494-2a0661aa1d33)
+
+> 你没记住之前说的 horizon 至少 512 的限制吗，过短的 horizon 可能有严重后果
+
 **USER-60552812-b7eb-4ba4-a64e-ece3df7100ef** · [用户留言](worklog/2026-12-08.md#user-60552812-b7eb-4ba4-a64e-ece3df7100ef)
 
 > 这次训练为什么速度慢了一倍，环境数设置和 horizon 设置是多少
