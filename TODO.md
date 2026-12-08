@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（当前无待回复留言；最新已闭环：[USER-decaf615](worklog/2026-12-08.md#reply-user-decaf615) · [USER-59eaca39](worklog/2026-12-08.md#reply-user-59eaca39) · [USER-07a7ff65](worklog/2026-12-08.md#reply-user-07a7ff65) · [USER-042cc6c5](worklog/2026-12-08.md#reply-user-042cc6c5) · [USER-42b12540](worklog/2026-12-08.md#reply-user-42b12540) · [USER-a17c3019](worklog/2026-12-08.md#reply-user-a17c3019) · [USER-d6fe6ca5](worklog/2026-12-07.md#reply-user-d6fe6ca5) · [USER-c270e727](worklog/2026-12-07.md#reply-user-c270e727) · [USER-90faba2e](worklog/2026-12-07.md#reply-user-90faba2e) · [USER-e128000f](worklog/2026-12-07.md#reply-user-e128000f) · [USER-5d508dbd](worklog/2026-12-07.md#reply-user-5d508dbd) · [USER-5e7dae71](worklog/2026-12-07.md#reply-user-5e7dae71) · [USER-8488eba4](worklog/2026-12-07.md#reply-user-8488eba4)）
+- [USER-5cbf979d-36b8-4dc8-aa20-e713df6f02a1](worklog/2026-12-08.md#user-5cbf979d-36b8-4dc8-aa20-e713df6f02a1)
+
+  > 可以试着用每轮更少的更新次数重新训练，需要先再查一查有没有隐性的错误（比如上次那样的背诵问题）
 
 ## 训练与工程待办
 
