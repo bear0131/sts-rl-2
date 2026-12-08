@@ -323,6 +323,14 @@ def _build_upper_canon_aid(num_actions: int = C.NUM_UPPER_ACTIONS) -> torch.Tens
     return canon
 
 
+def _pad_dim1_min2(t: torch.Tensor) -> torch.Tensor:
+    """Ensure dim 1 has size >= 2 so Dynamo dynamic=True compiles once without 0/1 specialization."""
+    if t.shape[1] >= 2:
+        return t
+    pad = [0, 0] * (t.ndim - 2) + [0, 2 - t.shape[1]]
+    return F.pad(t, pad)
+
+
 class TeacherV2(nn.Module):
     """Unified Whole-Game A20+Heart Teacher with Static Prefix KV caching,
     unbiased scalar value head, decoupled Combat/Upper heads, Dual-Path Prior +
@@ -574,6 +582,8 @@ class TeacherV2(nn.Module):
         obs: dict[str, torch.Tensor],
         return_map_grid: bool = False,
         map_max_len: int | None = None,
+        *,
+        _inline_map_dag: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ri = obs["run_int"].long()
         rf = obs["run_flt"].float()
@@ -624,7 +634,11 @@ class TeacherV2(nn.Module):
         else:
             map_room_in = map_room
             map_flt_in = map_flt
-        if self.training:
+        if _inline_map_dag:
+            comp_dag = None
+            warmed = None
+            wkey = ""
+        elif self.training:
             comp_dag = self.__dict__.get("_compiled_train_map_dag")
             warmed = self.__dict__.get("_compiled_train_warmed")
             wkey = "_compiled_train_map_dag"
@@ -695,6 +709,63 @@ class TeacherV2(nn.Module):
         r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
         return r_tok, r_valid
 
+    def _build_static_tokens_compact_core(
+        self,
+        run_int: torch.Tensor,
+        run_flt: torch.Tensor,
+        deck_id: torch.Tensor,
+        deck_flt: torch.Tensor,
+        n_deck: torch.Tensor,
+        relic_id: torch.Tensor,
+        n_relics: torch.Tensor,
+        map_room: torch.Tensor,
+        map_flt: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        obs = {
+            "run_int": run_int, "run_flt": run_flt,
+            "deck_id": deck_id, "deck_flt": deck_flt, "n_deck": n_deck,
+            "relic_id": relic_id, "n_relics": n_relics,
+            "map_room": map_room, "map_flt": map_flt,
+        }
+        return self._build_static_tokens(obs, return_map_grid=True, _inline_map_dag=True)
+
+    def _build_static_tokens_fast(
+        self,
+        obs: dict[str, torch.Tensor],
+        *,
+        return_map_grid: bool = False,
+        map_max_len: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.compact_map_prefix:
+            comp_st = self.__dict__.get("_compiled_train_static_tok" if self.training else "_compiled_static_tok")
+            if (
+                comp_st is not None
+                and obs["run_int"].shape[0] >= 2
+                and obs["deck_id"].shape[1] >= 1
+                and obs["relic_id"].shape[1] >= 1
+            ):
+                warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+                wkey = "_compiled_train_static_tok" if self.training else "_compiled_static_tok"
+                args = (
+                    obs["run_int"], obs["run_flt"],
+                    _pad_dim1_min2(obs["deck_id"]), _pad_dim1_min2(obs["deck_flt"]), obs["n_deck"],
+                    _pad_dim1_min2(obs["relic_id"]), obs["n_relics"],
+                    obs["map_room"], obs["map_flt"],
+                )
+                if warmed is not None and wkey not in warmed:
+                    import torch._dynamo as _dynamo
+                    for a in args:
+                        _dynamo.mark_dynamic(a, 0)
+                    _dynamo.mark_dynamic(args[2], 1)
+                    _dynamo.mark_dynamic(args[3], 1)
+                    _dynamo.mark_dynamic(args[5], 1)
+                    warmed.add(wkey)
+                s_tok, s_valid, map_tok_full = comp_st(*args)
+                if return_map_grid:
+                    return s_tok, s_valid, map_tok_full
+                return s_tok, s_valid
+        return self._build_static_tokens(obs, return_map_grid=return_map_grid, map_max_len=map_max_len)
+
     def encode_prefix(
         self,
         prefix_obs: dict[str, torch.Tensor],
@@ -703,7 +774,7 @@ class TeacherV2(nn.Module):
         need_hidden: bool = True,
     ) -> PrefixCache:
         """Encode Static Prefix S once per combat room and cache K/V across all layers."""
-        x, s_valid = self._build_static_tokens(prefix_obs, map_max_len=map_max_len)
+        x, s_valid = self._build_static_tokens_fast(prefix_obs, map_max_len=map_max_len)
         x = _to_autocast_dtype(x)
         # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
         allow = _make_safe_key_mask(s_valid)
@@ -873,39 +944,109 @@ class TeacherV2(nn.Module):
         obj_valid = _idx_valid(obs["n_obj"].long(), kind.shape[1])
         return obj_tok, obj_valid
 
+    def _build_upper_dyn_core(
+        self,
+        map_tok_full: torch.Tensor,
+        run_int: torch.Tensor,
+        hp_cur_flt: torch.Tensor, hp_max_flt: torch.Tensor, res_flt: torch.Tensor,
+        rcounter_id: torch.Tensor, rcounter_flt: torch.Tensor, n_rcounters: torch.Tensor,
+        potion_set_id: torch.Tensor, n_potions: torch.Tensor,
+        obj_kind: torch.Tensor, obj_ent1: torch.Tensor, obj_ent2: torch.Tensor, obj_flt: torch.Tensor, n_obj: torch.Tensor,
+        legal_action_id: torch.Tensor, legal_obj_idx: torch.Tensor, n_legal: torch.Tensor,
+    ):
+        obs = {
+            "run_int": run_int,
+            "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
+            "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
+            "potion_set_id": potion_set_id, "n_potions": n_potions,
+            "obj_kind": obj_kind, "obj_ent1": obj_ent1, "obj_ent2": obj_ent2, "obj_flt": obj_flt, "n_obj": n_obj,
+        }
+        r_tok, r_valid = self._build_resource_tokens(obs)
+        o_tok, o_valid = self._build_upper_objects(obs)
+        B, O, D = o_tok.shape
+        dev = o_tok.device
+        legal_aid = legal_action_id.long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+        legal_oidx = legal_obj_idx.long().clamp(0, O - 1)
+        K = legal_aid.shape[1]
+        a_valid = _idx_valid(n_legal.long(), K)
+        gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
+        emb_aid = self._upper_canon_aid[legal_aid]
+        a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
+        g_kind = obj_kind.long().gather(1, legal_oidx)
+        g_ent1 = obj_ent1.long().gather(1, legal_oidx)
+        g_y_flt = obj_flt[..., 1].float().gather(1, legal_oidx)
+        is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
+        map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
+        map_idx = map_y * 7 + legal_aid.clamp(0, 6)
+        node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
+        a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
+        return r_tok, r_valid, o_tok, o_valid, a_tok, a_valid
+
     def forward_upper(
         self,
         upper_obs: dict[str, torch.Tensor],
         map_max_len: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Full forward for upper (overworld) screens."""
-        s_tok, s_valid, map_tok_full = self._build_static_tokens(upper_obs, return_map_grid=True, map_max_len=map_max_len)
-        r_tok, r_valid = self._build_resource_tokens(upper_obs)
-        o_tok, o_valid = self._build_upper_objects(upper_obs)
-
+        s_tok, s_valid, map_tok_full = self._build_static_tokens_fast(upper_obs, return_map_grid=True, map_max_len=map_max_len)
         B, S, D = s_tok.shape
-        R = r_tok.shape[1]
-        O = o_tok.shape[1]
         dev = s_tok.device
 
-        # Legal actions gather their corresponding screen object token + canonical slot-invariant action id embedding
-        legal_aid = upper_obs["legal_action_id"].long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
-        legal_oidx = upper_obs["legal_obj_idx"].long().clamp(0, max(0, O - 1))
-        K = legal_aid.shape[1]
-        a_valid = _idx_valid(upper_obs["n_legal"].long(), K)
-        gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
-        emb_aid = self._upper_canon_aid[legal_aid]
-        a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
-        if O > 0:
-            g_kind = upper_obs["obj_kind"].long().gather(1, legal_oidx)
-            g_ent1 = upper_obs["obj_ent1"].long().gather(1, legal_oidx)
-            g_y_flt = upper_obs["obj_flt"][..., 1].float().gather(1, legal_oidx)
-            # kind==1 is MAP node, legal_aid in 0..6 is col, ent1==7 is Act Boss (outside 15x7 grid)
-            is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
-            map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
-            map_idx = map_y * 7 + legal_aid.clamp(0, 6)
-            node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
-            a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
+        comp_ut = self.__dict__.get("_compiled_train_upper_tok" if self.training else "_compiled_upper_tok")
+        if (
+            comp_ut is not None
+            and B >= 2
+            and upper_obs["obj_kind"].shape[1] >= 1
+            and upper_obs["legal_action_id"].shape[1] >= 1
+            and upper_obs["rcounter_id"].shape[1] >= 1
+            and upper_obs["potion_set_id"].shape[1] >= 1
+        ):
+            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+            wkey = "_compiled_train_upper_tok" if self.training else "_compiled_upper_tok"
+            u_args = (
+                map_tok_full, upper_obs["run_int"],
+                upper_obs["hp_cur_flt"], upper_obs["hp_max_flt"], upper_obs["res_flt"],
+                _pad_dim1_min2(upper_obs["rcounter_id"]), _pad_dim1_min2(upper_obs["rcounter_flt"]), upper_obs["n_rcounters"],
+                _pad_dim1_min2(upper_obs["potion_set_id"]), upper_obs["n_potions"],
+                _pad_dim1_min2(upper_obs["obj_kind"]), _pad_dim1_min2(upper_obs["obj_ent1"]), _pad_dim1_min2(upper_obs["obj_ent2"]), _pad_dim1_min2(upper_obs["obj_flt"]), upper_obs["n_obj"],
+                _pad_dim1_min2(upper_obs["legal_action_id"]), _pad_dim1_min2(upper_obs["legal_obj_idx"]), upper_obs["n_legal"],
+            )
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                for a in u_args:
+                    _dynamo.mark_dynamic(a, 0)
+                for idx_d1 in (5, 6, 8, 10, 11, 12, 13, 15, 16):
+                    _dynamo.mark_dynamic(u_args[idx_d1], 1)
+                warmed.add(wkey)
+            r_tok, r_valid, o_tok, o_valid, a_tok, a_valid = comp_ut(*u_args)
+            orig_k = upper_obs["legal_action_id"].shape[1]
+            if a_tok.shape[1] != orig_k:
+                a_tok = a_tok[:, :orig_k]
+                a_valid = a_valid[:, :orig_k]
+            R = r_tok.shape[1]
+            O = o_tok.shape[1]
+            K = a_tok.shape[1]
+        else:
+            r_tok, r_valid = self._build_resource_tokens(upper_obs)
+            o_tok, o_valid = self._build_upper_objects(upper_obs)
+            R = r_tok.shape[1]
+            O = o_tok.shape[1]
+            legal_aid = upper_obs["legal_action_id"].long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+            legal_oidx = upper_obs["legal_obj_idx"].long().clamp(0, max(0, O - 1))
+            K = legal_aid.shape[1]
+            a_valid = _idx_valid(upper_obs["n_legal"].long(), K)
+            gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
+            emb_aid = self._upper_canon_aid[legal_aid]
+            a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
+            if O > 0:
+                g_kind = upper_obs["obj_kind"].long().gather(1, legal_oidx)
+                g_ent1 = upper_obs["obj_ent1"].long().gather(1, legal_oidx)
+                g_y_flt = upper_obs["obj_flt"][..., 1].float().gather(1, legal_oidx)
+                is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
+                map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
+                map_idx = map_y * 7 + legal_aid.clamp(0, 6)
+                node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
+                a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
 
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
@@ -1052,51 +1193,149 @@ class TeacherV2(nn.Module):
         b_valid = torch.cat([p_valid, hand_valid, enemy_valid, top_valid, st_valid, pile_valid, sel_valid], dim=1)
         return b_tok, b_valid, hand_tok, enemy_tok, sel_tok
 
+    def _build_combat_dyn_core(
+        self,
+        player_flt: torch.Tensor, pile_totals: torch.Tensor, select_task: torch.Tensor, select_zone: torch.Tensor,
+        hand_id: torch.Tensor, hand_flt: torch.Tensor, n_hand: torch.Tensor,
+        enemy_int: torch.Tensor, enemy_flt: torch.Tensor, n_enemies: torch.Tensor,
+        known_top_id: torch.Tensor, known_top_flt: torch.Tensor, n_known_top: torch.Tensor,
+        stasis_id: torch.Tensor, stasis_flt: torch.Tensor, n_stasis: torch.Tensor,
+        pile_card_id: torch.Tensor, pile_zone: torch.Tensor, pile_flt: torch.Tensor, n_pile_entries: torch.Tensor,
+        select_id: torch.Tensor, select_flt: torch.Tensor, n_select: torch.Tensor,
+        hp_cur_flt: torch.Tensor, hp_max_flt: torch.Tensor, res_flt: torch.Tensor,
+        rcounter_id: torch.Tensor, rcounter_flt: torch.Tensor, n_rcounters: torch.Tensor,
+        potion_set_id: torch.Tensor, n_potions: torch.Tensor,
+        legal_verb: torch.Tensor, legal_src: torch.Tensor, legal_tgt: torch.Tensor, n_legal: torch.Tensor,
+        pot_phys_id: torch.Tensor, legal_act_flt: torch.Tensor,
+    ):
+        obs = {
+            "player_flt": player_flt, "pile_totals": pile_totals, "select_task": select_task, "select_zone": select_zone,
+            "hand_id": hand_id, "hand_flt": hand_flt, "n_hand": n_hand,
+            "enemy_int": enemy_int, "enemy_flt": enemy_flt, "n_enemies": n_enemies,
+            "known_top_id": known_top_id, "known_top_flt": known_top_flt, "n_known_top": n_known_top,
+            "stasis_id": stasis_id, "stasis_flt": stasis_flt, "n_stasis": n_stasis,
+            "pile_card_id": pile_card_id, "pile_zone": pile_zone, "pile_flt": pile_flt, "n_pile_entries": n_pile_entries,
+            "select_id": select_id, "select_flt": select_flt, "n_select": n_select,
+            "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
+            "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
+            "potion_set_id": potion_set_id, "n_potions": n_potions,
+        }
+        b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(obs)
+        r_tok, r_valid = self._build_resource_tokens(obs)
+        B, _, D = b_tok.shape
+        dev = b_tok.device
+
+        verb = legal_verb.long().clamp(0, 7)
+        src = legal_src.long()
+        tgt = legal_tgt.long()
+        K = verb.shape[1]
+        a_valid = _idx_valid(n_legal.long(), K)
+
+        a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
+        is_play = (verb == 1) | (verb == 2)
+        is_pot = (verb == 3) | (verb == 4)
+        is_pick = (verb == 5)
+        has_tgt = (verb == 2) | (verb == 4)
+
+        h_idx = src.clamp(0, hand_tok.shape[1] - 1)
+        a_tok = a_tok + hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
+        p_slot = src.clamp(0, 4)
+        p_id = pot_phys_id.long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+        a_tok = a_tok + (self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
+        s_idx = src.clamp(0, sel_tok.shape[1] - 1)
+        a_tok = a_tok + sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
+        e_idx = tgt.clamp(0, enemy_tok.shape[1] - 1)
+        a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
+        a_tok = a_tok + self.combat_act_flt_proj(legal_act_flt.float())
+        return b_tok, b_valid, r_tok, r_valid, a_tok, a_valid
+
     def forward_combat_prior(
         self,
         prefix: PrefixCache,
         combat_obs: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
         """Combat forward WITHOUT search features -> produces strong prior_logits + V + action_hidden."""
-        b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(combat_obs)
-        r_tok, r_valid = self._build_resource_tokens(combat_obs)
+        comp_ct = self.__dict__.get("_compiled_train_combat_tok" if self.training else "_compiled_combat_tok")
+        if (
+            comp_ct is not None
+            and combat_obs["player_flt"].shape[0] >= 2
+            and combat_obs["hand_id"].shape[1] >= 1
+            and combat_obs["enemy_int"].shape[1] >= 1
+            and combat_obs["known_top_id"].shape[1] >= 1
+            and combat_obs["stasis_id"].shape[1] >= 1
+            and combat_obs["pile_card_id"].shape[1] >= 1
+            and combat_obs["select_id"].shape[1] >= 1
+            and combat_obs["rcounter_id"].shape[1] >= 1
+            and combat_obs["potion_set_id"].shape[1] >= 1
+            and combat_obs["legal_verb"].shape[1] >= 1
+        ):
+            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+            wkey = "_compiled_train_combat_tok" if self.training else "_compiled_combat_tok"
+            B_c = combat_obs["player_flt"].shape[0]
+            dev = combat_obs["player_flt"].device
+            sel_z = combat_obs.get("select_zone")
+            if sel_z is None:
+                sel_z = torch.zeros(B_c, dtype=torch.long, device=dev)
+            c_args = (
+                combat_obs["player_flt"], combat_obs["pile_totals"], combat_obs["select_task"], sel_z,
+                _pad_dim1_min2(combat_obs["hand_id"]), _pad_dim1_min2(combat_obs["hand_flt"]), combat_obs["n_hand"],
+                _pad_dim1_min2(combat_obs["enemy_int"]), _pad_dim1_min2(combat_obs["enemy_flt"]), combat_obs["n_enemies"],
+                _pad_dim1_min2(combat_obs["known_top_id"]), _pad_dim1_min2(combat_obs["known_top_flt"]), combat_obs["n_known_top"],
+                _pad_dim1_min2(combat_obs["stasis_id"]), _pad_dim1_min2(combat_obs["stasis_flt"]), combat_obs["n_stasis"],
+                _pad_dim1_min2(combat_obs["pile_card_id"]), _pad_dim1_min2(combat_obs["pile_zone"]), _pad_dim1_min2(combat_obs["pile_flt"]), combat_obs["n_pile_entries"],
+                _pad_dim1_min2(combat_obs["select_id"]), _pad_dim1_min2(combat_obs["select_flt"]), combat_obs["n_select"],
+                combat_obs["hp_cur_flt"], combat_obs["hp_max_flt"], combat_obs["res_flt"],
+                _pad_dim1_min2(combat_obs["rcounter_id"]), _pad_dim1_min2(combat_obs["rcounter_flt"]), combat_obs["n_rcounters"],
+                _pad_dim1_min2(combat_obs["potion_set_id"]), combat_obs["n_potions"],
+                _pad_dim1_min2(combat_obs["legal_verb"]), _pad_dim1_min2(combat_obs["legal_src"]), _pad_dim1_min2(combat_obs["legal_tgt"]), combat_obs["n_legal"],
+                combat_obs["pot_phys_id"], _pad_dim1_min2(combat_obs["legal_act_flt"]),
+            )
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                for a in c_args:
+                    _dynamo.mark_dynamic(a, 0)
+                for idx_d1 in (4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 18, 20, 21, 26, 27, 29, 31, 32, 33, 36):
+                    _dynamo.mark_dynamic(c_args[idx_d1], 1)
+                warmed.add(wkey)
+            b_tok, b_valid, r_tok, r_valid, a_tok, a_valid = comp_ct(*c_args)
+            orig_k = combat_obs["legal_verb"].shape[1]
+            if a_tok.shape[1] != orig_k:
+                a_tok = a_tok[:, :orig_k]
+                a_valid = a_valid[:, :orig_k]
+            B, NB, D = b_tok.shape
+            NR = r_tok.shape[1]
+            S = prefix.s_valid.shape[1]
+            K = a_tok.shape[1]
+        else:
+            b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(combat_obs)
+            r_tok, r_valid = self._build_resource_tokens(combat_obs)
+            B, NB, D = b_tok.shape
+            NR = r_tok.shape[1]
+            S = prefix.s_valid.shape[1]
+            dev = b_tok.device
 
-        B, NB, D = b_tok.shape
-        NR = r_tok.shape[1]
-        S = prefix.s_valid.shape[1]
-        dev = b_tok.device
+            verb = combat_obs["legal_verb"].long().clamp(0, 7)
+            src = combat_obs["legal_src"].long()
+            tgt = combat_obs["legal_tgt"].long()
+            K = verb.shape[1]
+            a_valid = _idx_valid(combat_obs["n_legal"].long(), K)
 
-        # Build atomic combat action tokens A_raw (no search features!)
-        verb = combat_obs["legal_verb"].long().clamp(0, 7)
-        src = combat_obs["legal_src"].long()
-        tgt = combat_obs["legal_tgt"].long()
-        K = verb.shape[1]
-        a_valid = _idx_valid(combat_obs["n_legal"].long(), K)
+            a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
+            is_play = (verb == 1) | (verb == 2)
+            is_pot = (verb == 3) | (verb == 4)
+            is_pick = (verb == 5)
+            has_tgt = (verb == 2) | (verb == 4)
 
-        a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
-
-        is_play = (verb == 1) | (verb == 2)
-        is_pot = (verb == 3) | (verb == 4)
-        is_pick = (verb == 5)
-        has_tgt = (verb == 2) | (verb == 4)
-
-        h_idx = src.clamp(0, max(0, hand_tok.shape[1] - 1))
-        h_g = hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D))
-        a_tok = a_tok + h_g * is_play.unsqueeze(-1)
-
-        p_slot = src.clamp(0, 4)
-        p_id = combat_obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
-        p_g = self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)
-        a_tok = a_tok + p_g * is_pot.unsqueeze(-1)
-
-        s_idx = src.clamp(0, max(0, sel_tok.shape[1] - 1))
-        s_g = sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D))
-        a_tok = a_tok + s_g * is_pick.unsqueeze(-1)
-
-        e_idx = tgt.clamp(0, max(0, enemy_tok.shape[1] - 1))
-        e_g = enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D))
-        a_tok = a_tok + e_g * has_tgt.unsqueeze(-1)
-        a_tok = a_tok + self.combat_act_flt_proj(combat_obs["legal_act_flt"].float())
+            h_idx = src.clamp(0, max(0, hand_tok.shape[1] - 1))
+            a_tok = a_tok + hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
+            p_slot = src.clamp(0, 4)
+            p_id = combat_obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+            a_tok = a_tok + (self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
+            s_idx = src.clamp(0, max(0, sel_tok.shape[1] - 1))
+            a_tok = a_tok + sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
+            e_idx = tgt.clamp(0, max(0, enemy_tok.shape[1] - 1))
+            a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
+            a_tok = a_tok + self.combat_act_flt_proj(combat_obs["legal_act_flt"].float())
 
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
@@ -1261,7 +1500,7 @@ class TeacherV2(nn.Module):
         import torch._dynamo as _dynamo
         import torch._inductor.config as _inductor_cfg
 
-        _dynamo.config.cache_size_limit = max(32, int(_dynamo.config.cache_size_limit))
+        _dynamo.config.cache_size_limit = max(128, int(_dynamo.config.cache_size_limit))
         # Work around PyTorch 2.8 Inductor tiling_utils.analyze_memory_coalescing PowByNatural assertion crash
         if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
             _inductor_cfg.triton.coalesce_tiling_analysis = False
@@ -1297,6 +1536,9 @@ class TeacherV2(nn.Module):
         self.__dict__["_compiled_upper_blocks"] = torch.compile(_upper_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_combat_blocks"] = torch.compile(_combat_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_fusion_blocks"] = torch.compile(_fusion_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_static_tok"] = torch.compile(self._build_static_tokens_compact_core, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_upper_tok"] = torch.compile(self._build_upper_dyn_core, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_combat_tok"] = torch.compile(self._build_combat_dyn_core, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_warmed"] = set()
 
     def disable_compiled_inference(self) -> None:
@@ -1305,16 +1547,19 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_upper_blocks", None)
         self.__dict__.pop("_compiled_combat_blocks", None)
         self.__dict__.pop("_compiled_fusion_blocks", None)
+        self.__dict__.pop("_compiled_static_tok", None)
+        self.__dict__.pop("_compiled_upper_tok", None)
+        self.__dict__.pop("_compiled_combat_tok", None)
         self.__dict__.pop("_compiled_warmed", None)
 
     def enable_compiled_training(self) -> None:
         """Attach training-mode torch.compile(dynamic=True) runners for MapDAGEncoderV2 and
-        TeacherV2 block loops (prefix, upper, combat, fusion) outside state_dict.
+        TeacherV2 full forward cores (prefix, upper, combat) + block loops outside state_dict.
         """
         import torch._dynamo as _dynamo
         import torch._inductor.config as _inductor_cfg
 
-        _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        _dynamo.config.cache_size_limit = max(128, int(_dynamo.config.cache_size_limit))
         if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
             _inductor_cfg.triton.coalesce_tiling_analysis = False
         comp_opts = {"shape_padding": False}
@@ -1359,6 +1604,15 @@ class TeacherV2(nn.Module):
         self.__dict__["_compiled_train_fusion_blocks"] = torch.compile(
             _fusion_blocks, dynamic=True, options=comp_opts,
         )
+        self.__dict__["_compiled_train_static_tok"] = torch.compile(
+            self._build_static_tokens_compact_core, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_upper_tok"] = torch.compile(
+            self._build_upper_dyn_core, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_combat_tok"] = torch.compile(
+            self._build_combat_dyn_core, dynamic=True, options=comp_opts,
+        )
         self.__dict__["_compiled_train_warmed"] = set()
 
     def disable_compiled_training(self) -> None:
@@ -1367,6 +1621,9 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_train_upper_blocks", None)
         self.__dict__.pop("_compiled_train_combat_blocks", None)
         self.__dict__.pop("_compiled_train_fusion_blocks", None)
+        self.__dict__.pop("_compiled_train_static_tok", None)
+        self.__dict__.pop("_compiled_train_upper_tok", None)
+        self.__dict__.pop("_compiled_train_combat_tok", None)
         self.__dict__.pop("_compiled_train_warmed", None)
 
     def split_combat_only_parameters(self) -> tuple[list[nn.Parameter], list[nn.Parameter]]:

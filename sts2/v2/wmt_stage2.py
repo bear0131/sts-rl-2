@@ -521,12 +521,14 @@ def _eval_deferred_exit_records(
     if not exit_records:
         return
     flat_obs = _flatten_obs_dicts([rec["obs"] for rec in exit_records])
+    flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
     pref_refs = np.concatenate([np.asarray(rec["pref_refs"], dtype=np.int32) for rec in exit_records], axis=0)
     slots_all = np.concatenate([np.asarray(rec["slots"], dtype=np.int32) for rec in exit_records], axis=0)
     ts_all = np.concatenate(
         [np.full(len(rec["slots"]), int(rec["t"]), dtype=np.int32) for rec in exit_records],
         axis=0,
     )
+    compact_map = bool(getattr(teacher, "compact_map_prefix", False))
     order = np.argsort(pref_refs, kind="mergesort")
     chunk_sz = max(1, int(micro_batch))
     for s0 in range(0, len(order), chunk_sz):
@@ -534,8 +536,8 @@ def _eval_deferred_exit_records(
         obs_np = _gather_flat_obs_np(flat_obs, idx)
         sub_refs = pref_refs[idx]
         uniq_refs, inv_raw = np.unique(sub_refs, return_inverse=True)
-        pref_np = _flatten_obs_dicts([round_prefixes[int(r)] for r in uniq_refs])
-        p_map_max = _map_max_len_np(pref_np)
+        pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
+        p_map_max = None if compact_map else _map_max_len_np(pref_np)
         obs_t = _to_device_dict(obs_np, device)
         pref_t = _to_device_dict(pref_np, device)
         inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
@@ -593,8 +595,9 @@ def _eval_deferred_critic_rollout(
         ts_c = np.concatenate([np.full(len(rec["slots"]), int(rec["t"]), dtype=np.int32) for rec in combat_records], axis=0)
         flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
         if flat_pref_obs:
+            n_prefixes = int(next(iter(flat_pref_obs.values())).shape[0])
             flat_pref_map = (
-                np.full(len(round_prefixes), 2, dtype=np.int32)
+                np.full(n_prefixes, 2, dtype=np.int32)
                 if getattr(critic, "compact_map_prefix", False)
                 else (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
             )
@@ -650,6 +653,7 @@ class TeacherPrefixBank:
         self.prefix_ref = np.full(num_envs, -1, dtype=np.int32)
         self.slot_s_len = np.ones(num_envs, dtype=np.int32)
         self.round_prefixes: list[dict[str, np.ndarray]] = []
+        self._prefix_count = 0
         self.s_cap = 0
         self.t_layers = 0
         self.t_kv: torch.Tensor | None = None
@@ -657,6 +661,7 @@ class TeacherPrefixBank:
 
     def reset_round_store(self) -> None:
         self.round_prefixes = []
+        self._prefix_count = 0
         self.prefix_ref.fill(-1)
         self.versions.fill(0)
 
@@ -699,18 +704,22 @@ class TeacherPrefixBank:
     ) -> None:
         if len(slots) == 0:
             return
-        stale = [
-            int(s)
-            for s in slots
-            if versions[s] != self.versions[s] or self.t_kv is None or (store_cpu and self.prefix_ref[s] < 0)
-        ]
-        if not stale:
+        if self.t_kv is None:
+            stale_arr = np.asarray(slots, dtype=np.int32)
+        else:
+            mask = versions[slots] != self.versions[slots]
+            if store_cpu:
+                mask = mask | (self.prefix_ref[slots] < 0)
+            if not mask.any():
+                return
+            stale_arr = np.asarray(slots[mask], dtype=np.int32)
+        if len(stale_arr) == 0:
             return
-        stale_arr = np.array(stale, dtype=np.int32)
         pref_np = env.encode_static_prefixes(stale_arr)
-        p_map_max = _map_max_len_np(pref_np)
+        compact_map = bool(getattr(teacher, "compact_map_prefix", False))
+        p_map_max = None if compact_map else _map_max_len_np(pref_np)
         true_lens_np = _prefix_true_lens_np(
-            pref_np, p_map_max, compact_map_prefix=bool(getattr(teacher, "compact_map_prefix", False))
+            pref_np, p_map_max, compact_map_prefix=compact_map
         )
         pref_t = _to_device_dict(pref_np, self.device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -725,11 +734,13 @@ class TeacherPrefixBank:
         self.t_kv[idx, :, :, :new_s] = kv_stack
         self.slot_s_len[stale_arr] = np.minimum(true_lens_np, new_s)
 
-        for pos, s in enumerate(stale):
-            self.versions[s] = versions[s]
-            if store_cpu:
-                self.prefix_ref[s] = len(self.round_prefixes)
-                self.round_prefixes.append({k: v[pos : pos + 1] for k, v in pref_np.items()})
+        self.versions[stale_arr] = versions[stale_arr]
+        if store_cpu:
+            base_ref = self._prefix_count
+            n_st = len(stale_arr)
+            self.prefix_ref[stale_arr] = np.arange(base_ref, base_ref + n_st, dtype=np.int32)
+            self._prefix_count = base_ref + n_st
+            self.round_prefixes.append(pref_np)
 
     def gather_teacher(self, slots: np.ndarray) -> PrefixCache:
         idx = torch.as_tensor(slots, dtype=torch.long, device=self.device)
@@ -1077,6 +1088,15 @@ def build_critic_optimizers(
     )
 
 
+def _sample_categorical_gumbel(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.Tensor:
+    """Exact Gumbel-max categorical sampling from row-normalized log_probs (max legal <= 0)."""
+    g = -torch.empty_like(log_probs).exponential_().clamp_min_(1e-20).log_()
+    scores = (log_probs + g).masked_fill(~legal_mask, float("-inf"))
+    has_legal = legal_mask.any(dim=-1)
+    choice = scores.argmax(dim=-1)
+    return torch.where(has_legal, choice, torch.zeros_like(choice))
+
+
 @torch.no_grad()
 def run_stage2_combat_batch(
     env: C.VecStsEnv,
@@ -1122,7 +1142,7 @@ def run_stage2_combat_batch(
         if deterministic:
             a_slots = root_prior_all.argmax(dim=-1)
         else:
-            a_slots = torch.distributions.Categorical(logits=root_prior_all, validate_args=False).sample()
+            a_slots = _sample_categorical_gumbel(prior_lp_all, t_out["legal_mask"])
         lp_sel = prior_lp_all.gather(1, a_slots.unsqueeze(-1)).squeeze(-1)
         # Single coalesced D2H transfer for (value, logp, action_slot) instead of 3 separate syncs
         packed = torch.stack([t_out["value"].float(), lp_sel, a_slots.float()], dim=0).cpu().numpy()
@@ -1725,9 +1745,14 @@ def ppo_update_teacher_stage2(
         critic is None or critic is teacher or bool(getattr(critic, "compact_map_prefix", False))
     )
     flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
+    n_prefixes = int(next(iter(flat_pref_obs.values())).shape[0]) if flat_pref_obs else 0
     if flat_pref_obs:
-        flat_pref_map_lens = (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
-        eff_pref_map_lens = np.full(len(round_prefixes), 2, dtype=np.int32) if all_compact_map else flat_pref_map_lens
+        if all_compact_map:
+            flat_pref_map_lens = np.full(n_prefixes, 2, dtype=np.int32)
+            eff_pref_map_lens = flat_pref_map_lens
+        else:
+            flat_pref_map_lens = (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+            eff_pref_map_lens = flat_pref_map_lens
         prefix_s_lens = (
             1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + eff_pref_map_lens
         ).astype(np.int32).tolist()
@@ -1749,8 +1774,12 @@ def ppo_update_teacher_stage2(
             else np.zeros(upper_n, dtype=np.bool_)
         )
         flat_upper_pg_valid = (flat_upper_obs["n_legal"] >= 2) & (~flat_upper_trunc)
-        flat_upper_map_lens = (flat_upper_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
-        eff_upper_map_lens = np.full(upper_n, 2, dtype=np.int32) if all_compact_map else flat_upper_map_lens
+        if all_compact_map:
+            flat_upper_map_lens = np.full(upper_n, 2, dtype=np.int32)
+            eff_upper_map_lens = flat_upper_map_lens
+        else:
+            flat_upper_map_lens = (flat_upper_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+            eff_upper_map_lens = flat_upper_map_lens
         upper_seq_lens = (
             5
             + flat_upper_obs["n_deck"]
@@ -1810,7 +1839,7 @@ def ppo_update_teacher_stage2(
                     flat_combat_tprobs[off : off + b, :w] = tp
                 off += b
         combat_pref_arr = flat_combat_pref.tolist()
-        room_has_sel = np.zeros(max(1, len(round_prefixes)), dtype=np.int32)
+        room_has_sel = np.zeros(max(1, n_prefixes), dtype=np.int32)
         sel_prefs = flat_combat_pref[flat_combat_obs["n_select"] > 0]
         if sel_prefs.size > 0:
             room_has_sel[sel_prefs] = 1
@@ -1992,24 +2021,10 @@ def ppo_update_teacher_stage2(
             # 1. Upper microbatches (Actor; plus shared Critic when not decoupled)
             t0 = time.perf_counter()
             if g_upper_actor:
-                pin_host = device.type == "cuda"
-
-                def _pin_dict(d: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
-                    return {k: torch.from_numpy(v).pin_memory() for k, v in d.items()}
-
                 def _prep_upper(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
-                    u_map_max = max(1, int(flat_upper_map_lens[idx_arr].max()))
-                    if pin_host:
-                        return (
-                            len(chunk), u_map_max, _pin_dict(obs_np),
-                            torch.from_numpy(flat_upper_act[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_upper_old_lp[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_upper_adv[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_upper_ret[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_upper_pg_valid[idx_arr].astype(np.float32, copy=False)).pin_memory(),
-                        )
+                    u_map_max = None if all_compact_map else max(1, int(flat_upper_map_lens[idx_arr].max()))
                     return (
                         len(chunk), u_map_max, obs_np,
                         flat_upper_act[idx_arr], flat_upper_old_lp[idx_arr],
@@ -2029,12 +2044,12 @@ def ppo_update_teacher_stage2(
                     else:
                         prepped = _prep_upper(chunk)
                     B_u, u_map_max, obs_np, act_np, old_lp_np, adv_np, ret_np, pg_v_np = prepped
-                    obs_t = _to_device_dict(obs_np, device, non_blocking=pin_host)
-                    act_t = (act_np if isinstance(act_np, torch.Tensor) else torch.from_numpy(act_np)).to(device=device, non_blocking=pin_host)
-                    old_lp = (old_lp_np if isinstance(old_lp_np, torch.Tensor) else torch.from_numpy(old_lp_np)).to(device=device, non_blocking=pin_host)
-                    adv_t = (adv_np if isinstance(adv_np, torch.Tensor) else torch.from_numpy(adv_np)).to(device=device, non_blocking=pin_host)
-                    ret_t = (ret_np if isinstance(ret_np, torch.Tensor) else torch.from_numpy(ret_np)).to(device=device, non_blocking=pin_host)
-                    pg_mask = (pg_v_np if isinstance(pg_v_np, torch.Tensor) else torch.from_numpy(pg_v_np)).to(device=device, non_blocking=pin_host)
+                    obs_t = _to_device_dict(obs_np, device)
+                    act_t = torch.from_numpy(act_np).to(device=device)
+                    old_lp = torch.from_numpy(old_lp_np).to(device=device)
+                    adv_t = torch.from_numpy(adv_np).to(device=device)
+                    ret_t = torch.from_numpy(ret_np).to(device=device)
+                    pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
@@ -2077,35 +2092,18 @@ def ppo_update_teacher_stage2(
             # 2. Combat microbatches (Actor; plus shared Critic when not decoupled)
             t0 = time.perf_counter()
             if g_combat_actor:
-                pin_host_c = device.type == "cuda"
-
-                def _pin_dict_c(d: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
-                    return {k: torch.from_numpy(v).pin_memory() for k, v in d.items()}
-
                 def _prep_combat(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
                     pref_refs = flat_combat_pref[idx_arr]
                     uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
                     pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
-                    p_map_max = max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                    p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
                     srch_np = flat_combat_searched[idx_arr]
                     tp_np = None
                     if flat_combat_tprobs is not None and srch_np.any():
                         max_leg = obs_np["legal_action_id"].shape[1]
                         tp_np = flat_combat_tprobs[idx_arr, :max_leg]
-                    if pin_host_c:
-                        return (
-                            len(chunk), _pin_dict_c(obs_np), _pin_dict_c(pref_np),
-                            torch.from_numpy(inv_raw.astype(np.int64, copy=False)).pin_memory(), p_map_max,
-                            torch.from_numpy(flat_combat_act[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_combat_pg_lp[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_combat_adv[idx_arr]).pin_memory(),
-                            torch.from_numpy(flat_combat_ret[idx_arr]).pin_memory(),
-                            torch.from_numpy(srch_np).pin_memory(),
-                            torch.from_numpy(flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False)).pin_memory(),
-                            torch.from_numpy(tp_np).pin_memory() if tp_np is not None else None,
-                        )
                     return (
                         len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
                         flat_combat_act[idx_arr], flat_combat_pg_lp[idx_arr],
@@ -2126,15 +2124,15 @@ def ppo_update_teacher_stage2(
                     else:
                         prepped = _prep_combat(chunk)
                     B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np, adv_np, ret_np, srch_np, pg_v_np, tp_np = prepped
-                    obs_t = _to_device_dict(obs_np, device, non_blocking=pin_host_c)
-                    pref_t = _to_device_dict(pref_np, device, non_blocking=pin_host_c)
-                    inv_t = (inv_np if isinstance(inv_np, torch.Tensor) else torch.from_numpy(inv_np)).to(device=device, non_blocking=pin_host_c)
-                    act_t = (act_np if isinstance(act_np, torch.Tensor) else torch.from_numpy(act_np)).to(device=device, non_blocking=pin_host_c)
-                    old_lp = (old_lp_np if isinstance(old_lp_np, torch.Tensor) else torch.from_numpy(old_lp_np)).to(device=device, non_blocking=pin_host_c)
-                    adv_t = (adv_np if isinstance(adv_np, torch.Tensor) else torch.from_numpy(adv_np)).to(device=device, non_blocking=pin_host_c)
-                    ret_t = (ret_np if isinstance(ret_np, torch.Tensor) else torch.from_numpy(ret_np)).to(device=device, non_blocking=pin_host_c)
-                    searched_t = (srch_np if isinstance(srch_np, torch.Tensor) else torch.from_numpy(srch_np)).to(device=device, non_blocking=pin_host_c)
-                    pg_mask = (pg_v_np if isinstance(pg_v_np, torch.Tensor) else torch.from_numpy(pg_v_np)).to(device=device, non_blocking=pin_host_c)
+                    obs_t = _to_device_dict(obs_np, device)
+                    pref_t = _to_device_dict(pref_np, device)
+                    inv_t = torch.from_numpy(inv_np).to(device=device)
+                    act_t = torch.from_numpy(act_np).to(device=device)
+                    old_lp = torch.from_numpy(old_lp_np).to(device=device)
+                    adv_t = torch.from_numpy(adv_np).to(device=device)
+                    ret_t = torch.from_numpy(ret_np).to(device=device)
+                    searched_t = torch.from_numpy(srch_np).to(device=device)
+                    pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
@@ -2172,7 +2170,7 @@ def ppo_update_teacher_stage2(
 
                     dist_loss = lp_all.new_zeros(B_c)
                     if tp_np is not None and prior_distill_coef > 0.0:
-                        tgt_p = (tp_np if isinstance(tp_np, torch.Tensor) else torch.from_numpy(tp_np)).to(device=device, non_blocking=pin_host_c)
+                        tgt_p = (tp_np if isinstance(tp_np, torch.Tensor) else torch.from_numpy(tp_np)).to(device=device)
                         smask = lmask.float()
                         tgt_norm = tgt_p * smask
                         tgt_norm = tgt_norm / tgt_norm.sum(dim=-1, keepdim=True).clamp_min(1e-8)
@@ -3628,6 +3626,8 @@ def main() -> None:
             ctrl.eval()
 
             c_enc_s = c_u_s = c_c_s = c_e_s = c_pref_s = c_step_s = 0.0
+            compact_map_t = bool(getattr(teacher, "compact_map_prefix", False))
+            pure_nosearch_step = (args.w_max <= 0) or (not use_search_now)
             for t in range(H):
                 phases, versions, _, _, _ = env.get_phases_and_versions()
                 phases_buf[t] = phases
@@ -3638,37 +3638,31 @@ def main() -> None:
                 c_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
                 e_slots = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
 
-                # Single coalesced prefix sync for all combat + exit slots this step
+                # Single coalesced prefix sync for all combat + exit slots this step (no CPU-GPU sync!)
                 if len(c_slots) > 0 or len(e_slots) > 0:
                     t0 = time.perf_counter()
                     ce_slots = c_slots if len(e_slots) == 0 else (e_slots if len(c_slots) == 0 else np.concatenate([e_slots, c_slots]))
                     pbank.sync_slots(env, teacher, ce_slots, versions, use_bf16, store_cpu=True)
                     c_pref_s += time.perf_counter() - t0
 
+                uo = None
+                u_pack_gpu = None
                 if len(u_slots) > 0:
                     t0 = time.perf_counter()
                     uo = env.encode_upper_batch(u_slots)
-                    u_map_max = _map_max_len_np(uo)
+                    u_map_max = None if compact_map_t else _map_max_len_np(uo)
                     c_enc_s += time.perf_counter() - t0
                     t0 = time.perf_counter()
                     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         u_out = teacher.forward_upper(_to_device_dict(uo, device), map_max_len=u_map_max)
                     u_logits = u_out["logits"].float()
                     u_lp_all = F.log_softmax(u_logits, dim=-1)
-                    u_choice = torch.distributions.Categorical(logits=u_logits, validate_args=False).sample()
+                    u_choice = _sample_categorical_gumbel(u_lp_all, u_out["legal_mask"])
                     u_lp_t = u_lp_all.gather(1, u_choice.unsqueeze(-1)).squeeze(-1)
-                    u_pack = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0).cpu().numpy()
-                    u_val_np = u_pack[0].astype(np.float32, copy=False)
-                    u_lp = u_pack[1].astype(np.float32, copy=False)
-                    u_choice_np = u_pack[2].astype(np.int32, copy=False)
+                    u_pack_gpu = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0)
                     c_u_s += time.perf_counter() - t0
-                    actions[u_slots] = uo["legal_action_id"][np.arange(len(u_slots)), u_choice_np]
-                    v_step[u_slots] = u_val_np
-                    upper_multi_buf[t, u_slots] = uo["n_legal"] >= 2
-                    upper_records.append({
-                        "t": t, "slots": u_slots, "obs": uo, "act": u_choice_np, "old_lp": u_lp,
-                    })
 
+                # Overlap CPU exit + combat encoding while GPU executes encode_prefix + forward_upper!
                 if len(e_slots) > 0:
                     t0 = time.perf_counter()
                     e_obs_np = env.encode_exit_batch(e_slots)
@@ -3677,33 +3671,105 @@ def main() -> None:
                         "t": t, "slots": e_slots, "pref_refs": pbank.prefix_ref[e_slots].copy(), "obs": e_obs_np,
                     })
 
+                co = None
+                c_pack_gpu = None
                 if len(c_slots) > 0:
+                    if pure_nosearch_step:
+                        t0 = time.perf_counter()
+                        co = env.encode_combat_batch(c_slots)
+                        c_enc_s += time.perf_counter() - t0
+                        t0 = time.perf_counter()
+                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            c_out = teacher.forward_combat_prior(pbank.gather_teacher(c_slots), _to_device_dict(co, device))
+                        c_logits = c_out["prior_logits"].float()
+                        c_lp_all = F.log_softmax(c_logits, dim=-1)
+                        c_choice = _sample_categorical_gumbel(c_lp_all, c_out["legal_mask"])
+                        c_lp_t = c_lp_all.gather(1, c_choice.unsqueeze(-1)).squeeze(-1)
+                        c_pack_gpu = torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0)
+                        c_c_s += time.perf_counter() - t0
+                    else:
+                        t0 = time.perf_counter()
+                        w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32) if in_wmt_warmup else None
+                        cres = run_stage2_combat_batch(
+                            env, pool, pbank, teacher, ctrl, c_slots,
+                            w_max=(args.w_max if use_search_now else 0),
+                            k_wave=args.k_wave, eta=cur_eta, nonce_counter=nonce_counter,
+                            device=device, use_bf16=use_bf16, deterministic=False,
+                            w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
+                            eval_stats=(r_stats if use_search_now else None),
+                        )
+                        c_c_s += time.perf_counter() - t0
+                        actions[c_slots] = cres["chosen_action_ids"]
+                        v_step[c_slots] = cres["root_v_np"]
+                        combat_multi_buf[t, c_slots] = cres["root_obs_np"]["n_legal"] >= 2
+                        wmt_records.extend(cres["records"])
+                        srch_f = cres["searched_flags"]
+                        combat_records.append({
+                            "t": t,
+                            "slots": c_slots,
+                            "pref_refs": pbank.prefix_ref[c_slots].copy(),
+                            "obs": cres["root_obs_np"],
+                            "act": cres["chosen_action_slots"],
+                            "old_lp": cres["prior_action_logps"],
+                            "beh_lp": cres["behavior_action_logps"],
+                            "searched": srch_f,
+                            "target_probs": cres["commit_probs_all"] if srch_f.any() else None,
+                        })
+
+                # Coalesced D2H sync once per step (upper is already complete on GPU while combat ran!)
+                if u_pack_gpu is not None and c_pack_gpu is not None:
                     t0 = time.perf_counter()
-                    w_min_arr = rng_np.integers(0, min(args.w_max, 2) + 1, size=B, dtype=np.int32) if in_wmt_warmup else None
-                    cres = run_stage2_combat_batch(
-                        env, pool, pbank, teacher, ctrl, c_slots,
-                        w_max=(args.w_max if use_search_now else 0),
-                        k_wave=args.k_wave, eta=cur_eta, nonce_counter=nonce_counter,
-                        device=device, use_bf16=use_bf16, deterministic=False,
-                        w_min_arr=w_min_arr, record_traces=use_search_now, step_t=t,
-                        eval_stats=(r_stats if use_search_now else None),
-                    )
+                    n_u = len(u_slots)
+                    both_pack = torch.cat([u_pack_gpu, c_pack_gpu], dim=1).cpu().numpy()
+                    u_pack = both_pack[:, :n_u]
+                    c_pack = both_pack[:, n_u:]
                     c_c_s += time.perf_counter() - t0
-                    actions[c_slots] = cres["chosen_action_ids"]
-                    v_step[c_slots] = cres["root_v_np"]
-                    combat_multi_buf[t, c_slots] = cres["root_obs_np"]["n_legal"] >= 2
-                    wmt_records.extend(cres["records"])
-                    srch_f = cres["searched_flags"]
+                else:
+                    if u_pack_gpu is not None:
+                        t0 = time.perf_counter()
+                        u_pack = u_pack_gpu.cpu().numpy()
+                        c_u_s += time.perf_counter() - t0
+                    if c_pack_gpu is not None:
+                        t0 = time.perf_counter()
+                        c_pack = c_pack_gpu.cpu().numpy()
+                        c_c_s += time.perf_counter() - t0
+
+                if u_pack_gpu is not None:
+                    assert uo is not None
+                    u_val_np = u_pack[0].astype(np.float32, copy=False)
+                    u_lp = u_pack[1].astype(np.float32, copy=False)
+                    u_choice_np = u_pack[2].astype(np.int32, copy=False)
+                    actions[u_slots] = uo["legal_action_id"][np.arange(len(u_slots)), u_choice_np]
+                    v_step[u_slots] = u_val_np
+                    upper_multi_buf[t, u_slots] = uo["n_legal"] >= 2
+                    upper_records.append({
+                        "t": t, "slots": u_slots, "obs": uo, "act": u_choice_np, "old_lp": u_lp,
+                    })
+
+                if c_pack_gpu is not None:
+                    assert co is not None
+                    c_val_np = c_pack[0].astype(np.float32, copy=False)
+                    c_lp = c_pack[1].astype(np.float32, copy=False)
+                    c_choice_np = c_pack[2].astype(np.int32, copy=False)
+                    c_n_leg = co["n_legal"]
+                    c_leg_ids = co["legal_action_id"]
+                    actions[c_slots] = np.where(
+                        c_n_leg > 0,
+                        c_leg_ids[np.arange(len(c_slots)), np.clip(c_choice_np, 0, c_leg_ids.shape[1] - 1)],
+                        0,
+                    ).astype(np.int32, copy=False)
+                    v_step[c_slots] = c_val_np
+                    combat_multi_buf[t, c_slots] = c_n_leg >= 2
                     combat_records.append({
                         "t": t,
                         "slots": c_slots,
                         "pref_refs": pbank.prefix_ref[c_slots].copy(),
-                        "obs": cres["root_obs_np"],
-                        "act": cres["chosen_action_slots"],
-                        "old_lp": cres["prior_action_logps"],
-                        "beh_lp": cres["behavior_action_logps"],
-                        "searched": srch_f,
-                        "target_probs": cres["commit_probs_all"] if srch_f.any() else None,
+                        "obs": co,
+                        "act": c_choice_np,
+                        "old_lp": c_lp,
+                        "beh_lp": c_lp.copy(),
+                        "searched": np.zeros(len(c_slots), dtype=bool),
+                        "target_probs": None,
                     })
 
                 t0 = time.perf_counter()
@@ -3906,6 +3972,8 @@ def main() -> None:
             combat_records.clear()
             exit_records.clear()
             pbank.round_prefixes = []
+            pbank._prefix_count = 0
+            pbank.prefix_ref.fill(-1)
             g_dist_buf = None
             if r % 20 == 0 or r == args.rounds:
                 _release_host_memory()
