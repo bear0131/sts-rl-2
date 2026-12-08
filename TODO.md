@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（当前无待回复留言；最新已闭环：[USER-af25b7e3](worklog/2026-12-08.md#reply-user-af25b7e3) · [USER-5cbf979d](worklog/2026-12-08.md#reply-user-5cbf979d) · [USER-decaf615](worklog/2026-12-08.md#reply-user-decaf615) · [USER-59eaca39](worklog/2026-12-08.md#reply-user-59eaca39) · [USER-07a7ff65](worklog/2026-12-08.md#reply-user-07a7ff65) · [USER-042cc6c5](worklog/2026-12-08.md#reply-user-042cc6c5) · [USER-42b12540](worklog/2026-12-08.md#reply-user-42b12540)）
+- [USER-78a4487b-b420-40a4-b3c0-86092f767c12](worklog/2026-12-08.md#user-78a4487b-b420-40a4-b3c0-86092f767c12)
+
+  > 在监控里补上 v22 之前的轨迹，最早需要到 agy 接手
 
 ## 训练与工程待办
 
