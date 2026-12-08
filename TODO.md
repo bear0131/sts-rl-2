@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-ab4e36aa-d02b-43da-8c90-cf9a36280af5** · [用户留言](worklog/2026-12-09.md#user-ab4e36aa-d02b-43da-8c90-cf9a36280af5)
+
+> 我觉得至少需要达到一个 5w env steps / s 的速度，为此可以把模型大小缩小到 4 层（不过目前并没有测量过小的模型大小的效果）
+
 **USER-e9ae8f69-ef14-46aa-a726-16485df8cbe4** · [用户留言](worklog/2026-12-09.md#user-e9ae8f69-ef14-46aa-a726-16485df8cbe4)
 
 > 应当考虑一下扩大 macrobatch 和 env 数量的收益
