@@ -193,8 +193,11 @@ def run_value_economics_probes(
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_ok):
             t_pref = agent.teacher.encode_prefix(pref_t)
             t_v = agent.teacher.forward_exit(t_pref, ex_t)
-            s_pref = agent.student.project_static_kv(t_pref)
-            s_v = agent.student.forward_exit(s_pref, ex_t)
+            if getattr(agent, "_teacher_only", False):
+                s_v = torch.full_like(t_v, float("nan"))
+            else:
+                s_pref = agent.student.project_static_kv(t_pref)
+                s_v = agent.student.forward_exit(s_pref, ex_t)
         return t_v.float().cpu().numpy(), s_v.float().cpu().numpy()
 
     def build_act_env(act: int, enc_id: int, hp: int, gold: int, add_midgame_deck: bool) -> C.VecStsEnv:
@@ -338,8 +341,13 @@ def run_value_economics_probes(
     # --- 6. SearchNet Surrogate Fidelity & SNR Summary ---
     t_cat = np.concatenate(all_t_vals)
     s_cat = np.concatenate(all_s_vals)
-    mae = float(np.mean(np.abs(s_cat - t_cat)))
-    corr = float(np.corrcoef(t_cat, s_cat)[0, 1]) if t_cat.std() > 1e-8 and s_cat.std() > 1e-8 else 0.0
+    teacher_only = bool(getattr(agent, "_teacher_only", False))
+    mae = float("nan") if teacher_only else float(np.mean(np.abs(s_cat - t_cat)))
+    corr = (
+        float("nan")
+        if teacher_only
+        else (float(np.corrcoef(t_cat, s_cat)[0, 1]) if t_cat.std() > 1e-8 and s_cat.std() > 1e-8 else 0.0)
+    )
     t_hp2 = hp_regimes["act2_hp_45_vs_35"]["mean"]
     t_hp2_low = hp_regimes["act2_hp_25_vs_15"]["mean"]
     t_hp2_hi = hp_regimes["act2_hp_65_vs_55"]["mean"]
@@ -356,8 +364,8 @@ def run_value_economics_probes(
             "act2_hp_convexity_ratio": float(t_hp2_low / t_hp2_hi) if t_hp2_hi > 1e-7 else float("nan"),
             "student_exit_mae_vs_teacher": mae,
             "student_exit_corr_vs_teacher": corr,
-            "surrogate_snr_act2_hp10": float(t_hp2 / max(1e-6, mae)),
-            "surrogate_snr_act2_pot": float(act2_res["act2_potion_fire"]["mean"] / max(1e-6, mae)),
+            "surrogate_snr_act2_hp10": float("nan") if teacher_only else float(t_hp2 / max(1e-6, mae)),
+            "surrogate_snr_act2_pot": float("nan") if teacher_only else float(act2_res["act2_potion_fire"]["mean"] / max(1e-6, mae)),
         },
     }
 
@@ -458,8 +466,11 @@ def run_indist_act2_value_economics(
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_ok):
             tp = ag.teacher.encode_prefix(pr)
             tv = ag.teacher.forward_exit(tp, ex)
-            sp = ag.student.project_static_kv(tp)
-            sv = ag.student.forward_exit(sp, ex)
+            if getattr(ag, "_teacher_only", False):
+                sv = torch.full_like(tv, float("nan"))
+            else:
+                sp = ag.student.project_static_kv(tp)
+                sv = ag.student.forward_exit(sp, ex)
         return tv.float().cpu().numpy(), sv.float().cpu().numpy()
 
     results: dict[str, object] = {"captured_u2": cnt_u2, "captured_e2": cnt_e2, "checkpoints": {}}
@@ -542,8 +553,8 @@ def run_indist_act2_value_economics(
             )
             row["act2_exit_snr"] = {
                 "teacher_v_mean": float(t0.mean()),
-                "student_mae": mae,
-                "snr_hp10": float(th45 / max(1e-6, mae)),
+                "student_mae": float("nan") if getattr(ag, "_teacher_only", False) else mae,
+                "snr_hp10": float("nan") if getattr(ag, "_teacher_only", False) else float(th45 / max(1e-6, mae)),
                 "t_hp45": th45, "s_hp45": sh45,
                 "t_hp25": th25, "s_hp25": sh25,
                 "t_pot": tpt, "s_pot": spt,
@@ -559,7 +570,8 @@ def _load_agent_for_probes(
     *,
     character: str | None = None,
 ) -> tuple[AgentV2, str]:
-    agent, _, _, char = load_v2_checkpoint_agent(ckpt_path, device, character=character)
+    agent, ckpt, _, char = load_v2_checkpoint_agent(ckpt_path, device, character=character, allow_teacher_only=True)
+    agent._teacher_only = bool(ckpt.get("_teacher_only", False))
     return agent, char
 
 

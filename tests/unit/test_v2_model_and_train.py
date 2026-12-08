@@ -831,11 +831,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
         )
         a_clean = AgentV2(clean_mcfg)
 
-        # 1) Small-variance embeddings: ||role_emb|| and ||card_emb|| are O(0.2-0.3)
-        self.assertLess(float(a_clean.teacher.role_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
-        self.assertLess(float(a_clean.teacher.card_emb.weight.detach().norm(dim=-1).mean().item()), 0.5)
+        # 1) V2-MRI-RESCALE O(1) embeddings: per-element RMS matches embed_std=0.25 (prevents block[0] norm1 explosion)
+        role_rms = float(a_clean.teacher.role_emb.weight.detach().pow(2).mean().sqrt().item())
+        card_rms = float(a_clean.teacher.card_emb.weight.detach().pow(2).mean().sqrt().item())
+        self.assertTrue(0.18 <= role_rms <= 0.35, f"role_emb RMS {role_rms:.4f} outside [0.18, 0.35]")
+        self.assertTrue(0.18 <= card_rms <= 0.35, f"card_emb RMS {card_rms:.4f} outside [0.18, 0.35]")
 
-        # 2) Deck upgrade signal ratio via SplitTokenProj
+        # 2) Deck upgrade signal ratio via SplitTokenProj (including card_meta_table when enabled)
         def _deck_upg_ratio(teacher) -> float:
             cid = torch.tensor([[10]])
             f0 = torch.zeros(1, 1, C.DECK_FLT_DIM)
@@ -843,8 +845,13 @@ class TestV2ModelAndTrain(unittest.TestCase):
             f1[0, 0, 0] = 0.2
             with torch.no_grad():
                 ce = teacher.card_emb(cid)
-                t0 = teacher.deck_proj(torch.cat([ce, f0], dim=-1)) + teacher.role_emb.weight[2]
-                t1 = teacher.deck_proj(torch.cat([ce, f1], dim=-1)) + teacher.role_emb.weight[2]
+                if teacher._card_meta_table is not None:
+                    f0_in = torch.cat([f0, teacher._card_meta_table[cid, torch.zeros_like(cid)]], dim=-1)
+                    f1_in = torch.cat([f1, teacher._card_meta_table[cid, torch.ones_like(cid)]], dim=-1)
+                else:
+                    f0_in, f1_in = f0, f1
+                t0 = teacher.deck_proj(torch.cat([ce, f0_in], dim=-1)) + teacher.role_emb.weight[teacher.ROLE_DECK]
+                t1 = teacher.deck_proj(torch.cat([ce, f1_in], dim=-1)) + teacher.role_emb.weight[teacher.ROLE_DECK]
                 return float((t1 - t0).norm().item() / t0.norm().item())
 
         self.assertGreater(_deck_upg_ratio(a_clean.teacher), 0.30)
@@ -1538,6 +1545,92 @@ class TestV2ModelAndTrain(unittest.TestCase):
         finally:
             for ring in rings:
                 ring.close()
+
+    def test_hl_gauss_student_parity_128bin_and_unified_checkpoint_loader(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from sts2.v2.evaluate import evaluate_checkpoint
+        from sts2.v2.model import load_v2_checkpoint_agent
+
+        torch.manual_seed(123)
+        mcfg = ModelConfig(
+            d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
+            student_d=64, student_layers=2, student_heads=2, student_ffn=128,
+            compact_map_prefix=True,
+            value_n_bins=128, value_symlog_scale=0.0, value_v_max=1.85, value_sigma_ratio=1.25,
+        )
+        agent = AgentV2(mcfg)
+        # 1) Teacher & Student HL-Gauss schemas must match identically (prevents silent symlog/linear KL corruption!)
+        self.assertEqual(agent.teacher.value_head.schema_id, agent.student.value_head.schema_id)
+        self.assertEqual(agent.teacher.value_head.schema_id, agent.student.exit_value_head.schema_id)
+        self.assertEqual(agent.student.value_head.fc2.out_features, 128)
+        self.assertAlmostEqual(agent.student.value_head.sigma_ratio, 1.25, places=6)
+
+        # 2) SearchNetV2.blocks and TeacherV2.fusion_blocks must carry 1/sqrt(2*L) res_scale
+        for blk in agent.student.blocks:
+            w_rms = float(blk.proj.weight.detach().pow(2).mean().sqrt().item())
+            # Unscaled kaiming_uniform(-1/sqrt(64), 1/sqrt(64)) has rms = 1/sqrt(3*64) = 0.0722; res_scale(0.5) -> ~0.036
+            self.assertLess(w_rms, 0.055, f"SearchNetV2.blocks.proj not rescaled: rms={w_rms:.4f}")
+        for blk in agent.teacher.fusion_blocks:
+            w_rms = float(blk.proj.weight.detach().pow(2).mean().sqrt().item())
+            # Unscaled d=128 rms = 1/sqrt(3*128) = 0.0510; res_scale(0.5) -> ~0.0255
+            self.assertLess(w_rms, 0.038, f"TeacherV2.fusion_blocks.proj not rescaled: rms={w_rms:.4f}")
+
+        # 3) combat_card_meta_proj belongs to combat_only_parameters
+        combat_p, _ = agent.teacher.split_combat_only_parameters()
+        combat_ids = {id(p) for p in combat_p}
+        if agent.teacher.combat_card_meta_proj is not None:
+            self.assertIn(id(agent.teacher.combat_card_meta_proj.weight), combat_ids)
+
+        # 4) load_v2_checkpoint_agent loads BOTH 128-bin AgentV2 AND 128-bin Stage2 teacher-only checkpoints
+        with tempfile.TemporaryDirectory() as td:
+            p_agent = Path(td) / "agent128.pt"
+            torch.save({
+                "obs_version": int(C.OBS_VERSION),
+                "agent": agent.state_dict(),
+                "student_value_schema": agent.student.value_head.schema_id,
+                "config": {"character": "ironclad", "model": vars(mcfg)},
+            }, p_agent)
+            loaded_a, ck_a, m_a, ch_a = load_v2_checkpoint_agent(p_agent, torch.device("cpu"))
+            self.assertEqual(ch_a, "ironclad")
+            self.assertEqual(m_a.value_n_bins, 128)
+            self.assertAlmostEqual(m_a.value_sigma_ratio, 1.25, places=6)
+            self.assertFalse(ck_a.get("_teacher_only", False))
+            self.assertEqual(loaded_a.teacher.value_head.schema_id, loaded_a.student.value_head.schema_id)
+
+            # Fail closed on pre-alignment AgentV2 checkpoint with non-legacy teacher support & no student_value_schema
+            p_unattested = Path(td) / "agent128_legacy_unattested.pt"
+            torch.save({
+                "format": "sts2-v2-checkpoint-v1",
+                "obs_version": int(C.OBS_VERSION),
+                "agent": agent.state_dict(),
+                "config": {"character": "ironclad", "model": vars(mcfg)},
+            }, p_unattested)
+            with self.assertRaisesRegex(RuntimeError, "student_value_schema"):
+                load_v2_checkpoint_agent(p_unattested, torch.device("cpu"))
+
+            p_stage2 = Path(td) / "stage2_128.pt"
+            torch.save({
+                "obs_version": int(C.OBS_VERSION),
+                "teacher": agent.teacher.state_dict(),
+                "mcfg": vars(mcfg),
+            }, p_stage2)
+            with self.assertRaisesRegex(RuntimeError, "Teacher-only"):
+                load_v2_checkpoint_agent(p_stage2, torch.device("cpu"))
+            loaded_s2, ck_s2, m_s2, _ = load_v2_checkpoint_agent(
+                p_stage2, torch.device("cpu"), allow_teacher_only=True
+            )
+            self.assertTrue(ck_s2.get("_teacher_only", False))
+            self.assertEqual(m_s2.value_n_bins, 128)
+            self.assertAlmostEqual(m_s2.value_sigma_ratio, 1.25, places=6)
+            torch.testing.assert_close(
+                loaded_s2.teacher.value_head.fc2.weight,
+                agent.teacher.value_head.fc2.weight,
+            )
+            with self.assertRaisesRegex(RuntimeError, "Teacher-only"):
+                evaluate_checkpoint(
+                    p_stage2, mode="fixed-mcts", games=1, slots=1, seed=1, num_threads=1, device_str="cpu"
+                )
 
 
 if __name__ == "__main__":

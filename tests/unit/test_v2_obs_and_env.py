@@ -1276,6 +1276,24 @@ class TestV2ObsAndEnv(unittest.TestCase):
         # Defend (5 block) + Feel No Pain (3 block) = 8 block!
         self.assertAlmostEqual(float(cb2["legal_act_flt"][0, d_pos, 3]) * 50.0, 8.0, places=4)
 
+    @unittest.expectedFailure
+    def test_obs1015_6_upper_drinkable_potion_slot_invariance_v24(self) -> None:
+        """TODO V2-OBS24-POTION-SLOT: upper_obs_v21.h:146 writes physical belt slot i/5.0 into obj_flt[0]
+        for drinkable upper potions (kind==17), breaking OBS-1015.6 slot invariance in Block O / V(s).
+        """
+        env = C.VecStsEnv(2, ascension=20, base_seed=777, num_threads=1, character="ironclad")
+        fruit = C.potion_id_by_name("Fruit Juice")
+        assert fruit > 0, "Fruit Juice lookup failed"
+        # Advance both slots to MAP_SCREEN identically, then place single Fruit Juice in slot 0 vs slot 1
+        env.step_all(np.array([C.UPPER_NEOW + 0, C.UPPER_NEOW + 0], dtype=np.int32), False)
+        env.test_set_potions(0, [fruit, 0])
+        env.test_set_potions(1, [0, fruit])
+        uo = env.encode_upper_batch(np.array([0, 1], dtype=np.int32))
+        p0_idx = [j for j in range(int(uo["n_obj"][0])) if int(uo["obj_kind"][0, j]) == 17]
+        p1_idx = [j for j in range(int(uo["n_obj"][1])) if int(uo["obj_kind"][1, j]) == 17]
+        assert len(p0_idx) == 1 and len(p1_idx) == 1, f"expected 1 drinkable potion obj per slot, got {p0_idx}, {p1_idx}"
+        np.testing.assert_allclose(uo["obj_flt"][0, p0_idx[0]], uo["obj_flt"][1, p1_idx[0]], atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

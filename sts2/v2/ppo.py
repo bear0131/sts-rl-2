@@ -14,7 +14,7 @@ import torch.nn.functional as F
 
 import sts_v2_native as C
 from .config import TrainConfig
-from .model import AgentV2, PrefixCache
+from .model import AgentV2, FastRMSNorm, PrefixCache
 from .rollout import RolloutBatch
 
 
@@ -479,8 +479,11 @@ def _collate_prefixes(
 def build_optimizers(agent: AgentV2, cfg: TrainConfig) -> tuple[torch.optim.AdamW, PureFloat32Muon]:
     t_muon, s_muon, t_adam, s_adam = agent.split_param_groups()
     no_decay_ids: set[int] = set()
+    norm_types: tuple[type[nn.Module], ...] = (nn.Embedding, nn.LayerNorm, FastRMSNorm)
+    if hasattr(nn, "RMSNorm"):
+        norm_types = (*norm_types, nn.RMSNorm)
     for mod in agent.modules():
-        if isinstance(mod, (nn.Embedding, nn.LayerNorm)):
+        if isinstance(mod, norm_types):
             for p in mod.parameters(recurse=False):
                 no_decay_ids.add(id(p))
     for name, p in agent.named_parameters():
@@ -1010,11 +1013,11 @@ def update_agent(
                     ratio = torch.exp((new_lp - old_lp).clamp(-20.0, 20.0))
                     surr1 = adv_t * ratio
                     surr2 = adv_t * ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
-                    p_loss = -torch.minimum(surr1, surr2) * multi * cfg.upper_policy_weight
+                    p_loss = -torch.minimum(surr1, surr2) * multi
 
                     v_loss = agent.teacher.value_head.loss(out["value_logits"], tgt_v) * cfg.value_weight
                     ent = masked_entropy(logp_all, lmask) * multi
-                    fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight)
+                    fl_loss = universal_log_floor_loss(logp_all, lmask, cfg.log_floor_eps, cfg.log_floor_weight) * multi
 
                     # Optional universal 1-step Upper Lookahead KL distillation (Wish 3)
                     ula_loss = p_loss.new_zeros(B)
@@ -1030,11 +1033,12 @@ def update_agent(
                         n_ula_t = has_ula_t.sum()
                         kl_ula_sum_t = (kl_ula * has_ula_t).sum()
 
-                    total = (p_loss + v_loss - ent_coef * ent + fl_loss + ula_loss).sum() / denom
+                    actor_loss = (p_loss - ent_coef * ent + fl_loss) * cfg.upper_policy_weight
+                    total = (actor_loss + v_loss + ula_loss).sum() / denom
                     total.backward()
 
                     with torch.no_grad():
-                        m_gpu["policy_loss"] += p_loss.sum()
+                        m_gpu["policy_loss"] += (p_loss * cfg.upper_policy_weight).sum()
                         m_gpu["value_loss"] += v_loss.sum()
                         ent_sum = ent.sum()
                         m_gpu["entropy"] += ent_sum
@@ -1079,6 +1083,11 @@ def update_agent(
                 ).sum(dim=-1)
                 stu_pol_loss = cfg.student_policy_weight * kl_stu_pol * multi_loc
 
+                if agent.student.value_head.schema_id != agent.teacher.value_head.schema_id:
+                    raise RuntimeError(
+                        f"Student/Teacher HL-Gauss schema mismatch: "
+                        f"{agent.student.value_head.schema_id} != {agent.teacher.value_head.schema_id}"
+                    )
                 stu_val_t = agent.student.value_head.kl_to_teacher(s_out["value_logits"], t_v_logits_det_loc)
                 stu_val_r = agent.student.value_head.loss(s_out["value_logits"], tgt_v_loc)
                 mix = cfg.student_value_teacher_mix
@@ -1112,6 +1121,11 @@ def update_agent(
                         s_uniq_pref.gather(inv_t_loc), obs_t_loc, return_logits=True
                     )
 
+                if agent.student.exit_value_head.schema_id != agent.teacher.value_head.schema_id:
+                    raise RuntimeError(
+                        f"Student exit / Teacher HL-Gauss schema mismatch: "
+                        f"{agent.student.exit_value_head.schema_id} != {agent.teacher.value_head.schema_id}"
+                    )
                 s_ex_t = agent.student.exit_value_head.kl_to_teacher(s_ex_logits, ex_v_logits_det_loc)
                 s_ex_r = agent.student.exit_value_head.loss(s_ex_logits, tgt_v_loc)
                 mix = cfg.student_value_teacher_mix

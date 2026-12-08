@@ -525,6 +525,12 @@ class TeacherV2(nn.Module):
             with torch.no_grad():
                 blk.proj.weight.mul_(res_scale)
                 blk.w2.weight.mul_(res_scale)
+        if len(self.fusion_blocks) > 0:
+            fusion_res_scale = 1.0 / math.sqrt(2.0 * len(self.fusion_blocks))
+            for blk in self.fusion_blocks:
+                with torch.no_grad():
+                    blk.proj.weight.mul_(fusion_res_scale)
+                    blk.w2.weight.mul_(fusion_res_scale)
         # Match MapDAGEncoderV2 output scale to O(1) deck/relic token projections (~0.50 RMS)
         nn.init.normal_(self.map_dag.out_proj[-1].weight, mean=0.0, std=0.50 / math.sqrt(d))
         if self.map_dag.out_proj[-1].bias is not None:
@@ -1376,6 +1382,7 @@ class TeacherV2(nn.Module):
             "player_proj", "hand_proj", "enemy_slot_emb", "enemy_proj",
             "known_top_pos_emb", "known_top_proj", "stasis_proj",
             "pile_zone_emb", "pile_proj", "select_proj",
+            "combat_card_meta_proj",
             "combat_verb_emb", "combat_act_flt_proj", "pot_act_proj", "pot_slot_act_emb",
             "combat_prior_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head",
         )
@@ -1456,9 +1463,27 @@ class SearchNetV2(nn.Module):
         ])
         self.final_norm = FastRMSNorm(ds)
 
-        # Live-Combat & Post-Combat Exit Scalar Value Heads
-        self.value_head = HLGaussHead(d_in=ds * 2, d_hidden=ds)
-        self.exit_value_head = HLGaussHead(d_in=ds * 2, d_hidden=ds)
+        # Live-Combat & Post-Combat Exit Scalar Value Heads (strictly aligned to TeacherV2 HL-Gauss schema!)
+        v_n_bins = int(getattr(cfg, "value_n_bins", 64))
+        v_max = float(getattr(cfg, "value_v_max", 1.85))
+        v_sigma_ratio = float(getattr(cfg, "value_sigma_ratio", 0.75))
+        v_symlog = float(getattr(cfg, "value_symlog_scale", 0.0))
+        self.value_head = HLGaussHead(
+            d_in=ds * 2,
+            d_hidden=ds,
+            n_bins=v_n_bins,
+            v_max=v_max,
+            sigma_ratio=v_sigma_ratio,
+            symlog_scale=v_symlog,
+        )
+        self.exit_value_head = HLGaussHead(
+            d_in=ds * 2,
+            d_hidden=ds,
+            n_bins=v_n_bins,
+            v_max=v_max,
+            sigma_ratio=v_sigma_ratio,
+            symlog_scale=v_symlog,
+        )
 
         # Factorized Atomic Action Policy Head (scores ALL atomic (h,t)/(p,t) in 1 pass!)
         self.end_head = nn.Linear(ds, 1)
@@ -1485,6 +1510,13 @@ class SearchNetV2(nn.Module):
 
         self.select_head = nn.Linear(ds, 1)
         self.inv_sqrt_d = 1.0 / math.sqrt(ds)
+
+        # V2-MRI-RESCALE: scale Pre-Norm residual output projections by 1/sqrt(2*L)
+        stu_res_scale = 1.0 / math.sqrt(2.0 * max(1, self.n_layers))
+        for blk in self.blocks:
+            with torch.no_grad():
+                blk.proj.weight.mul_(stu_res_scale)
+                blk.w2.weight.mul_(stu_res_scale)
 
         _apply_clean_embed_and_proj_init(
             self,
@@ -1769,7 +1801,7 @@ class SearchNetV2(nn.Module):
         pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
         pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
 
-        x = torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1)  # [B, 5, ds]
+        x = _to_autocast_dtype(torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1))  # [B, 5, ds]
         Q = 5
         dyn_valid = torch.ones((B, Q), dtype=torch.bool, device=dev)
 
@@ -1916,11 +1948,11 @@ class SearchNetV2(nn.Module):
             SL = sel_id.shape[1]
             sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self.role_emb.weight[13]
             sel_valid = self._fast_idx_valid(obs["n_select"].long(), SL)
-            x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok, sel_tok], dim=1)
+            x = _to_autocast_dtype(torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok, sel_tok], dim=1))
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid, sel_valid], dim=1)
         else:
             SL = 0
-            x = torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1)
+            x = _to_autocast_dtype(torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1))
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid], dim=1)
 
         if isinstance(student_prefix, IndexedStudentPrefix):
@@ -2084,10 +2116,13 @@ def load_v2_checkpoint_agent(
     device: torch.device,
     *,
     character: str | None = None,
+    allow_teacher_only: bool = False,
 ) -> tuple[AgentV2, dict, ModelConfig, str]:
-    """Unified V2 checkpoint loader.
+    """Unified V2 checkpoint loader (supports AgentV2 and optional Stage-2 Teacher-only checkpoints).
 
-    Returns `(agent, ckpt, mcfg, resolved_character)` in eval mode.
+    Returns `(agent, ckpt, mcfg, resolved_character)` in eval mode. Stage-2 Teacher-only
+    checkpoints (`"teacher"` without `"agent"`/`"model"`) require `allow_teacher_only=True`,
+    set `ckpt["_teacher_only"] = True`, and leave `agent.student` untrained.
     """
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     ck_obs_v = ckpt.get("obs_version")
@@ -2096,12 +2131,82 @@ def load_v2_checkpoint_agent(
             f"Checkpoint schema mismatch for {ckpt_path}: checkpoint has obs_version=v{ck_obs_v}, "
             f"native is v{int(C.OBS_VERSION)}. Use the pinned v{ck_obs_v} commit for legacy checkpoints."
         )
+    teacher_only = ("agent" not in ckpt) and ("model" not in ckpt) and ("teacher" in ckpt)
+    if teacher_only:
+        if not allow_teacher_only:
+            raise RuntimeError(
+                f"Checkpoint {ckpt_path} is a Stage-2 Teacher-only checkpoint without a trained SearchNetV2 student; "
+                f"pass allow_teacher_only=True only for Teacher-only paths (e.g. no-search eval / upper_eval)."
+            )
+        if ckpt.get("critic") is not None:
+            raise RuntimeError(
+                f"Checkpoint {ckpt_path} is a decoupled-critic Stage-2 checkpoint whose actor value_head is frozen; "
+                f"use the Stage-2 decoupled critic loader instead of load_v2_checkpoint_agent."
+            )
+        t_sd = ckpt["teacher"]
+        vh_w = t_sd.get("value_head.fc2.weight")
+        if "value_head.bin_centers" in t_sd or vh_w is None or vh_w.ndim != 2 or int(vh_w.shape[0]) <= 0:
+            raise RuntimeError(
+                f"Checkpoint schema mismatch for {ckpt_path}: incompatible TeacherV2 value head "
+                f"(expected v{int(C.OBS_VERSION)} HLGaussHead)."
+            )
+        if "combat_act_flt_proj.weight" not in t_sd:
+            raise RuntimeError(
+                f"Checkpoint schema mismatch for {ckpt_path}: missing v{int(C.OBS_VERSION)} combat_act_flt_proj. "
+                f"Use the pinned v22 commit for legacy checkpoints."
+            )
+        char = (character or str(ckpt.get("character") or ckpt.get("config", {}).get("character", "ironclad"))).lower()
+        m_raw = dict(ckpt.get("mcfg") or ckpt.get("config", {}).get("model", {}))
+        if "budget_tiers" in m_raw:
+            m_raw["budget_tiers"] = tuple(tuple(x) for x in m_raw["budget_tiers"])
+        unknown_keys = sorted(k for k in m_raw if k not in ModelConfig.__dataclass_fields__)
+        if unknown_keys:
+            raise RuntimeError(
+                f"Checkpoint schema mismatch for {ckpt_path}: obsolete ModelConfig keys {unknown_keys}."
+            )
+        if m_raw.get("select_task_vocab") is None and "select_task_emb.weight" in t_sd:
+            m_raw["select_task_vocab"] = int(t_sd["select_task_emb.weight"].shape[0])
+        if m_raw.get("player_flt_dim") is None and "player_proj.flt_proj.weight" in t_sd:
+            m_raw["player_flt_dim"] = int(t_sd["player_proj.flt_proj.weight"].shape[1]) - 3
+        if m_raw.get("card_meta_dim") is None:
+            m_raw["card_meta_dim"] = (
+                int(t_sd["upper_obj_card_meta_proj.weight"].shape[1])
+                if "upper_obj_card_meta_proj.weight" in t_sd
+                else 0
+            )
+        if "value_n_bins" not in m_raw:
+            m_raw["value_n_bins"] = int(vh_w.shape[0])
+        elif int(m_raw["value_n_bins"]) != int(vh_w.shape[0]):
+            raise RuntimeError(
+                f"Checkpoint schema mismatch for {ckpt_path}: mcfg.value_n_bins={m_raw['value_n_bins']} "
+                f"!= weight rows {int(vh_w.shape[0])}."
+            )
+        # Match wmt_stage2.py legacy defaults when older Stage-2 mcfg omitted value support fields
+        if "value_symlog_scale" not in m_raw:
+            m_raw["value_symlog_scale"] = 0.20
+        if "value_v_max" not in m_raw:
+            m_raw["value_v_max"] = 2.05
+        if "value_sigma_ratio" not in m_raw:
+            m_raw["value_sigma_ratio"] = 0.75
+        mcfg = ModelConfig(**m_raw)
+        agent = AgentV2(mcfg).to(device)
+        agent.teacher.load_state_dict(t_sd, strict=True)
+        agent.eval()
+        ckpt["_teacher_only"] = True
+        return agent, ckpt, mcfg, char
+
     sd = ckpt["agent"] if "agent" in ckpt else ckpt["model"]
     vh_w = sd.get("teacher.value_head.fc2.weight")
-    if "teacher.value_head.bin_centers" in sd or vh_w is None or int(vh_w.shape[0]) != 64:
+    if "teacher.value_head.bin_centers" in sd or vh_w is None or vh_w.ndim != 2 or int(vh_w.shape[0]) <= 0:
         raise RuntimeError(
             f"Checkpoint schema mismatch for {ckpt_path}: incompatible value head "
-            f"(expected v{int(C.OBS_VERSION)} HLGaussHead(64)). Use the matching pinned commit for legacy checkpoints."
+            f"(expected v{int(C.OBS_VERSION)} HLGaussHead). Use the matching pinned commit for legacy checkpoints."
+        )
+    s_vh_w = sd.get("student.value_head.fc2.weight")
+    if s_vh_w is not None and int(s_vh_w.shape[0]) != int(vh_w.shape[0]):
+        raise RuntimeError(
+            f"Checkpoint schema mismatch for {ckpt_path}: teacher value_n_bins={int(vh_w.shape[0])} "
+            f"!= student value_n_bins={int(s_vh_w.shape[0])}. Use the pinned commit for legacy checkpoints."
         )
     if "teacher.combat_act_flt_proj.weight" not in sd:
         raise RuntimeError(
@@ -2128,12 +2233,42 @@ def load_v2_checkpoint_agent(
             if "teacher.upper_obj_card_meta_proj.weight" in sd
             else 0
         )
+    if "value_n_bins" not in m_raw:
+        m_raw["value_n_bins"] = int(vh_w.shape[0])
+    elif int(m_raw["value_n_bins"]) != int(vh_w.shape[0]):
+        raise RuntimeError(
+            f"Checkpoint schema mismatch for {ckpt_path}: model.value_n_bins={m_raw['value_n_bins']} "
+            f"!= weight rows {int(vh_w.shape[0])}."
+        )
     if "value_symlog_scale" not in m_raw:
         m_raw["value_symlog_scale"] = 0.20
     if "value_v_max" not in m_raw:
         m_raw["value_v_max"] = 2.05
+    if "value_sigma_ratio" not in m_raw:
+        m_raw["value_sigma_ratio"] = 0.75
     mcfg = ModelConfig(**m_raw)
+    # Fail closed if a pre-alignment train.py AgentV2 checkpoint had non-symlog Teacher paired with
+    # hardcoded symlog(0.20, v_max=2.05) Student (cannot decode Student logits on linear bin centers).
+    if "student_value_schema" not in ckpt and ckpt.get("format") == "sts2-v2-checkpoint-v1":
+        is_legacy_student_support = (
+            int(mcfg.value_n_bins) == 64
+            and abs(float(mcfg.value_symlog_scale) - 0.20) < 1e-6
+            and abs(float(mcfg.value_v_max) - 2.05) < 1e-6
+            and abs(float(mcfg.value_sigma_ratio) - 0.75) < 1e-6
+        )
+        if not is_legacy_student_support:
+            raise RuntimeError(
+                f"Checkpoint schema mismatch for {ckpt_path}: AgentV2 checkpoint uses non-legacy value support "
+                f"(bins={mcfg.value_n_bins}, symlog={mcfg.value_symlog_scale}, v_max={mcfg.value_v_max}, "
+                f"sigma_ratio={mcfg.value_sigma_ratio}) without 'student_value_schema' attestation; "
+                f"cannot safely decode legacy SearchNetV2 logits on mismatched bin centers."
+            )
     agent = AgentV2(mcfg).to(device)
+    if "student_value_schema" in ckpt and str(ckpt["student_value_schema"]) != agent.student.value_head.schema_id:
+        raise RuntimeError(
+            f"Checkpoint schema mismatch for {ckpt_path}: student_value_schema={ckpt['student_value_schema']!r} "
+            f"!= constructed {agent.student.value_head.schema_id!r}."
+        )
     agent.load_state_dict(sd, strict=True)
     agent.eval()
     return agent, ckpt, mcfg, char

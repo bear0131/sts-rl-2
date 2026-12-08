@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v32 live primary + v31/v30/v29/v28/v27/v26/v25b/v25/v24/v23/v22 historical comparisons)
+# Default Beijing Stage 2 runs (v33 live primary + v32/v31/v30/v29/v28/v27/v26/v25b/v25/v24/v23/v22 historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v33_600m_512h_128sl_ep2_mri_sr125",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v33_600m_512h_128sl_ep2_mri_sr125",
+        "label": "北京 v33 600M H=512+128槽/步+2ep+V2-MRI-RESCALE+sr1.25",
+        "short_name": "北京 v33 H512",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v32_600m_128h_ep3_mri_sr125",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v32_600m_128h_ep3_mri_sr125",
-        "label": "北京 v32 600M V2-MRI-RESCALE+sr1.25+3ep+cwf0.25",
-        "short_name": "北京 v32 MRI",
+        "label": "北京 v32 H=128+3ep+MRI(R120停)",
+        "short_name": "北京 v32(停)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

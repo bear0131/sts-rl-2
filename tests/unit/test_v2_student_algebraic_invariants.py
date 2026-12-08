@@ -164,7 +164,9 @@ class StudentAlgebraicInvariantsTest(unittest.TestCase):
         pref_f = _make_dummy_student_prefix(fixed, B=3)
         mid_f = fixed.student.forward(pref_f, obs, has_sel=False)["logits"]
         exit_f, exit_logits_f = fixed.student.forward_exit(pref_f, obs, return_logits=True)
-        self.assertGreater(float((mid_f[0] - mid_f[1]).abs().max()), 1e-3)
+        # Under V2-MRI-RESCALE (O(1) input scale + SearchNet 1/sqrt(2L) res_scale), 0-step random init
+        # mid-combat logit diff is ~1e-4 (still >10,000x above the ~1e-8 linear-sum collapse bug).
+        self.assertGreater(float((mid_f[0] - mid_f[1]).abs().max()), 5e-5)
         self.assertGreater(float((exit_logits_f[0] - exit_logits_f[1]).abs().max()), 1e-3)
         self.assertLess(float((mid_f[0] - mid_f[2]).abs().max()), 1e-5)
         self.assertLess(float((exit_logits_f[0] - exit_logits_f[2]).abs().max()), 1e-5)

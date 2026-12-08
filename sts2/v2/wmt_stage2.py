@@ -880,10 +880,17 @@ class TeacherEMA:
                 raise ValueError(f"TeacherEMA shape mismatch for {name}: got {tuple(src_t.shape)}, expected {tuple(cur.shape)}")
             cur.copy_(src_t.to(device=cur.device, dtype=torch.float32))
         self.updates = int(state.get("updates", 0))
-        if not preserve_schedule and "sigma_rel" in state and float(state["sigma_rel"]) > 0.0:
-            self.sigma_rel = float(state["sigma_rel"])
-            self.gamma = float(state.get("gamma") or _solve_power_ema_gamma(self.sigma_rel))
-            self.decay = 0.0
+        if not preserve_schedule:
+            saved_sr = float(state.get("sigma_rel", 0.0) or 0.0)
+            if saved_sr > 0.0:
+                self.sigma_rel = saved_sr
+                self.gamma = float(state.get("gamma") or _solve_power_ema_gamma(self.sigma_rel))
+                self.decay = 0.0
+            elif self.sigma_rel > 0.0 and "decay" in state and float(state["decay"]) > 0.0:
+                # Loading a legacy fixed-decay EMA state into a Power-EMA instance
+                self.sigma_rel = 0.0
+                self.gamma = 0.0
+                self.decay = float(state["decay"])
 
 
 def _load_adamw_state_preserve_fused(opt: torch.optim.Optimizer, saved_state: dict[str, Any]) -> None:
@@ -1016,14 +1023,33 @@ def build_stage2_optimizers(
         value_lr_mult=value_lr_mult,
     )
     scale_p = [ctrl.head.q_gain_scale]
-    other_wmt = [p for p in ctrl.parameters() if p is not ctrl.head.q_gain_scale]
-    wmt_params_all = other_wmt + scale_p
+    wmt_no_decay_ids: set[int] = {id(ctrl.head.q_gain_scale)}
+    wmt_norm_types: tuple[type[nn.Module], ...] = (nn.Embedding, nn.LayerNorm, FastRMSNorm)
+    if hasattr(nn, "RMSNorm"):
+        wmt_norm_types = (*wmt_norm_types, nn.RMSNorm)
+    for mod in ctrl.modules():
+        if isinstance(mod, wmt_norm_types):
+            for p in mod.parameters(recurse=False):
+                wmt_no_decay_ids.add(id(p))
+    wmt_decay: list[torch.nn.Parameter] = []
+    wmt_no_decay: list[torch.nn.Parameter] = []
+    for name, p in ctrl.named_parameters():
+        if not p.requires_grad or p is ctrl.head.q_gain_scale:
+            continue
+        if id(p) in wmt_no_decay_ids or p.ndim <= 1 or name.endswith(".bias"):
+            wmt_no_decay.append(p)
+        else:
+            wmt_decay.append(p)
+    wmt_groups: list[dict[str, Any]] = []
+    if wmt_decay:
+        wmt_groups.append({"params": wmt_decay, "lr": lr_wmt, "weight_decay": 1e-4})
+    if wmt_no_decay:
+        wmt_groups.append({"params": wmt_no_decay, "lr": lr_wmt, "weight_decay": 0.0})
+    wmt_groups.append({"params": scale_p, "lr": lr_wmt * 10.0, "weight_decay": 0.0})
+    wmt_params_all = wmt_decay + wmt_no_decay + scale_p
     wmt_fused = bool(wmt_params_all) and all(p.is_cuda for p in wmt_params_all)
     opt_wmt = torch.optim.AdamW(
-        [
-            {"params": other_wmt, "lr": lr_wmt, "weight_decay": 1e-4},
-            {"params": scale_p, "lr": lr_wmt * 10.0, "weight_decay": 0.0},
-        ],
+        wmt_groups,
         eps=1e-6,
         fused=wmt_fused,
     )
@@ -3423,7 +3449,15 @@ def main() -> None:
             else:
                 ctrl.load_state_dict(ck["ctrl"])
                 if "opt_wmt" in ck:
-                    _load_adamw_state_preserve_fused(opt_wmt, ck["opt_wmt"])
+                    try:
+                        _load_adamw_state_preserve_fused(opt_wmt, ck["opt_wmt"])
+                    except ValueError as exc:
+                        if not args.allow_opt_reset:
+                            raise RuntimeError(
+                                f"WMT AdamW state mismatch when resuming {ckpt_p} ({exc}); pass --allow-opt-reset to reinitialize optimizer state."
+                            ) from exc
+                        if is_main:
+                            print(f"[Wave-WMT Stage2 DDP] WARNING: reset opt_wmt due to legacy param-group mismatch ({exc})", flush=True)
                 eta = float(ck.get("eta", eta))
             start_round = int(ck["round"]) + 1
             loaded_ema_state = ck.get("teacher_ema")

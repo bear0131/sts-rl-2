@@ -200,6 +200,7 @@ def _save_checkpoint(
         "config": asdict(cfg),
         "weight_sha256": weights_sha256(agent),
         "agent": agent.state_dict(),
+        "student_value_schema": agent.student.value_head.schema_id,
         "adam": adam.state_dict(),
         "muon": muon.state_dict(),
         "rng_rollout": rng_rollout.bit_generator.state,
@@ -469,10 +470,27 @@ def main() -> None:
                 )
             sd_ckpt = ckpt.get("agent", {})
             vh_w = sd_ckpt.get("teacher.value_head.fc2.weight")
-            if "teacher.value_head.bin_centers" in sd_ckpt or vh_w is None or int(vh_w.shape[0]) != 64:
+            if "teacher.value_head.bin_centers" in sd_ckpt or vh_w is None or vh_w.ndim != 2 or int(vh_w.shape[0]) <= 0:
                 raise RuntimeError(
-                    f"Resume schema mismatch for {ckpt_path}: incompatible value head (expected v{int(C.OBS_VERSION)} HLGaussHead(64))."
+                    f"Resume schema mismatch for {ckpt_path}: incompatible value head (expected v{int(C.OBS_VERSION)} HLGaussHead)."
                 )
+            ck_mcfg = ckpt.get("config", {}).get("model", {}) if isinstance(ckpt.get("config"), dict) else {}
+            cfg.model.value_n_bins = int(vh_w.shape[0])
+            cfg.model.value_symlog_scale = float(ck_mcfg.get("value_symlog_scale", 0.20))
+            cfg.model.value_v_max = float(ck_mcfg.get("value_v_max", 2.05))
+            cfg.model.value_sigma_ratio = float(ck_mcfg.get("value_sigma_ratio", 0.75))
+            if "student_value_schema" not in ckpt:
+                is_legacy_stu = (
+                    int(cfg.model.value_n_bins) == 64
+                    and abs(cfg.model.value_symlog_scale - 0.20) < 1e-6
+                    and abs(cfg.model.value_v_max - 2.05) < 1e-6
+                    and abs(cfg.model.value_sigma_ratio - 0.75) < 1e-6
+                )
+                if not is_legacy_stu:
+                    raise RuntimeError(
+                        f"Resume schema mismatch for {ckpt_path}: legacy AgentV2 checkpoint lacks 'student_value_schema' "
+                        f"with non-legacy teacher support."
+                    )
             if "teacher.select_task_emb.weight" in sd_ckpt:
                 cfg.model.select_task_vocab = int(sd_ckpt["teacher.select_task_emb.weight"].shape[0])
             if "teacher.player_proj.flt_proj.weight" in sd_ckpt:
@@ -484,6 +502,12 @@ def main() -> None:
                 cfg.model.player_flt_dim = ck_pf
 
         agent = AgentV2(cfg.model).to(device)
+        if ckpt is not None and "student_value_schema" in ckpt:
+            if str(ckpt["student_value_schema"]) != agent.student.value_head.schema_id:
+                raise RuntimeError(
+                    f"Resume schema mismatch for {ckpt_path}: student_value_schema={ckpt['student_value_schema']!r} "
+                    f"!= constructed {agent.student.value_head.schema_id!r}."
+                )
         adam, muon = build_optimizers(agent, cfg)
 
         rng_rollout = np.random.default_rng(cfg.base_seed + rank * 104729 + 17)
@@ -629,6 +653,7 @@ def main() -> None:
                         "config": asdict(cfg),
                         "weight_sha256": wsha,
                         "agent": agent.state_dict(),
+                        "student_value_schema": agent.student.value_head.schema_id,
                     },
                     mtmp,
                 )

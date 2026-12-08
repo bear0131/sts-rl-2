@@ -83,6 +83,7 @@ def evaluate_checkpoint(
         ckpt_path,
         device,
         character=character,
+        allow_teacher_only=(mode == "no-search"),
     )
     tiers = budget_tiers_override if budget_tiers_override is not None else mcfg.budget_tiers
     if adaptive_rule not in ("legacy", "argmax", "p2_thresh"):

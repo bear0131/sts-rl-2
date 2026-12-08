@@ -63,8 +63,11 @@ def _load_agent(
     device: torch.device,
     *,
     character: str | None = None,
+    allow_teacher_only: bool = True,
 ) -> tuple[AgentV2, dict[str, Any], ModelConfig]:
-    agent, ckpt, mcfg, _ = load_v2_checkpoint_agent(ckpt_path, device, character=character)
+    agent, ckpt, mcfg, _ = load_v2_checkpoint_agent(
+        ckpt_path, device, character=character, allow_teacher_only=allow_teacher_only
+    )
     return agent, ckpt, mcfg
 
 
@@ -252,7 +255,9 @@ def eval_cross_play(
     """Run (Upper x Combat) whole-game evaluation, optionally with leak-free 1-step Upper Lookahead."""
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
-    combat_agent, combat_raw, c_mcfg = _load_agent(combat_ckpt, device)
+    combat_agent, combat_raw, c_mcfg = _load_agent(
+        combat_ckpt, device, allow_teacher_only=(combat_mode == "no-search")
+    )
     combat_char = _resolve_ckpt_character(combat_raw)
     is_random_upper = str(upper_ckpt).lower() == "random"
     if is_random_upper:
@@ -404,7 +409,7 @@ def eval_upper_audit(
     """Per-screen behavioral & leak-free 1-step Critic-vs-Actor Regret audit."""
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
-    agent, raw, mcfg = _load_agent(ckpt_path, device)
+    agent, raw, mcfg = _load_agent(ckpt_path, device, allow_teacher_only=(combat_mode == "no-search"))
     char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig()
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
@@ -588,7 +593,7 @@ def eval_counterfactual_rollouts(
     """
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
-    agent, raw, mcfg = _load_agent(ckpt_path, device)
+    agent, raw, mcfg = _load_agent(ckpt_path, device, allow_teacher_only=(combat_mode == "no-search"))
     char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig()
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
@@ -825,7 +830,7 @@ def eval_micro_autopsy(
     """
     device = torch.device(device_str)
     use_bf16 = device.type == "cuda"
-    agent, raw, mcfg = _load_agent(ckpt_path, device)
+    agent, raw, mcfg = _load_agent(ckpt_path, device, allow_teacher_only=(combat_mode == "no-search"))
     char = _resolve_ckpt_character(raw, character)
     scfg = SearchConfig(use_teacher_exit_value=use_teacher_exit, robust_q_norm=robust_q_norm)
     cfg = TrainConfig(model=mcfg, search=scfg, use_bf16=use_bf16)
