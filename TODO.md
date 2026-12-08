@@ -2,7 +2,9 @@
 
 ## 待 agy 回复
 
-（当前无待回复用户留言）
+**USER-e9ae8f69-ef14-46aa-a726-16485df8cbe4** · [用户留言](worklog/2026-12-09.md#user-e9ae8f69-ef14-46aa-a726-16485df8cbe4)
+
+> 应当考虑一下扩大 macrobatch 和 env 数量的收益
 
 ## 训练与工程待办
 
