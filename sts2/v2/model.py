@@ -240,7 +240,7 @@ class SplitTokenProj(nn.Module):
         d_out: int,
         *,
         upg_idx: int | None = None,
-        flt_target_std: float = 0.06,
+        flt_target_std: float = 0.75,
     ):
         super().__init__()
         self.d_emb = d_emb
@@ -265,10 +265,10 @@ def _apply_clean_embed_and_proj_init(
     pure_emb_projs: tuple[nn.Linear, ...],
     pure_flt_projs: tuple[nn.Linear, ...],
     *,
-    embed_std: float = 0.02,
-    flt_target_std: float = 0.06,
+    embed_std: float = 0.25,
+    flt_target_std: float = 0.75,
 ) -> None:
-    """Apply V2-ARCH-INIT small-variance embeddings and zero-bias matched-scale projections."""
+    """Apply V2-ARCH-INIT / V2-MRI-RESCALE O(1) matched-scale embeddings and zero-bias projections."""
     for mod in module.modules():
         if isinstance(mod, nn.Embedding):
             nn.init.normal_(mod.weight, mean=0.0, std=embed_std)
@@ -407,7 +407,7 @@ class TeacherV2(nn.Module):
 
         # Combat Board B encoders
         self.select_zone_emb = nn.Embedding(8, 16)
-        self.player_proj = SplitTokenProj(32 + 16, self.player_flt_dim + 3, d, flt_target_std=0.15)
+        self.player_proj = SplitTokenProj(32 + 16, self.player_flt_dim + 3, d, flt_target_std=1.80)
         self.hand_proj = SplitTokenProj(128, C.HAND_FLT_DIM, d, upg_idx=0)
         self.enemy_slot_emb = nn.Embedding(5, d)
         en_emb_dim = 64 + 48 * 3 + 16
@@ -449,8 +449,8 @@ class TeacherV2(nn.Module):
         self.upper_act_id_emb = nn.Embedding(C.NUM_UPPER_ACTIONS, d)
         self.register_buffer("_upper_canon_aid", _build_upper_canon_aid(C.NUM_UPPER_ACTIONS), persistent=False)
 
-        # Learned value readout token (isolated from action block A!)
-        self.value_token = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        # Learned value readout token (isolated from action block A, O(1) RMS matching input tokens)
+        self.value_token = nn.Parameter(torch.randn(1, 1, d) * 0.50)
 
         # Main Transformer backbone
         self.blocks = nn.ModuleList([
@@ -496,6 +496,7 @@ class TeacherV2(nn.Module):
             d_hidden=d,
             n_bins=int(getattr(cfg, "value_n_bins", 64)),
             v_max=float(getattr(cfg, "value_v_max", 1.85)),
+            sigma_ratio=float(getattr(cfg, "value_sigma_ratio", 0.75)),
             symlog_scale=float(getattr(cfg, "value_symlog_scale", 0.0)),
         )
 
@@ -510,10 +511,10 @@ class TeacherV2(nn.Module):
         nn.init.zeros_(self.budget_head[-1].weight)
         nn.init.zeros_(self.budget_head[-1].bias)
 
-        # Direct Map-DAG node -> MAP action binding (matched to ~0.06 token RMS after FastRMSNorm)
+        # Direct Map-DAG node -> MAP action binding (matched to O(1) ~0.50 token RMS after FastRMSNorm)
         self.map_act_norm = FastRMSNorm(d)
         self.map_act_proj = nn.Linear(d, d, bias=False)
-        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=0.06 / math.sqrt(d))
+        nn.init.normal_(self.map_act_proj.weight, mean=0.0, std=0.50 / math.sqrt(d))
 
         # Direct selectScreenType -> CARD_SELECT (kind==16) object/action binding
         self.card_sel_task_emb = nn.Embedding(12, d)
@@ -524,8 +525,8 @@ class TeacherV2(nn.Module):
             with torch.no_grad():
                 blk.proj.weight.mul_(res_scale)
                 blk.w2.weight.mul_(res_scale)
-        # Match MapDAGEncoderV2 output scale to deck/relic token projections (~0.06 RMS instead of ~0.35)
-        nn.init.normal_(self.map_dag.out_proj[-1].weight, mean=0.0, std=0.06 / math.sqrt(d))
+        # Match MapDAGEncoderV2 output scale to O(1) deck/relic token projections (~0.50 RMS)
+        nn.init.normal_(self.map_dag.out_proj[-1].weight, mean=0.0, std=0.50 / math.sqrt(d))
         if self.map_dag.out_proj[-1].bias is not None:
             nn.init.zeros_(self.map_dag.out_proj[-1].bias)
 
@@ -1431,7 +1432,7 @@ class SearchNetV2(nn.Module):
 
         # Compact dynamic board projections (~22-28 tokens on normal combat turns!)
         self.select_zone_emb = nn.Embedding(8, 8)
-        self.player_proj = SplitTokenProj(16 + 8, self.player_flt_dim + 3, ds)
+        self.player_proj = SplitTokenProj(16 + 8, self.player_flt_dim + 3, ds, flt_target_std=1.80)
         self.hp_cur_proj = nn.Linear(3, ds)
         self.hp_max_proj = nn.Linear(3, ds)
         self.res_proj = nn.Linear(C.RES_FLT_DIM, ds)
@@ -1473,7 +1474,7 @@ class SearchNetV2(nn.Module):
             nn.Linear(ds, 1),
         )
 
-        self.pot_act_enc = SplitTokenProj(32, ds, ds, flt_target_std=0.03)
+        self.pot_act_enc = SplitTokenProj(32, ds, ds, flt_target_std=0.25)
         # State x Potion nonlinear interaction before linear potion heads (fixes V2-MRI-STUPOT)
         self.pot_act_mlp = nn.Sequential(FastRMSNorm(ds), nn.SiLU(), nn.Linear(ds, ds))
         self.pot_untargeted_head = nn.Linear(ds, 1)

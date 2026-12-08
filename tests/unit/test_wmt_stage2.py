@@ -1417,15 +1417,44 @@ def test_dual_clock_gae_skips_k1_combat_and_decouples_combat_value_lambda() -> N
 def test_map_act_proj_init_and_compact_prefix_len_and_ema_preserve() -> None:
     from sts2.v2.wmt_stage2 import _prefix_true_lens_np
 
+    torch.manual_seed(11)
     cfg = ModelConfig(
-        d_model=128, n_layers=2, n_heads=4, ffn_dim=256,
-        value_n_bins=128, value_v_max=1.85, value_symlog_scale=0.0,
+        d_model=128, n_layers=6, n_heads=4, ffn_dim=256,
+        value_n_bins=128, value_v_max=1.85, value_symlog_scale=0.0, value_sigma_ratio=1.25,
     )
     t_net = TeacherV2(cfg)
-    # map_act_proj weight std matches ~0.06 / sqrt(d) (not 1.0 / sqrt(d))
+    # V2-MRI-RESCALE: map_act_proj & map_dag match O(1) ~0.50/sqrt(d), value_sigma_ratio wired cleanly
     w_std = float(t_net.map_act_proj.weight.std().item())
-    assert w_std < 0.15 / math.sqrt(cfg.d_model)
+    m_std = float(t_net.map_dag.out_proj[-1].weight.std().item())
+    assert 0.30 / math.sqrt(cfg.d_model) < w_std < 0.70 / math.sqrt(cfg.d_model)
+    assert 0.30 / math.sqrt(cfg.d_model) < m_std < 0.70 / math.sqrt(cfg.d_model)
     assert t_net.value_head.centers.numel() == 128
+    assert abs(t_net.value_head.sigma_ratio - 1.25) < 1e-6
+    assert ":1.25" in t_net.value_head.schema_id
+
+    # Verify O(1) block[0] residual ratio (||x_out|| / ||x_in||) on real upper AND combat obs!
+    env = C.VecStsEnv(4, 20, 777, 1, character="ironclad")
+    uo = env.encode_upper_batch(np.array([0, 1, 2, 3], dtype=np.int32))
+    rms_log: list[tuple[float, float]] = []
+    h = t_net.blocks[0].register_forward_hook(
+        lambda _m, inp, out: rms_log.append((
+            float(inp[0].detach().float().pow(2).mean().sqrt().item()),
+            float((out[0] if isinstance(out, tuple) else out).detach().float().pow(2).mean().sqrt().item()),
+        ))
+    )
+    with torch.no_grad():
+        t_net.forward_upper({k: torch.from_numpy(v) for k, v in uo.items()})
+        for s_i in range(4):
+            env.test_enter_battle(s_i, C.encounter_id_by_name("JAW_WORM"))
+        pref = env.encode_static_prefixes(np.array([0, 1, 2, 3], dtype=np.int32))
+        co = env.encode_combat_batch(np.array([0, 1, 2, 3], dtype=np.int32))
+        pc = t_net.encode_prefix({k: torch.from_numpy(v) for k, v in pref.items()}, need_hidden=False)
+        t_net.forward_combat_prior(pc, {k: torch.from_numpy(v) for k, v in co.items()})
+    h.remove()
+    assert len(rms_log) == 3  # upper + combat prefix + combat dynamic
+    for tag, (in_rms, out_rms) in zip(("upper", "combat_prefix", "combat_dyn"), rms_log):
+        assert 0.25 <= in_rms <= 1.20, f"{tag} block[0] input RMS should be O(1), got {in_rms:.4f}"
+        assert out_rms / in_rms <= 2.5, f"{tag} block[0] residual jump should be O(1), got {out_rms/in_rms:.2f}x"
 
     # _prefix_true_lens_np keeps both compact map tokens even when n_map == 1
     pref_np = {

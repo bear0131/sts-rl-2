@@ -2910,6 +2910,7 @@ def main() -> None:
     ap.add_argument("--value-n-bins", type=int, default=64, help="HL-Gauss bin count (e.g. 128 for fine linear Act1..Heart resolution)")
     ap.add_argument("--value-symlog-scale", type=float, default=0.0, help="HL-Gauss symlog scale (0.0 = exact linear support matching linear Actor GAE)")
     ap.add_argument("--value-v-max", type=float, default=1.85, help="HL-Gauss upper support bound")
+    ap.add_argument("--value-sigma-ratio", type=float, default=0.75, help="HL-Gauss Gaussian smoothing sigma_ratio in bin-width units (e.g. 1.25 to avoid narrow-sigma collapse gradients)")
     ap.add_argument("--value-coef", type=float, default=1.0, help="Weight on HL-Gauss critic cross-entropy loss (1.0 for decoupled Critic)")
     ap.add_argument("--combat-value-weight", type=float, default=1.0, help="Relative multiplier on combat HL-Gauss v_loss vs upper/exit (e.g. 0.25 to prevent combat_vf trunk hijacking)")
     ap.add_argument("--max-grad-norm", type=float, default=5.0, help="Independent gradient-norm guardrail for AdamW and Muon parameter groups")
@@ -2973,6 +2974,8 @@ def main() -> None:
         ap.error("--ema-sigma-rel must be finite and in [0.0, 0.28)")
     if args.ema_decay > 0.0 and args.ema_sigma_rel > 0.0:
         ap.error("Specify either --ema-sigma-rel or --ema-decay, not both")
+    if not math.isfinite(args.value_sigma_ratio) or args.value_sigma_ratio <= 0.0:
+        ap.error("--value-sigma-ratio must be finite and positive")
     if not math.isfinite(args.combat_value_weight) or args.combat_value_weight < 0.0:
         ap.error("--combat-value-weight must be finite and non-negative")
     if not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0.0:
@@ -3040,6 +3043,8 @@ def main() -> None:
                 m_dict_e["value_symlog_scale"] = 0.20
             if "value_v_max" not in m_dict_e:
                 m_dict_e["value_v_max"] = 2.05
+            if "value_sigma_ratio" not in m_dict_e:
+                m_dict_e["value_sigma_ratio"] = 0.75
             mcfg_e = ModelConfig(**m_dict_e)
             wcfg_dict = dict(ck["wcfg"])
             wcfg_dict["max_nodes"] = max(int(wcfg_dict.get("max_nodes", 4)), 1 + args.w_max * args.k_wave + 2)
@@ -3174,6 +3179,7 @@ def main() -> None:
             "value_n_bins": int(args.value_n_bins),
             "value_symlog_scale": float(args.value_symlog_scale),
             "value_v_max": float(args.value_v_max),
+            "value_sigma_ratio": float(args.value_sigma_ratio),
             "compact_map_prefix": bool(args.compact_map_prefix),
         }
         if preloaded_ck is not None and isinstance(preloaded_ck.get("mcfg"), dict):
@@ -3189,6 +3195,8 @@ def main() -> None:
                 ck_m["value_symlog_scale"] = 0.20
             if "value_v_max" not in ck_m:
                 ck_m["value_v_max"] = 2.05
+            if "value_sigma_ratio" not in ck_m:
+                ck_m["value_sigma_ratio"] = 0.75
             if "compact_map_prefix" not in ck_m:
                 ck_m["compact_map_prefix"] = False
             mcfg_dict.update(ck_m)
@@ -3209,10 +3217,13 @@ def main() -> None:
                 "value_n_bins": int(args.value_n_bins),
                 "value_symlog_scale": float(args.value_symlog_scale),
                 "value_v_max": float(args.value_v_max),
+                "value_sigma_ratio": float(args.value_sigma_ratio),
                 "compact_map_prefix": bool(args.compact_map_prefix),
             }
             if preloaded_ck is not None and isinstance(preloaded_ck.get("critic_mcfg"), dict):
                 cm_ck = dict(preloaded_ck["critic_mcfg"])
+                if "value_sigma_ratio" not in cm_ck:
+                    cm_ck["value_sigma_ratio"] = 0.75
                 if "compact_map_prefix" not in cm_ck:
                     cm_ck["compact_map_prefix"] = False
                 cm_dict.update(cm_ck)
