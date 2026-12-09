@@ -1,0 +1,152 @@
+"""CPU-only admission tests. Synthetic rank files, no workers or training."""
+import argparse
+import ast
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from sts2.v2 import stage2_launch as launch
+from sts2.v2 import resume_preflight as gate
+
+
+def write(path, value):
+    path.write_text(json.dumps(value))
+
+
+class Stage2LaunchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.trainer = gate.Trainer(launch.SOURCE)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.tokens = ["--out-dir", str(self.root / "out"), "--resume-dir", str(self.root),
+                       "--rounds", "572", "--lr-teacher", ".00023", "--muon-lr", ".00092",
+                       "--ent-start", ".005", "--ent-end", ".005", "--log-floor-start", "0",
+                       "--shaping-max-drop", ".03", "--resume-round", "480"]
+        self.flags = ["--nproc-per-node", "4", "--", *self.tokens]
+        self.args = self.trainer.parse(self.tokens)
+        env = {"STS2_PARENT_SOURCE": str(launch.SOURCE), "STS2_PARENT_HISTORY": str(self.root / "rounds.jsonl"),
+               "STS2_PARENT_CONFIG": str(self.root / "parent.json"), "WORLD_SIZE": "4", "OMP_NUM_THREADS": "1"}
+        self.enter(patch.dict(os.environ, env, clear=True))
+        write(Path(env["STS2_PARENT_CONFIG"]), {"first_round": 1, "last_round": 572, "argv": self.tokens})
+        write(self.root / "latest_committed.json", {"round": 480, "world_size": 4})
+        ann, step = self.trainer.restore(self.args, {}, 481, False)
+        ann.reset_scales(0., .6967802427155247, 1.)
+        row = dict(zip(("shaping_a1","shaping_a2","shaping_a3","shaping_fl","shaping_key"), gate.scales(ann)))
+        row.update(round=480, lr=.00023, ent_coef=.005, combat_ent_coef=.005)
+        write(Path(env["STS2_PARENT_HISTORY"]), row)
+        ann.observe_eval(0., frozen_a2_rate=1., frozen_a3_rate=1.)
+        ann.step_round(step)
+        ck = {"round":480, "world_size":4, "obs_version":1, "mcfg":{"d_model":384}, "critic_mcfg":None,
+              "critic":None, "reward_annealer":ann.state_dict(), "opt_critic_adam":None, "opt_critic_muon":None,
+              "opt_adam":{"param_groups":[{"lr":.00023,"weight_decay":wd} for wd in (.0001,0.)]},
+              "opt_muon":{"param_groups":[{"lr":.00092,"weight_decay":.01} for _ in range(3)]}}
+        for rank in range(4):
+            path = self.root / f"rank{rank}" / "stage2_r480.pt"
+            path.parent.mkdir()
+            write(path, ck)
+        # Exercise the production path resolution, compaction, cross-rank checks
+        # and schedules. Only torch deserialization is substituted.
+        self.loads = []
+        class Torch:
+            def load(inner, path, **kwargs):
+                self.assertEqual(kwargs, {"map_location":"cpu", "weights_only":True, "mmap":True})
+                self.loads.append(path.parent.name)
+                return gate.read(path)
+        self.enter(patch.dict(sys.modules, {"torch": Torch()}))
+        self.spawn = self.enter(patch.object(launch.subprocess, "run"))
+        self.enter(contextlib.redirect_stderr(io.StringIO()))
+        self.enter(contextlib.redirect_stdout(io.StringIO()))
+
+    def enter(self, cm):
+        value = cm.__enter__()
+        self.addCleanup(cm.__exit__, None, None, None)
+        return value
+
+    def test_lr_jump_blocks_before_torchrun(self):
+        report = self.root/"report.json"
+        result=launch.main(["--report",str(report),*self.flags,"--lr-teacher",".00014","--muon-lr",".00056"])
+        self.assertEqual(result,1)
+        self.assertEqual(self.loads, ["rank0","rank1","rank2","rank3"])
+        self.assertEqual(gate.read(report)["candidate"][0]["values"]["adam"], [.00014]*2)
+        self.spawn.assert_not_called()
+        self.assertFalse((self.root/"out").exists())
+
+    def test_reward_change_requires_last_applied_start(self):
+        args = self.tokens + ["--shaping-max-drop", ".015"]
+        policy = {"changes":{"shaping_max_drop":[.03,.015]}, "curves":{"reward":.001}}
+        path = self.root/"policy.json"
+        os.environ["STS2_RESUME_POLICY"] = str(path)
+        write(path, policy)
+        self.assertEqual(launch.main(["--check-only","--nproc-per-node","4","--",*args]),1)
+        init = "0,.6967802427155247,1"
+        policy["changes"].update(shaping_init_at_round=[0,481],shaping_init_scales=["", init])
+        write(path, policy)
+        args += ["--shaping-init-at-round","481","--shaping-init-scales",init]
+        self.assertEqual(launch.main(["--check-only","--nproc-per-node","4","--",*args]),0)
+        self.spawn.assert_not_called()
+
+    def test_receipt_pins_round_and_binds_workers_to_approved_inputs(self):
+        # Parent argv also used implicit latest in this case.
+        tokens = self.tokens[:-2]
+        write(self.root/"parent.json", {"first_round":1,"last_round":572,"argv":tokens})
+        args = argparse.Namespace(**self.trainer.parse(tokens))
+        receipts = []
+        def worker(cmd, env):
+            self.assertEqual(cmd[cmd.index("--module")+2:], tokens)
+            receipt = Path(env[launch.RECEIPT])
+            receipts.append(receipt)
+            write(self.root/"latest_committed.json", {"world_size":4,"round":495})
+            with patch.dict(os.environ, {launch.RECEIPT:str(receipt)}):
+                self.assertEqual(launch.admit_worker(args),480)
+                with self.assertRaisesRegex(ValueError,"mismatched"):
+                    launch.admit_worker(argparse.Namespace(**dict(vars(args), muon_lr=.00056)))
+                with (self.root/"rank3/stage2_r480.pt").open("a") as f:
+                    f.write(" ")
+                with self.assertRaisesRegex(ValueError,"mismatched"):
+                    launch.admit_worker(args)
+            return subprocess.CompletedProcess(cmd, 0)
+        self.spawn.side_effect = worker
+        self.assertEqual(launch.main(["--nproc-per-node","4","--",*tokens]),0)
+        self.assertEqual(len(self.loads),4)
+        self.assertFalse(receipts[0].exists())
+
+    def test_missing_or_divergent_shard_prevents_worker_creation(self):
+        p = self.root/"rank3/stage2_r480.pt"
+        ck=gate.read(p)
+        ck["opt_muon"]["param_groups"][1]["lr"] = .0001
+        write(p, ck)
+        self.assertEqual(launch.main(self.flags),2)
+        p.unlink()
+        self.assertEqual(launch.main(self.flags),2)
+        self.spawn.assert_not_called()
+
+    def test_direct_worker_cannot_skip_the_gate(self):
+        args = argparse.Namespace(**self.args)
+        self.assertEqual(launch.admit_worker(args),480)
+        with self.assertRaisesRegex(ValueError,"BLOCK"):
+            launch.admit_worker(argparse.Namespace(**dict(self.args,lr_teacher=.00014)))
+        del os.environ["STS2_PARENT_CONFIG"]
+        with self.assertRaisesRegex(ValueError,"STS2_PARENT_CONFIG"):
+            launch.admit_worker(args)
+        with self.assertRaisesRegex(ValueError,"pin one round"):
+            launch.admit_worker(argparse.Namespace(**dict(self.args,resume_round=0)))
+
+    def test_trainer_calls_gate_before_ddp_and_output_creation(self):
+        # Check placement in the runnable entry point even on a host without the native extension.
+        main = next(n for n in ast.parse(launch.SOURCE.read_text()).body if getattr(n,"name","") == "main")
+        calls = {ast.unparse(n.func):n.lineno for n in ast.walk(main) if isinstance(n,ast.Call)
+                 and ast.unparse(n.func) in {"admit_worker","_init_ddp"}}
+        self.assertLess(calls["admit_worker"], calls["_init_ddp"])
+        mkdir = min(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and ast.unparse(n.func)=="os.makedirs")
+        self.assertLess(calls["admit_worker"],mkdir)

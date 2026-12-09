@@ -1,0 +1,105 @@
+"""Read the Stage 2 CLI and CPU schedule expressions from a trusted checkout."""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+# Reviewed restore/step ordering and optimizer grouping. CLI declarations are read
+# independently so a changed default is compared with the historical revision.
+SUPPORTED = {
+    "8602a3d62f67f701d2ba0e3a7901eea34b8866d2d7bd4a86c27de894b8178351": "R480",
+    "90b1fc9b73e0faa4b9c0a4da60ebec40c30a3150637c60180fa5f8841c289549": "v35d",
+    "d57391ca7f0c910fbeec443f770e96a0a1bdbfc5f84381efa150933bea9a9eac": "Muon logging",
+    "f5b5172e9b9f532fe89340fc23da066a0e6efde87904c7647f097ef5ad63cc4d": "Mandatory resume admission",
+}
+
+
+def contract_id(source, main, definitions):
+    lines = source.splitlines()
+    parse = next(n for n in main.body if ast.unparse(n).startswith("args = ap.parse_args("))
+    parts = [lines[parse.lineno - 1:main.end_lineno]]
+    for name in sorted(definitions):
+        if name in {"IntermediateRewardAnnealer", "_load_adamw_state_preserve_fused",
+                    "_build_teacher_adam_and_muon", "build_stage2_optimizers",
+                    "build_critic_optimizers", "scheduled_stage2_lr_scale", "scheduled_ref_kl_coef"}:
+            node = definitions[name]
+            parts.append(lines[node.lineno - 1:node.end_lineno])
+    return hashlib.sha256("\n".join(x for part in parts for x in part).encode()).hexdigest()
+
+
+def block(nodes):
+    # Postponed annotations let the pure annealer load without torch or the extension.
+    return compile("from __future__ import annotations\n" + "\n".join(ast.unparse(n) for n in nodes),
+                   "<stage2 CPU contract>", "exec")
+
+
+class Trainer:
+    def __init__(self, path):
+        source = Path(path).read_text()
+        defs = {n.name: n for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        main = defs["main"]
+        self.version = contract_id(source, main, defs)
+        if self.version not in SUPPORTED:
+            raise ValueError(f"Unreviewed trainer control flow {self.version} ({path})")
+        self.sha256 = hashlib.sha256(source.encode()).hexdigest()
+        self.ns = {"math": math, "argparse": argparse}
+        exec(block([defs["scheduled_stage2_lr_scale"], defs["IntermediateRewardAnnealer"]]), self.ns)
+        self.smooth = hasattr(self.ns["IntermediateRewardAnnealer"], "step_round")
+        parse = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("args = ap.parse_args("))
+        end = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("annealer = "))
+        # Rebuild literal argparse declarations only. A future side effect in the
+        # trainer preamble must never execute as part of this standalone gate.
+        self.ns["ap"] = argparse.ArgumentParser()
+        for stmt in main.body[1:parse]:
+            if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+                raise ValueError("Unsupported trainer CLI declaration")
+            call = stmt.value
+            if ast.unparse(call.func) != "ap.add_argument":
+                raise ValueError("Unsupported trainer CLI declaration")
+            kwargs = {}
+            for kw in call.keywords:
+                if kw.arg == "type":
+                    kwargs[kw.arg] = {"int": int, "float": float, "str": str}[ast.unparse(kw.value)]
+                else:
+                    kwargs[kw.arg] = ast.literal_eval(kw.value)
+            self.ns["ap"].add_argument(*(ast.literal_eval(n) for n in call.args), **kwargs)
+        self.parser = self.ns["ap"]
+        self.validate = block(main.body[parse + 1:end + 1])
+        wanted = ["ent_decay_rounds", "lr_scale", "cur_lr_t", "cur_lr_m", "prog_ent", "cur_ent",
+                  "cur_combat_ent", "cur_log_floor"]
+        assignments = {n.targets[0].id: n for n in ast.walk(main)
+                       if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+                       and n.targets[0].id in wanted}
+        self.schedule = block([assignments[k] for k in wanted])
+        self.step_expr = next((block([n]) for n in ast.walk(main) if isinstance(n, ast.Assign)
+                               and ast.unparse(n.targets[0]) == "shaping_step_per_round"), None)
+
+    def parse(self, argv):
+        if not isinstance(argv, list) or not all(isinstance(s, str) for s in argv):
+            raise ValueError("argv must be a JSON array of resolved trainer argument strings")
+        return vars(self.parser.parse_args(argv))
+
+    def restore(self, args, ck, first, apply_init):
+        ns = dict(self.ns, args=SimpleNamespace(**args))
+        exec(self.validate, ns)
+        ann = ns["annealer"]
+        ann.load_state_dict(ck)
+        init = ns.get("parsed_shaping_init")
+        if apply_init and init is not None and first == args["shaping_init_at_round"]:
+            ann.reset_scales(*init)
+        if self.smooth:
+            ann.recompute_targets()
+        if args.get("pure_heart_reward"):
+            ann.scale = 0.
+        if self.step_expr:
+            exec(self.step_expr, ns)
+        return ann, ns.get("shaping_step_per_round", 0.)
+
+    def values(self, args, r):
+        ns = dict(self.ns, args=SimpleNamespace(**args), r=r)
+        exec(self.schedule, ns)
+        return {k: ns[k] for k in ("lr_scale", "cur_lr_t", "cur_lr_m", "cur_ent", "cur_combat_ent", "cur_log_floor")}

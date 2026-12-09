@@ -3335,6 +3335,10 @@ def main() -> None:
         max_drop=args.shaping_max_drop,
     )
 
+    if args.resume_dir and not args.eval_only_ckpt:
+        from .stage2_launch import admit_worker
+        args.resume_round = admit_worker(args)
+
     rank, world_size, local_rank = _init_ddp()
     is_main = rank == 0
     os.makedirs(args.out_dir, exist_ok=True)
