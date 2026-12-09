@@ -2662,8 +2662,11 @@ def ppo_update_teacher_stage2(
             val_net = critic if decoupled else teacher
             assert val_net is not None
             t0 = time.perf_counter()
-            for st in range(0, len(g_exit), micro_batch):
-                chunk = g_exit[st : st + micro_batch]
+            exit_chunks = _chunk_combat_indices(
+                g_exit, exit_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
+                respect_32g_caps=respect_32g_caps,
+            )
+            for chunk in exit_chunks:
                 idx_arr = np.asarray(chunk, dtype=np.intp)
                 obs_np = _gather_flat_obs_np(flat_exit_obs, idx_arr)
                 pref_refs = flat_exit_pref[idx_arr]
@@ -4323,7 +4326,7 @@ def main() -> None:
         if not args.resume_dir and not args.init_from_ckpt:
             # Calibrate fresh value-head bias prior to initial floor reward scale (~3 floors at R1),
             # avoiding multi-bin symlog mismatch under static_heart25 without altering restored checkpoints.
-            init_val_prior = 3.0 * float(reward_settings.floor_reward)
+            init_val_prior = 3.0 * float(get_reward_preset(args.reward_preset).floor_reward)
             teacher.value_head.reset_prior_bias(init_val_prior)
             if critic is not None:
                 critic.value_head.reset_prior_bias(init_val_prior)

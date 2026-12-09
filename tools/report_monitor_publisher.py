@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v38 GMAC SR(lambda) + static 25:1 Heart + EMA L1 adv + disjoint eval seed primary + v37/v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v40 DecoupledCritic + GMAC SR(lambda) + 32st + HLGauss cold-start fix primary + v39/v38/v37/v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v40_static25_gmac_decoupled_32st_hlfix_mid125_2000r",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v40_static25_gmac_decoupled_32st_hlfix_mid125_2000r",
+        "label": "北京 v40 解耦Critic(4L384)+GMAC-SR(λ)+32步行打散+HL冷启动修复+5轮Warmup",
+        "short_name": "北京 v40 解耦32步",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v39_static25_gmac_decoupled_16st_mid125_2000r",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v39_static25_gmac_decoupled_16st_mid125_2000r",
-        "label": "北京 v39 解耦Critic(4L384)+GMAC-SR(λ)+16步行打散+12.5%中途池+2000轮LR",
-        "short_name": "北京 v39 解耦16步",
+        "label": "北京 v39 解耦Critic(4L384)+16步行打散(停R34对照)",
+        "short_name": "北京 v39(停R34)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
