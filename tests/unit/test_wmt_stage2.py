@@ -306,6 +306,7 @@ def test_truncation_and_single_legal_excluded_from_adv_normalization() -> None:
 
 
 def test_hl_gauss_head_support_probs_and_gradients() -> None:
+    import copy
     from sts2.v2.hl_gauss import HLGaussHead
 
     head = HLGaussHead(d_in=16, d_hidden=32, init_value=0.015)
@@ -957,6 +958,7 @@ def test_split_chunk_muon_matches_independent_submatrices() -> None:
 
 
 def test_linear_hl_gauss_zero_bias_and_uniform_curvature() -> None:
+    import copy
     from sts2.v2.hl_gauss import HLGaussHead
 
     for nb in (64, 128):
@@ -1838,6 +1840,7 @@ def test_static_heart25_reward_preset_and_symlog_hl_gauss_and_2000r_lr() -> None
     """Verify unified static_heart25 preset (>=20x Heart ratio, zero annealing), symlog HL-Gauss
     single-point + bimodal calibration, ModelConfig.value_v_min wiring, and 2000-round monotonic LR."""
     from sts2.v2.config import build_native_reward_config, get_reward_preset
+    import copy
     from sts2.v2.hl_gauss import HLGaussHead
     from sts2.v2.wmt_stage2 import IntermediateRewardAnnealer, scheduled_stage2_lr_scale
 
@@ -1972,3 +1975,332 @@ def test_l1_advantage_scale_ema_and_symlog_ev() -> None:
     direct_ev = _explained_variance_symlog(np.concatenate([r0_p, r1_p]), np.concatenate([r0_t, r1_t]), 0.01)
     assert math.isclose(pooled_ev, 1.0, rel_tol=1e-9)
     assert math.isclose(pooled_ev, direct_ev, rel_tol=1e-9)
+
+
+def test_gmac_sr_distributional_targets_shift_bimodal_and_dual_clock_parity() -> None:
+    """Verify paper-native GMAC SR(lambda) (Nam et al., ICML 2021 §4.1):
+    1. Zero shift dispersion across 50 consecutive tiny +0.0001 floor_reward shifts.
+    2. Exact bimodal preservation on Act-4 death vs Heart-win trajectories (zero fake middle mass).
+    3. Exact Dual-Clock & single-clock expectation parity against `compute_dual_clock_gae` /
+       `compute_whole_game_gae` across UPPER/COMBAT/EXIT/cut/done/trunc/K==1.
+    4. End-to-end `ppo_update_teacher_stage2(..., targets_dist=...)` for both shared & decoupled critic.
+    5. Eval-train seed overlap detector flags v37 overlap and passes disjoint `900000000001`.
+    """
+    import copy
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import (
+        _compute_dist_target_metrics,
+        _find_eval_train_seed_overlap,
+        build_critic_optimizers,
+        build_stage2_optimizers,
+        compute_dual_clock_gae,
+        compute_dual_clock_gmac_sr_targets,
+        compute_whole_game_gae,
+        ppo_update_teacher_stage2,
+    )
+
+    dev = torch.device("cpu")
+    head = HLGaussHead(
+        d_in=32, d_hidden=32, n_bins=128, v_min=-0.002, v_max=1.20,
+        symlog_scale=0.010, sigma_ratio=0.75,
+    ).to(dev)
+    centers = head.centers.detach().cpu().numpy().astype(np.float64)
+
+    # 1. 50 consecutive +0.0001 floor shifts (pure shift, lam=1.0): zero peak broadening!
+    H1, B1 = 50, 32
+    p0 = head.target_probs(torch.tensor([0.015], dtype=torch.float32))[0].numpy()
+    p_oracle = head.target_probs(torch.tensor([0.020], dtype=torch.float32))[0].numpy()
+    oracle_mean = float(np.sum(p_oracle * centers))
+    oracle_std = float(np.sqrt(max(0.0, np.sum(p_oracle * (centers - oracle_mean) ** 2))))
+    ph1 = np.full((H1, B1), C.PHASE_UPPER, dtype=np.int8)
+    rew1 = np.full((H1, B1), 0.0001, dtype=np.float32)
+    vp1 = np.broadcast_to(p0[None, None, :], (H1, B1, 128)).copy()
+    pn1 = np.broadcast_to(p0[None, :], (B1, 128)).copy()
+    d1 = np.zeros((H1, B1), dtype=bool)
+    tr1 = np.zeros((H1, B1), dtype=bool)
+    out1 = compute_dual_clock_gmac_sr_targets(
+        ph1, rew1, vp1, pn1, d1, tr1, head,
+        combat_value_lambda=1.0, outer_value_lambda=1.0,
+        dual_clock=False, n_particles=64, rng_seed=42, device=dev,
+    )
+    p_avg1 = out1[0].mean(axis=0).astype(np.float64)
+    m1 = float(np.sum(p_avg1 * centers))
+    s1 = float(np.sqrt(max(0.0, np.sum(p_avg1 * (centers - m1) ** 2))))
+    assert abs(m1 - 0.020) < 3e-4, f"50-step shift mean drift: {m1:.6f}"
+    assert s1 <= 1.25 * oracle_std, f"50-step shift broadened peak: {s1:.6f} vs oracle {oracle_std:.6f}"
+
+    # 2. Bimodal Act-4 Heart-win trajectory: 0.70*die(0.02) + 0.30*HW(1.00) bootstrap, actual=HW
+    H2, B2 = 40, 64
+    p_bi = (
+        0.70 * head.target_probs(torch.tensor([0.02], dtype=torch.float32))[0].numpy()
+        + 0.30 * head.target_probs(torch.tensor([1.00], dtype=torch.float32))[0].numpy()
+    )
+    ph2 = np.full((H2, B2), C.PHASE_UPPER, dtype=np.int8)
+    rew2 = np.zeros((H2, B2), dtype=np.float32)
+    rew2[-1, :] = 1.00
+    d2 = np.zeros((H2, B2), dtype=bool)
+    d2[-1, :] = True
+    tr2 = np.zeros((H2, B2), dtype=bool)
+    vp2 = np.broadcast_to(p_bi[None, None, :], (H2, B2, 128)).copy()
+    pn2 = np.broadcast_to(p_bi[None, :], (B2, 128)).copy()
+    out2 = compute_dual_clock_gmac_sr_targets(
+        ph2, rew2, vp2, pn2, d2, tr2, head,
+        outer_value_lambda=0.98, dual_clock=False, n_particles=64, rng_seed=77, device=dev,
+    )
+    p_avg2 = out2[0].mean(axis=0).astype(np.float64)
+    lam_pow = 0.98 ** (H2 - 1)
+    exp_hw_mass = lam_pow + (1.0 - lam_pow) * 0.30
+    exp_die_mass = (1.0 - lam_pow) * 0.70
+    hw_mass = float(p_avg2[centers >= 0.85].sum())
+    mid_mass = float(p_avg2[(centers >= 0.15) & (centers < 0.85)].sum())
+    die_mass = float(p_avg2[centers < 0.15].sum())
+    assert abs(hw_mass - exp_hw_mass) < 0.02, f"Bimodal HW mass {hw_mass:.4f} vs expected {exp_hw_mass:.4f}"
+    assert abs(die_mass - exp_die_mass) < 0.02, f"Bimodal die mass {die_mass:.4f} vs expected {exp_die_mass:.4f}"
+    assert mid_mass < 1e-3, f"GMAC SR(lambda) must not create fake middle mass, got {mid_mass:.5f}"
+
+    # 3. Dual-Clock expectation parity across UPPER/COMBAT/EXIT + cut/done/trunc/K==1
+    rng = np.random.default_rng(1234)
+    H3, B3 = 48, 32
+    ph3 = np.empty((H3, B3), dtype=np.int8)
+    for b in range(B3):
+        # Mix of upper -> combat -> exit -> upper -> combat -> done / trunc
+        seq = [
+            C.PHASE_UPPER, C.PHASE_UPPER,
+            C.PHASE_COMBAT, C.PHASE_COMBAT, C.PHASE_COMBAT, C.PHASE_COMBAT, C.PHASE_EXIT_ANCHOR,
+            C.PHASE_UPPER, C.PHASE_COMBAT, C.PHASE_COMBAT, C.PHASE_EXIT_ANCHOR, C.PHASE_UPPER,
+        ]
+        ph3[:, b] = np.asarray((seq * 4)[:H3], dtype=np.int8)
+    u_multi = rng.random((H3, B3)) > 0.3
+    c_multi = rng.random((H3, B3)) > 0.25
+    rew3 = np.where(ph3 == C.PHASE_UPPER, 0.0004, 0.0001).astype(np.float32)
+    d3 = np.zeros((H3, B3), dtype=bool)
+    tr3 = np.zeros((H3, B3), dtype=bool)
+    d3[20, :16] = True
+    rew3[20, :8] = 1.00  # Heart wins
+    tr3[31, 8:24] = True
+    # Random bimodal critic beliefs in [0, 1.04]
+    w_hw = rng.uniform(0.0, 0.4, size=(H3, B3))
+    y_lo = rng.uniform(0.002, 0.035, size=(H3, B3))
+    p_lo = head.target_probs(torch.from_numpy(y_lo.astype(np.float32))).numpy()
+    p_hi = head.target_probs(torch.full((H3, B3), 1.02, dtype=torch.float32)).numpy()
+    vp3 = ((1.0 - w_hw[..., None]) * p_lo + w_hw[..., None] * p_hi).astype(np.float32)
+    pn3 = vp3[-1].copy()
+    val3 = np.tensordot(vp3.astype(np.float64), centers, axes=([-1], [0])).astype(np.float32)
+    vn3 = np.tensordot(pn3.astype(np.float64), centers, axes=([-1], [0])).astype(np.float32)
+    next_ph3 = np.full(B3, C.PHASE_COMBAT, dtype=np.int8)
+
+    g_scalar, _ = compute_dual_clock_gae(
+        ph3, rew3, val3, vn3, d3, tr3,
+        combat_lambda=0.95, combat_value_lambda=0.95,
+        outer_lambda=0.95, outer_value_lambda=0.985,
+        upper_multi_buf=u_multi, skip_trivial_upper_lambda=True,
+        combat_multi_buf=c_multi, skip_trivial_combat_lambda=True,
+        next_phases=next_ph3,
+    )
+    # Average over 8 independent seeds to verify unbiasedness against exact scalar Dual-Clock GAE
+    g_dist_sum = np.zeros_like(vp3, dtype=np.float64)
+    for sd in range(8):
+        g_dist_sum += compute_dual_clock_gmac_sr_targets(
+            ph3, rew3, vp3, pn3, d3, tr3, head,
+            combat_lambda=0.95, combat_value_lambda=0.95,
+            outer_lambda=0.95, outer_value_lambda=0.985,
+            upper_multi_buf=u_multi, skip_trivial_upper_lambda=True,
+            combat_multi_buf=c_multi, skip_trivial_combat_lambda=True,
+            next_phases=next_ph3, dual_clock=True, n_particles=64, rng_seed=1000 + sd, device=dev,
+        )
+    g_dist_avg = (g_dist_sum / 8.0).astype(np.float32)
+    g_dist_mean = np.tensordot(g_dist_avg.astype(np.float64), centers, axes=([-1], [0]))
+    mae_dual = float(np.mean(np.abs(g_dist_mean - g_scalar)))
+    assert mae_dual < 0.012, f"Dual-Clock GMAC SR mean diverged from scalar GAE: mae={mae_dual:.5f}"
+    # Truncated rows must equal p_curr verbatim
+    assert np.allclose(g_dist_avg[tr3], vp3[tr3], atol=1e-5)
+
+    # Single-clock parity check
+    g_sc_scalar, _ = compute_whole_game_gae(rew3, val3, vn3, d3, tr3, gae_lam=0.985)
+    g_sc_dist = compute_dual_clock_gmac_sr_targets(
+        ph3, rew3, vp3, pn3, d3, tr3, head,
+        outer_value_lambda=0.985, dual_clock=False, n_particles=64, rng_seed=2026, device=dev,
+    )
+    g_sc_mean = np.tensordot(g_sc_dist.astype(np.float64), centers, axes=([-1], [0]))
+    assert float(np.mean(np.abs(g_sc_mean - g_sc_scalar))) < 0.025
+
+    # Distributional health metrics helper
+    dm = _compute_dist_target_metrics(vp3, g_dist_avg, g_scalar, centers)
+    assert dm["dist_rows"] == float(H3 * B3)
+    assert dm["hw_row_cnt"] > 0.0
+    assert dm["hw_row_tgt_mid_sum"] / dm["hw_row_cnt"] < 0.02
+
+    # 4. End-to-end ppo_update_teacher_stage2 with targets_dist (shared + decoupled critic)
+    env = C.VecStsEnv(4, 20, 20261288, 2)
+    mcfg = ModelConfig(
+        d_model=32, n_layers=1, n_heads=2, ffn_dim=64,
+        value_n_bins=128, value_v_min=-0.002, value_v_max=1.20,
+        value_symlog_scale=0.010, value_sigma_ratio=0.75,
+    )
+    teacher = TeacherV2(mcfg).to(dev)
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+    pbank = TeacherPrefixBank(4, dev)
+    u_recs, c_recs, e_recs = [], [], []
+    for t in range(10):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(4, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, teacher, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            u_recs.append({"t": t, "slots": u_s, "obs": uo, "act": np.zeros(len(u_s), dtype=np.int32), "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            e_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            acts[c_s] = co["legal_action_id"][:, 0]
+            c_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": np.zeros(len(c_s), dtype=np.int32),
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+    tgts_s = np.full((10, 4), 0.314, dtype=np.float32)
+    advs_s = rng.normal(size=(10, 4)).astype(np.float32)
+    tgts_d = np.broadcast_to(p_bi[None, None, :], (10, 4, 128)).astype(np.float32).copy()
+    opt_a, opt_m, _ = build_stage2_optimizers(teacher, ctrl, lr_teacher=1e-3, muon_lr=2e-3, use_muon=True)
+    out_shared = ppo_update_teacher_stage2(
+        teacher, opt_a, opt_m,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=u_recs, combat_records=c_recs, exit_records=e_recs,
+        targets=tgts_s, advantages=advs_s, targets_dist=tgts_d,
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16,
+    )
+    assert out_shared["n_steps"] >= 1.0 and math.isfinite(out_shared["u_vf"]) and out_shared["u_vf"] > 0.0
+    assert math.isfinite(out_shared["c_vf"]) and out_shared["c_vf"] > 0.0
+    # Decoupled critic with targets_dist
+    critic_d = TeacherV2(mcfg).to(dev)
+    c_opt_a, c_opt_m = build_critic_optimizers(critic_d, lr_critic=1e-3, muon_lr_critic=2e-3, use_muon=True)
+    out_dec = ppo_update_teacher_stage2(
+        teacher, opt_a, opt_m,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=u_recs, combat_records=c_recs, exit_records=e_recs,
+        targets=tgts_s, advantages=advs_s, targets_dist=tgts_d,
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16,
+        critic=critic_d, opt_critic_adam=c_opt_a, opt_critic_muon=c_opt_m,
+    )
+    assert out_dec["critic_grad_norm"] > 0.0 and math.isfinite(out_dec["u_vf"])
+
+    # 5. Exact deterministic trace (lam=1.0) covering genuine EXIT->UPPER cut (where t=4 continues to
+    #    a different terminal value so removing the cut fails!), truncation-only, done-only, done&trunc,
+    #    plus fail-loud rejection of unwritten all-zero and negative probability rows.
+    ph_ex = np.array(
+        [
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+            [C.PHASE_COMBAT, C.PHASE_COMBAT],
+            [C.PHASE_COMBAT, C.PHASE_COMBAT],
+            [C.PHASE_EXIT_ANCHOR, C.PHASE_UPPER],
+            [C.PHASE_UPPER, C.PHASE_UPPER],
+            [C.PHASE_COMBAT, C.PHASE_COMBAT],
+        ],
+        dtype=np.int8,
+    )
+    rew_ex = np.array(
+        [[0.001, 0.001], [0.002, 0.002], [0.003, 0.003], [0.004, 0.004], [0.005, 0.005], [1.000, 0.020]],
+        dtype=np.float32,
+    )
+    # Env 0: t=3 EXIT -> t=4 UPPER (non-trunc!) -> t=5 COMBAT done=True (rew=1.000)
+    #   Macro at t=3 sees full terminal continuation 0.004 + 0.005 + 1.000 = 1.009!
+    #   Micro CUTS at t=3 (EXIT -> UPPER), so COMBAT at t=2 sees rew[2] + rew[3] + p_curr[4](=c[70]), NOT 1.009!
+    # Env 1: t=3 trunc-only (done=False, trunc=True); t=4 done&trunc (done=True, trunc=True); t=5 done-only
+    d_ex = np.array(
+        [[False, False], [False, False], [False, False], [False, False], [False, True], [True, True]],
+        dtype=bool,
+    )
+    tr_ex = np.array(
+        [[False, False], [False, False], [False, False], [False, True], [False, True], [False, False]],
+        dtype=bool,
+    )
+    u_mul_ex = np.array(
+        [[True, True], [False, False], [False, False], [False, True], [True, False], [False, False]],
+        dtype=bool,
+    )
+    c_mul_ex = np.array(
+        [[False, False], [True, True], [False, False], [False, False], [False, False], [True, True]],
+        dtype=bool,
+    )
+    bin_ids = [10, 25, 40, 55, 70, 85]
+    vp_ex = np.zeros((6, 2, 128), dtype=np.float32)
+    for ti, bi in enumerate(bin_ids):
+        vp_ex[ti, :, bi] = 1.0
+    pn_ex = np.zeros((2, 128), dtype=np.float32)
+    pn_ex[:, 100] = 1.0
+    out_ex = compute_dual_clock_gmac_sr_targets(
+        ph_ex, rew_ex, vp_ex, pn_ex, d_ex, tr_ex, head,
+        combat_value_lambda=1.0, outer_value_lambda=1.0,
+        upper_multi_buf=u_mul_ex, skip_trivial_upper_lambda=True,
+        combat_multi_buf=c_mul_ex, skip_trivial_combat_lambda=True,
+        next_phases=np.array([C.PHASE_UPPER, C.PHASE_UPPER], dtype=np.int8),
+        dual_clock=True, n_particles=16, rng_seed=9, device=dev,
+    )
+    ex_means = np.tensordot(out_ex.astype(np.float64), centers, axes=([-1], [0]))
+    # Env 0: macro t=3 gets 1.009 (terminal HW), while micro t=2 CUTS at EXIT->UPPER so it gets c[70] + 0.004 + 0.003!
+    assert abs(ex_means[5, 0] - 1.0005) < 0.002
+    assert abs(ex_means[4, 0] - 1.0055) < 0.002
+    assert abs(ex_means[3, 0] - 1.0095) < 0.002
+    assert abs(ex_means[2, 0] - (centers[70] + 0.004 + 0.003)) < 1e-4, f"Micro cut broken: {ex_means[2, 0]:.5f} vs {centers[70] + 0.007:.5f}"
+    assert abs(ex_means[1, 0] - (centers[70] + 0.004 + 0.003 + 0.002)) < 1e-4
+    # Env 1: trunc-only (t=3) and done&trunc (t=4) both return p_curr verbatim; done-only (t=5) returns ~0.020
+    assert np.allclose(out_ex[3, 1], vp_ex[3, 1], atol=1e-6)
+    assert np.allclose(out_ex[4, 1], vp_ex[4, 1], atol=1e-6)
+    assert abs(ex_means[5, 1] - 0.020) < 0.001
+    # Fail-loud on unwritten all-zero row and tiny negative entry
+    for bad_mut in ("zero", "neg"):
+        vp_bad = vp_ex.copy()
+        if bad_mut == "zero":
+            vp_bad[2, 0, :] = 0.0
+        else:
+            vp_bad[2, 0, 0] = -5e-7
+        try:
+            compute_dual_clock_gmac_sr_targets(
+                ph_ex, rew_ex, vp_bad, pn_ex, d_ex, tr_ex, head,
+                dual_clock=True, n_particles=16, rng_seed=9, device=dev,
+            )
+            raise AssertionError(f"Expected ValueError on {bad_mut} val_probs_buf row")
+        except ValueError:
+            pass
+
+    # 6. Same-logits PPO discrimination: identical scalar targets, differing only in targets_dist
+    #    (bimodal vs middle unimodal with identical mean=0.314) must yield distinct vf losses & weights!
+    p_mid_uni = head.target_probs(torch.tensor([0.314], dtype=torch.float32))[0].numpy()
+    tgts_d_uni = np.broadcast_to(p_mid_uni[None, None, :], (10, 4, 128)).astype(np.float32).copy()
+    t_bi = copy.deepcopy(teacher).to(dev)
+    t_uni = copy.deepcopy(teacher).to(dev)
+    oa_bi, om_bi, _ = build_stage2_optimizers(t_bi, ctrl, lr_teacher=1e-3, muon_lr=2e-3, use_muon=True)
+    oa_uni, om_uni, _ = build_stage2_optimizers(t_uni, ctrl, lr_teacher=1e-3, muon_lr=2e-3, use_muon=True)
+    res_bi = ppo_update_teacher_stage2(
+        t_bi, oa_bi, om_bi,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=u_recs, combat_records=c_recs, exit_records=e_recs,
+        targets=tgts_s, advantages=advs_s, targets_dist=tgts_d,
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16, rng_seed=777,
+    )
+    res_uni = ppo_update_teacher_stage2(
+        t_uni, oa_uni, om_uni,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=u_recs, combat_records=c_recs, exit_records=e_recs,
+        targets=tgts_s, advantages=advs_s, targets_dist=tgts_d_uni,
+        device=dev, use_bf16=False, epochs=1, macro_batch=32, micro_batch=16, rng_seed=777,
+    )
+    assert abs(res_bi["u_vf"] - res_uni["u_vf"]) > 0.05, f"targets_dist did not affect u_vf: {res_bi['u_vf']} vs {res_uni['u_vf']}"
+    assert not torch.allclose(t_bi.value_head.fc2.weight, t_uni.value_head.fc2.weight)
+
+    # 7. Eval-train seed overlap detector (with run-budget horizon)
+    ov = _find_eval_train_seed_overlap(20261237, 20261201, 256, 128, 4)
+    assert ov == (0, 0, 219), f"Expected v37 overlap (0, 0, 219), got {ov}"
+    ov_hi = _find_eval_train_seed_overlap(20261237, 20261237 + 150000, 256, 128, 4, max_episodes_per_slot=1031680)
+    assert ov_hi == (0, 0, 256), f"Expected budget-aware overlap (0, 0, 256), got {ov_hi}"
+    assert _find_eval_train_seed_overlap(20261238, 900000000001, 256, 128, 4, max_episodes_per_slot=1031680) is None

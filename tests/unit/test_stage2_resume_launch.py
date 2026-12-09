@@ -50,6 +50,7 @@ class Stage2LaunchTests(unittest.TestCase):
         ck = {"round":480, "world_size":4, "obs_version":1, "mcfg":{"d_model":384}, "critic_mcfg":None,
               "teacher":{"w":1}, "env_replay":{"slots":1024},
               "adv_norm_version": "l1_ema_v1",
+              "critic_target_version": "gmac_sr_v1",
               "adv_scale_ema": {"decay": 0.8, "eps": 1e-6, "raw": {"upper": 0.003, "combat": 0.001}, "steps": {"upper": 10, "combat": 10}},
               "critic":None, "reward_annealer":ann.state_dict(), "opt_critic_adam":None, "opt_critic_muon":None,
               "opt_adam":{"param_groups":[{"lr":.00023,"weight_decay":wd} for wd in (.0001,0.)]},
@@ -203,5 +204,17 @@ class Stage2LaunchTests(unittest.TestCase):
         self.assertEqual(launch.main(self.flags), 1)
         pol = self.root / "l2_to_l1_policy.json"
         write(pol, {"changes": {"trainer.adv_norm_version": ["l2_batch_v0", "l1_ema_v1"]}})
+        with patch.dict(os.environ, {"STS2_RESUME_POLICY": str(pol)}):
+            self.assertEqual(launch.main(["--check-only", *self.flags]), 0)
+
+    def test_unapproved_scalar_to_gmac_critic_target_migration_blocks(self):
+        for rank in range(4):
+            p = self.root / f"rank{rank}" / "stage2_r480.pt"
+            leg = gate.read(p)
+            leg.pop("critic_target_version", None)
+            write(p, leg)
+        self.assertEqual(launch.main(self.flags), 1)
+        pol = self.root / "scalar_to_gmac_policy.json"
+        write(pol, {"changes": {"trainer.critic_target_version": ["scalar_gae_v0", "gmac_sr_v1"]}})
         with patch.dict(os.environ, {"STS2_RESUME_POLICY": str(pol)}):
             self.assertEqual(launch.main(["--check-only", *self.flags]), 0)

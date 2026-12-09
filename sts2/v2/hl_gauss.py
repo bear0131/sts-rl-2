@@ -110,6 +110,13 @@ class HLGaussHead(nn.Module):
             log_q = F.log_softmax(logits.float(), dim=-1)
             return -(p * log_q).sum(dim=-1)
 
+    def loss_probs(self, logits: torch.Tensor, target_probs: torch.Tensor) -> torch.Tensor:
+        """Cross-entropy loss against pre-computed distributional bin targets [..., n_bins]."""
+        with torch.amp.autocast(device_type=logits.device.type, enabled=False):
+            p = target_probs.float()
+            log_q = F.log_softmax(logits.float(), dim=-1)
+            return -(p * log_q).sum(dim=-1)
+
     def kl_to_teacher(self, student_logits: torch.Tensor, teacher_logits: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(device_type=student_logits.device.type, enabled=False):
             p = F.softmax(teacher_logits.detach().float(), dim=-1)

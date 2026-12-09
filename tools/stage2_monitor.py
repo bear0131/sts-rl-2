@@ -111,6 +111,7 @@ def console_round(line):
         ("ep","ep_n"), ("fl","ep_fl"), ("rew","ep_reward_mean"), ("a1","ep_a1"),
         ("a2","ep_a2"), ("a3","ep_a3"), ("hw","ep_hw"), ("tr","ep_tr"), ("kl","approx_kl"),
         ("clp","clip_frac"), ("lr","lr"), ("shp","shaping_scale"),
+        ("dm","dist_mean_mae"),
         ("ep_reward_sum","ep_reward_sum")) if key in fields}
     if "gn" in fields:
         m_gn = re.match(r"^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", fields["gn"])
@@ -126,6 +127,8 @@ def console_round(line):
     for key, names in (
         ("ev(u/c/e)", ("ev_u","ev_c","ev_e")),
         ("ev_s(u/c/e)", ("ev_sym_u","ev_sym_c","ev_sym_e")),
+        ("hwm", ("hw_row_tgt_hw", "hw_row_pred_hw")),
+        ("midm", ("hw_row_tgt_mid", "hw_row_pred_mid")),
         ("ent(u/c)", ("ent_u","ent_c")),
         ("ascale", ("u_adv_scale","c_adv_scale")),
         ("astd", ("u_adv_std","c_adv_std")),
@@ -236,6 +239,8 @@ def project(ref, data):
         for key in ("col_s", "upd_s", "sync_s", "c_enc_s", "c_gpu_s", "c_step_s",
                     "flat_s", "upper_s", "combat_s", "exit_s", "opt_s", "ev_u", "ev_c", "ev_e",
                     "ev_sym_u", "ev_sym_c", "ev_sym_e", "u_adv_scale", "c_adv_scale", "u_adv_std", "c_adv_std",
+                    "dist_mean_mae", "tgt_hw_mass", "pred_hw_mass", "tgt_mid_mass", "pred_mid_mass",
+                    "hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
                     "shaping_a1", "shaping_a2", "shaping_a3", "shaping_fl", "shaping_key",

@@ -88,6 +88,7 @@ def compact(ck, *, require_env_replay: bool = True):
     result = {k: ck[k] for k in ("round", "world_size", "reward_annealer", "mcfg", "critic_mcfg", "obs_version")}
     result["critic_present"] = ck["critic"] is not None
     result["adv_norm_version"] = str(ck.get("adv_norm_version") or "l2_batch_v0")
+    result["critic_target_version"] = str(ck.get("critic_target_version") or "scalar_gae_v0")
     ema = ck.get("adv_scale_ema")
     result["adv_scale_ema_valid"] = (
         isinstance(ema, dict)
@@ -274,6 +275,8 @@ def audit(parent, current, old, new, ck, row, policy, count, env_pair=None):
     before, after = dict(old), dict(new)
     before["trainer.adv_norm_version"] = ck.get("adv_norm_version", parent.adv_norm_version)
     after["trainer.adv_norm_version"] = current.adv_norm_version
+    before["trainer.critic_target_version"] = ck.get("critic_target_version", parent.critic_target_version)
+    after["trainer.critic_target_version"] = current.critic_target_version
     if env_pair:
         for target, env in zip((before, after), env_pair):
             for k in ENV:

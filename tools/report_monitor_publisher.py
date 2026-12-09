@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v37 static 25:1 Heart + EMA L1 adv + symlog128 + 75/25 mid-start + 2000R LR primary + v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v38 GMAC SR(lambda) + static 25:1 Heart + EMA L1 adv + disjoint eval seed primary + v37/v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v38_static25_gmac_sr_l1adv_2000r",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v38_static25_gmac_sr_l1adv_2000r",
+        "label": "北京 v38 GMAC-SR(λ)分布自举+EMA-L1优势+独立评测种子+2000轮LR",
+        "short_name": "北京 v38 GMAC-SR",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v37_static25_l1adv_symlog_mid25_2000r",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v37_static25_l1adv_symlog_mid25_2000r",
-        "label": "北京 v37 静态25:1+EMA-L1优势+symlog128+中途池+2000轮LR",
-        "short_name": "北京 v37 L1优势",
+        "label": "北京 v37 静态25:1+EMA-L1优势(标量自举·停对照)",
+        "short_name": "北京 v37(停)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

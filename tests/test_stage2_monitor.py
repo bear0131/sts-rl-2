@@ -236,3 +236,20 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         self.assertAlmostEqual(pt["c_adv_scale"], 0.0009)
         self.assertAlmostEqual(pt["u_adv_std"], 0.0110)
         self.assertAlmostEqual(pt["c_adv_std"], 0.0082)
+
+    def test_console_round_parses_v38_gmac_dist_metrics(self):
+        from tools.stage2_monitor import console_round
+        line = (
+            "[R015] col=14.1s upd=21.9s (16st) | ep=3910 fl=12.4 rew=0.0028 a1=412 a2=12 a3=0 hw=0 tr=0 | "
+            "ev(u/c/e)=0.61/0.72/0.64 ev_s(u/c/e)=0.76/0.89/0.78 dm=0.0014 hwm=0.41/0.38 midm=0.00/0.02 "
+            "ent(u/c)=0.35/0.66 kl=0.0031 clp=0.02 kl_uc=0.0018/0.0035 clp_uc=0.01/0.02 "
+            "ascale=0.0019/0.0007 astd=0.0024/0.0011 gn=1.82(a=0.42/m=1.77,gc=0.00) "
+            "lr=1.6e-04 shp=1.00 shp_s=1.00/1.00/1.00 | mid(ep=210[210/0/0] hw=0 row=8.2% pg=8.1% pool=120/0/0)"
+        )
+        pt = console_round(line)
+        self.assertAlmostEqual(pt["dist_mean_mae"], 0.0014)
+        self.assertAlmostEqual(pt["hw_row_tgt_hw"], 0.41)
+        self.assertAlmostEqual(pt["hw_row_pred_hw"], 0.38)
+        self.assertAlmostEqual(pt["hw_row_tgt_mid"], 0.00)
+        self.assertAlmostEqual(pt["hw_row_pred_mid"], 0.02)
+        self.assertAlmostEqual(pt["grad_norm"], 1.82)
