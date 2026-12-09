@@ -4320,6 +4320,13 @@ def main() -> None:
                 if isinstance(mod, nn.Module):
                     for p in mod.parameters():
                         p.requires_grad_(False)
+        if not args.resume_dir and not args.init_from_ckpt:
+            # Calibrate fresh value-head bias prior to initial floor reward scale (~3 floors at R1),
+            # avoiding multi-bin symlog mismatch under static_heart25 without altering restored checkpoints.
+            init_val_prior = 3.0 * float(reward_settings.floor_reward)
+            teacher.value_head.reset_prior_bias(init_val_prior)
+            if critic is not None:
+                critic.value_head.reset_prior_bias(init_val_prior)
         ctrl = WaveWMTController(wcfg, s_adv_init=args.s_adv_init).to(device)
         opt_adam, opt_muon, opt_wmt = build_stage2_optimizers(
             teacher,

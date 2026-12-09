@@ -66,10 +66,23 @@ class HLGaussHead(nn.Module):
         self.fc2 = nn.Linear(d_hidden, self.n_bins)
         # Small non-zero weight init so critic gradients flow into the trunk from step 1.
         nn.init.normal_(self.fc2.weight, std=0.02)
+        self.reset_prior_bias(init_value)
+
+    def reset_prior_bias(self, init_value: float, uniform_tail: float = 1e-4) -> None:
+        """Initialize output bias to a calibrated Gaussian prior around `init_value`.
+
+        Uses a small total uniform tail (`1e-4`) without per-bin clamping so symlog supports
+        with wide upper tails (e.g. `static_heart25` `128:-0.002:1.2:0.01:0.75`) decode near
+        `init_value` instead of pulling initial E[V] up by an order of magnitude.
+        """
+        clamped = float(min(max(float(init_value), self.v_min), self.v_max))
+        tail = float(uniform_tail)
+        if not math.isfinite(tail) or not (0.0 < tail < 1.0):
+            raise ValueError(f"uniform_tail must be in (0, 1), got {uniform_tail!r}")
         with torch.no_grad():
-            p0 = self.target_probs(torch.tensor([float(init_value)], dtype=torch.float32))[0]
-            init_p = 0.98 * p0 + 0.02 / self.n_bins
-            self.fc2.bias.copy_(init_p.clamp_min(1e-4).log())
+            p0 = self.target_probs(torch.tensor([clamped], dtype=torch.float32, device=self.fc2.bias.device))[0]
+            init_p = (1.0 - tail) * p0 + tail / self.n_bins
+            self.fc2.bias.copy_(init_p.log())
 
     @property
     def schema_id(self) -> str:

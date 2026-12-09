@@ -2317,3 +2317,54 @@ def test_gmac_sr_distributional_targets_shift_bimodal_and_dual_clock_parity() ->
     ov_hi = _find_eval_train_seed_overlap(20261237, 20261237 + 150000, 256, 128, 4, max_episodes_per_slot=1031680)
     assert ov_hi == (0, 0, 256), f"Expected budget-aware overlap (0, 0, 256), got {ov_hi}"
     assert _find_eval_train_seed_overlap(20261238, 900000000001, 256, 128, 4, max_episodes_per_slot=1031680) is None
+
+
+def test_hl_gauss_prior_bias_calibration_for_static_heart25() -> None:
+    """Verify HLGaussHead.reset_prior_bias eliminates symlog static_heart25 cold-start bias/CE mismatch
+    (decoded E[V] ~ 3*floor_reward = 0.0003 instead of ~0.0193, initial raw CE ~ 1.20 instead of ~8.76)
+    while keeping legacy linear supports calibrated and preserving checkpoint schema_id compatibility."""
+    from sts2.v2.config import get_reward_preset
+    from sts2.v2.hl_gauss import HLGaussHead
+
+    # 1. static_heart25 symlog support
+    rs_s25 = get_reward_preset("static_heart25")
+    init_s25 = 3.0 * float(rs_s25.floor_reward)
+    head_s25 = HLGaussHead(
+        d_in=32, d_hidden=32, n_bins=128, v_min=-0.002, v_max=1.20,
+        symlog_scale=0.010, sigma_ratio=0.75, init_value=init_s25,
+    )
+    assert head_s25.schema_id == "hl_gauss:128:-0.002:1.2:0.01:0.75"
+    zero_logits = head_s25.fc2.bias.detach().unsqueeze(0)
+    mean_v, _ = head_s25.expectation_and_std(zero_logits)
+    assert 0.00025 <= float(mean_v.item()) <= 0.00045, f"static_heart25 prior E[V] drifted: {float(mean_v.item()):.6f}"
+    ce_s25 = float(head_s25.loss(zero_logits, torch.tensor([init_s25], dtype=torch.float32)).item())
+    assert 0.8 <= ce_s25 <= 1.5, f"static_heart25 initial raw CE expected ~1.20, got {ce_s25:.4f}"
+    assert torch.isfinite(head_s25.fc2.bias).all()
+
+    # Resetting an already-constructed head (as done in TeacherV2 / decoupled Critic cold-start) matches init verbatim
+    head_default = HLGaussHead(
+        d_in=32, d_hidden=32, n_bins=128, v_min=-0.002, v_max=1.20,
+        symlog_scale=0.010, sigma_ratio=0.75,
+    )
+    head_default.reset_prior_bias(init_s25)
+    assert torch.allclose(head_default.fc2.bias, head_s25.fc2.bias, atol=1e-7)
+
+    # 2. legacy_annealed linear support
+    rs_leg = get_reward_preset("legacy_annealed")
+    init_leg = 3.0 * float(rs_leg.floor_reward)
+    head_leg = HLGaussHead(
+        d_in=32, d_hidden=32, n_bins=128, v_min=-0.05, v_max=1.85,
+        symlog_scale=0.0, sigma_ratio=1.25, init_value=init_leg,
+    )
+    mean_leg, _ = head_leg.expectation_and_std(head_leg.fc2.bias.detach().unsqueeze(0))
+    assert abs(float(mean_leg.item()) - init_leg) < 0.002, f"legacy prior E[V] drifted: {float(mean_leg.item()):.6f}"
+    ce_leg = float(head_leg.loss(head_leg.fc2.bias.detach().unsqueeze(0), torch.tensor([init_leg], dtype=torch.float32)).item())
+    assert ce_leg < 2.2, f"legacy initial raw CE too high: {ce_leg:.4f}"
+
+    # 3. Invalid uniform_tail fails loudly
+    for bad_tail in (0.0, -0.01, 1.0, float("nan")):
+        try:
+            head_s25.reset_prior_bias(init_s25, uniform_tail=bad_tail)
+            raise AssertionError(f"Expected ValueError for uniform_tail={bad_tail!r}")
+        except ValueError:
+            pass
