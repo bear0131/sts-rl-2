@@ -167,15 +167,19 @@ def project(ref, data):
     evals = {e["round"]: e for e in history["evals"] if "no_search" in e}
     rows = []
     completed = heart_wins = truncated = 0
+    first_round = None
     for n, point in sorted(samples.items()):
-        if n != len(rows) + 1:
+        if first_round is None:
+            first_round = n
+        elif n != first_round + len(rows):
             raise ValueError(f"Missing Stage 2 round before {n}")
         games, wins = int(point["ep_n"]), int(point["ep_hw"])
         completed += games
         heart_wins += wins
         truncated += int(point["ep_tr"])
         duration = point["col_s"] + point["upd_s"]
-        row = dict(rollout_round=n, global_timesteps=n * steps, ascension=ref["ascension"],
+        g_steps = int(point["global_timesteps"]) if point.get("global_timesteps") is not None else n * steps
+        row = dict(rollout_round=n, global_timesteps=g_steps, ascension=ref["ascension"],
                    training_source=name, training_win_scope="v2_heart_completed", training_games=games,
                    training_wins=wins, training_win_rate=wins / games if games else None,
                    iteration_wall_sec=duration, rollout_sec=point["col_s"], optimizer_steps=int(point["n_steps"]))
@@ -244,11 +248,14 @@ def project(ref, data):
             if evals[n].get("shaping_scale") is not None:
                 row["v2/eval_shaping_scale"] = evals[n]["shaping_scale"]
         rows.append(row)
+    branch_r = (first_round - 1) if (first_round is not None and first_round > 1) else 0
+    branch_s = max(0, rows[0]["global_timesteps"] - steps) if (rows and branch_r > 0) else 0
+    last_r = rows[-1]["rollout_round"] if rows else 0
     return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=steps,
                 rollout_mode="fixed_steps", ascension=ref["ascension"], updated_at=time.time(), poll_error=None,
-                branch_round=0, branch_step=0, rows=rows,
+                branch_round=branch_r, branch_step=branch_s, rows=rows,
                 training_curve_scopes={"v2_heart_completed": "本轮全部结束局 · 击败心脏"},
-                ranks=[dict(rank=i, alive=i in data["active"], saved_round=data["saved"], reported_round=len(rows),
+                ranks=[dict(rank=i, alive=i in data["active"], saved_round=data["saved"], reported_round=last_r,
                             device=data.get("devices", {}).get(str(i)))
                        for i in range(world)])
 

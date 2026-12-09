@@ -165,3 +165,28 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         history["args"]["w_max"] = 4
         with self.assertRaisesRegex(ValueError, "pure PPO"):
             project(ref, data)
+
+    def test_forked_run_starting_after_round_one_sets_branch_origin_and_checks_contiguity(self):
+        ref = {"run_id": "v35b_fork", "label": "Fork", "ascension": 20}
+        steps = 4 * 1024 * 512
+        j1 = {
+            "round": 481, "global_timesteps": 481 * steps, "col_s": 19.0, "upd_s": 31.0, "n_steps": 8,
+            "ep_n": 3200, "ep_fl": 44.3, "ep_a1": 3000, "ep_a2": 2400, "ep_a3": 850, "ep_hw": 120, "ep_tr": 0,
+            "ev_u": 0.72, "ev_c": 0.93, "ev_e": 0.72, "ent_u": 0.09, "ent_c": 0.33,
+            "approx_kl": 0.0013, "clip_frac": 0.01, "grad_norm": 0.38, "lr": 1.4e-4, "val_bias": 0.003,
+        }
+        j2 = dict(j1, round=482, global_timesteps=482 * steps)
+        data = {
+            "name": "v35b_fork", "world": 4, "active": [0, 1, 2, 3], "saved": 0, "committed": 0,
+            "history": {"world_size": 4, "args": {"out_dir": "/tmp/v35b_fork", "w_max": 0, "num_envs": 1024, "horizon": 512}, "rounds": [], "evals": []},
+            "journal": [j1, j2], "tail": [], "profiles": [], "devices": {},
+        }
+        out = project(ref, data)
+        self.assertEqual(out["branch_round"], 480)
+        self.assertEqual(out["branch_step"], 480 * steps)
+        self.assertEqual([r["rollout_round"] for r in out["rows"]], [481, 482])
+        self.assertEqual(out["ranks"][0]["reported_round"], 482)
+        # Gaps after the fork start round must still raise
+        data["journal"] = [j1, dict(j2, round=483, global_timesteps=483 * steps)]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            project(ref, data)
