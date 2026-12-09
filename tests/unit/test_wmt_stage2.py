@@ -1520,3 +1520,80 @@ def test_ppo_update_independent_adam_muon_clip_and_combat_value_weight() -> None
     assert out1["adam_grad_norm"] > 0.0 and out1["muon_grad_norm"] > 0.0
     assert abs(out1["grad_norm"] - math.hypot(out1["adam_grad_norm"], out1["muon_grad_norm"])) < 1e-4
     assert 0.0 <= out1["grad_clip_frac"] <= 1.0
+
+
+def test_continuous_per_round_reward_annealing_and_legacy_resume() -> None:
+    from sts2.v2.wmt_stage2 import IntermediateRewardAnnealer
+
+    ann = IntermediateRewardAnnealer(
+        a2_start=0.20, a2_full=0.65, a3_start=0.12, a3_full=0.45,
+        hw_start=0.05, hw_full=0.30, min_scale=0.0, max_drop=0.075, ema_alpha=0.5,
+    )
+    # observe_eval updates targets without causing a single-round cliff
+    t1, t2, t3 = ann.observe_eval(0.0, frozen_a2_rate=0.65, frozen_a3_rate=0.30)
+    assert ann.scales_tuple() == (1.0, 1.0, 1.0)
+    assert t1 == 0.0 and t2 < 1.0 and t3 == 1.0
+
+    # Stepping per round advances smoothly by <= 0.005 each round
+    max_step = 0.075 / 15.0
+    prev = ann.scales_tuple()
+    for _ in range(15):
+        ann.step_round(max_step)
+        cur = ann.scales_tuple()
+        assert cur[0] <= cur[1] <= cur[2]
+        for p_v, c_v in zip(prev, cur):
+            assert 0.0 <= p_v - c_v <= max_step + 1e-12
+        prev = cur
+    assert abs(ann.act1_scale - 0.925) < 1e-9
+    assert abs(ann.act2_scale - 0.925) < 1e-9
+    assert abs(ann.act3_scale - 1.0) < 1e-9
+
+    # Round-trip state_dict preserves target_act*_scale
+    sd = ann.state_dict()
+    ann2 = IntermediateRewardAnnealer(
+        a2_start=0.20, a2_full=0.65, a3_start=0.12, a3_full=0.45,
+        hw_start=0.05, hw_full=0.30, min_scale=0.0, max_drop=0.075, ema_alpha=0.5,
+    )
+    ann2.load_state_dict(sd)
+    assert ann2.scales_tuple() == ann.scales_tuple()
+    assert ann2.targets_tuple() == ann.targets_tuple()
+
+    # Legacy checkpoint (no target_act*_scale) + tightened pure-heart thresholds recomputes smooth target
+    leg = {k: v for k, v in sd.items() if not k.startswith("target_")}
+    leg["hw_ema"] = 0.04
+    ann_pure = IntermediateRewardAnnealer(
+        a2_start=0.0, a2_full=0.01, a3_start=0.0, a3_full=0.01,
+        hw_start=0.0, hw_full=0.01, min_scale=0.0, max_drop=0.075, ema_alpha=0.5,
+    )
+    ann_pure.load_state_dict(leg)
+    assert ann_pure.scales_tuple() == ann.scales_tuple()
+    ann_pure.recompute_targets()
+    assert ann_pure.targets_tuple() == (0.0, 0.0, 0.0)
+    assert ann_pure.scales_tuple() == ann.scales_tuple()  # no sudden cliff on resume!
+    ann_pure.step_round(0.005)
+    assert abs(ann_pure.act3_scale - 0.995) < 1e-9
+
+
+def test_select_rank_ckpts_to_prune_protects_rolling_milestones_and_best() -> None:
+    from pathlib import Path
+    from sts2.v2.wmt_stage2 import select_rank_ckpts_to_prune
+
+    rounds = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195]
+    paths = [Path(f"stage2_r{r:03d}.pt") for r in rounds]
+    to_del = select_rank_ckpts_to_prune(
+        paths, keep_last=3, milestone_every=90, protected_rounds={45, 120},
+    )
+    del_rounds = {int(p.stem.split("_r")[-1]) for p in to_del}
+    kept_rounds = set(rounds) - del_rounds
+    # Rolling last 3 (165, 180, 195) + milestones (90, 180) + best (45, 120) must ALL be kept
+    assert kept_rounds == {45, 90, 120, 165, 180, 195}
+    assert del_rounds == {15, 30, 60, 75, 105, 135, 150}
+    # keep_last=0 disables pruning
+    assert select_rank_ckpts_to_prune(paths, keep_last=0, milestone_every=90, protected_rounds={45}) == []
+    # In-place rollback with residual future checkpoints on disk must NEVER delete current_round or its rolling window
+    rb_paths = [Path(f"stage2_r{r:03d}.pt") for r in [465, 480, 485, 540, 555, 570]]
+    rb_del = {int(p.stem.split("_r")[-1]) for p in select_rank_ckpts_to_prune(
+        rb_paths, keep_last=3, milestone_every=90, protected_rounds=set(), current_round=485,
+    )}
+    assert 485 not in rb_del and 480 not in rb_del and 465 not in rb_del
+    assert 540 not in rb_del  # 540 % 90 == 0 milestone protected

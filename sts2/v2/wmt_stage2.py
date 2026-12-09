@@ -2749,6 +2749,9 @@ class IntermediateRewardAnnealer:
         self.act1_scale: float = 1.0
         self.act2_scale: float = 1.0
         self.act3_scale: float = 1.0
+        self.target_act1_scale: float = 1.0
+        self.target_act2_scale: float = 1.0
+        self.target_act3_scale: float = 1.0
         self.a2_ema: float | None = None
         self.a3_ema: float | None = None
         self.hw_ema: float | None = None
@@ -2771,9 +2774,15 @@ class IntermediateRewardAnnealer:
         self.act1_scale = v
         self.act2_scale = v
         self.act3_scale = v
+        self.target_act1_scale = min(self.target_act1_scale, v)
+        self.target_act2_scale = min(self.target_act2_scale, v)
+        self.target_act3_scale = min(self.target_act3_scale, v)
 
     def scales_tuple(self) -> tuple[float, float, float]:
         return (self.act1_scale, self.act2_scale, self.act3_scale)
+
+    def targets_tuple(self) -> tuple[float, float, float]:
+        return (self.target_act1_scale, self.target_act2_scale, self.target_act3_scale)
 
     def _update_ema(self, cur: float | None, raw_rate: float) -> float:
         if not math.isfinite(float(raw_rate)):
@@ -2789,9 +2798,40 @@ class IntermediateRewardAnnealer:
         frac = min(1.0, max(0.0, (ema_val - start) / (full - start)))
         return 1.0 - frac * (1.0 - self.min_scale)
 
-    def _step_stage(self, cur_scale: float, target: float) -> float:
-        stepped = max(target, cur_scale - self.max_drop)
-        return min(cur_scale, max(self.min_scale, stepped))
+    def recompute_targets(self) -> tuple[float, float, float]:
+        """Recompute monotonic target scales from current EMAs without jumping current scales."""
+        t3 = self._target_from_ema(self.hw_ema, self.hw_start, self.hw_full)
+        t2 = min(t3, self._target_from_ema(self.a3_ema, self.a3_start, self.a3_full))
+        t1 = min(t2, self._target_from_ema(self.a2_ema, self.a2_start, self.a2_full))
+        self.target_act3_scale = min(self.target_act3_scale, self.act3_scale, max(self.min_scale, t3))
+        self.target_act2_scale = min(self.target_act2_scale, self.act2_scale, self.target_act3_scale, max(self.min_scale, t2))
+        self.target_act1_scale = min(self.target_act1_scale, self.act1_scale, self.target_act2_scale, max(self.min_scale, t1))
+        return self.targets_tuple()
+
+    def observe_eval(
+        self,
+        frozen_hw_rate: float,
+        *,
+        frozen_a2_rate: float | None = None,
+        frozen_a3_rate: float | None = None,
+    ) -> tuple[float, float, float]:
+        """Update smoothed frozen eval EMAs and monotonic target scales (no sudden scale cliff)."""
+        self.hw_ema = self._update_ema(self.hw_ema, frozen_hw_rate)
+        if frozen_a2_rate is not None:
+            self.a2_ema = self._update_ema(self.a2_ema, frozen_a2_rate)
+        if frozen_a3_rate is not None:
+            self.a3_ema = self._update_ema(self.a3_ema, frozen_a3_rate)
+        return self.recompute_targets()
+
+    def step_round(self, max_step: float) -> float:
+        """Continuously advance stage scales toward targets by at most `max_step` this round."""
+        if not math.isfinite(float(max_step)) or float(max_step) < 0.0:
+            raise ValueError(f"max_step must be finite and >= 0, got {max_step}")
+        step = float(max_step)
+        self.act3_scale = min(self.act3_scale, max(self.min_scale, self.target_act3_scale, self.act3_scale - step))
+        self.act2_scale = min(self.act3_scale, self.act2_scale, max(self.min_scale, self.target_act2_scale, self.act2_scale - step))
+        self.act1_scale = min(self.act2_scale, self.act1_scale, max(self.min_scale, self.target_act1_scale, self.act1_scale - step))
+        return self.scale
 
     def update(
         self,
@@ -2800,20 +2840,8 @@ class IntermediateRewardAnnealer:
         frozen_a2_rate: float | None = None,
         frozen_a3_rate: float | None = None,
     ) -> float:
-        self.hw_ema = self._update_ema(self.hw_ema, frozen_hw_rate)
-        if frozen_a2_rate is not None:
-            self.a2_ema = self._update_ema(self.a2_ema, frozen_a2_rate)
-        if frozen_a3_rate is not None:
-            self.a3_ema = self._update_ema(self.a3_ema, frozen_a3_rate)
-
-        t3 = self._target_from_ema(self.hw_ema, self.hw_start, self.hw_full)
-        t2 = min(t3, self._target_from_ema(self.a3_ema, self.a3_start, self.a3_full))
-        t1 = min(t2, self._target_from_ema(self.a2_ema, self.a2_start, self.a2_full))
-
-        self.act3_scale = self._step_stage(self.act3_scale, t3)
-        self.act2_scale = min(self.act3_scale, self._step_stage(self.act2_scale, t2))
-        self.act1_scale = min(self.act2_scale, self._step_stage(self.act1_scale, t1))
-        return self.scale
+        self.observe_eval(frozen_hw_rate, frozen_a2_rate=frozen_a2_rate, frozen_a3_rate=frozen_a3_rate)
+        return self.step_round(self.max_drop)
 
     def build_reward_config(self, base: RewardSettings | None = None) -> C.RewardConfig:
         b = base if base is not None else RewardSettings()
@@ -2836,6 +2864,9 @@ class IntermediateRewardAnnealer:
             "act1_scale": self.act1_scale,
             "act2_scale": self.act2_scale,
             "act3_scale": self.act3_scale,
+            "target_act1_scale": self.target_act1_scale,
+            "target_act2_scale": self.target_act2_scale,
+            "target_act3_scale": self.target_act3_scale,
             "floor_scale": self.floor_scale,
             "key_scale": self.key_scale,
             "a2_ema": self.a2_ema,
@@ -2868,6 +2899,9 @@ class IntermediateRewardAnnealer:
             self.act3_scale = a3
             self.act2_scale = min(a3, a2)
             self.act1_scale = min(self.act2_scale, a1)
+            self.target_act3_scale = self.act3_scale
+            self.target_act2_scale = self.act2_scale
+            self.target_act1_scale = self.act1_scale
         elif "scale" in state and state["scale"] is not None:
             raw_s = float(state["scale"])
             if not math.isfinite(raw_s):
@@ -2880,6 +2914,17 @@ class IntermediateRewardAnnealer:
             self.act1_scale = saved_scale
             self.act2_scale = saved_scale
             self.act3_scale = saved_scale
+            self.target_act1_scale = saved_scale
+            self.target_act2_scale = saved_scale
+            self.target_act3_scale = saved_scale
+        if all(k in state and state[k] is not None for k in ("target_act1_scale", "target_act2_scale", "target_act3_scale")):
+            raw_t = [float(state[k]) for k in ("target_act1_scale", "target_act2_scale", "target_act3_scale")]
+            if not all(math.isfinite(v) for v in raw_t):
+                raise ValueError(f"Non-finite target stage scale in annealer state: {raw_t}")
+            t1, t2, t3 = (float(min(1.0, max(self.min_scale, v))) for v in raw_t)
+            self.target_act3_scale = min(self.act3_scale, t3)
+            self.target_act2_scale = min(self.act2_scale, self.target_act3_scale, t2)
+            self.target_act1_scale = min(self.act1_scale, self.target_act2_scale, t1)
         for ema_key in ("a2_ema", "a3_ema", "hw_ema"):
             if ema_key in state:
                 val = state[ema_key]
@@ -2890,6 +2935,50 @@ class IntermediateRewardAnnealer:
                     if not math.isfinite(fval):
                         raise ValueError(f"Non-finite {ema_key} in annealer state: {fval}")
                     setattr(self, ema_key, float(min(1.0, max(0.0, fval))))
+
+
+def select_rank_ckpts_to_prune(
+    ckpt_paths: list[Path],
+    *,
+    keep_last: int,
+    milestone_every: int = 0,
+    protected_rounds: set[int] | None = None,
+    current_round: int | None = None,
+) -> list[Path]:
+    """Return old per-rank checkpoint files safe to delete while protecting rolling, milestone, and best rounds."""
+    if keep_last <= 0 or not ckpt_paths:
+        return []
+    parsed: list[tuple[int, Path]] = []
+    for p in ckpt_paths:
+        try:
+            rk = int(p.stem.split("_r")[-1])
+        except ValueError:
+            continue
+        parsed.append((rk, p))
+    parsed.sort(key=lambda item: item[0])
+    rolling_pool = [item for item in parsed if current_round is None or item[0] <= current_round]
+    recent_rounds = {rk for rk, _ in rolling_pool[-keep_last:]}
+    prot = set(protected_rounds) if protected_rounds else set()
+    if current_round is not None:
+        prot.add(int(current_round))
+    to_delete: list[Path] = []
+    for rk, p in parsed:
+        if rk in recent_rounds or rk in prot:
+            continue
+        if milestone_every > 0 and (rk % milestone_every == 0):
+            continue
+        to_delete.append(p)
+    return to_delete
+
+
+def _eval_rank_score(ev: dict[str, Any] | None) -> tuple[float, int] | None:
+    if not isinstance(ev, dict) or ev.get("avg_reward") is None:
+        return None
+    rew = float(ev["avg_reward"])
+    if not math.isfinite(rew):
+        return None
+    return (rew, int(ev.get("heart_wins", 0)))
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stage 2 From-Scratch Unified TeacherV2 + Wave-WMT v2.4 Trainer")
@@ -2978,6 +3067,7 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=15)
     ap.add_argument("--save-every", type=int, default=0, help="Lossless checkpoint cadence (0 = --eval-every)")
     ap.add_argument("--keep-last-rank-ckpts", type=int, default=3, help="Retain last N per-rank resumable ckpts (0 = keep all)")
+    ap.add_argument("--keep-milestone-every", type=int, default=90, help="Permanently retain per-rank resumable ckpts at multiples of this round (0 = disable)")
     ap.add_argument("--profile-timing", action="store_true", default=False, help="Print detailed per-phase timing breakdown every round")
     ap.add_argument("--resume-dir", type=str, default="", help="Directory containing rank{r}/stage2_rXXX.pt checkpoints")
     ap.add_argument("--resume-round", type=int, default=0, help="Specific round to resume (0 = latest)")
@@ -3008,6 +3098,10 @@ def main() -> None:
         ap.error("--combat-value-lambda must be finite and in [0.0, 1.0]")
     if args.critic_n_layers < 0:
         ap.error("--critic-n-layers must be >= 0")
+    if args.eval_every <= 0:
+        ap.error("--eval-every must be positive")
+    if args.keep_milestone_every < 0:
+        ap.error("--keep-milestone-every must be >= 0")
     steps_per_rank_plan = int(args.num_envs) * int(args.horizon)
     n_groups_plan = max(1, (steps_per_rank_plan + int(args.macro_batch) - 1) // int(args.macro_batch))
     if not args.no_group_by_prefix and int(args.num_envs) < n_groups_plan:
@@ -3412,6 +3506,7 @@ def main() -> None:
                     f"Resume critic_schema mismatch for {ckpt_p}: checkpoint has {ck_critic!r}, expected {val_owner.value_head.schema_id!r}"
                 )
             annealer.load_state_dict(ck.get("reward_annealer"))
+            annealer.recompute_targets()
             teacher.load_state_dict(ck["teacher"])
             if decoupled_critic and critic is not None:
                 if ck.get("critic") is None:
@@ -3591,6 +3686,37 @@ def main() -> None:
 
         save_every = args.save_every if args.save_every > 0 else args.eval_every
         ent_decay_rounds = args.ent_decay_rounds if args.ent_decay_rounds > 0 else args.rounds
+        shaping_step_per_round = float(args.shaping_max_drop) / float(max(1, int(args.eval_every)))
+
+        # Track best frozen-eval checkpoints (auto-pinned against pruning on all DDP ranks)
+        best_ema_round = 0
+        best_ema_score: tuple[float, int] | None = None
+        best_ns_round = 0
+        best_ns_score: tuple[float, int] | None = None
+        same_resume_dir = bool(args.resume_dir) and (Path(args.resume_dir).resolve() == Path(args.out_dir).resolve())
+        if is_main and same_resume_dir and history.get("evals"):
+            for ev_prev in history["evals"]:
+                er = int(ev_prev.get("round", 0))
+                if er <= 0 or er >= start_round:
+                    continue
+                if not all(
+                    (Path(args.out_dir) / f"rank{rk_i}" / f"stage2_r{er:03d}.pt").is_file()
+                    for rk_i in range(world_size)
+                ):
+                    continue
+                s_ns = _eval_rank_score(ev_prev.get("no_search"))
+                if s_ns is not None and (best_ns_score is None or s_ns >= best_ns_score):
+                    best_ns_score = s_ns
+                    best_ns_round = er
+                s_em = _eval_rank_score(ev_prev.get("no_search_ema"))
+                if s_em is not None and (best_ema_score is None or s_em >= best_ema_score):
+                    best_ema_score = s_em
+                    best_ema_round = er
+        if world_size > 1:
+            b_vec = torch.tensor([best_ema_round, best_ns_round], dtype=torch.long, device=device)
+            dist.broadcast(b_vec, src=0)
+            best_ema_round = int(b_vec[0].item())
+            best_ns_round = int(b_vec[1].item())
 
         for r in range(start_round, args.rounds + 1):
             t_r0 = time.perf_counter()
@@ -4158,16 +4284,29 @@ def main() -> None:
                     a2_rate = float(rate_src["act2_clears"]) / n_ev
                     a3_rate = float(rate_src["act3_clears"]) / n_ev
                     hw_rate = float(rate_src["heart_wins"]) / n_ev
-                    annealer.update(hw_rate, frozen_a2_rate=a2_rate, frozen_a3_rate=a3_rate)
+                    annealer.observe_eval(hw_rate, frozen_a2_rate=a2_rate, frozen_a3_rate=a3_rate)
+                    s_ns = _eval_rank_score(ev0)
+                    if s_ns is not None and (best_ns_score is None or s_ns >= best_ns_score):
+                        best_ns_score = s_ns
+                        best_ns_round = r
+                    s_em = _eval_rank_score(ev0_ema)
+                    if s_em is not None and (best_ema_score is None or s_em >= best_ema_score):
+                        best_ema_score = s_em
+                        best_ema_round = r
                 if world_size > 1:
                     shp_vec = torch.tensor(
                         [
                             annealer.act1_scale,
                             annealer.act2_scale,
                             annealer.act3_scale,
+                            annealer.target_act1_scale,
+                            annealer.target_act2_scale,
+                            annealer.target_act3_scale,
                             -1.0 if annealer.a2_ema is None else annealer.a2_ema,
                             -1.0 if annealer.a3_ema is None else annealer.a3_ema,
                             -1.0 if annealer.hw_ema is None else annealer.hw_ema,
+                            float(best_ema_round),
+                            float(best_ns_round),
                         ],
                         dtype=torch.float64,
                         device=device,
@@ -4176,9 +4315,15 @@ def main() -> None:
                     annealer.act1_scale = float(shp_vec[0].item())
                     annealer.act2_scale = float(shp_vec[1].item())
                     annealer.act3_scale = float(shp_vec[2].item())
-                    annealer.a2_ema = None if float(shp_vec[3].item()) < 0.0 else float(shp_vec[3].item())
-                    annealer.a3_ema = None if float(shp_vec[4].item()) < 0.0 else float(shp_vec[4].item())
-                    annealer.hw_ema = None if float(shp_vec[5].item()) < 0.0 else float(shp_vec[5].item())
+                    annealer.target_act1_scale = float(shp_vec[3].item())
+                    annealer.target_act2_scale = float(shp_vec[4].item())
+                    annealer.target_act3_scale = float(shp_vec[5].item())
+                    annealer.a2_ema = None if float(shp_vec[6].item()) < 0.0 else float(shp_vec[6].item())
+                    annealer.a3_ema = None if float(shp_vec[7].item()) < 0.0 else float(shp_vec[7].item())
+                    annealer.hw_ema = None if float(shp_vec[8].item()) < 0.0 else float(shp_vec[8].item())
+                    best_ema_round = int(round(float(shp_vec[9].item())))
+                    best_ns_round = int(round(float(shp_vec[10].item())))
+                annealer.step_round(shaping_step_per_round)
                 if annealer.scales_tuple() != prev_scales:
                     env.set_reward_config(annealer.build_reward_config(base_reward_settings))
                 ev_rec = {
@@ -4239,6 +4384,12 @@ def main() -> None:
                             flush=True,
                         )
 
+            else:
+                prev_scales_r = annealer.scales_tuple()
+                annealer.step_round(shaping_step_per_round)
+                if annealer.scales_tuple() != prev_scales_r:
+                    env.set_reward_config(annealer.build_reward_config(base_reward_settings))
+
             wmt_records.clear()
             if do_save:
                 # Lossless per-rank checkpoint (includes optimizer states, RNGs, nonce, + in-flight env_replay)
@@ -4275,11 +4426,14 @@ def main() -> None:
                 )
                 os.replace(rank_ckpt_tmp, rank_ckpt)
                 if args.keep_last_rank_ckpts > 0:
-                    r_ckpts = sorted(
-                        Path(rank_dir).glob("stage2_r*.pt"),
-                        key=lambda p: int(p.stem.split("_r")[-1]),
-                    )
-                    for old_p in r_ckpts[: -args.keep_last_rank_ckpts]:
+                    protected_rounds = {rk for rk in (best_ema_round, best_ns_round, r) if rk > 0}
+                    for old_p in select_rank_ckpts_to_prune(
+                        list(Path(rank_dir).glob("stage2_r*.pt")),
+                        keep_last=int(args.keep_last_rank_ckpts),
+                        milestone_every=int(args.keep_milestone_every),
+                        protected_rounds=protected_rounds,
+                        current_round=r,
+                    ):
                         try:
                             old_p.unlink()
                         except OSError:
@@ -4314,6 +4468,23 @@ def main() -> None:
                     with open(hist_tmp, "w") as f:
                         json.dump(history, f, indent=2)
                     os.replace(hist_tmp, hist_path)
+                    if best_ema_round > 0 or best_ns_round > 0:
+                        best_p = os.path.join(args.out_dir, "best_checkpoints.json")
+                        best_tmp = best_p + ".tmp"
+                        with open(best_tmp, "w") as f:
+                            json.dump(
+                                {
+                                    "best_ema_round": best_ema_round,
+                                    "best_ema_reward": best_ema_score[0] if best_ema_score is not None else None,
+                                    "best_ema_heart_wins": best_ema_score[1] if best_ema_score is not None else None,
+                                    "best_ns_round": best_ns_round,
+                                    "best_ns_reward": best_ns_score[0] if best_ns_score is not None else None,
+                                    "best_ns_heart_wins": best_ns_score[1] if best_ns_score is not None else None,
+                                },
+                                f,
+                                indent=2,
+                            )
+                        os.replace(best_tmp, best_p)
                     man_tmp = os.path.join(args.out_dir, "latest_committed.json.tmp")
                     man_path = os.path.join(args.out_dir, "latest_committed.json")
                     with open(man_tmp, "w") as f:
