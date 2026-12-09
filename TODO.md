@@ -2,18 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-218396c0-7c6e-45fb-9b55-1c20477ea3a9** · [用户留言](worklog/2026-12-09.md#user-218396c0-7c6e-45fb-9b55-1c20477ea3a9)
-
-> 校准完成后为什么还需要轻锚定
-
-**USER-74755baa-d676-4b32-b294-ba5b660c0ab0** · [用户留言](worklog/2026-12-09.md#user-74755baa-d676-4b32-b294-ba5b660c0ab0)
-
-> 你刚刚搞的“平滑”切换还是有二层 0.697 到 0.617 的跳变，所以还是有很大的退化
-
-**USER-7fd17c55-93ba-40ea-b8b3-5e02095fd69e** · [用户留言](worklog/2026-12-09.md#user-7fd17c55-93ba-40ea-b8b3-5e02095fd69e)
-
-> 你从 R480 直接切换到只有心脏奖励吧，你好好想想怎么防止剧烈退化，我能给你想到的办法就是拿 R480 做 teacher，保全 policy 一直不变，critic 拟合新的奖励；你现在这个奖励变化看起来还是很剧烈啊
-
 （暂无待回复留言）
 
 ## 训练与工程待办
@@ -22,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**硬约束：`horizon >= 512`、`ppo_epochs = 1` 零重复背诵、`>=50k env_sps` 速度纪律**；`v35` (`4L×d384 [9.57M]`) 在 `R480 (1.007B, macro=262k, G=8)` 冲出 **`NS HW=13/256 (5.08%) / A3=73 (28.5%) / rew=0.5152`**、`R495 EMA fl=46.11 / A2=204 (79.7%) / HW=9 / rew=0.5100` 全史新高；但在 `R481–R495` 因 `act2_scale` 单轮 `-0.08` 阶跃跳变触发**全局归一化下的状态非均匀优势反转** + `G=8` 下 Critic 追赶滞后（`val_bias` 17 倍飙升至 `+0.0136`）+ `lr=2.3e-4` / `ent_u=0.07` 过热，引发中残血火堆贪敲（`34%→50%`）与一幕 Boss 暴毙（`3→11`）；**已完成两项根治改造 [`wmt_stage2.py` 逐轮连续平滑退火 `step_round` + 里程碑/自动保护最优 `EMA/NS` 四卡完整存档机制，`gpt-6.2-astra` Peer Review 4 项问题全闭环，`test_wmt_stage2` 37/37 ALL PASS]，并从硬链接保护的 `pinned_r480_1B (1.007B)` 干净分叉启动 `v35b` [`stage2_ddp4_v35b_from_r480_smooth_pureheart_262k`, `PID=505619`, `R481..R680`, `1.426B`, `macro=262k G=8`, `lr=1.4e-4/muon=5.6e-4`, `ent=0.008→0.006`, 逐轮 `-0.005` 连续平滑退火直抵 `100%` 纯心脏奖励]，首轮 `R481` `gn` 立降至 `0.38`、`hw=128 (3.92%)`！**） | **北极星目标（`H>=512` + `ep=1` + 连续平滑退火至纯心脏 + 大 Batch 与模型规模对照）**：`01:00Z` 合并闭环 `USER-65bcff80 / USER-08b95e19 / USER-b5fce08a / USER-237ed28b / USER-6c239ac4`，从 `R480 (1.007B)` 干净分叉 `v35b` 与 `v35` 做 1:1 对照验证连续退火+纯心脏收益，完成后切入 `4L×d512` 等模型规模对照。[R480 退化深层归因、连续退火与存档重构、v35b 回退启训](worklog/2026-12-09.md#reply-user-6c239ac4) | 严格原版规则 256 局冻结无搜索评测（`eval_seed=20261201`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），以平滑消除前几层塌缩并持续推高零搜索碎心率为标尺。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**硬约束：`horizon >= 512`、`ppo_epochs = 1` 零重复背诵、`>=50k env_sps` 速度纪律**；`v35` (`4L×d384 [9.57M]`) 在 `R480 (1.007B, macro=262k, G=8)` 冲出 **`NS HW=13/256 (5.08%) / A3=73 (28.5%) / rew=0.5152`**；过渡对照线 `v35b` 虽在 `R495` 冻结评测稳住塌缩 [`NS fl=45.14 / A3=78 / HW=9, EMA fl=45.48 / HW=11 / rew=0.5150`]，但因 `stage2_r480.pt` 存档本身已含 `R480` 评后 `0.697→0.617` 跳变且需长期慢拖退火，**现已按 `USER-7fd17c55 / USER-74755baa / USER-218396c0` 一步到位重构完成并上线 `v35c`**：在 [`sts2/v2/wmt_stage2.py`](sts2/v2/wmt_stage2.py) 新增 `--pure-heart-reward` + 冻结 `--ref-teacher-ckpt` 两阶段前向 KL 策略锁 [`--critic-recalib-until-round` + `--recalib-kl-coef` + `--ref-kl-coef/end` + `ref_anchor` 权重 SHA-256 落盘校验]，经 **`gpt-6.2-astra` Peer Review** 闭环全部 3 P1 + 2 P2 缺陷并通过 **`BJ4-5090` 全量 `39/39 ALL PASS`** 单测；已优雅停 `v35b` 并从 `pinned_r480_1B (1.007B)` 无损分叉启动 **`v35c` (`stage2_ddp4_v35c_from_r480_pureheart_refkl_262k`, `PID=524425`, `R481..R680`, `1.426B`)**：`R481` 起直接 **`100%` 纯心脏奖励** (`shp=0.00 [0.00/0.00/0.00]`, 仅留 `heart_bonus=1.0` 与 `force_last_chance_keys`)，**Stage-1 (`R481..R495`, 15 轮 ≈ 4.8 万局 / ~2,000 碎心)** 关闭 PPO/熵/log-floor 仅用冻结 `R480` 前向 KL (`recalib_kl=2.0`) 锁死策略、放开 Critic 拟合真实 $P(\text{HW}|s)$（首轮试跑实测 `kl_ref=0.0010/0.0025`、显存 `12.5–13.3/32.6 GiB`），**Stage-2 (`R496..R680`) 按 `USER-218396c0` 设为 `ref_kl=0.0`** 彻底释放为无偏纯心脏 PPO！） | **北极星目标（`H>=512` + `ep=1` + R480 冻结教师保策略校准 Critic + 无偏纯心脏 PPO）**：`01:22Z` 闭环 `USER-7fd17c55 / USER-74755baa / USER-218396c0`，盯紧 `v35c` `R481..R495` 阶段一 Critic 收敛（`val_bias→0`、`kl_ref` 锁紧）与 `R495` 冻结评测验收（策略零退化），随后验证 `R496+` 无偏纯心脏 PPO 碎心率跃升。[答复与 v35c 直切纯心脏+冻结R480教师上线记录](worklog/2026-12-09.md#reply-user-7fd17c55) | 严格原版规则 256 局冻结无搜索评测（`eval_seed=20261201`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），验证 `R495` 策略零退化 + Critic 校准收口，并持续推高 `R496+` 零搜索纯心脏碎心率。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |

@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v35b smooth-anneal R480 fork live primary + v35/v34/v32/v31/... historical comparisons)
+# Default Beijing Stage 2 runs (v35c pure-heart + frozen R480 ref-KL primary + v35b/v35/v34/v32/v31/... comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v35c_from_r480_pureheart_refkl_262k",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35c_from_r480_pureheart_refkl_262k",
+        "label": "北京 v35c R480直切纯心脏 4L+262k+冻结R480教师KL保策略",
+        "short_name": "北京 v35c 纯心脏+R480教师",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v35b_from_r480_smooth_pureheart_262k",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35b_from_r480_smooth_pureheart_262k",
-        "label": "北京 v35b R480回退 4L+262k+连续平滑退火→纯心脏",
-        "short_name": "北京 v35b 连续退火",
+        "label": "北京 v35b R480连续平滑退火(R496停)",
+        "short_name": "北京 v35b(停)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

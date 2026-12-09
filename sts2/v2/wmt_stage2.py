@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 import gc
+import hashlib
 import json
 import math
 import os
@@ -133,6 +134,54 @@ def _masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.
     lp = log_probs.float().masked_fill(~legal_mask, 0.0)
     probs = log_probs.float().exp() * legal_mask.float()
     return -(probs * lp).sum(dim=-1)
+
+
+def _state_dict_sha256(sd: dict[str, torch.Tensor]) -> str:
+    h = hashlib.sha256()
+    for k in sorted(sd.keys()):
+        t = sd[k]
+        if isinstance(t, torch.Tensor):
+            h.update(k.encode("utf-8"))
+            h.update(str(tuple(t.shape)).encode("utf-8"))
+            h.update(t.detach().cpu().contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+def _masked_forward_kl(
+    ref_log_probs: torch.Tensor,
+    log_probs: torch.Tensor,
+    legal_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Exact legal-masked forward KL D_KL(pi_ref || pi_cur) in FP32 with zero -inf*0 NaN risk."""
+    ref_lp = ref_log_probs.float()
+    cur_lp = log_probs.float()
+    safe_ref_lp = torch.where(legal_mask, ref_lp, torch.zeros_like(ref_lp))
+    safe_cur_lp = torch.where(legal_mask, cur_lp, torch.zeros_like(cur_lp))
+    ref_p = torch.where(legal_mask, safe_ref_lp.exp(), torch.zeros_like(ref_lp))
+    ref_p = ref_p / ref_p.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+    return (ref_p * (safe_ref_lp - safe_cur_lp)).sum(dim=-1).clamp_min(0.0)
+
+
+def scheduled_ref_kl_coef(
+    round_idx: int,
+    *,
+    recalib_until_round: int,
+    recalib_kl_coef: float,
+    ref_kl_coef: float,
+    ref_kl_end: float | None,
+    total_rounds: int,
+) -> tuple[bool, float, float]:
+    """Return (in_critic_recalib, pg_weight, cur_ref_kl) using absolute round boundaries (resume-invariant)."""
+    if recalib_until_round > 0 and round_idx <= recalib_until_round:
+        return True, 0.0, float(recalib_kl_coef)
+    start_r = max(1, int(recalib_until_round) + 1)
+    end_val = float(ref_kl_coef) if ref_kl_end is None else float(ref_kl_end)
+    if total_rounds <= start_r:
+        prog = 0.0
+    else:
+        prog = min(1.0, max(0.0, float(round_idx - start_r) / float(total_rounds - start_r)))
+    cur = float(ref_kl_coef) + (end_val - float(ref_kl_coef)) * prog
+    return False, 1.0, cur
 
 
 def _explained_variance(pred: np.ndarray, target: np.ndarray) -> float:
@@ -1720,6 +1769,9 @@ def ppo_update_teacher_stage2(
     opt_critic_adam: torch.optim.Optimizer | None = None,
     opt_critic_muon: PureFloat32Muon | None = None,
     log_floor_weight: float = 0.002,
+    ref_teacher: TeacherV2 | None = None,
+    pg_weight: float = 1.0,
+    ref_kl_coef: float = 0.0,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -1732,6 +1784,16 @@ def ppo_update_teacher_stage2(
     - Globally normalizes upper/combat advantages and globally reduces all logged metrics across DDP ranks.
     """
     t_flat0 = time.perf_counter()
+    eff_pg_weight = float(pg_weight)
+    eff_ref_kl = float(ref_kl_coef)
+    if not math.isfinite(eff_pg_weight) or eff_pg_weight < 0.0:
+        raise ValueError(f"pg_weight must be finite and >= 0, got {pg_weight}")
+    if not math.isfinite(eff_ref_kl) or eff_ref_kl < 0.0:
+        raise ValueError(f"ref_kl_coef must be finite and >= 0, got {ref_kl_coef}")
+    use_ref_kl = (ref_teacher is not None) and (eff_ref_kl > 0.0)
+    if use_ref_kl:
+        assert ref_teacher is not None
+        ref_teacher.eval()
     eff_combat_ent = float(ent_coef) if combat_ent_coef is None else float(combat_ent_coef)
     if device.type == "cuda":
         total_vram = int(torch.cuda.get_device_properties(device).total_memory)
@@ -1741,8 +1803,10 @@ def ppo_update_teacher_stage2(
     combat_n = sum(len(rec["slots"]) for rec in combat_records)
     exit_n = sum(len(rec["slots"]) for rec in exit_records)
 
-    all_compact_map = bool(getattr(teacher, "compact_map_prefix", False)) and (
-        critic is None or critic is teacher or bool(getattr(critic, "compact_map_prefix", False))
+    all_compact_map = (
+        bool(getattr(teacher, "compact_map_prefix", False))
+        and (critic is None or critic is teacher or bool(getattr(critic, "compact_map_prefix", False)))
+        and (ref_teacher is None or bool(getattr(ref_teacher, "compact_map_prefix", False)))
     )
     flat_pref_obs = _flatten_obs_dicts(round_prefixes) if round_prefixes else {}
     n_prefixes = int(next(iter(flat_pref_obs.values())).shape[0]) if flat_pref_obs else 0
@@ -1897,6 +1961,7 @@ def ppo_update_teacher_stage2(
             "u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0,
             "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0,
             "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
+            "kl_ref_u": 0.0, "kl_ref_c": 0.0,
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
             "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
@@ -1906,6 +1971,7 @@ def ppo_update_teacher_stage2(
     decoupled = (critic is not None) and (critic is not teacher)
     if decoupled and opt_critic_adam is None:
         raise ValueError("Decoupled critic requires opt_critic_adam")
+    skip_actor_step = decoupled and (eff_pg_weight == 0.0)
 
     all_items: list[tuple[int, int]] = (
         [(0, i) for i in range(upper_n)]
@@ -1921,6 +1987,7 @@ def ppo_update_teacher_stage2(
     _mkeys = (
         "u_pg", "u_vf", "c_pg", "c_vf", "c_kl", "e_vf",
         "ent_u", "ent_c", "kl", "clip", "kl_u", "kl_c", "clip_u", "clip_c",
+        "kl_ref_u", "kl_ref_c",
         "cnt_u", "cnt_c", "cnt_c_dist", "cnt_e", "cnt_u_multi", "cnt_c_multi", "cnt_pg_multi",
         "cnt_u_pg", "cnt_c_pg",
     )
@@ -1970,6 +2037,7 @@ def ppo_update_teacher_stage2(
         # Separate exact global-mean denominators:
         #   vf_denom = global mean row count per rank (all rows: upper + combat + exit)
         #   pg_denom = global mean PG-eligible row count per rank (exact even for sparse groups: global_sum / world_size)
+        #   kl_denom = global mean K>=2 decision row count per rank for reference-teacher KL anchoring
         local_vf_sizes = [float(len(gu) + len(gc) + len(ge)) for gu, gc, ge in group_splits]
         local_pg_sizes = [
             float(
@@ -1978,19 +2046,29 @@ def ppo_update_teacher_stage2(
             )
             for gu, gc, _ge in group_splits
         ]
+        local_kl_sizes = [
+            float(
+                (int((flat_upper_obs["n_legal"][np.asarray(gu, dtype=np.intp)] >= 2).sum()) if gu else 0)
+                + (int((flat_combat_obs["n_legal"][np.asarray(gc, dtype=np.intp)] >= 2).sum()) if gc else 0)
+            )
+            for gu, gc, _ge in group_splits
+        ]
         if world_size > 1:
-            sz_t = torch.tensor([local_vf_sizes, local_pg_sizes], dtype=torch.float64, device=device)
+            sz_t = torch.tensor([local_vf_sizes, local_pg_sizes, local_kl_sizes], dtype=torch.float64, device=device)
             dist.all_reduce(sz_t, op=dist.ReduceOp.SUM)
             sz_cpu = sz_t.cpu().tolist()
             vf_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[0]]
             pg_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[1]]
+            kl_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[2]]
         else:
             vf_denoms = [max(1.0, x) for x in local_vf_sizes]
             pg_denoms = [max(1.0, x) for x in local_pg_sizes]
+            kl_denoms = [max(1.0, x) for x in local_kl_sizes]
 
         for g_idx, (g_upper, g_combat, g_exit) in enumerate(group_splits):
             vf_denom = vf_denoms[g_idx]
             pg_denom = pg_denoms[g_idx]
+            kl_denom = kl_denoms[g_idx]
             if len(g_upper) > 1:
                 g_upper.sort(key=upper_seq_lens.__getitem__)
             if len(g_combat) > 1:
@@ -1998,9 +2076,10 @@ def ppo_update_teacher_stage2(
             if len(g_exit) > 1:
                 g_exit.sort(key=exit_sort_key.__getitem__)
 
-            opt_adam.zero_grad(set_to_none=True)
-            if opt_muon is not None:
-                opt_muon.zero_grad(set_to_none=True)
+            if not skip_actor_step:
+                opt_adam.zero_grad(set_to_none=True)
+                if opt_muon is not None:
+                    opt_muon.zero_grad(set_to_none=True)
             if decoupled:
                 assert opt_critic_adam is not None
                 opt_critic_adam.zero_grad(set_to_none=True)
@@ -2008,15 +2087,23 @@ def ppo_update_teacher_stage2(
                     opt_critic_muon.zero_grad(set_to_none=True)
 
             # In decoupled mode, Actor skips K==1 / truncated rows and all exit_anchor rows!
-            g_upper_actor = [i for i in g_upper if flat_upper_pg_valid[i]] if decoupled else g_upper
-            g_combat_actor = (
-                [
-                    i for i in g_combat
-                    if flat_combat_pg_valid[i] or (prior_distill_coef > 0.0 and flat_combat_searched[i])
+            if not decoupled:
+                g_upper_actor = g_upper
+                g_combat_actor = g_combat
+            elif skip_actor_step:
+                g_upper_actor = []
+                g_combat_actor = []
+            else:
+                g_upper_actor = [
+                    i for i in g_upper
+                    if flat_upper_pg_valid[i] or (use_ref_kl and flat_upper_obs["n_legal"][i] >= 2)
                 ]
-                if decoupled
-                else g_combat
-            )
+                g_combat_actor = [
+                    i for i in g_combat
+                    if flat_combat_pg_valid[i]
+                    or (prior_distill_coef > 0.0 and flat_combat_searched[i])
+                    or (use_ref_kl and flat_combat_obs["n_legal"][i] >= 2)
+                ]
 
             # 1. Upper microbatches (Actor; plus shared Critic when not decoupled)
             t0 = time.perf_counter()
@@ -2064,15 +2151,28 @@ def ppo_update_teacher_stage2(
                     fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight) * pg_mask
                     # Scale the entire upper actor objective uniformly by upper_policy_weight so AdamW
                     # never sees a silently diluted ent_coef / log_floor_weight ratio on upper heads!
-                    actor_loss = ((p_loss - ent_coef * ent_pg + fl_loss) * upper_policy_weight).sum() / pg_denom
+                    if eff_pg_weight > 0.0:
+                        actor_loss = ((p_loss - ent_coef * ent_pg + fl_loss) * (eff_pg_weight * upper_policy_weight)).sum() / pg_denom
+                    else:
+                        actor_loss = lp_all.new_zeros(())
+                    if use_ref_kl:
+                        assert ref_teacher is not None
+                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            ref_out_u = ref_teacher.forward_upper(obs_t, map_max_len=u_map_max)
+                        ref_lp_u = F.log_softmax(ref_out_u["logits"].float(), dim=-1)
+                        kl_ref_u = _masked_forward_kl(ref_lp_u, lp_all, lmask) * multi
+                        actor_loss = actor_loss + (kl_ref_u * (eff_ref_kl * upper_policy_weight)).sum() / kl_denom
+                        with torch.no_grad():
+                            m_gpu["kl_ref_u"] += kl_ref_u.sum()
+                    total_u_loss = actor_loss
                     if not decoupled:
                         v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * value_coef
-                        (actor_loss + v_loss.sum() / vf_denom).backward()
-                    else:
-                        actor_loss.backward()
+                        total_u_loss = total_u_loss + v_loss.sum() / vf_denom
+                    if total_u_loss.requires_grad:
+                        total_u_loss.backward()
 
                     with torch.no_grad():
-                        m_gpu["u_pg"] += (p_loss * upper_policy_weight).sum()
+                        m_gpu["u_pg"] += (p_loss * (eff_pg_weight * upper_policy_weight)).sum()
                         if not decoupled:
                             m_gpu["u_vf"] += v_loss.sum()
                             m_gpu["cnt_u"] += float(B_u)
@@ -2182,18 +2282,34 @@ def ppo_update_teacher_stage2(
                             m_gpu["c_kl"] += (kl_s * srch_f).sum()
                             m_gpu["cnt_c_dist"] += srch_f.sum()
 
-                    actor_c_loss = (p_loss - eff_combat_ent * ent_pg + fl_loss).sum() / pg_denom + dist_loss.sum() / vf_denom
+                    if eff_pg_weight > 0.0:
+                        actor_c_loss = (
+                            ((p_loss - eff_combat_ent * ent_pg + fl_loss) * eff_pg_weight).sum() / pg_denom
+                            + (dist_loss * eff_pg_weight).sum() / vf_denom
+                        )
+                    else:
+                        actor_c_loss = lp_all.new_zeros(())
+                    if use_ref_kl:
+                        assert ref_teacher is not None
+                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            ref_uniq_pref = ref_teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                            ref_row_pref = ref_uniq_pref.gather(inv_t)
+                            ref_out_c = ref_teacher.forward_combat_prior(ref_row_pref, obs_t)
+                        ref_lp_c = F.log_softmax(ref_out_c["prior_logits"].float(), dim=-1)
+                        kl_ref_c = _masked_forward_kl(ref_lp_c, lp_all, lmask) * multi
+                        actor_c_loss = actor_c_loss + (kl_ref_c * eff_ref_kl).sum() / kl_denom
+                        with torch.no_grad():
+                            m_gpu["kl_ref_c"] += kl_ref_c.sum()
+                    total_c_loss = actor_c_loss
                     if not decoupled:
                         v_loss = teacher.value_head.loss(out["value_logits"], ret_t) * eff_c_vcoef
                         if eff_c_vcoef > 0.0:
-                            (actor_c_loss + v_loss.sum() / vf_denom).backward()
-                        else:
-                            actor_c_loss.backward()
-                    else:
-                        actor_c_loss.backward()
+                            total_c_loss = total_c_loss + v_loss.sum() / vf_denom
+                    if total_c_loss.requires_grad:
+                        total_c_loss.backward()
 
                     with torch.no_grad():
-                        m_gpu["c_pg"] += p_loss.sum()
+                        m_gpu["c_pg"] += (p_loss * eff_pg_weight).sum()
                         if not decoupled:
                             m_gpu["c_vf"] += v_loss.sum()
                             m_gpu["cnt_c"] += float(B_c)
@@ -2284,32 +2400,34 @@ def ppo_update_teacher_stage2(
 
             t0 = time.perf_counter()
             if world_size > 1:
-                _sync_module_grads(teacher, device, world_size)
+                if not skip_actor_step:
+                    _sync_module_grads(teacher, device, world_size)
                 if decoupled:
                     assert critic is not None
                     _sync_module_grads(critic, device, world_size)
             t_sync_s += time.perf_counter() - t0
 
             t0 = time.perf_counter()
-            if teacher_muon_params:
-                gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                gn_m = torch.nn.utils.clip_grad_norm_(teacher_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                gn_tot = torch.hypot(gn_a, gn_m)
-                hit = ((gn_a > clip_cap) | (gn_m > clip_cap)).float()
-            else:
-                gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params or list(teacher.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32)
-                gn_m = torch.zeros((), dtype=torch.float32, device=device)
-                gn_tot = gn_a
-                hit = (gn_a > clip_cap).float()
-            grad_norms.append(gn_tot)
-            adam_grad_norms.append(gn_a)
-            muon_grad_norms.append(gn_m)
-            grad_clip_hits.append(hit)
-            opt_adam.step()
-            if opt_muon is not None:
-                opt_muon.step()
-            if teacher_ema is not None:
-                teacher_ema.update(teacher)
+            if not skip_actor_step:
+                if teacher_muon_params:
+                    gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                    gn_m = torch.nn.utils.clip_grad_norm_(teacher_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
+                    gn_tot = torch.hypot(gn_a, gn_m)
+                    hit = ((gn_a > clip_cap) | (gn_m > clip_cap)).float()
+                else:
+                    gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params or list(teacher.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32)
+                    gn_m = torch.zeros((), dtype=torch.float32, device=device)
+                    gn_tot = gn_a
+                    hit = (gn_a > clip_cap).float()
+                grad_norms.append(gn_tot)
+                adam_grad_norms.append(gn_a)
+                muon_grad_norms.append(gn_m)
+                grad_clip_hits.append(hit)
+                opt_adam.step()
+                if opt_muon is not None:
+                    opt_muon.step()
+                if teacher_ema is not None:
+                    teacher_ema.update(teacher)
             if decoupled:
                 assert critic is not None and opt_critic_adam is not None
                 if critic_muon_params:
@@ -2365,6 +2483,8 @@ def ppo_update_teacher_stage2(
         "kl_c": vals["kl_c"] / max(vals["cnt_c_pg"], 1.0),
         "clip_u": vals["clip_u"] / max(vals["cnt_u_pg"], 1.0),
         "clip_c": vals["clip_c"] / max(vals["cnt_c_pg"], 1.0),
+        "kl_ref_u": vals["kl_ref_u"] / max(vals["cnt_u_multi"], 1.0),
+        "kl_ref_c": vals["kl_ref_c"] / max(vals["cnt_c_multi"], 1.0),
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
@@ -3052,6 +3172,12 @@ def main() -> None:
     ap.add_argument("--shaping-hw-full", type=float, default=0.25, help="Smoothed frozen Heart-win rate at which all intermediate rewards reach --shaping-min-scale")
     ap.add_argument("--shaping-min-scale", type=float, default=0.0, help="Floor multiplier for intermediate shaping rewards (0.0 = pure terminal Heart win)")
     ap.add_argument("--shaping-max-drop", type=float, default=0.05, help="Max reduction in any stage reward scale per eval cycle")
+    ap.add_argument("--pure-heart-reward", action="store_true", default=False, help="Immediately zero all intermediate shaping rewards (act1/act2/act3/floor/key=0, heart_bonus=1.0, keep force_last_chance_keys)")
+    ap.add_argument("--ref-teacher-ckpt", type=str, default="", help="Frozen reference TeacherV2 checkpoint for forward-KL policy anchoring D_KL(pi_ref || pi_theta)")
+    ap.add_argument("--critic-recalib-until-round", type=int, default=0, help="Inclusive round boundary for Stage-1 policy-preserving Critic recalibration (pg_weight=0, forward-KL locked to --ref-teacher-ckpt; 0=disabled)")
+    ap.add_argument("--recalib-kl-coef", type=float, default=1.0, help="Forward-KL weight to --ref-teacher-ckpt during Stage-1 Critic recalibration")
+    ap.add_argument("--ref-kl-coef", type=float, default=0.0, help="Forward-KL weight to --ref-teacher-ckpt during Stage-2 PPO (r > --critic-recalib-until-round)")
+    ap.add_argument("--ref-kl-end", type=float, default=None, help="Final Stage-2 forward-KL weight at --rounds (linear decay from --ref-kl-coef; default: constant)")
     ap.add_argument("--combat-lambda", type=float, default=0.95)
     ap.add_argument("--combat-value-lambda", type=float, default=None, help="Decoupled critic GAE lambda inside combat (default: matches --combat-lambda)")
     ap.add_argument("--outer-lambda", type=float, default=0.95)
@@ -3102,6 +3228,20 @@ def main() -> None:
         ap.error("--eval-every must be positive")
     if args.keep_milestone_every < 0:
         ap.error("--keep-milestone-every must be >= 0")
+    if args.pure_heart_reward and args.shaping_min_scale != 0.0:
+        ap.error("--pure-heart-reward requires --shaping-min-scale 0.0")
+    if args.critic_recalib_until_round < 0:
+        ap.error("--critic-recalib-until-round must be >= 0")
+    if not math.isfinite(args.recalib_kl_coef) or args.recalib_kl_coef < 0.0:
+        ap.error("--recalib-kl-coef must be finite and non-negative")
+    if not math.isfinite(args.ref_kl_coef) or args.ref_kl_coef < 0.0:
+        ap.error("--ref-kl-coef must be finite and non-negative")
+    if args.ref_kl_end is not None and (not math.isfinite(args.ref_kl_end) or args.ref_kl_end < 0.0):
+        ap.error("--ref-kl-end must be finite and non-negative")
+    need_ref_for_recalib = args.critic_recalib_until_round > 0 and args.recalib_kl_coef > 0.0
+    need_ref_for_ppo = args.ref_kl_coef > 0.0 or (args.ref_kl_end is not None and args.ref_kl_end > 0.0)
+    if (need_ref_for_recalib or need_ref_for_ppo) and not args.ref_teacher_ckpt:
+        ap.error("--ref-teacher-ckpt is required when --recalib-kl-coef > 0 (with --critic-recalib-until-round > 0) or --ref-kl-coef/--ref-kl-end > 0")
     steps_per_rank_plan = int(args.num_envs) * int(args.horizon)
     n_groups_plan = max(1, (steps_per_rank_plan + int(args.macro_batch) - 1) // int(args.macro_batch))
     if not args.no_group_by_prefix and int(args.num_envs) < n_groups_plan:
@@ -3353,6 +3493,10 @@ def main() -> None:
             raise ValueError(
                 f"Decoupled Critic requires pure zero-search training (--w-max 0), got --w-max {args.w_max}"
             )
+        if args.critic_recalib_until_round > 0 and (not decoupled_critic) and (not args.ref_teacher_ckpt or args.recalib_kl_coef <= 0.0):
+            raise ValueError(
+                "Shared-trunk Stage-1 Critic recalibration (--critic-recalib-until-round > 0) requires --ref-teacher-ckpt and --recalib-kl-coef > 0 to preserve policy."
+            )
         critic_mcfg: ModelConfig | None = ModelConfig(**cm_dict) if (decoupled_critic and cm_dict is not None) else None
 
         steps_per_round = int(world_size) * int(args.num_envs) * int(args.horizon)
@@ -3452,6 +3596,7 @@ def main() -> None:
         loaded_env_replay: dict[str, Any] | None = None
         loaded_rng_state: dict[str, Any] | None = None
         loaded_ema_state: dict[str, Any] | None = None
+        loaded_ref_anchor: dict[str, Any] | None = None
         if args.init_from_ckpt:
             src_round = "?"
             if is_main:
@@ -3555,6 +3700,7 @@ def main() -> None:
             start_round = int(ck["round"]) + 1
             loaded_ema_state = ck.get("teacher_ema")
             loaded_env_replay = ck.get("env_replay")
+            loaded_ref_anchor = ck.get("ref_anchor")
             loaded_rng_state = {
                 "torch_rng": ck.get("torch_rng"),
                 "cuda_rng": ck.get("cuda_rng"),
@@ -3606,6 +3752,116 @@ def main() -> None:
         ck = None
         ck_init = None
 
+        if args.pure_heart_reward:
+            annealer.scale = 0.0
+
+        ref_teacher: TeacherV2 | None = None
+        ref_src_round = "?"
+        ref_weights_sha256 = ""
+        if args.ref_teacher_ckpt:
+            ref_mcfg_dict: dict[str, Any] | None = None
+            ck_ref: dict[str, Any] | None = None
+            raw_ref_sd: dict[str, Any] | None = None
+            clean_ref_sd: dict[str, Any] | None = None
+            if is_main or world_size == 1:
+                ck_ref = torch.load(args.ref_teacher_ckpt, map_location="cpu", weights_only=False)
+                ck_ref_obs_v = ck_ref.get("obs_version")
+                if ck_ref_obs_v is not None and int(ck_ref_obs_v) != int(C.OBS_VERSION):
+                    raise RuntimeError(
+                        f"--ref-teacher-ckpt obs_version mismatch for {args.ref_teacher_ckpt}: "
+                        f"checkpoint has v{ck_ref_obs_v}, native is v{int(C.OBS_VERSION)}"
+                    )
+                unknown_rm = sorted(k for k in ck_ref.get("mcfg", {}) if k not in ModelConfig.__dataclass_fields__)
+                if unknown_rm:
+                    raise RuntimeError(
+                        f"--ref-teacher-ckpt schema mismatch for {args.ref_teacher_ckpt}: obsolete ModelConfig keys {unknown_rm}"
+                    )
+                ref_mcfg_dict = dict(ck_ref["mcfg"])
+                raw_ref_sd = ck_ref["teacher"]
+                clean_ref_sd = {
+                    (k[len("_orig_mod."):] if k.startswith("_orig_mod.") else k): v
+                    for k, v in raw_ref_sd.items()
+                }
+                raw_ref_sd = None
+                if "card_meta_dim" not in ref_mcfg_dict:
+                    ref_mcfg_dict["card_meta_dim"] = (
+                        int(clean_ref_sd["upper_obj_card_meta_proj.weight"].shape[1])
+                        if "upper_obj_card_meta_proj.weight" in clean_ref_sd
+                        else 0
+                    )
+                if "value_symlog_scale" not in ref_mcfg_dict:
+                    ref_mcfg_dict["value_symlog_scale"] = 0.20
+                if "value_v_max" not in ref_mcfg_dict:
+                    ref_mcfg_dict["value_v_max"] = 2.05
+                if "value_sigma_ratio" not in ref_mcfg_dict:
+                    ref_mcfg_dict["value_sigma_ratio"] = 0.75
+                if "compact_map_prefix" not in ref_mcfg_dict:
+                    ref_mcfg_dict["compact_map_prefix"] = False
+                ref_src_round = str(ck_ref.get("round", "?"))
+                ref_weights_sha256 = _state_dict_sha256(clean_ref_sd)
+            if world_size > 1:
+                r_obj = [ref_mcfg_dict, ref_src_round, ref_weights_sha256]
+                dist.broadcast_object_list(r_obj, src=0)
+                ref_mcfg_dict, ref_src_round, ref_weights_sha256 = r_obj
+            assert ref_mcfg_dict is not None
+            ref_teacher = TeacherV2(ModelConfig(**ref_mcfg_dict)).to(device)
+            if is_main or world_size == 1:
+                assert clean_ref_sd is not None
+                ref_teacher.load_state_dict(clean_ref_sd, strict=True)
+                ck_ref = None
+                clean_ref_sd = None
+            if world_size > 1:
+                _broadcast_module(ref_teacher, src=0)
+            ref_teacher.eval()
+            for p in ref_teacher.parameters():
+                p.requires_grad_(False)
+            if is_main:
+                print(
+                    f"[Wave-WMT Stage2] loaded frozen ref_teacher from {args.ref_teacher_ckpt} "
+                    f"(source_round={ref_src_round}, sha={ref_weights_sha256[:12]}, "
+                    f"recalib_until=R{args.critic_recalib_until_round}, "
+                    f"recalib_kl={args.recalib_kl_coef:.3f}, ref_kl={args.ref_kl_coef:.4f}->"
+                    f"{(args.ref_kl_coef if args.ref_kl_end is None else args.ref_kl_end):.4f})",
+                    flush=True,
+                )
+
+        if args.resume_dir and isinstance(loaded_ref_anchor, dict):
+            saved_recalib_until = int(loaded_ref_anchor.get("critic_recalib_until_round", 0) or 0)
+            saved_sha = str(loaded_ref_anchor.get("weights_sha256") or "")
+            saved_ref_kl = float(loaded_ref_anchor.get("ref_kl_coef", 0.0) or 0.0)
+            saved_ref_kl_end = loaded_ref_anchor.get("ref_kl_end")
+            saved_needs_stage2_ref = saved_ref_kl > 0.0 or (saved_ref_kl_end is not None and float(saved_ref_kl_end) > 0.0)
+            if saved_recalib_until >= start_round and args.critic_recalib_until_round < start_round:
+                raise RuntimeError(
+                    f"Resumed checkpoint is mid Stage-1 Critic recalibration (saved recalib_until=R{saved_recalib_until}, "
+                    f"start_round=R{start_round}); pass --critic-recalib-until-round {saved_recalib_until} and --ref-teacher-ckpt."
+                )
+            if saved_sha and ref_teacher is None and (saved_recalib_until >= start_round or saved_needs_stage2_ref):
+                raise RuntimeError(
+                    f"Resumed checkpoint was trained with reference teacher anchor (sha={saved_sha[:12]}, "
+                    f"ckpt={loaded_ref_anchor.get('ckpt_path')}); pass --ref-teacher-ckpt to preserve the anchor."
+                )
+            if saved_sha and ref_teacher is not None and ref_weights_sha256 != saved_sha:
+                raise RuntimeError(
+                    f"--ref-teacher-ckpt weight hash mismatch on resume: got {ref_weights_sha256[:12]}, "
+                    f"expected {saved_sha[:12]} (from {loaded_ref_anchor.get('ckpt_path')})."
+                )
+        loaded_ref_anchor = None
+
+        ref_anchor_meta: dict[str, Any] | None = (
+            {
+                "ckpt_path": str(args.ref_teacher_ckpt),
+                "source_round": ref_src_round,
+                "weights_sha256": ref_weights_sha256,
+                "critic_recalib_until_round": int(args.critic_recalib_until_round),
+                "recalib_kl_coef": float(args.recalib_kl_coef),
+                "ref_kl_coef": float(args.ref_kl_coef),
+                "ref_kl_end": args.ref_kl_end,
+            }
+            if (ref_teacher is not None or args.critic_recalib_until_round > 0)
+            else None
+        )
+
         if args.compile_train and device.type == "cuda":
             teacher.enable_compiled_training()
             if decoupled_critic and critic is not None:
@@ -3614,6 +3870,8 @@ def main() -> None:
             teacher.enable_compiled_inference()
             if decoupled_critic and critic is not None:
                 critic.enable_compiled_inference()
+            if ref_teacher is not None:
+                ref_teacher.enable_compiled_inference()
 
         nt_p = sum(p.numel() for p in teacher.parameters())
         nt_train_p = sum(p.numel() for p in teacher.parameters() if p.requires_grad)
@@ -4025,6 +4283,14 @@ def main() -> None:
             cur_ent = args.ent_start + (args.ent_end - args.ent_start) * prog_ent
             cur_combat_ent = cur_ent * args.combat_ent_scale
             cur_log_floor = args.log_floor_start + (args.log_floor_end - args.log_floor_start) * prog_ent
+            in_critic_recalib, cur_pg_weight, cur_ref_kl = scheduled_ref_kl_coef(
+                r,
+                recalib_until_round=args.critic_recalib_until_round,
+                recalib_kl_coef=args.recalib_kl_coef,
+                ref_kl_coef=args.ref_kl_coef,
+                ref_kl_end=args.ref_kl_end,
+                total_rounds=args.rounds,
+            )
             t_upd = ppo_update_teacher_stage2(
                 teacher, opt_adam, opt_muon,
                 round_prefixes=pbank.round_prefixes,
@@ -4057,6 +4323,9 @@ def main() -> None:
                 opt_critic_adam=opt_critic_adam,
                 opt_critic_muon=opt_critic_muon,
                 log_floor_weight=cur_log_floor,
+                ref_teacher=ref_teacher,
+                pg_weight=cur_pg_weight,
+                ref_kl_coef=cur_ref_kl,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -4205,6 +4474,7 @@ def main() -> None:
                     "col_s": t_col, "upd_s": t_upd_s,
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
                     "lr": cur_lr_t, "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
+                    "pg_weight": cur_pg_weight, "ref_kl_coef": cur_ref_kl, "in_critic_recalib": bool(in_critic_recalib),
                     "ema_updates": teacher_ema.updates if teacher_ema is not None else 0,
                     "shaping_scale": annealer.scale,
                     "shaping_a1": annealer.act1_scale,
@@ -4243,6 +4513,12 @@ def main() -> None:
                     f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
                     f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f} shp_s={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
                 )
+                if ref_teacher is not None or in_critic_recalib:
+                    mode_tag = "RECALIB" if in_critic_recalib else "REFKL"
+                    line += (
+                        f" | {mode_tag}({cur_ref_kl:.3f}) kl_ref={t_upd['kl_ref_u']:.4f}/{t_upd['kl_ref_c']:.4f} "
+                        f"vb={g_val_bias:+.4f}"
+                    )
                 if use_search_now:
                     line += (
                         f" | c_kl={t_upd['c_dist']:.3f} nodes={avg_nodes:.2f} zero={pct_z:.0f}% "
@@ -4403,6 +4679,7 @@ def main() -> None:
                         "obs_version": int(C.OBS_VERSION),
                         "critic_schema": val_owner.value_head.schema_id,
                         "reward_annealer": annealer.state_dict(),
+                        "ref_anchor": ref_anchor_meta,
                         "mcfg": asdict(mcfg),
                         "critic_mcfg": asdict(critic_mcfg) if (decoupled_critic and critic_mcfg is not None) else None,
                         "wcfg": asdict(wcfg),
@@ -4452,6 +4729,7 @@ def main() -> None:
                                 "obs_version": int(C.OBS_VERSION),
                                 "critic_schema": val_owner.value_head.schema_id,
                                 "reward_annealer": annealer.state_dict(),
+                                "ref_anchor": ref_anchor_meta,
                                 "mcfg": asdict(mcfg),
                                 "critic_mcfg": asdict(critic_mcfg) if (decoupled_critic and critic_mcfg is not None) else None,
                                 "wcfg": asdict(wcfg),

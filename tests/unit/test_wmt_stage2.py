@@ -1597,3 +1597,220 @@ def test_select_rank_ckpts_to_prune_protects_rolling_milestones_and_best() -> No
     )}
     assert 485 not in rb_del and 480 not in rb_del and 465 not in rb_del
     assert 540 not in rb_del  # 540 % 90 == 0 milestone protected
+
+
+def test_masked_forward_kl_and_ref_kl_schedule_and_pure_heart_reward() -> None:
+    import torch.nn.functional as F
+    from sts2.v2.wmt_stage2 import (
+        IntermediateRewardAnnealer,
+        _masked_forward_kl,
+        scheduled_ref_kl_coef,
+    )
+
+    # 1. Exact legal-masked forward KL with -inf illegal entries, K=1, and K=0 rows
+    lmask = torch.tensor(
+        [
+            [True, True, False, False],
+            [True, False, False, False],
+            [False, False, False, False],
+        ],
+        dtype=torch.bool,
+    )
+    ref_logits = torch.tensor(
+        [
+            [1.0, -0.5, float("-inf"), float("-inf")],
+            [0.3, float("-inf"), float("-inf"), float("-inf")],
+            [0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    cur_logits = torch.tensor(
+        [
+            [-0.2, 0.8, float("-inf"), float("-inf")],
+            [0.3, float("-inf"), float("-inf"), float("-inf")],
+            [0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+    ref_lp = F.log_softmax(ref_logits, dim=-1)
+    cur_lp = F.log_softmax(cur_logits, dim=-1)
+    kl = _masked_forward_kl(ref_lp, cur_lp, lmask)
+    assert torch.isfinite(kl).all()
+    p0 = torch.softmax(torch.tensor([1.0, -0.5]), dim=-1)
+    q0 = torch.softmax(torch.tensor([-0.2, 0.8]), dim=-1)
+    expected_kl0 = float((p0 * (p0.log() - q0.log())).sum().item())
+    assert abs(float(kl[0].item()) - expected_kl0) < 1e-5
+    assert float(kl[1].item()) == 0.0
+    assert float(kl[2].item()) == 0.0
+    kl.sum().backward()
+    assert cur_logits.grad is not None and torch.isfinite(cur_logits.grad).all()
+
+    # Identical distributions yield exact 0.0
+    assert float(_masked_forward_kl(ref_lp, ref_lp, lmask).abs().max().item()) == 0.0
+
+    # 2. Resume-invariant absolute-round Stage-1/Stage-2 schedule
+    assert scheduled_ref_kl_coef(481, recalib_until_round=495, recalib_kl_coef=1.0, ref_kl_coef=0.025, ref_kl_end=0.005, total_rounds=680) == (True, 0.0, 1.0)
+    assert scheduled_ref_kl_coef(495, recalib_until_round=495, recalib_kl_coef=1.0, ref_kl_coef=0.025, ref_kl_end=0.005, total_rounds=680) == (True, 0.0, 1.0)
+    in_r, pg_w, kl_w = scheduled_ref_kl_coef(496, recalib_until_round=495, recalib_kl_coef=1.0, ref_kl_coef=0.025, ref_kl_end=0.005, total_rounds=680)
+    assert (in_r, pg_w) == (False, 1.0) and abs(kl_w - 0.025) < 1e-12
+    in_r2, pg_w2, kl_w2 = scheduled_ref_kl_coef(680, recalib_until_round=495, recalib_kl_coef=1.0, ref_kl_coef=0.025, ref_kl_end=0.005, total_rounds=680)
+    assert (in_r2, pg_w2) == (False, 1.0) and abs(kl_w2 - 0.005) < 1e-12
+    # Edge case: total_rounds <= start_r keeps initial ref_kl_coef cleanly
+    assert scheduled_ref_kl_coef(1, recalib_until_round=0, recalib_kl_coef=1.0, ref_kl_coef=0.025, ref_kl_end=0.005, total_rounds=1) == (False, 1.0, 0.025)
+
+    # 3. Pure-heart reward config zeroes all intermediate shaping while preserving Heart + Act4 + forced last-chance keys
+    ann = IntermediateRewardAnnealer(min_scale=0.0)
+    ann.scale = 0.0
+    rc = ann.build_reward_config()
+    assert rc.floor_reward == 0.0 and rc.act1_bonus == 0.0 and rc.act2_bonus == 0.0
+    assert rc.act3_bonus == 0.0 and rc.key_bonus == 0.0 and rc.act4_entry_bonus == 0.0
+    assert abs(rc.heart_bonus - 1.0) < 1e-9
+    assert rc.enable_act4 is True and rc.force_last_chance_keys is True
+
+
+def test_ref_teacher_critic_recalib_locks_policy_and_updates_critic() -> None:
+    import copy
+    import torch.nn.functional as F
+    from sts2.v2.wmt_stage2 import _masked_forward_kl, _to_device_dict
+
+    torch.manual_seed(20261209)
+    dev = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=64, n_layers=1, n_heads=2, ffn_dim=128,
+        value_n_bins=64, value_v_max=1.85, value_symlog_scale=0.0,
+        card_meta_dim=int(getattr(C, "CARD_META_DIM", 0)),
+    )
+    ref_teacher = TeacherV2(mcfg).to(dev)
+    ref_teacher.eval()
+    for p in ref_teacher.parameters():
+        p.requires_grad_(False)
+    ref_snap = {k: v.detach().clone() for k, v in ref_teacher.state_dict().items()}
+
+    # Collect small real upper + combat + exit rollout
+    env = C.VecStsEnv(4, 20, 909, 2, C.RewardConfig(), "ironclad")
+    pbank = TeacherPrefixBank(4, dev)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    for t in range(14):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(4, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, ref_teacher, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            upper_recs.append({"t": t, "slots": u_s, "obs": uo, "act": np.zeros(len(u_s), dtype=np.int32), "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            last_idx = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+            acts[c_s] = co["legal_action_id"][np.arange(len(c_s)), last_idx]
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": np.zeros(len(c_s), dtype=np.int32),
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+    assert upper_recs and combat_recs
+
+    # Sharp pure-heart target shift (1.0 vs initial ~0.033 HL-Gauss bias)
+    tgts = np.full((14, 4), 1.0, dtype=np.float32)
+    advs = np.random.default_rng(11).normal(size=(14, 4)).astype(np.float32)
+
+    def _run_recalib(kl_c: float, *, perturb_policy: bool = False) -> tuple[TeacherV2, dict[str, float]]:
+        m = copy.deepcopy(ref_teacher).to(dev)
+        for p in m.parameters():
+            p.requires_grad_(True)
+        if perturb_policy:
+            with torch.no_grad():
+                m.upper_policy_head[-1].weight.add_(0.4)
+                m.combat_prior_head[-1].weight.add_(0.4)
+        ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+        opt_a, opt_m, _ = build_stage2_optimizers(m, ctrl, lr_teacher=5e-3, muon_lr=6e-3, use_muon=True)
+        out = {}
+        for ep_i in range(10):
+            out = ppo_update_teacher_stage2(
+                m, opt_a, opt_m,
+                round_prefixes=pbank.round_prefixes,
+                upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+                targets=tgts, advantages=advs, device=dev, use_bf16=False,
+                epochs=1, macro_batch=32, micro_batch=16, value_coef=1.0,
+                ent_coef=0.01, log_floor_weight=0.002, prior_distill_coef=0.0,
+                rng_seed=100 + ep_i,
+                ref_teacher=ref_teacher, pg_weight=0.0, ref_kl_coef=kl_c,
+            )
+        return m, out
+
+    m_nolock, out_nolock = _run_recalib(0.0, perturb_policy=True)
+    m_locked, out_locked = _run_recalib(5.0, perturb_policy=True)
+
+    # Stage-1 pg_weight=0 must zero PPO policy losses and keep ref_teacher frozen bit-exact
+    assert out_locked["u_pg"] == 0.0 and out_locked["c_pg"] == 0.0
+    assert math.isfinite(out_locked["kl_ref_u"]) and out_locked["kl_ref_u"] >= 0.0
+    assert math.isfinite(out_locked["kl_ref_c"]) and out_locked["kl_ref_c"] >= 0.0
+    for k, v in ref_teacher.state_dict().items():
+        assert torch.equal(v, ref_snap[k])
+
+    # Verify Critic moved toward 0.0 AND forward-KL lock pulls perturbed policy strongly back to ref_teacher!
+    u_obs_t = _to_device_dict(upper_recs[0]["obs"], dev)
+    with torch.no_grad():
+        ref_u = ref_teacher.forward_upper(u_obs_t)
+        nl_u = m_nolock.forward_upper(u_obs_t)
+        lk_u = m_locked.forward_upper(u_obs_t)
+        ref_lp = F.log_softmax(ref_u["logits"].float(), dim=-1)
+        kl_nl = float(_masked_forward_kl(ref_lp, F.log_softmax(nl_u["logits"].float(), dim=-1), ref_u["legal_mask"]).mean().item())
+        kl_lk = float(_masked_forward_kl(ref_lp, F.log_softmax(lk_u["logits"].float(), dim=-1), ref_u["legal_mask"]).mean().item())
+        assert kl_lk < 0.5 * kl_nl, f"Expected ref-KL lock to pull policy back toward ref_teacher ({kl_lk:.6f} vs {kl_nl:.6f})"
+        assert not torch.equal(m_locked.value_head.fc2.weight.detach(), ref_teacher.value_head.fc2.weight.detach())
+        assert float(lk_u["value"].mean().item()) > float(ref_u["value"].mean().item()) + 0.1
+
+    # Stage-2 PPO (pg_weight=1.0, ref_kl_coef=0.025) runs cleanly with finite metrics
+    ctrl2 = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+    opt_a2, opt_m2, _ = build_stage2_optimizers(m_locked, ctrl2, lr_teacher=1e-3, muon_lr=2e-3, use_muon=True)
+    out_s2 = ppo_update_teacher_stage2(
+        m_locked, opt_a2, opt_m2,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=tgts, advantages=advs, device=dev, use_bf16=False,
+        epochs=1, macro_batch=32, micro_batch=16, value_coef=1.0,
+        ent_coef=0.008, log_floor_weight=0.0, prior_distill_coef=0.0,
+        rng_seed=202,
+        ref_teacher=ref_teacher, pg_weight=1.0, ref_kl_coef=0.025,
+    )
+    assert out_s2["n_steps"] >= 1.0 and out_s2["grad_norm"] > 0.0
+    assert math.isfinite(out_s2["kl_ref_u"]) and math.isfinite(out_s2["kl_ref_c"])
+
+    # Decoupled Critic Stage-1 recalibration (pg_weight=0.0, even with ref_kl_coef>0) must keep Actor bit-exact frozen!
+    from sts2.v2.wmt_stage2 import build_critic_optimizers
+    dec_actor = copy.deepcopy(ref_teacher).to(dev)
+    dec_critic = copy.deepcopy(ref_teacher).to(dev)
+    for p in dec_actor.parameters():
+        p.requires_grad_(True)
+    for p in dec_critic.parameters():
+        p.requires_grad_(True)
+    dec_ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64)).to(dev)
+    da_opt, da_muon, _ = build_stage2_optimizers(dec_actor, dec_ctrl, lr_teacher=3e-3, muon_lr=6e-3, use_muon=True)
+    dc_opt, dc_muon = build_critic_optimizers(dec_critic, lr_critic=3e-3, muon_lr_critic=6e-3, use_muon=True)
+    actor_before = {k: v.detach().clone() for k, v in dec_actor.state_dict().items()}
+    critic_before = dec_critic.value_head.fc2.weight.detach().clone()
+    out_dec = ppo_update_teacher_stage2(
+        dec_actor, da_opt, da_muon,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=tgts, advantages=advs, device=dev, use_bf16=False,
+        epochs=1, macro_batch=32, micro_batch=16, value_coef=1.0,
+        critic=dec_critic, opt_critic_adam=dc_opt, opt_critic_muon=dc_muon,
+        ref_teacher=ref_teacher, pg_weight=0.0, ref_kl_coef=1.0,
+    )
+    assert out_dec["critic_grad_norm"] > 0.0 and out_dec["grad_norm"] == 0.0
+    assert not torch.equal(dec_critic.value_head.fc2.weight.detach(), critic_before)
+    for k, v in dec_actor.state_dict().items():
+        assert torch.equal(v, actor_before[k])
