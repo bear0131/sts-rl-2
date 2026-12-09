@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v41 AlphaDefect-style small-batch 256e/32k/16st + no mid-start + high-MFU token-budget primary + v40/v39/v38/v37/v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v41b combat-entropy + log-floor fixed small-batch primary + v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v41b_static25_gmac_decoupled_256e_16st_mb2k_nomid_cent08_fl002_8000r",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v41b_static25_gmac_decoupled_256e_16st_mb2k_nomid_cent08_fl002_8000r",
+        "label": "北京 v41b 修复战斗熵(c_ent=0.0096+log_floor=0.002)+小批高MFU+解耦Critic",
+        "short_name": "北京 v41b 战斗熵修复",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v41_static25_gmac_decoupled_256e_16st_mb2k_nomid_8000r",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v41_static25_gmac_decoupled_256e_16st_mb2k_nomid_8000r",
-        "label": "北京 v41 类AlphaDefect小批(524k/32k/16步)+关中途续打+Token预算高MFU+解耦Critic",
-        "short_name": "北京 v41 小批高MFU",
+        "label": "北京 v41 类AlphaDefect小批+关中途续打+Token预算(停R180对照)",
+        "short_name": "北京 v41(停R180)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
