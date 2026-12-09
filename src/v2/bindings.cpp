@@ -904,6 +904,28 @@ PYBIND11_MODULE(sts_v2_native, m) {
         .def_property_readonly("ascension", &VecStsEnv::ascension)
         .def_property_readonly("reward_config", &VecStsEnv::config)
         .def("set_reward_config", &VecStsEnv::setRewardConfig, py::arg("reward_config"))
+        .def("configure_mid_start", &VecStsEnv::configureMidStart,
+             py::arg("num_full_slots"),
+             py::arg("max_per_bucket") = 1024,
+             py::arg("min_bucket_size") = 16,
+             py::arg("max_uses") = 8,
+             py::arg("rng_seed") = 1,
+             py::arg("w_act2") = 1.0,
+             py::arg("w_act3") = 1.0,
+             py::arg("w_act4") = 1.0)
+        .def("get_slot_start_acts", [](const VecStsEnv &env) {
+            const int N = env.numEnvs();
+            auto arr = makeArr<std::int8_t>({N});
+            auto *ptr = arr.mutable_data();
+            for (int i = 0; i < N; ++i) {
+                ptr[i] = static_cast<std::int8_t>(env.slot(i).startAct);
+            }
+            return arr;
+        })
+        .def("get_mid_start_pool_sizes", [](const VecStsEnv &env) {
+            const auto sz = env.midStartPoolSizes();
+            return py::make_tuple(sz[0], sz[1], sz[2]);
+        })
         .def("reset_slot", [](VecStsEnv &env, int idx, std::uint64_t seed) {
             env.resetSlot(idx, seed);
         }, py::arg("idx"), py::arg("seed") = 0)
@@ -998,6 +1020,7 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 d["heart_win"] = r.heart_win;
                 d["act3_clear"] = r.act3_clear;
                 d["act4_entry"] = r.act4_entry;
+                d["start_act"] = r.start_act;
                 d["end_act"] = r.end_act;
                 d["end_floor"] = r.end_floor;
                 d["keys"] = r.keys;
@@ -1055,6 +1078,9 @@ PYBIND11_MODULE(sts_v2_native, m) {
             d["known_draw_top"] = s.inBattle ? s.bc.cards.knownDrawTop : 0;
             d["deck_size"] = s.gc.deck.size();
             d["prefix_version"] = s.prefixVersion;
+            d["start_act"] = s.startAct;
+            d["fork_step"] = s.forkStep;
+            d["fork_redet_nonce"] = s.forkRedetNonce;
             if (s.inBattle) {
                 d["battle_outcome"] = static_cast<int>(s.bc.outcome);
                 d["energy"] = s.bc.player.energy;
@@ -1306,11 +1332,19 @@ PYBIND11_MODULE(sts_v2_native, m) {
             auto offsets = makeArr<std::int32_t>({N + 1});
             auto hpStarts = makeArr<std::int32_t>({N});
             auto epRews = makeArr<float>({N});
+            auto forkSteps = makeArr<std::int32_t>({N});
+            auto forkNonces = makeArr<std::uint64_t>({N});
+            auto forkPrefHp = makeArr<std::int32_t>({N});
+            auto startActs = makeArr<std::int8_t>({N});
             auto *epPtr = epSeeds.mutable_data();
             auto *nxPtr = nxtSeeds.mutable_data();
             auto *offPtr = offsets.mutable_data();
             auto *hpPtr = hpStarts.mutable_data();
             auto *erPtr = epRews.mutable_data();
+            auto *fsPtr = forkSteps.mutable_data();
+            auto *fnPtr = forkNonces.mutable_data();
+            auto *fhpPtr = forkPrefHp.mutable_data();
+            auto *saPtr = startActs.mutable_data();
             std::int32_t tot = 0;
             offPtr[0] = 0;
             for (int i = 0; i < N; ++i) {
@@ -1319,6 +1353,10 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 nxPtr[i] = s.nextSeed;
                 hpPtr[i] = s.heavenlyPunishmentStartAction;
                 erPtr[i] = s.episodeReward;
+                fsPtr[i] = s.forkStep;
+                fnPtr[i] = s.forkRedetNonce;
+                fhpPtr[i] = s.forkPrefixHpStart;
+                saPtr[i] = static_cast<std::int8_t>(s.startAct);
                 tot += static_cast<std::int32_t>(env.actionHistory(i).size());
                 offPtr[i + 1] = tot;
             }
@@ -1330,6 +1368,45 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 if (!h.empty()) {
                     std::memcpy(aPtr + pos, h.data(), h.size() * sizeof(std::int32_t));
                     pos += static_cast<std::int32_t>(h.size());
+                }
+            }
+            const auto &pools = env.actStartPools();
+            int poolCount = 0;
+            std::int32_t poolTotActs = 0;
+            for (int b = 0; b < 3; ++b) {
+                poolCount += static_cast<int>(pools[b].size());
+                for (const auto &snap : pools[b]) {
+                    poolTotActs += static_cast<std::int32_t>(snap.prefixActions.size());
+                }
+            }
+            auto pActs = makeArr<std::int8_t>({poolCount});
+            auto pSeeds = makeArr<std::uint64_t>({poolCount});
+            auto pHp = makeArr<std::int32_t>({poolCount});
+            auto pUses = makeArr<std::int32_t>({poolCount});
+            auto pOffs = makeArr<std::int32_t>({poolCount + 1});
+            auto pHist = makeArr<std::int32_t>({poolTotActs});
+            auto *paPtr = pActs.mutable_data();
+            auto *psPtr = pSeeds.mutable_data();
+            auto *phpPtr = pHp.mutable_data();
+            auto *puPtr = pUses.mutable_data();
+            auto *poPtr = pOffs.mutable_data();
+            auto *phPtr = pHist.mutable_data();
+            poPtr[0] = 0;
+            int pIdx = 0;
+            std::int32_t pPos = 0;
+            for (int b = 0; b < 3; ++b) {
+                for (const auto &snap : pools[b]) {
+                    paPtr[pIdx] = static_cast<std::int8_t>(snap.act);
+                    psPtr[pIdx] = snap.sourceSeed;
+                    phpPtr[pIdx] = snap.hpStartAction;
+                    puPtr[pIdx] = snap.usesLeft;
+                    if (!snap.prefixActions.empty()) {
+                        std::memcpy(phPtr + pPos, snap.prefixActions.data(),
+                                    snap.prefixActions.size() * sizeof(std::int32_t));
+                        pPos += static_cast<std::int32_t>(snap.prefixActions.size());
+                    }
+                    poPtr[pIdx + 1] = pPos;
+                    ++pIdx;
                 }
             }
             py::dict d;
@@ -1347,6 +1424,34 @@ PYBIND11_MODULE(sts_v2_native, m) {
             d["action_history"] = acts;
             d["heavenly_punishment_start_actions"] = hpStarts;
             d["episode_rewards"] = epRews;
+            auto midMask = makeArr<std::uint8_t>({N});
+            const auto &mm = env.midStartMask();
+            if (static_cast<int>(mm.size()) == N) {
+                std::memcpy(midMask.mutable_data(), mm.data(), static_cast<std::size_t>(N));
+            } else {
+                std::memset(midMask.mutable_data(), 0, static_cast<std::size_t>(N));
+            }
+            auto midWeights = makeArr<double>({3});
+            const auto &mw = env.midStartWeights();
+            for (int b = 0; b < 3; ++b) midWeights.mutable_data()[b] = mw[b];
+
+            d["fork_steps"] = forkSteps;
+            d["fork_redet_nonces"] = forkNonces;
+            d["fork_prefix_hp_starts"] = forkPrefHp;
+            d["start_acts"] = startActs;
+            d["mid_start_rng_state"] = env.midStartRngState();
+            d["mid_start_enabled"] = env.midStartEnabled();
+            d["mid_start_mask"] = midMask;
+            d["mid_start_max_per_bucket"] = env.actPoolMaxPerBucket();
+            d["mid_start_min_bucket"] = env.midStartMinBucket();
+            d["mid_start_max_uses"] = env.midStartMaxUses();
+            d["mid_start_weights"] = midWeights;
+            d["pool_acts"] = pActs;
+            d["pool_seeds"] = pSeeds;
+            d["pool_hp_starts"] = pHp;
+            d["pool_uses_left"] = pUses;
+            d["pool_action_offsets"] = pOffs;
+            d["pool_action_history"] = pHist;
             return d;
         })
         .def("load_replay_state", [](VecStsEnv &env, const py::dict &d) {
@@ -1395,6 +1500,99 @@ PYBIND11_MODULE(sts_v2_native, m) {
                 }
                 erPtr = epRews.data();
             }
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> forkSteps;
+            const std::int32_t *fsPtr = nullptr;
+            if (d.contains("fork_steps")) {
+                forkSteps = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(
+                    d["fork_steps"]);
+                if (forkSteps.size() != N) {
+                    throw std::invalid_argument("replay fork_steps shape mismatch");
+                }
+                fsPtr = forkSteps.data();
+            }
+            py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> forkNonces;
+            const std::uint64_t *fnPtr = nullptr;
+            if (d.contains("fork_redet_nonces")) {
+                forkNonces = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(
+                    d["fork_redet_nonces"]);
+                if (forkNonces.size() != N) {
+                    throw std::invalid_argument("replay fork_redet_nonces shape mismatch");
+                }
+                fnPtr = forkNonces.data();
+            }
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> forkPrefHp;
+            const std::int32_t *fhpPtr = nullptr;
+            if (d.contains("fork_prefix_hp_starts")) {
+                forkPrefHp = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(
+                    d["fork_prefix_hp_starts"]);
+                if (forkPrefHp.size() != N) {
+                    throw std::invalid_argument("replay fork_prefix_hp_starts shape mismatch");
+                }
+                fhpPtr = forkPrefHp.data();
+            }
+            int poolCount = 0;
+            int totalPoolActions = 0;
+            py::array_t<std::int8_t, py::array::c_style | py::array::forcecast> pActs;
+            py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> pSeeds;
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> pHp;
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> pUses;
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> pOffs;
+            py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> pHist;
+            const std::int8_t *paPtr = nullptr;
+            const std::uint64_t *psPtr = nullptr;
+            const std::int32_t *phpPtr = nullptr;
+            const std::int32_t *puPtr = nullptr;
+            const std::int32_t *poPtr = nullptr;
+            const std::int32_t *phPtr = nullptr;
+            if (d.contains("pool_acts")) {
+                pActs = py::cast<py::array_t<std::int8_t, py::array::c_style | py::array::forcecast>>(d["pool_acts"]);
+                pSeeds = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(d["pool_seeds"]);
+                pHp = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["pool_hp_starts"]);
+                pUses = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["pool_uses_left"]);
+                pOffs = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["pool_action_offsets"]);
+                pHist = py::cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>(d["pool_action_history"]);
+                poolCount = static_cast<int>(pActs.size());
+                if (pSeeds.size() != poolCount || pHp.size() != poolCount ||
+                    pUses.size() != poolCount || pOffs.size() != poolCount + 1) {
+                    throw std::invalid_argument("replay pool array shape mismatch");
+                }
+                totalPoolActions = static_cast<int>(pHist.size());
+                paPtr = pActs.data();
+                psPtr = pSeeds.data();
+                phpPtr = pHp.data();
+                puPtr = pUses.data();
+                poPtr = pOffs.data();
+                phPtr = pHist.data();
+            }
+            bool hasMidRng = false;
+            std::uint64_t savedMidRng = 0;
+            if (d.contains("mid_start_rng_state")) {
+                hasMidRng = true;
+                savedMidRng = py::cast<std::uint64_t>(d["mid_start_rng_state"]);
+            }
+            bool hasMidCfg = false;
+            bool savedMidEnabled = false;
+            int savedMaxPerBucket = 1024;
+            int savedMinBucket = 16;
+            int savedMaxUses = 8;
+            py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> savedMidMask;
+            py::array_t<double, py::array::c_style | py::array::forcecast> savedMidWeights;
+            const std::uint8_t *smmPtr = nullptr;
+            const double *smwPtr = nullptr;
+            if (d.contains("mid_start_enabled") && d.contains("mid_start_mask") && d.contains("mid_start_weights")) {
+                hasMidCfg = true;
+                savedMidEnabled = py::cast<bool>(d["mid_start_enabled"]);
+                savedMaxPerBucket = py::cast<int>(d["mid_start_max_per_bucket"]);
+                savedMinBucket = py::cast<int>(d["mid_start_min_bucket"]);
+                savedMaxUses = py::cast<int>(d["mid_start_max_uses"]);
+                savedMidMask = py::cast<py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>>(d["mid_start_mask"]);
+                savedMidWeights = py::cast<py::array_t<double, py::array::c_style | py::array::forcecast>>(d["mid_start_weights"]);
+                if (savedMidMask.size() != N || savedMidWeights.size() != 3) {
+                    throw std::invalid_argument("replay mid_start config array shape mismatch");
+                }
+                smmPtr = savedMidMask.data();
+                smwPtr = savedMidWeights.data();
+            }
             const auto *epPtr = epSeeds.data();
             const auto *nxPtr = nxtSeeds.data();
             const auto *offPtr = offsets.data();
@@ -1402,7 +1600,13 @@ PYBIND11_MODULE(sts_v2_native, m) {
             const int tot = static_cast<int>(acts.size());
             {
                 py::gil_scoped_release rel;
-                env.loadReplayState(epPtr, nxPtr, offPtr, aPtr, tot, hpPtr, erPtr);
+                env.loadReplayState(
+                    epPtr, nxPtr, offPtr, aPtr, tot, hpPtr, erPtr,
+                    fsPtr, fnPtr, fhpPtr,
+                    poolCount, paPtr, psPtr, phpPtr, puPtr, poPtr, phPtr, totalPoolActions,
+                    hasMidRng, savedMidRng,
+                    hasMidCfg, savedMidEnabled, smmPtr, savedMaxPerBucket, savedMinBucket, savedMaxUses, smwPtr
+                );
             }
         })
         .def("test_step_slot", [](VecStsEnv &env, int idx, int actionId, bool autoReset) {

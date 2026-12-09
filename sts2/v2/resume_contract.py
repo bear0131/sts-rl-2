@@ -15,6 +15,7 @@ SUPPORTED = {
     "90b1fc9b73e0faa4b9c0a4da60ebec40c30a3150637c60180fa5f8841c289549": "v35d",
     "d57391ca7f0c910fbeec443f770e96a0a1bdbfc5f84381efa150933bea9a9eac": "Muon logging",
     "f5b5172e9b9f532fe89340fc23da066a0e6efde87904c7647f097ef5ad63cc4d": "Mandatory resume admission",
+    "b130f6c2d45797b5b9ae3752fe92085ff802ff98efe8e0c72462b78e69deb586": "Static 25:1 Heart reward & natural mid-start pool",
 }
 
 

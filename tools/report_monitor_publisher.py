@@ -52,14 +52,24 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v35d R480 continuous 0.697 low-slope + calm 1.4e-4 LR primary + v35e/v35c/v35b/v35/... comparisons)
+# Default Beijing Stage 2 runs (v36 static 25:1 Heart + symlog HL-Gauss + 75/25 mid-start + 2000R LR primary + v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v36_static25_symlog_mid25_2000r",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v36_static25_symlog_mid25_2000r",
+        "label": "北京 v36 静态25:1心脏+symlog128+25%自然中途池+2000轮LR",
+        "short_name": "北京 v36 静态25:1",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v35d_from_r480_cont0697_lowslope_262k",
         "parent_run_id": "stage2_ddp4_v35_600m_4L_4096e_64k_ep1_mri_sr125",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35d_from_r480_cont0697_lowslope_262k",
-        "label": "北京 v35d R480连续0.697低斜率(-0.002/轮)+低LR(1.4e-4)",
-        "short_name": "北京 v35d 低LR低斜率",
+        "label": "北京 v35d R480连续0.697低斜率+低LR(停R610)",
+        "short_name": "北京 v35d(停R610)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

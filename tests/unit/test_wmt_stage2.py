@@ -1832,3 +1832,70 @@ def test_ref_teacher_critic_recalib_locks_policy_and_updates_critic() -> None:
     assert not torch.equal(dec_critic.value_head.fc2.weight.detach(), critic_before)
     for k, v in dec_actor.state_dict().items():
         assert torch.equal(v, actor_before[k])
+
+
+def test_static_heart25_reward_preset_and_symlog_hl_gauss_and_2000r_lr() -> None:
+    """Verify unified static_heart25 preset (>=20x Heart ratio, zero annealing), symlog HL-Gauss
+    single-point + bimodal calibration, ModelConfig.value_v_min wiring, and 2000-round monotonic LR."""
+    from sts2.v2.config import build_native_reward_config, get_reward_preset
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.wmt_stage2 import IntermediateRewardAnnealer, scheduled_stage2_lr_scale
+
+    # 1. Unified static_heart25 preset (train & frozen eval share identical reward values, only hp differs)
+    rs = get_reward_preset("static_heart25")
+    assert rs.shaping_min_scale == 1.0
+    rc_train = build_native_reward_config(rs, heavenly_punishment=True)
+    rc_eval = build_native_reward_config(rs, heavenly_punishment=False)
+    for attr in ("floor_reward", "act1_bonus", "act2_bonus", "act3_bonus", "key_bonus", "act4_entry_bonus", "heart_bonus"):
+        assert math.isclose(getattr(rc_train, attr), getattr(rc_eval, attr), rel_tol=1e-6)
+    assert rc_train.heavenly_punishment is True and rc_eval.heavenly_punishment is False
+    # Worst-case non-Heart cumulative across 57 floors (including A20 double boss + Act 3 victory room):
+    max_non_heart = (
+        57.0 * rs.floor_reward + rs.act1_bonus + rs.act2_bonus + rs.act3_bonus
+        + 3.0 * rs.key_bonus + rs.act4_entry_bonus
+    )
+    assert 0.039 <= max_non_heart <= 0.041, f"Unexpected max_non_heart={max_non_heart}"
+    assert rs.heart_bonus / max_non_heart >= 24.0, f"Heart ratio must be >=24x, got {rs.heart_bonus / max_non_heart:.2f}"
+
+    # Annealer locked at min_scale=1.0 never decays even at 100% frozen rates
+    ann = IntermediateRewardAnnealer(min_scale=1.0)
+    ann.observe_eval(1.0, frozen_a2_rate=1.0, frozen_a3_rate=1.0)
+    ann.step_round(0.0)
+    assert ann.scales_tuple() == (1.0, 1.0, 1.0) and ann.floor_scale == 1.0
+
+    # 2. symlog HL-Gauss (n_bins=128, v_min=-0.002, v_max=1.20, symlog_scale=0.010, sigma_ratio=0.75)
+    head = HLGaussHead(
+        d_in=32, d_hidden=32, n_bins=128, v_min=-0.002, v_max=1.20,
+        symlog_scale=0.010, sigma_ratio=0.75,
+    )
+    assert head.schema_id == "hl_gauss:128:-0.002:1.2:0.01:0.75"
+    # Single-point encode/decode accuracy across Act1..Heart scales
+    pts = torch.tensor([0.004, 0.007, 0.020, 0.040, 0.25, 1.04], dtype=torch.float32)
+    probs = head.target_probs(pts)
+    decoded = (probs * head.centers).sum(dim=-1)
+    rel_err = ((decoded - pts).abs() / pts).max().item()
+    assert rel_err < 0.005, f"Single-point symlog HL-Gauss decode error too high: {rel_err:.5f}"
+    # Bimodal target distribution: 95% die at 0.02 + 5% win Heart at 1.04 -> exact expectation 0.0710
+    p_bimodal = 0.95 * head.target_probs(torch.tensor([0.02]))[0] + 0.05 * head.target_probs(torch.tensor([1.04]))[0]
+    true_mean = 0.95 * 0.02 + 0.05 * 1.04
+    bimodal_mean = float((p_bimodal * head.centers).sum().item())
+    assert abs(bimodal_mean - true_mean) < 0.001, f"Bimodal decode bias: got {bimodal_mean:.6f} vs {true_mean:.6f}"
+    # ModelConfig wires value_v_min into TeacherV2 cleanly
+    mcfg = ModelConfig(
+        d_model=32, n_layers=1, n_heads=2, ffn_dim=64,
+        value_n_bins=128, value_v_min=-0.002, value_v_max=1.20,
+        value_symlog_scale=0.010, value_sigma_ratio=0.75,
+    )
+    t_model = TeacherV2(mcfg)
+    assert t_model.value_head.schema_id == "hl_gauss:128:-0.002:1.2:0.01:0.75"
+
+    # 3. 2000-round single monotonic LR schedule (warmup=15, decay=2000, min_lr_ratio=0.25)
+    assert math.isclose(scheduled_stage2_lr_scale(1, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25), 1.0 / 15.0, rel_tol=1e-7)
+    assert math.isclose(scheduled_stage2_lr_scale(15, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25), 1.0, rel_tol=1e-7)
+    assert math.isclose(scheduled_stage2_lr_scale(1015, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25), 0.625, rel_tol=1e-7)
+    assert math.isclose(scheduled_stage2_lr_scale(2015, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25), 0.25, rel_tol=1e-7)
+    prev = 1.0
+    for r_i in range(16, 2016):
+        cur = scheduled_stage2_lr_scale(r_i, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25)
+        assert cur <= prev + 1e-12
+        prev = cur

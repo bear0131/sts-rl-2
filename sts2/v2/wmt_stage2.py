@@ -39,7 +39,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import sts_v2_native as C
-from .config import ModelConfig, RewardSettings
+from .config import ModelConfig, RewardSettings, build_native_reward_config, get_reward_preset
 from .evaluate import _make_vec_env
 from .model import FastRMSNorm, PrefixCache, TeacherV2
 from .ppo import PureFloat32Muon
@@ -1994,6 +1994,8 @@ def ppo_update_teacher_stage2(
             "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0,
             "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
             "kl_ref_u": 0.0, "kl_ref_c": 0.0,
+            "u_adv_mean": float(u_mean), "u_adv_std": float(u_std),
+            "c_adv_mean": float(c_mean), "c_adv_std": float(c_std),
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
             "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
@@ -2519,6 +2521,10 @@ def ppo_update_teacher_stage2(
         "clip_c": vals["clip_c"] / max(vals["cnt_c_pg"], 1.0),
         "kl_ref_u": vals["kl_ref_u"] / max(vals["cnt_u_multi"], 1.0),
         "kl_ref_c": vals["kl_ref_c"] / max(vals["cnt_c_multi"], 1.0),
+        "u_adv_mean": float(u_mean),
+        "u_adv_std": float(u_std),
+        "c_adv_mean": float(c_mean),
+        "c_adv_std": float(c_std),
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
@@ -2551,6 +2557,7 @@ def evaluate_stage2_whole_game(
     rank: int = 0,
     world_size: int = 1,
     return_episodes: bool = False,
+    reward_settings: RewardSettings | None = None,
 ) -> dict[str, Any]:
     """Strict vanilla A20 whole-game evaluation (heavenly_punishment=False), sharded cleanly across DDP ranks."""
     t0 = time.perf_counter()
@@ -2569,10 +2576,8 @@ def evaluate_stage2_whole_game(
         "commit_flips_on_searched": 0,
     }
     if local_games > 0:
-        rcfg = C.RewardConfig()
-        rcfg.enable_act4 = True
-        rcfg.force_last_chance_keys = True
-        rcfg.heavenly_punishment = False
+        eval_rs = reward_settings if reward_settings is not None else RewardSettings()
+        rcfg = build_native_reward_config(eval_rs, heavenly_punishment=False)
 
         local_slots = min(int(slots), local_games)
         env = _make_vec_env(local_slots, ascension=20, base_seed=local_seed, num_threads=num_threads, reward_config=rcfg, character="ironclad")
@@ -3017,18 +3022,15 @@ class IntermediateRewardAnnealer:
 
     def build_reward_config(self, base: RewardSettings | None = None) -> C.RewardConfig:
         b = base if base is not None else RewardSettings()
-        rc = C.RewardConfig()
-        rc.floor_reward = float(b.floor_reward) * float(self.floor_scale)
-        rc.act1_bonus = float(b.act1_bonus) * float(self.act1_scale)
-        rc.act2_bonus = float(b.act2_bonus) * float(self.act2_scale)
-        rc.act3_bonus = float(b.act3_bonus) * float(self.act3_scale)
-        rc.key_bonus = float(b.key_bonus) * float(self.key_scale)
-        rc.act4_entry_bonus = float(b.act4_entry_bonus) * float(self.act3_scale)
-        rc.heart_bonus = float(b.heart_bonus)
-        rc.enable_act4 = True
-        rc.force_last_chance_keys = True
-        rc.heavenly_punishment = True
-        return rc
+        return build_native_reward_config(
+            b,
+            heavenly_punishment=True,
+            floor_scale=self.floor_scale,
+            act1_scale=self.act1_scale,
+            act2_scale=self.act2_scale,
+            act3_scale=self.act3_scale,
+            key_scale=self.key_scale,
+        )
 
     def state_dict(self) -> dict[str, Any]:
         return {
@@ -3194,8 +3196,14 @@ def main() -> None:
     ap.add_argument("--muon-lr-critic", type=float, default=1.0e-3, help="Muon LR for decoupled Critic blocks")
     ap.add_argument("--value-n-bins", type=int, default=64, help="HL-Gauss bin count (e.g. 128 for fine linear Act1..Heart resolution)")
     ap.add_argument("--value-symlog-scale", type=float, default=0.0, help="HL-Gauss symlog scale (0.0 = exact linear support matching linear Actor GAE)")
+    ap.add_argument("--value-v-min", type=float, default=-0.05, help="HL-Gauss lower support bound (e.g. -0.002 for symlog_scale=0.010)")
     ap.add_argument("--value-v-max", type=float, default=1.85, help="HL-Gauss upper support bound")
     ap.add_argument("--value-sigma-ratio", type=float, default=0.75, help="HL-Gauss Gaussian smoothing sigma_ratio in bin-width units (e.g. 1.25 to avoid narrow-sigma collapse gradients)")
+    ap.add_argument("--reward-preset", type=str, default="legacy_annealed", choices=["legacy_annealed", "static_heart25"], help="Versioned reward preset shared across training & frozen eval ('static_heart25' = zero training-time annealing, ~25:1 Heart ratio)")
+    ap.add_argument("--mid-start-frac", type=float, default=0.0, help="Fraction of training slots respawned from natural on-policy Act 2/3/4 entry pool (0.0 = 100%% Floor-1; e.g. 0.25 = 75%% Floor-1 / 25%% mid-start)")
+    ap.add_argument("--mid-start-pool-size", type=int, default=1024, help="Per-rank FIFO capacity per Act bucket (Act 2/3/4) for natural mid-start pool")
+    ap.add_argument("--mid-start-min-bucket", type=int, default=16, help="Linear ramp threshold per Act bucket to avoid overfitting sparse early entries")
+    ap.add_argument("--mid-start-max-uses", type=int, default=8, help="Max forks per captured Act-entry snapshot before retiring (0 = unlimited)")
     ap.add_argument("--value-coef", type=float, default=1.0, help="Weight on HL-Gauss critic cross-entropy loss (1.0 for decoupled Critic)")
     ap.add_argument("--combat-value-weight", type=float, default=1.0, help="Relative multiplier on combat HL-Gauss v_loss vs upper/exit (e.g. 0.25 to prevent combat_vf trunk hijacking)")
     ap.add_argument("--max-grad-norm", type=float, default=5.0, help="Independent gradient-norm guardrail for AdamW and Muon parameter groups")
@@ -3271,6 +3279,12 @@ def main() -> None:
         ap.error("Specify either --ema-sigma-rel or --ema-decay, not both")
     if not math.isfinite(args.value_sigma_ratio) or args.value_sigma_ratio <= 0.0:
         ap.error("--value-sigma-ratio must be finite and positive")
+    if not math.isfinite(args.value_v_min) or not math.isfinite(args.value_v_max) or args.value_v_min >= args.value_v_max:
+        ap.error("--value-v-min must be finite and strictly less than --value-v-max")
+    if not math.isfinite(args.mid_start_frac) or not (0.0 <= args.mid_start_frac < 1.0):
+        ap.error("--mid-start-frac must be finite and in [0.0, 1.0)")
+    if args.mid_start_pool_size < 1 or args.mid_start_min_bucket < 1 or args.mid_start_max_uses < 0:
+        ap.error("--mid-start-pool-size and --mid-start-min-bucket must be >= 1 and --mid-start-max-uses >= 0")
     if not math.isfinite(args.combat_value_weight) or args.combat_value_weight < 0.0:
         ap.error("--combat-value-weight must be finite and non-negative")
     if not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0.0:
@@ -3285,6 +3299,8 @@ def main() -> None:
         ap.error("--keep-milestone-every must be >= 0")
     if args.pure_heart_reward and args.shaping_min_scale != 0.0:
         ap.error("--pure-heart-reward requires --shaping-min-scale 0.0")
+    if args.reward_preset == "static_heart25" and (args.pure_heart_reward or args.shaping_init_scales or args.shaping_init_at_round):
+        ap.error("--reward-preset static_heart25 cannot be combined with --pure-heart-reward or --shaping-init-scales")
     parsed_shaping_init: tuple[float, float, float] | None = None
     if args.shaping_init_scales or args.shaping_init_at_round:
         if not (args.shaping_init_scales and args.shaping_init_at_round > 0):
@@ -3324,6 +3340,7 @@ def main() -> None:
             f"Slot-grouped macrobatches require --num-envs ({args.num_envs}) >= planned macrobatch groups "
             f"({n_groups_plan} = ceil({args.num_envs}*{args.horizon}/{args.macro_batch})); increase --num-envs or --macro-batch."
         )
+    eff_shaping_min_scale = 1.0 if args.reward_preset == "static_heart25" else args.shaping_min_scale
     annealer = IntermediateRewardAnnealer(
         a2_start=args.shaping_a2_start,
         a2_full=args.shaping_a2_full,
@@ -3331,7 +3348,7 @@ def main() -> None:
         a3_full=args.shaping_a3_full,
         hw_start=args.shaping_hw_start,
         hw_full=args.shaping_hw_full,
-        min_scale=args.shaping_min_scale,
+        min_scale=eff_shaping_min_scale,
         max_drop=args.shaping_max_drop,
     )
 
@@ -3378,11 +3395,15 @@ def main() -> None:
                 )
             if "value_symlog_scale" not in m_dict_e:
                 m_dict_e["value_symlog_scale"] = 0.20
+            if "value_v_min" not in m_dict_e:
+                m_dict_e["value_v_min"] = -0.05
             if "value_v_max" not in m_dict_e:
                 m_dict_e["value_v_max"] = 2.05
             if "value_sigma_ratio" not in m_dict_e:
                 m_dict_e["value_sigma_ratio"] = 0.75
             mcfg_e = ModelConfig(**m_dict_e)
+            eval_reward_preset_e = str(ck.get("reward_preset", "legacy_annealed"))
+            eval_reward_settings_e = get_reward_preset(eval_reward_preset_e)
             wcfg_dict = dict(ck["wcfg"])
             wcfg_dict["max_nodes"] = max(int(wcfg_dict.get("max_nodes", 4)), 1 + args.w_max * args.k_wave + 2)
             wcfg_e = WMTConfig(**wcfg_dict)
@@ -3395,6 +3416,7 @@ def main() -> None:
                 teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
                 w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
                 num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+                reward_settings=eval_reward_settings_e,
             )
             expected_seeds = list(range(int(args.eval_seed), int(args.eval_seed) + int(args.eval_games)))
             assert [e["seed"] for e in ev0["episodes"]] == expected_seeds, "NO-SEARCH seed cohort mismatch!"
@@ -3413,6 +3435,7 @@ def main() -> None:
                         teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
                         w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
                         num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+                        reward_settings=eval_reward_settings_e,
                     )
                 assert [e["seed"] for e in ev0_ema["episodes"]] == expected_seeds, "NO-SEARCH-EMA seed cohort mismatch!"
             evw = None
@@ -3425,6 +3448,7 @@ def main() -> None:
                     teacher_e, ctrl_e, games=args.eval_games, slots=128, seed=args.eval_seed,
                     w_max=args.w_max, k_wave=args.k_wave, eta=eta_e, device=device, use_bf16=use_bf16,
                     num_threads=args.num_threads, rank=rank, world_size=world_size, return_episodes=True,
+                    reward_settings=eval_reward_settings_e,
                 )
                 assert [e["seed"] for e in evw["episodes"]] == expected_seeds, "WAVE-WMT seed cohort mismatch!"
             if is_main:
@@ -3515,6 +3539,7 @@ def main() -> None:
             "card_meta_dim": int(getattr(C, "CARD_META_DIM", 0)),
             "value_n_bins": int(args.value_n_bins),
             "value_symlog_scale": float(args.value_symlog_scale),
+            "value_v_min": float(args.value_v_min),
             "value_v_max": float(args.value_v_max),
             "value_sigma_ratio": float(args.value_sigma_ratio),
             "compact_map_prefix": bool(args.compact_map_prefix),
@@ -3530,6 +3555,8 @@ def main() -> None:
                 )
             if "value_symlog_scale" not in ck_m:
                 ck_m["value_symlog_scale"] = 0.20
+            if "value_v_min" not in ck_m:
+                ck_m["value_v_min"] = -0.05
             if "value_v_max" not in ck_m:
                 ck_m["value_v_max"] = 2.05
             if "value_sigma_ratio" not in ck_m:
@@ -3541,6 +3568,11 @@ def main() -> None:
         decoupled_critic = int(args.critic_n_layers) > 0
         if preloaded_ck is not None and args.resume_dir:
             decoupled_critic = preloaded_ck.get("critic") is not None
+            ck_rpreset = str(preloaded_ck.get("reward_preset", "legacy_annealed"))
+            if ck_rpreset != str(args.reward_preset):
+                raise RuntimeError(
+                    f"Resume reward_preset mismatch: checkpoint has {ck_rpreset!r}, CLI requested {args.reward_preset!r}."
+                )
         cm_dict: dict[str, Any] | None = None
         if decoupled_critic:
             cm_dict = {
@@ -3553,12 +3585,15 @@ def main() -> None:
                 "card_meta_dim": int(mcfg_dict["card_meta_dim"]),
                 "value_n_bins": int(args.value_n_bins),
                 "value_symlog_scale": float(args.value_symlog_scale),
+                "value_v_min": float(args.value_v_min),
                 "value_v_max": float(args.value_v_max),
                 "value_sigma_ratio": float(args.value_sigma_ratio),
                 "compact_map_prefix": bool(args.compact_map_prefix),
             }
             if preloaded_ck is not None and isinstance(preloaded_ck.get("critic_mcfg"), dict):
                 cm_ck = dict(preloaded_ck["critic_mcfg"])
+                if "value_v_min" not in cm_ck:
+                    cm_ck["value_v_min"] = -0.05
                 if "value_sigma_ratio" not in cm_ck:
                     cm_ck["value_sigma_ratio"] = 0.75
                 if "compact_map_prefix" not in cm_ck:
@@ -3880,6 +3915,8 @@ def main() -> None:
                     )
                 if "value_symlog_scale" not in ref_mcfg_dict:
                     ref_mcfg_dict["value_symlog_scale"] = 0.20
+                if "value_v_min" not in ref_mcfg_dict:
+                    ref_mcfg_dict["value_v_min"] = -0.05
                 if "value_v_max" not in ref_mcfg_dict:
                     ref_mcfg_dict["value_v_max"] = 2.05
                 if "value_sigma_ratio" not in ref_mcfg_dict:
@@ -3981,7 +4018,9 @@ def main() -> None:
                 f"opt={'SplitMuon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
                 f"micro={args.micro_batch} wd={eff_adam_wd:.0e}/{eff_muon_wd:.3g} "
                 f"vcoef={args.value_coef:.2f} gae={args.gae_mode} "
-                f"critic={val_owner.value_head.schema_id} shp={annealer.scale:.2f} "
+                f"critic={val_owner.value_head.schema_id} reward={args.reward_preset} "
+                f"mid_start={args.mid_start_frac:.0%}(pool={args.mid_start_pool_size},min={args.mid_start_min_bucket},uses={args.mid_start_max_uses}) "
+                f"shp={annealer.scale:.2f} "
                 f"(a1/a2/a3={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}, "
                 f"a2={annealer.a2_start:.0%}->{annealer.a2_full:.0%}, a3={annealer.a3_start:.0%}->{annealer.a3_full:.0%}, "
                 f"hw={annealer.hw_start:.0%}->{annealer.hw_full:.0%}, min={annealer.min_scale:.2f}) "
@@ -3991,7 +4030,7 @@ def main() -> None:
                 flush=True,
             )
 
-        base_reward_settings = RewardSettings()
+        base_reward_settings = get_reward_preset(args.reward_preset)
         rcfg = annealer.build_reward_config(base_reward_settings)
         env = _make_vec_env(
             args.num_envs,
@@ -4001,6 +4040,19 @@ def main() -> None:
             reward_config=rcfg,
             character="ironclad",
         )
+        mid_start_active = float(args.mid_start_frac) > 0.0
+        if mid_start_active:
+            if not hasattr(env, "configure_mid_start"):
+                raise RuntimeError("Native VecStsEnv lacks configure_mid_start; rebuild native extension.")
+            n_mid_slots = int(round(int(args.num_envs) * float(args.mid_start_frac)))
+            n_full_slots = max(1, int(args.num_envs) - n_mid_slots)
+            env.configure_mid_start(
+                n_full_slots,
+                max_per_bucket=int(args.mid_start_pool_size),
+                min_bucket_size=int(args.mid_start_min_bucket),
+                max_uses=int(args.mid_start_max_uses),
+                rng_seed=int(args.seed + 77773 + rank * 100003),
+            )
         if args.resume_dir:
             if loaded_env_replay is not None and hasattr(env, "load_replay_state"):
                 env.load_replay_state(loaded_env_replay)
@@ -4034,7 +4086,7 @@ def main() -> None:
 
         save_every = args.save_every if args.save_every > 0 else args.eval_every
         ent_decay_rounds = args.ent_decay_rounds if args.ent_decay_rounds > 0 else args.rounds
-        shaping_step_per_round = float(args.shaping_max_drop) / float(max(1, int(args.eval_every)))
+        shaping_step_per_round = 0.0 if args.reward_preset == "static_heart25" else float(args.shaping_max_drop) / float(max(1, int(args.eval_every)))
 
         # Track best frozen-eval checkpoints (auto-pinned against pruning on all DDP ranks)
         best_ema_round = 0
@@ -4072,8 +4124,10 @@ def main() -> None:
                 torch.cuda.reset_peak_memory_stats(device)
             B, H = args.num_envs, args.horizon
             phases_buf = np.zeros((H, B), dtype=np.int8)
+            start_act_buf = np.ones((H, B), dtype=np.int8)
             upper_multi_buf = np.zeros((H, B), dtype=bool)
             combat_multi_buf = np.zeros((H, B), dtype=bool)
+            combat_searched_buf = np.zeros((H, B), dtype=bool)
             rew_buf = np.zeros((H, B), dtype=np.float32)
             term_buf = np.zeros((H, B), dtype=bool)
             trunc_buf = np.zeros((H, B), dtype=bool)
@@ -4105,6 +4159,8 @@ def main() -> None:
             for t in range(H):
                 phases, versions, _, _, _ = env.get_phases_and_versions()
                 phases_buf[t] = phases
+                if mid_start_active:
+                    start_act_buf[t] = env.get_slot_start_acts()
                 actions = np.zeros(B, dtype=np.int32)
                 v_step = np.zeros(B, dtype=np.float32)
 
@@ -4178,6 +4234,7 @@ def main() -> None:
                         combat_multi_buf[t, c_slots] = cres["root_obs_np"]["n_legal"] >= 2
                         wmt_records.extend(cres["records"])
                         srch_f = cres["searched_flags"]
+                        combat_searched_buf[t, c_slots] = srch_f
                         combat_records.append({
                             "t": t,
                             "slots": c_slots,
@@ -4341,6 +4398,21 @@ def main() -> None:
             ev_e = _explained_variance(val_buf[e_mask], g_real_buf[e_mask])
             val_mae = float(np.mean(np.abs(val_buf - g_real_buf)))
             val_bias = float(np.mean(val_buf - g_real_buf))
+            exit_bias_sum = float(np.sum(val_buf[e_mask] - g_real_buf[e_mask])) if np.any(e_mask) else 0.0
+            exit_bias_cnt = int(np.sum(e_mask))
+            upper_bias_sum = float(np.sum(val_buf[u_mask] - g_real_buf[u_mask])) if np.any(u_mask) else 0.0
+            upper_bias_cnt = int(np.sum(u_mask))
+            combat_pg_mask = combat_multi_buf if args.is_ppo_on_searched else (combat_multi_buf & (~combat_searched_buf))
+            pg_elig_buf = ((u_mask & upper_multi_buf) | (c_mask & combat_pg_mask)) & (~trunc_buf)
+            full_row_mask = start_act_buf == 1
+            mid_row_mask = start_act_buf >= 2
+            local_full_rows = int(full_row_mask.sum())
+            local_mid_rows = int(mid_row_mask.sum())
+            local_mid_a2_rows = int((start_act_buf == 2).sum())
+            local_mid_a3_rows = int((start_act_buf == 3).sum())
+            local_mid_a4_rows = int((start_act_buf == 4).sum())
+            local_full_pg_rows = int((pg_elig_buf & full_row_mask).sum())
+            local_mid_pg_rows = int((pg_elig_buf & mid_row_mask).sum())
 
             t_col = time.perf_counter() - t_r0
             t_u0 = time.perf_counter()
@@ -4499,16 +4571,26 @@ def main() -> None:
                 "potion_opp", "potion_taken", "card_opp", "card_skipped",
                 "boss_relic_opp", "boss_relic_skipped",
             )
-            ep_cnt = len(eps)
-            ep_fl_sum = float(sum(e["end_floor"] for e in eps))
-            ep_rew_sum = float(sum(e["total_reward"] for e in eps))
-            ep_steps_sum = float(sum(e["steps"] for e in eps))
-            ep_keys_sum = float(sum(e["keys"] for e in eps))
-            ep_a1 = sum(1 for e in eps if e["end_act"] >= 2)
-            ep_a2 = sum(1 for e in eps if e["end_act"] >= 3)
-            ep_a3 = sum(e["act3_clear"] for e in eps)
-            ep_hw = sum(e["heart_win"] for e in eps)
-            ep_tr = sum(e["truncated"] for e in eps)
+            full_eps = [e for e in eps if int(e.get("start_act", 1)) == 1]
+            mid_eps = [e for e in eps if int(e.get("start_act", 1)) >= 2]
+            ep_cnt = len(full_eps)
+            ep_fl_sum = float(sum(e["end_floor"] for e in full_eps))
+            ep_rew_sum = float(sum(e["total_reward"] for e in full_eps))
+            ep_steps_sum = float(sum(e["steps"] for e in full_eps))
+            ep_keys_sum = float(sum(e["keys"] for e in full_eps))
+            ep_a1 = sum(1 for e in full_eps if e["end_act"] >= 2)
+            ep_a2 = sum(1 for e in full_eps if e["end_act"] >= 3)
+            ep_a3 = sum(e["act3_clear"] for e in full_eps)
+            ep_hw = sum(e["heart_win"] for e in full_eps)
+            ep_tr = sum(e["truncated"] for e in full_eps)
+            mid_ep_cnt = len(mid_eps)
+            mid_ep_a2 = sum(1 for e in mid_eps if int(e.get("start_act", 1)) == 2)
+            mid_ep_a3 = sum(1 for e in mid_eps if int(e.get("start_act", 1)) == 3)
+            mid_ep_a4 = sum(1 for e in mid_eps if int(e.get("start_act", 1)) == 4)
+            mid_ep_hw = sum(e["heart_win"] for e in mid_eps)
+            mid_ep_tr = sum(e["truncated"] for e in mid_eps)
+            mid_ep_rew_sum = float(sum(e["total_reward"] for e in mid_eps))
+            pool_sz = env.get_mid_start_pool_sizes() if hasattr(env, "get_mid_start_pool_sizes") else (0, 0, 0)
 
             agg_list = [
                 float(r_stats["multi_roots"]),
@@ -4533,6 +4615,27 @@ def main() -> None:
                 float(local_n_combat),
                 float(local_n_exit),
                 *[float(beh.get(k, 0)) for k in _beh_keys],
+                exit_bias_sum,
+                float(exit_bias_cnt),
+                upper_bias_sum,
+                float(upper_bias_cnt),
+                float(local_full_rows),
+                float(local_mid_rows),
+                float(local_mid_a2_rows),
+                float(local_mid_a3_rows),
+                float(local_mid_a4_rows),
+                float(local_full_pg_rows),
+                float(local_mid_pg_rows),
+                float(mid_ep_cnt),
+                float(mid_ep_a2),
+                float(mid_ep_a3),
+                float(mid_ep_a4),
+                float(mid_ep_hw),
+                float(mid_ep_tr),
+                mid_ep_rew_sum,
+                float(pool_sz[0]),
+                float(pool_sz[1]),
+                float(pool_sz[2]),
             ]
             agg_vec = torch.tensor(agg_list, dtype=torch.float64, device=device)
             if world_size > 1:
@@ -4584,11 +4687,37 @@ def main() -> None:
             g_n_combat = int(agg_vec[19].item())
             g_n_exit = int(agg_vec[20].item())
             g_beh = {f"beh_{k}": int(agg_vec[21 + i].item()) for i, k in enumerate(_beh_keys)}
+            _ext = 21 + len(_beh_keys)
+            g_exit_bias = float(agg_vec[_ext + 0].item()) / max(float(agg_vec[_ext + 1].item()), 1.0)
+            g_upper_bias = float(agg_vec[_ext + 2].item()) / max(float(agg_vec[_ext + 3].item()), 1.0)
+            g_full_rows = int(agg_vec[_ext + 4].item())
+            g_mid_rows = int(agg_vec[_ext + 5].item())
+            g_mid_a2_rows = int(agg_vec[_ext + 6].item())
+            g_mid_a3_rows = int(agg_vec[_ext + 7].item())
+            g_mid_a4_rows = int(agg_vec[_ext + 8].item())
+            g_full_pg_rows = int(agg_vec[_ext + 9].item())
+            g_mid_pg_rows = int(agg_vec[_ext + 10].item())
+            g_mid_ep_n = int(agg_vec[_ext + 11].item())
+            g_mid_ep_a2 = int(agg_vec[_ext + 12].item())
+            g_mid_ep_a3 = int(agg_vec[_ext + 13].item())
+            g_mid_ep_a4 = int(agg_vec[_ext + 14].item())
+            g_mid_ep_hw = int(agg_vec[_ext + 15].item())
+            g_mid_ep_tr = int(agg_vec[_ext + 16].item())
+            g_mid_ep_rew_sum = float(agg_vec[_ext + 17].item())
+            g_pool_a2 = int(agg_vec[_ext + 18].item())
+            g_pool_a3 = int(agg_vec[_ext + 19].item())
+            g_pool_a4 = int(agg_vec[_ext + 20].item())
+            g_total_rows = max(1, g_full_rows + g_mid_rows)
+            g_total_pg_rows = max(1, g_full_pg_rows + g_mid_pg_rows)
+            mid_row_frac = float(g_mid_rows) / float(g_total_rows)
+            mid_pg_frac = float(g_mid_pg_rows) / float(g_total_pg_rows)
             ep_rew_mean = g_ep_rew_sum / max(g_ep_n, 1)
+            mid_ep_rew_mean = g_mid_ep_rew_sum / max(g_mid_ep_n, 1)
 
             if is_main:
                 row = {
                     "round": r, "global_timesteps": int(prior_steps + (r - resume_start_round + 1) * steps_per_round),
+                    "reward_preset": str(args.reward_preset),
                     "col_s": t_col, "upd_s": t_upd_s,
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
                     "lr": cur_lr_t, "muon_lr": cur_lr_m_eff, "lr_scale": float(lr_scale),
@@ -4607,13 +4736,22 @@ def main() -> None:
                     "ep_reward_sum": g_ep_rew_sum, "ep_reward_mean": ep_rew_mean,
                     "ep_steps_sum": g_ep_steps_sum, "ep_keys_sum": g_ep_keys_sum,
                     "ep_a1": g_ep_a1, "ep_a2": g_ep_a2, "ep_a3": g_ep_a3, "ep_hw": g_ep_hw, "ep_tr": g_ep_tr,
+                    "mid_ep_n": g_mid_ep_n, "mid_ep_a2": g_mid_ep_a2, "mid_ep_a3": g_mid_ep_a3, "mid_ep_a4": g_mid_ep_a4,
+                    "mid_ep_hw": g_mid_ep_hw, "mid_ep_tr": g_mid_ep_tr, "mid_ep_reward_mean": mid_ep_rew_mean,
+                    "total_ep_hw": g_ep_hw + g_mid_ep_hw,
+                    "full_rows": g_full_rows, "mid_rows": g_mid_rows,
+                    "mid_a2_rows": g_mid_a2_rows, "mid_a3_rows": g_mid_a3_rows, "mid_a4_rows": g_mid_a4_rows,
+                    "mid_row_frac": mid_row_frac, "mid_pg_frac": mid_pg_frac,
+                    "pool_a2": g_pool_a2, "pool_a3": g_pool_a3, "pool_a4": g_pool_a4,
                     "n_upper_rows": g_n_upper, "n_combat_rows": g_n_combat, "n_exit_rows": g_n_exit,
                     "cuda_peak_alloc_mb_ranks": peak_alloc_ranks if device.type == "cuda" else None,
                     "cuda_peak_res_mb_ranks": peak_res_ranks if device.type == "cuda" else None,
                     "cuda_peak_alloc_mb_max": max(peak_alloc_ranks) if device.type == "cuda" else None,
                     "cuda_peak_res_mb_max": max(peak_res_ranks) if device.type == "cuda" else None,
                     **g_beh,
-                    "ev_c": g_ev_c, "ev_u": g_ev_u, "ev_e": g_ev_e, "val_mae": g_val_mae, "val_bias": g_val_bias,
+                    "ev_c": g_ev_c, "ev_u": g_ev_u, "ev_e": g_ev_e,
+                    "val_mae": g_val_mae, "val_bias": g_val_bias,
+                    "exit_bias": g_exit_bias, "upper_bias": g_upper_bias,
                     **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"],
                 }
                 history["rounds"].append(row)
@@ -4631,8 +4769,14 @@ def main() -> None:
                     f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
                     f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
+                    f"astd={t_upd['u_adv_std']:.4f}/{t_upd['c_adv_std']:.4f} "
                     f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f} shp_s={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
                 )
+                if mid_start_active:
+                    line += (
+                        f" | mid(ep={g_mid_ep_n}[{g_mid_ep_a2}/{g_mid_ep_a3}/{g_mid_ep_a4}] hw={g_mid_ep_hw} "
+                        f"row={100*mid_row_frac:.1f}% pg={100*mid_pg_frac:.1f}% pool={g_pool_a2}/{g_pool_a3}/{g_pool_a4})"
+                    )
                 if ref_teacher is not None or in_critic_recalib:
                     mode_tag = "RECALIB" if in_critic_recalib else "REFKL"
                     line += (
@@ -4662,6 +4806,7 @@ def main() -> None:
                     teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
                     w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
                     num_threads=args.num_threads, rank=rank, world_size=world_size,
+                    reward_settings=base_reward_settings,
                 )
                 ev0_ema: dict[str, Any] | None = None
                 if teacher_ema is not None:
@@ -4670,6 +4815,7 @@ def main() -> None:
                             teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
                             w_max=0, k_wave=args.k_wave, eta=0.0, device=device, use_bf16=use_bf16,
                             num_threads=args.num_threads, rank=rank, world_size=world_size,
+                            reward_settings=base_reward_settings,
                         )
                 prev_scales = annealer.scales_tuple()
                 prev_scale = annealer.scale
@@ -4768,6 +4914,7 @@ def main() -> None:
                         teacher, ctrl, games=args.eval_games, slots=128, seed=args.eval_seed,
                         w_max=args.w_max, k_wave=args.k_wave, eta=eta, device=device, use_bf16=use_bf16,
                         num_threads=args.num_threads, rank=rank, world_size=world_size,
+                        reward_settings=base_reward_settings,
                     )
                     if is_main:
                         ci = run_causal_intervention_check(ctrl, wmt_records, device, use_bf16)
@@ -4798,6 +4945,8 @@ def main() -> None:
                         "world_size": world_size,
                         "obs_version": int(C.OBS_VERSION),
                         "critic_schema": val_owner.value_head.schema_id,
+                        "reward_preset": str(args.reward_preset),
+                        "reward_settings": asdict(base_reward_settings),
                         "reward_annealer": annealer.state_dict(),
                         "ref_anchor": ref_anchor_meta,
                         "mcfg": asdict(mcfg),
@@ -4848,6 +4997,8 @@ def main() -> None:
                                 "round": r,
                                 "obs_version": int(C.OBS_VERSION),
                                 "critic_schema": val_owner.value_head.schema_id,
+                                "reward_preset": str(args.reward_preset),
+                                "reward_settings": asdict(base_reward_settings),
                                 "reward_annealer": annealer.state_dict(),
                                 "ref_anchor": ref_anchor_meta,
                                 "mcfg": asdict(mcfg),

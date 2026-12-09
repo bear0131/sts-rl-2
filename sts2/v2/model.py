@@ -503,6 +503,7 @@ class TeacherV2(nn.Module):
             d_in=d,
             d_hidden=d,
             n_bins=int(getattr(cfg, "value_n_bins", 64)),
+            v_min=float(getattr(cfg, "value_v_min", -0.05)),
             v_max=float(getattr(cfg, "value_v_max", 1.85)),
             sigma_ratio=float(getattr(cfg, "value_sigma_ratio", 0.75)),
             symlog_scale=float(getattr(cfg, "value_symlog_scale", 0.0)),
@@ -1722,6 +1723,7 @@ class SearchNetV2(nn.Module):
 
         # Live-Combat & Post-Combat Exit Scalar Value Heads (strictly aligned to TeacherV2 HL-Gauss schema!)
         v_n_bins = int(getattr(cfg, "value_n_bins", 64))
+        v_min = float(getattr(cfg, "value_v_min", -0.05))
         v_max = float(getattr(cfg, "value_v_max", 1.85))
         v_sigma_ratio = float(getattr(cfg, "value_sigma_ratio", 0.75))
         v_symlog = float(getattr(cfg, "value_symlog_scale", 0.0))
@@ -1729,6 +1731,7 @@ class SearchNetV2(nn.Module):
             d_in=ds * 2,
             d_hidden=ds,
             n_bins=v_n_bins,
+            v_min=v_min,
             v_max=v_max,
             sigma_ratio=v_sigma_ratio,
             symlog_scale=v_symlog,
@@ -1737,6 +1740,7 @@ class SearchNetV2(nn.Module):
             d_in=ds * 2,
             d_hidden=ds,
             n_bins=v_n_bins,
+            v_min=v_min,
             v_max=v_max,
             sigma_ratio=v_sigma_ratio,
             symlog_scale=v_symlog,
@@ -2441,6 +2445,8 @@ def load_v2_checkpoint_agent(
         # Match wmt_stage2.py legacy defaults when older Stage-2 mcfg omitted value support fields
         if "value_symlog_scale" not in m_raw:
             m_raw["value_symlog_scale"] = 0.20
+        if "value_v_min" not in m_raw:
+            m_raw["value_v_min"] = -0.05
         if "value_v_max" not in m_raw:
             m_raw["value_v_max"] = 2.05
         if "value_sigma_ratio" not in m_raw:
@@ -2499,6 +2505,8 @@ def load_v2_checkpoint_agent(
         )
     if "value_symlog_scale" not in m_raw:
         m_raw["value_symlog_scale"] = 0.20
+    if "value_v_min" not in m_raw:
+        m_raw["value_v_min"] = -0.05
     if "value_v_max" not in m_raw:
         m_raw["value_v_max"] = 2.05
     if "value_sigma_ratio" not in m_raw:
@@ -2510,6 +2518,7 @@ def load_v2_checkpoint_agent(
         is_legacy_student_support = (
             int(mcfg.value_n_bins) == 64
             and abs(float(mcfg.value_symlog_scale) - 0.20) < 1e-6
+            and abs(float(mcfg.value_v_min) - (-0.05)) < 1e-6
             and abs(float(mcfg.value_v_max) - 2.05) < 1e-6
             and abs(float(mcfg.value_sigma_ratio) - 0.75) < 1e-6
         )

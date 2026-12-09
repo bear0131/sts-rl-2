@@ -1294,6 +1294,136 @@ class TestV2ObsAndEnv(unittest.TestCase):
         assert len(p0_idx) == 1 and len(p1_idx) == 1, f"expected 1 drinkable potion obj per slot, got {p0_idx}, {p1_idx}"
         np.testing.assert_allclose(uo["obj_flt"][0, p0_idx[0]], uo["obj_flt"][1, p1_idx[0]], atol=1e-6)
 
+    def test_clone_slot_prefix_version_history_and_next_seed(self):
+        """clone_slot must strictly advance dst prefixVersion past max(dst, src), copy actionHistory,
+        and preserve dst's own nextSeed stream."""
+        env = C.VecStsEnv(2, ascension=20, base_seed=303, num_threads=1, character="ironclad")
+        # Advance slot 1 into a battle multiple times so slot 1 has a HIGHER prefixVersion than slot 0
+        for _ in range(8):
+            env.reset_slot(1, 0)
+        # Advance slot 0 by 2 valid upper steps so slot 0 has non-empty action history
+        for _ in range(2):
+            ph, _, _, _, _ = env.get_phases_and_versions()
+            if int(ph[0]) == C.PHASE_UPPER:
+                uo = env.encode_upper_batch(np.array([0], dtype=np.int32))
+                a0 = int(uo["legal_action_id"][0, 0])
+            else:
+                a0 = 0
+            env.step_all(np.array([a0, -1], dtype=np.int32), False)
+        rep_before = env.get_replay_state()
+        ver0_before = int(env.slot_info(0)["prefix_version"])
+        ver1_before = int(env.slot_info(1)["prefix_version"])
+        self.assertGreater(ver1_before, ver0_before)
+        next_seed_1_before = int(rep_before["next_seeds"][1])
+        hist0_before = rep_before["action_history"][rep_before["action_offsets"][0]:rep_before["action_offsets"][1]].copy()
+        self.assertEqual(len(hist0_before), 2)
+
+        env.clone_slot(0, 1)
+        ver1_after = int(env.slot_info(1)["prefix_version"])
+        self.assertGreater(ver1_after, ver1_before)
+        self.assertGreater(ver1_after, ver0_before)
+        rep_after = env.get_replay_state()
+        self.assertEqual(int(rep_after["next_seeds"][1]), next_seed_1_before)
+        hist1_after = rep_after["action_history"][rep_after["action_offsets"][1]:rep_after["action_offsets"][2]]
+        np.testing.assert_array_equal(hist1_after, hist0_before)
+
+    def test_mid_start_pool_capture_spawn_determinism_and_bit_exact_replay(self):
+        """Natural Act-entry mid-start pool captures genuine Floor-1 Act transitions, spawns
+        redeterminized mid-start slots cleanly (deterministic across thread counts), and
+        round-trips bit-for-bit through get_replay_state() / load_replay_state()."""
+        from sts2.v2.config import build_native_reward_config, get_reward_preset
+
+        rcfg = build_native_reward_config(get_reward_preset("static_heart25"), heavenly_punishment=True)
+        # Run two identical envs (1 thread vs 4 threads) on A0 with strong greedy card play to reach Act 2 quickly
+        def _step_policy(env_obj, steps):
+            for _ in range(steps):
+                ph, _, _, _, _ = env_obj.get_phases_and_versions()
+                acts = np.zeros(env_obj.num_envs, dtype=np.int32)
+                u = np.nonzero(ph == C.PHASE_UPPER)[0].astype(np.int32)
+                c = np.nonzero(ph == C.PHASE_COMBAT)[0].astype(np.int32)
+                if len(u) > 0:
+                    uo = env_obj.encode_upper_batch(u)
+                    acts[u] = uo["legal_action_id"][:, 0]
+                if len(c) > 0:
+                    co = env_obj.encode_combat_batch(c)
+                    # Play attacks/cards (last legal action) rather than instant End Turn so we beat Act 1!
+                    last = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+                    acts[c] = co["legal_action_id"][np.arange(len(c)), last]
+                env_obj.step_all(acts, True)
+
+        env1 = C.VecStsEnv(4, ascension=0, base_seed=2026, num_threads=1, reward_config=rcfg, character="ironclad")
+        env1.configure_mid_start(3, max_per_bucket=64, min_bucket_size=1, max_uses=0, rng_seed=99991)
+        env_mt = C.VecStsEnv(4, ascension=0, base_seed=2026, num_threads=4, reward_config=rcfg, character="ironclad")
+        env_mt.configure_mid_start(3, max_per_bucket=64, min_bucket_size=1, max_uses=0, rng_seed=99991)
+
+        # Give full-run slots (0..2) enough steps to reach Act 2, accumulate >4 snapshots (poolCount > numEnvs!),
+        # and spawn mid-start slot 3
+        saw_mid_spawn = False
+        saw_multi_chunk_pool = False
+        for _ in range(250):
+            _step_policy(env1, 40)
+            _step_policy(env_mt, 40)
+            sa1 = env1.get_slot_start_acts()
+            sam = env_mt.get_slot_start_acts()
+            np.testing.assert_array_equal(sa1, sam)
+            self.assertEqual(env1.get_mid_start_pool_sizes(), env_mt.get_mid_start_pool_sizes())
+            if np.any(sa1 >= 2):
+                saw_mid_spawn = True
+            if sum(env1.get_mid_start_pool_sizes()) > env1.num_envs:
+                saw_multi_chunk_pool = True
+            if saw_mid_spawn and saw_multi_chunk_pool:
+                break
+        self.assertTrue(saw_mid_spawn, f"Expected mid-start spawn from Act 2 pool; pool={env1.get_mid_start_pool_sizes()}")
+        self.assertTrue(saw_multi_chunk_pool, f"Expected poolCount > numEnvs for multi-chunk restore test; pool={env1.get_mid_start_pool_sizes()}")
+
+        # Verify bit-exact self-contained replay save/restore into a bare unconfigured VecStsEnv!
+        rep = env1.get_replay_state()
+        self.assertTrue(np.any(rep["fork_steps"] >= 0))
+        self.assertTrue(np.any(rep["fork_redet_nonces"] != 0))
+        self.assertTrue(rep["mid_start_enabled"])
+        env2 = C.VecStsEnv(4, ascension=0, base_seed=777777, num_threads=2, reward_config=rcfg, character="ironclad")
+        env2.load_replay_state(rep)
+        self.assertEqual(env2.get_mid_start_pool_sizes(), env1.get_mid_start_pool_sizes())
+        np.testing.assert_array_equal(env2.get_slot_start_acts(), env1.get_slot_start_acts())
+
+        # Step both env1 and env2 identically for 40 more steps and assert BIT-EXACT match on every step!
+        for _ in range(40):
+            ph1, _, r1, a1, f1 = env1.get_phases_and_versions()
+            ph2, _, r2, a2, f2 = env2.get_phases_and_versions()
+            np.testing.assert_array_equal(ph1, ph2)
+            np.testing.assert_array_equal(r1, r2)
+            np.testing.assert_array_equal(a1, a2)
+            np.testing.assert_array_equal(f1, f2)
+            np.testing.assert_array_equal(env1.get_slot_start_acts(), env2.get_slot_start_acts())
+            acts = np.zeros(4, dtype=np.int32)
+            u = np.nonzero(ph1 == C.PHASE_UPPER)[0].astype(np.int32)
+            c = np.nonzero(ph1 == C.PHASE_COMBAT)[0].astype(np.int32)
+            if len(u) > 0:
+                uo1 = env1.encode_upper_batch(u)
+                uo2 = env2.encode_upper_batch(u)
+                for k in ("legal_action_id", "obj_flt", "deck_id", "relic_id", "map_room"):
+                    np.testing.assert_array_equal(uo1[k], uo2[k])
+                acts[u] = uo1["legal_action_id"][:, 0]
+            if len(c) > 0:
+                co1 = env1.encode_combat_batch(c)
+                co2 = env2.encode_combat_batch(c)
+                for k in ("legal_action_id", "player_flt", "hand_flt", "enemy_flt"):
+                    np.testing.assert_array_equal(co1[k], co2[k])
+                last = np.maximum(0, co1["n_legal"].astype(np.intp) - 1)
+                acts[c] = co1["legal_action_id"][np.arange(len(c)), last]
+            rew1, dn1, tr1, _, _ = env1.step_all(acts, True)
+            rew2, dn2, tr2, _, _ = env2.step_all(acts, True)
+            np.testing.assert_array_equal(rew1, rew2)
+            np.testing.assert_array_equal(dn1, dn2)
+            np.testing.assert_array_equal(tr1, tr2)
+            self.assertEqual(env1.get_mid_start_pool_sizes(), env2.get_mid_start_pool_sizes())
+
+        # Verify bad replay offsets raise ValueError cleanly (no std::terminate crash in parallelFor!)
+        bad_rep = dict(rep)
+        bad_rep["pool_action_offsets"] = np.array([-1] * len(rep["pool_action_offsets"]), dtype=np.int32)
+        with self.assertRaises(ValueError):
+            env2.load_replay_state(bad_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

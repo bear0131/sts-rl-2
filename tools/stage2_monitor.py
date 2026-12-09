@@ -35,7 +35,11 @@ def read_remote(directory, expected_inode=None):
             args = (proc / "cmdline").read_bytes().split(b"\0")
             if b"sts2.v2.wmt_stage2" not in args or b"--out-dir" not in args:
                 continue
-            if args[args.index(b"--out-dir") + 1] != str(run).encode():
+            raw_out = args[args.index(b"--out-dir") + 1].decode(errors="replace")
+            out_path = Path(raw_out)
+            if not out_path.is_absolute():
+                out_path = (proc / "cwd").resolve() / out_path
+            if out_path.resolve() != run.resolve():
                 continue
             env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
             if b"RANK" in env:
@@ -101,7 +105,7 @@ def read_remote(directory, expected_inode=None):
 
 
 def console_round(line):
-    summary = line.partition("| prof:")[0]
+    summary = line.partition("| prof:")[0].partition("| mid(")[0]
     fields = dict(re.findall(r"([^\s=]+)=(\S+)", summary))
     point = {k: float(fields[key]) for key, k in (
         ("ep","ep_n"), ("fl","ep_fl"), ("rew","ep_reward_mean"), ("a1","ep_a1"),

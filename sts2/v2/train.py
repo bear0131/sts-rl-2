@@ -477,12 +477,14 @@ def main() -> None:
             ck_mcfg = ckpt.get("config", {}).get("model", {}) if isinstance(ckpt.get("config"), dict) else {}
             cfg.model.value_n_bins = int(vh_w.shape[0])
             cfg.model.value_symlog_scale = float(ck_mcfg.get("value_symlog_scale", 0.20))
+            cfg.model.value_v_min = float(ck_mcfg.get("value_v_min", -0.05))
             cfg.model.value_v_max = float(ck_mcfg.get("value_v_max", 2.05))
             cfg.model.value_sigma_ratio = float(ck_mcfg.get("value_sigma_ratio", 0.75))
             if "student_value_schema" not in ckpt:
                 is_legacy_stu = (
                     int(cfg.model.value_n_bins) == 64
                     and abs(cfg.model.value_symlog_scale - 0.20) < 1e-6
+                    and abs(cfg.model.value_v_min - (-0.05)) < 1e-6
                     and abs(cfg.model.value_v_max - 2.05) < 1e-6
                     and abs(cfg.model.value_sigma_ratio - 0.75) < 1e-6
                 )

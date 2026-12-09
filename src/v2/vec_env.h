@@ -1,11 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -45,6 +47,7 @@ struct EpisodeRecord {
     int heart_win = 0;
     int act3_clear = 0;
     int act4_entry = 0;
+    int start_act = 1;
     int end_act = 1;
     int end_floor = 0;
     int keys = 0;
@@ -256,6 +259,10 @@ struct EnvSlot {
     float episodeReward = 0.0f;
     int clearedAct3 = 0;
     int enteredAct4 = 0;
+    int startAct = 1;                        // 1=full Floor-1 run, 2/3/4=natural Act-entry mid-start
+    int forkStep = -1;                       // -1=full Floor-1 run; >=0=prefix action count before fork
+    std::uint64_t forkRedetNonce = 0;        // nonce passed to redeterminizeUpperSlot at fork boundary
+    int forkPrefixHpStart = -1;              // heavenlyPunishmentStartAction used while generating prefix
     int heavenlyPunishmentStartAction = -1;  // -1=off, 0=from episode start, >0=hot-upgrade boundary step
 
     // Pre-battle tracking so exit anchor reward computes cleanly
@@ -296,6 +303,16 @@ inline GameInventory gameInventory(const EnvSlot &s) {
     return row;
 }
 
+struct ActStartSnapshot {
+    GameContext gc;
+    RewardCursor cursor{};
+    std::uint64_t sourceSeed = 0;
+    std::vector<std::int32_t> prefixActions;
+    int hpStartAction = -1;
+    int act = 2;       // 2, 3, or 4
+    int usesLeft = 8;  // bounded forks per snapshot (<=0 => unlimited)
+};
+
 class VecStsEnv {
 public:
     VecStsEnv(int numEnvs, int ascension, std::uint64_t baseSeed, int numThreads,
@@ -306,7 +323,8 @@ public:
           cfg_(cfg),
           pool_(numThreads),
           slots_(numEnvs),
-          slotActionHistory_(numEnvs) {
+          slotActionHistory_(numEnvs),
+          midStartMask_(numEnvs, 0) {
         for (int i = 0; i < numEnvs_; ++i) {
             slots_[i].nextSeed = baseSeed + static_cast<std::uint64_t>(i) * 1000003ULL + 1ULL;
             resetSlot(i);
@@ -330,6 +348,53 @@ public:
     EnvSlot &slot(int idx) { return slots_.at(idx); }
     const EnvSlot &slot(int idx) const { return slots_.at(idx); }
 
+    void configureMidStart(
+        int numFullSlots,
+        int maxPerBucket = 1024,
+        int minBucketSize = 16,
+        int maxUses = 8,
+        std::uint64_t rngSeed = 1,
+        double wAct2 = 1.0,
+        double wAct3 = 1.0,
+        double wAct4 = 1.0
+    ) {
+        if (numFullSlots < 0 || numFullSlots > numEnvs_) {
+            throw std::invalid_argument("numFullSlots out of range");
+        }
+        if (maxPerBucket < 1 || minBucketSize < 1 || maxUses < 0) {
+            throw std::invalid_argument("invalid mid-start pool parameters");
+        }
+        if (wAct2 < 0.0 || wAct3 < 0.0 || wAct4 < 0.0 || (wAct2 + wAct3 + wAct4) <= 0.0) {
+            throw std::invalid_argument("mid-start weights must be non-negative with positive sum");
+        }
+        captureActStarts_ = (numFullSlots < numEnvs_);
+        actPoolMaxPerBucket_ = maxPerBucket;
+        midStartMinBucket_ = minBucketSize;
+        midStartMaxUses_ = maxUses;
+        midStartRngState_ = rngSeed ? rngSeed : 0x517cc1b727220a95ULL;
+        midStartWeights_ = {wAct2, wAct3, wAct4};
+        midStartMask_.assign(numEnvs_, 0);
+        for (int i = numFullSlots; i < numEnvs_; ++i) {
+            midStartMask_[i] = 1;
+        }
+    }
+
+    bool midStartEnabled() const { return captureActStarts_; }
+    std::uint64_t midStartRngState() const { return midStartRngState_; }
+    int actPoolMaxPerBucket() const { return actPoolMaxPerBucket_; }
+    int midStartMinBucket() const { return midStartMinBucket_; }
+    int midStartMaxUses() const { return midStartMaxUses_; }
+    const std::array<double, 3> &midStartWeights() const { return midStartWeights_; }
+    const std::vector<std::uint8_t> &midStartMask() const { return midStartMask_; }
+    const std::array<std::deque<ActStartSnapshot>, 3> &actStartPools() const { return actStartPools_; }
+    std::array<int, 3> midStartPoolSizes() const {
+        return {
+            static_cast<int>(actStartPools_[0].size()),
+            static_cast<int>(actStartPools_[1].size()),
+            static_cast<int>(actStartPools_[2].size()),
+        };
+    }
+
     void resetSlot(int idx, std::uint64_t overrideSeed = 0, int hpStartOverride = -2) {
         auto &s = slots_[idx];
         const std::uint64_t seed = overrideSeed ? overrideSeed : s.nextSeed++;
@@ -345,6 +410,10 @@ public:
         s.episodeReward = 0.0f;
         s.clearedAct3 = 0;
         s.enteredAct4 = 0;
+        s.startAct = 1;
+        s.forkStep = -1;
+        s.forkRedetNonce = 0;
+        s.forkPrefixHpStart = -1;
         s.heavenlyPunishmentStartAction =
             (hpStartOverride == -2) ? (cfg_.heavenly_punishment ? 0 : -1) : hpStartOverride;
         ++s.prefixVersion;
@@ -370,15 +439,47 @@ public:
         std::vector<std::vector<EpisodeRecord>> threadCompleted(nt);
         std::vector<std::vector<GameInventory>> threadNotable(nt);
         std::vector<BehaviorCounters> threadBeh(nt);
+        std::vector<std::optional<ActStartSnapshot>> capturedSnaps;
+        std::vector<std::uint8_t> deferredMidReset;
+        if (captureActStarts_) {
+            capturedSnaps.resize(numEnvs_);
+            deferredMidReset.assign(numEnvs_, 0);
+        }
 
         pool_.parallelFor(numEnvs_, [&](int i, int tid) {
             float rew = 0.0f;
             bool done = false;
             bool trunc = false;
             if (actions[i] >= 0) {
-                stepSlotInternal(i, actions[i], autoReset, rew, done, trunc,
+                const bool deferReset = autoReset && captureActStarts_ && (midStartMask_[i] != 0);
+                const bool slotAutoReset = autoReset && !deferReset;
+                const int beforeAct = slots_[i].gc.act;
+                const int beforeStartAct = slots_[i].startAct;
+                stepSlotInternal(i, actions[i], slotAutoReset, rew, done, trunc,
                                  threadCompleted[tid], threadBeh[tid],
                                  &threadNotable[tid], true);
+                if (deferReset && (done || trunc)) {
+                    deferredMidReset[i] = 1;
+                } else if (captureActStarts_ && !done && !trunc && beforeStartAct == 1) {
+                    const auto &s = slots_[i];
+                    if (s.startAct == 1 && !s.inBattle && !s.atExitAnchor &&
+                        s.gc.outcome == GameOutcome::UNDECIDED &&
+                        s.gc.act > beforeAct && s.gc.act >= 2 && s.gc.act <= 4 &&
+                        s.gc.screenState == ScreenState::MAP_SCREEN && s.gc.curMapNodeY == -1) {
+                        ActStartSnapshot snap;
+                        snap.gc = s.gc;
+                        if (s.gc.map) {
+                            snap.gc.map = std::make_shared<sts::Map>(*s.gc.map);
+                        }
+                        snap.cursor = s.cursor;
+                        snap.sourceSeed = s.episodeStartSeed;
+                        snap.prefixActions = slotActionHistory_[i];
+                        snap.hpStartAction = s.heavenlyPunishmentStartAction;
+                        snap.act = s.gc.act;
+                        snap.usesLeft = midStartMaxUses_;
+                        capturedSnaps[i] = std::move(snap);
+                    }
+                }
             }
             outRewards[i] = rew;
             outDones[i] = done ? 1 : 0;
@@ -386,6 +487,29 @@ public:
             outPhases[i] = static_cast<std::int8_t>(slots_[i].phase());
             outPrefixVersions[i] = slots_[i].prefixVersion;
         });
+
+        if (captureActStarts_) {
+            // Deterministic sequential pool ingestion & mid-start respawn (slot index order -> thread-count invariant)
+            for (int i = 0; i < numEnvs_; ++i) {
+                if (capturedSnaps[i].has_value()) {
+                    const int b = capturedSnaps[i]->act - 2;
+                    if (b >= 0 && b < 3) {
+                        auto &dq = actStartPools_[b];
+                        if (static_cast<int>(dq.size()) >= actPoolMaxPerBucket_) {
+                            dq.pop_front();
+                        }
+                        dq.push_back(std::move(*capturedSnaps[i]));
+                    }
+                }
+            }
+            for (int i = 0; i < numEnvs_; ++i) {
+                if (deferredMidReset[i]) {
+                    spawnMidStartOrReset(i);
+                    outPhases[i] = static_cast<std::int8_t>(slots_[i].phase());
+                    outPrefixVersions[i] = slots_[i].prefixVersion;
+                }
+            }
+        }
 
         for (int t = 0; t < nt; ++t) {
             completed_.insert(completed_.end(), threadCompleted[t].begin(), threadCompleted[t].end());
@@ -454,15 +578,20 @@ public:
         return res;
     }
 
-    // Deep-copy a slot cleanly (including duplicating shared_ptr<Map> so Act transitions
-    // in cloned/lookahead/forked slots NEVER mutate the source slot's map!).
+    // Deep-copy a slot cleanly (including duplicating shared_ptr<Map>, preserving dst's
+    // independent nextSeed, strictly advancing dst's prefixVersion past max(dst, src) to
+    // prevent TeacherPrefixBank cache collisions, and copying action history).
     void cloneSlot(int src, int dst) {
         if (src == dst) return;
+        const std::uint64_t prevDstVer = slots_.at(dst).prefixVersion;
+        const std::uint64_t prevDstNextSeed = slots_.at(dst).nextSeed;
         slots_.at(dst) = slots_.at(src);
         if (slots_.at(src).gc.map) {
             slots_.at(dst).gc.map = std::make_shared<sts::Map>(*slots_.at(src).gc.map);
         }
-        ++slots_.at(dst).prefixVersion;
+        slots_.at(dst).nextSeed = prevDstNextSeed;
+        slots_.at(dst).prefixVersion = std::max(prevDstVer, slots_.at(src).prefixVersion) + 1;
+        slotActionHistory_.at(dst) = slotActionHistory_.at(src);
     }
 
     // Step a single slot without auto-reset and return (reward, done, trunc, next_phase)
@@ -524,17 +653,38 @@ public:
         reshuffleVec(gc.shrineList, 27);
         reshuffleVec(gc.specialOneTimeEventList, 28);
 
-        if (gc.monsterListOffset < static_cast<int>(gc.monsterList.size()) - 1) {
-            auto beg = gc.monsterList.begin() + gc.monsterListOffset;
-            auto end = gc.monsterList.end();
-            std::sort(beg, end);
-            java::Collections::shuffle(beg, end, java::Random(stream(29)));
-        }
-        if (gc.eliteMonsterListOffset < static_cast<int>(gc.eliteMonsterList.size()) - 1) {
-            auto beg = gc.eliteMonsterList.begin() + gc.eliteMonsterListOffset;
-            auto end = gc.eliteMonsterList.end();
-            std::sort(beg, end);
-            java::Collections::shuffle(beg, end, java::Random(stream(30)));
+        if (gc.act >= 1 && gc.act <= 3 && gc.monsterListOffset == 0 && gc.eliteMonsterListOffset == 0) {
+            // Exact Act-entry regeneration preserves vanilla weak-pool (first 3 in Act 1, first 2 in Act 2/3),
+            // strong-pool weights, and elite non-repeat rules while keeping the visible map boss intact.
+            const auto savedBoss = gc.boss;
+            gc.monsterList.clear();
+            gc.eliteMonsterList.clear();
+            gc.generateWeakMonsters();
+            gc.generateStrongMonsters();
+            gc.generateElites();
+            gc.boss = savedBoss;
+        } else {
+            const int mSize = static_cast<int>(gc.monsterList.size());
+            const int weakEnd = std::min(mSize, (gc.act == 1) ? 3 : 2);
+            if (gc.monsterListOffset < weakEnd - 1) {
+                auto beg = gc.monsterList.begin() + gc.monsterListOffset;
+                auto end = gc.monsterList.begin() + weakEnd;
+                std::sort(beg, end);
+                java::Collections::shuffle(beg, end, java::Random(stream(29)));
+            }
+            const int strongStart = std::max(gc.monsterListOffset, weakEnd);
+            if (strongStart < mSize - 1) {
+                auto beg = gc.monsterList.begin() + strongStart;
+                auto end = gc.monsterList.end();
+                std::sort(beg, end);
+                java::Collections::shuffle(beg, end, java::Random(stream(32)));
+            }
+            if (gc.eliteMonsterListOffset < static_cast<int>(gc.eliteMonsterList.size()) - 1) {
+                auto beg = gc.eliteMonsterList.begin() + gc.eliteMonsterListOffset;
+                auto end = gc.eliteMonsterList.end();
+                std::sort(beg, end);
+                java::Collections::shuffle(beg, end, java::Random(stream(30)));
+            }
         }
         if (gc.act == 3 && gc.ascension >= 20 && gc.secondBoss != MonsterEncounter::INVALID) {
             MonsterEncounter cands[3] = {
@@ -577,7 +727,8 @@ public:
             if (copy.gc.map) {
                 copy.gc.map = std::make_shared<sts::Map>(*copy.gc.map);
             }
-            ++copy.prefixVersion;
+            const std::uint64_t prevDstVer = dstEnv.slots_[dst].prefixVersion;
+            copy.prefixVersion = std::max(prevDstVer, copy.prefixVersion) + 1;
             dstEnv.slots_[dst] = std::move(copy);
             if (nonces[i] != 0) {
                 dstEnv.redeterminizeUpperSlot(dst, nonces[i]);
@@ -596,7 +747,8 @@ public:
     }
 
     // Deterministic parallel replay restore for all numEnvs_ slots (preserves exact in-flight
-    // GameContext, BattleContext, RewardCursor, RNG streams, heavenly-punishment boundary, and nextSeed).
+    // GameContext, BattleContext, RewardCursor, RNG streams, heavenly-punishment boundary,
+    // mid-run fork metadata + Act-entry snapshot pools, and nextSeed).
     void loadReplayState(
         const std::uint64_t *episodeSeeds,
         const std::uint64_t *nextSeeds,
@@ -604,53 +756,336 @@ public:
         const std::int32_t *actions,
         int totalActions,
         const std::int32_t *hpStartActions = nullptr,
-        const float *episodeRewards = nullptr
+        const float *episodeRewards = nullptr,
+        const std::int32_t *forkSteps = nullptr,
+        const std::uint64_t *forkRedetNonces = nullptr,
+        const std::int32_t *forkPrefixHpStarts = nullptr,
+        int poolCount = 0,
+        const std::int8_t *poolActs = nullptr,
+        const std::uint64_t *poolSeeds = nullptr,
+        const std::int32_t *poolHpStarts = nullptr,
+        const std::int32_t *poolUsesLeft = nullptr,
+        const std::int32_t *poolOffsets = nullptr,
+        const std::int32_t *poolActions = nullptr,
+        int totalPoolActions = 0,
+        bool hasMidStartRng = false,
+        std::uint64_t savedMidStartRng = 0,
+        bool hasMidStartCfg = false,
+        bool savedMidStartEnabled = false,
+        const std::uint8_t *savedMidStartMask = nullptr,
+        int savedMaxPerBucket = 1024,
+        int savedMinBucket = 16,
+        int savedMaxUses = 8,
+        const double *savedMidWeights = nullptr
     ) {
-        completed_.clear();
-        beh_ = {};
-        pool_.parallelFor(numEnvs_, [&](int i, int) {
+        // Pre-validate all offsets/bounds on the calling thread before touching parallelFor workers
+        for (int i = 0; i < numEnvs_; ++i) {
             const int beg = offsets[i];
             const int end = offsets[i + 1];
             if (beg < 0 || end < beg || end > totalActions) {
                 throw std::invalid_argument("invalid replay action offsets");
             }
-            const int origHpStart = (hpStartActions != nullptr) ? hpStartActions[i] : -1;
-            resetSlot(i, episodeSeeds[i], origHpStart);
-            std::vector<EpisodeRecord> dummyComp;
-            BehaviorCounters dummyBeh{};
-            for (int k = beg; k < end; ++k) {
-                const int relStep = k - beg;
-                if (origHpStart >= 0 && relStep == origHpStart && slots_[i].inBattle) {
-                    slots_[i].bc.setHeavenlyPunishment(true);
-                }
-                float rew = 0.0f;
-                bool done = false;
-                bool trunc = false;
-                stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
-                if (done || trunc) {
-                    throw std::runtime_error("in-flight replay episode terminated unexpectedly");
-                }
+            if (forkSteps != nullptr && forkSteps[i] >= 0 && forkSteps[i] > (end - beg)) {
+                throw std::invalid_argument("fork_step exceeds slot action history length");
             }
-            const int replayedSteps = end - beg;
-            if (origHpStart >= 0 && replayedSteps == origHpStart && slots_[i].inBattle) {
-                slots_[i].bc.setHeavenlyPunishment(true);
+        }
+        if (poolCount > 0) {
+            if (!poolActs || !poolSeeds || !poolHpStarts || !poolUsesLeft || !poolOffsets || !poolActions) {
+                throw std::invalid_argument("incomplete mid-start pool replay arrays");
             }
-            if (cfg_.heavenly_punishment && origHpStart < 0) {
-                // Hot-upgrade boundary: never charge historical actions; activate from here onward.
-                slots_[i].heavenlyPunishmentStartAction = replayedSteps;
-                if (slots_[i].inBattle) {
-                    slots_[i].bc.setHeavenlyPunishment(true);
+            for (int pIdx = 0; pIdx < poolCount; ++pIdx) {
+                const int beg = poolOffsets[pIdx];
+                const int end = poolOffsets[pIdx + 1];
+                if (beg < 0 || end < beg || end > totalPoolActions) {
+                    throw std::invalid_argument("invalid pool replay action offsets");
+                }
+                const int pAct = static_cast<int>(poolActs[pIdx]);
+                if (pAct < 2 || pAct > 4) {
+                    throw std::invalid_argument("invalid pool snapshot act");
                 }
             }
-            slots_[i].nextSeed = nextSeeds[i];
-            if (episodeRewards != nullptr) {
-                slots_[i].episodeReward = episodeRewards[i];
+        }
+        if (hasMidStartCfg) {
+            if (savedMaxPerBucket < 1 || savedMinBucket < 1 || savedMaxUses < 0) {
+                throw std::invalid_argument("invalid saved mid-start pool parameters");
             }
-            ++slots_[i].prefixVersion;
+            if (!savedMidStartMask || !savedMidWeights) {
+                throw std::invalid_argument("incomplete saved mid-start config arrays");
+            }
+            if (savedMidWeights[0] < 0.0 || savedMidWeights[1] < 0.0 || savedMidWeights[2] < 0.0 ||
+                (savedMidWeights[0] + savedMidWeights[1] + savedMidWeights[2]) <= 0.0) {
+                throw std::invalid_argument("invalid saved mid-start weights");
+            }
+        }
+
+        completed_.clear();
+        beh_ = {};
+        std::vector<std::uint64_t> prevVersions(numEnvs_);
+        for (int i = 0; i < numEnvs_; ++i) {
+            prevVersions[i] = slots_[i].prefixVersion;
+        }
+        for (auto &dq : actStartPools_) {
+            dq.clear();
+        }
+        if (hasMidStartCfg) {
+            captureActStarts_ = savedMidStartEnabled;
+            actPoolMaxPerBucket_ = savedMaxPerBucket;
+            midStartMinBucket_ = savedMinBucket;
+            midStartMaxUses_ = savedMaxUses;
+            midStartWeights_ = {savedMidWeights[0], savedMidWeights[1], savedMidWeights[2]};
+            midStartMask_.assign(savedMidStartMask, savedMidStartMask + numEnvs_);
+        }
+        if (hasMidStartRng) {
+            midStartRngState_ = savedMidStartRng;
+        }
+        if (poolCount > 0) {
+            std::vector<ActStartSnapshot> rebuilt(poolCount);
+            std::mutex errMu;
+            std::exception_ptr firstErr = nullptr;
+            for (int base = 0; base < poolCount; base += numEnvs_) {
+                const int chunk = std::min(numEnvs_, poolCount - base);
+                pool_.parallelFor(chunk, [&](int k, int) {
+                    try {
+                        const int pIdx = base + k;
+                        const int beg = poolOffsets[pIdx];
+                        const int end = poolOffsets[pIdx + 1];
+                        const int pHp = poolHpStarts[pIdx];
+                        resetSlot(k, poolSeeds[pIdx], pHp);
+                        std::vector<EpisodeRecord> dummyComp;
+                        BehaviorCounters dummyBeh{};
+                        for (int aIdx = beg; aIdx < end; ++aIdx) {
+                            const int relStep = aIdx - beg;
+                            if (pHp >= 0 && relStep == pHp && slots_[k].inBattle) {
+                                slots_[k].bc.setHeavenlyPunishment(true);
+                            }
+                            float rew = 0.0f;
+                            bool done = false;
+                            bool trunc = false;
+                            stepSlotInternal(k, poolActions[aIdx], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
+                            if (done || trunc) {
+                                throw std::runtime_error("pool snapshot replay terminated unexpectedly");
+                            }
+                        }
+                        const auto &s = slots_[k];
+                        if (s.inBattle || s.atExitAnchor || s.gc.act != static_cast<int>(poolActs[pIdx])) {
+                            throw std::runtime_error("pool snapshot replay did not land on expected Act entry");
+                        }
+                        ActStartSnapshot snap;
+                        snap.gc = s.gc;
+                        if (s.gc.map) {
+                            snap.gc.map = std::make_shared<sts::Map>(*s.gc.map);
+                        }
+                        snap.cursor = s.cursor;
+                        snap.sourceSeed = poolSeeds[pIdx];
+                        snap.prefixActions = slotActionHistory_[k];
+                        snap.hpStartAction = pHp;
+                        snap.act = static_cast<int>(poolActs[pIdx]);
+                        snap.usesLeft = poolUsesLeft[pIdx];
+                        rebuilt[pIdx] = std::move(snap);
+                    } catch (...) {
+                        std::lock_guard<std::mutex> lk(errMu);
+                        if (!firstErr) firstErr = std::current_exception();
+                    }
+                });
+                if (firstErr) {
+                    std::rethrow_exception(firstErr);
+                }
+            }
+            for (int pIdx = 0; pIdx < poolCount; ++pIdx) {
+                const int b = rebuilt[pIdx].act - 2;
+                actStartPools_[b].push_back(std::move(rebuilt[pIdx]));
+            }
+        }
+        std::mutex slotErrMu;
+        std::exception_ptr slotFirstErr = nullptr;
+        pool_.parallelFor(numEnvs_, [&](int i, int) {
+            try {
+                const int beg = offsets[i];
+                const int end = offsets[i + 1];
+                const int origHpStart = (hpStartActions != nullptr) ? hpStartActions[i] : -1;
+                const int fStep = (forkSteps != nullptr) ? forkSteps[i] : -1;
+                const std::uint64_t fNonce = (forkRedetNonces != nullptr) ? forkRedetNonces[i] : 0ULL;
+                if (fStep >= 0) {
+                    const int prefHp = (forkPrefixHpStarts != nullptr) ? forkPrefixHpStarts[i] : origHpStart;
+                    resetSlot(i, episodeSeeds[i], prefHp);
+                    std::vector<EpisodeRecord> dummyComp;
+                    BehaviorCounters dummyBeh{};
+                    for (int k = beg; k < beg + fStep; ++k) {
+                        const int relStep = k - beg;
+                        if (prefHp >= 0 && relStep == prefHp && slots_[i].inBattle) {
+                            slots_[i].bc.setHeavenlyPunishment(true);
+                        }
+                        float rew = 0.0f;
+                        bool done = false;
+                        bool trunc = false;
+                        stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
+                        if (done || trunc) {
+                            throw std::runtime_error("in-flight forked replay prefix terminated unexpectedly");
+                        }
+                    }
+                    if (fNonce != 0ULL) {
+                        redeterminizeUpperSlot(i, fNonce);
+                    }
+                    auto &s = slots_[i];
+                    s.episodeSteps = 0;
+                    s.episodeReward = 0.0f;
+                    s.startAct = s.gc.act;
+                    s.clearedAct3 = (s.gc.act >= 4) ? 1 : 0;
+                    s.enteredAct4 = (s.gc.act >= 4) ? 1 : 0;
+                    s.forkStep = fStep;
+                    s.forkRedetNonce = fNonce;
+                    s.forkPrefixHpStart = prefHp;
+                    s.heavenlyPunishmentStartAction = origHpStart;
+                    const int sufBeg = beg + fStep;
+                    for (int k = sufBeg; k < end; ++k) {
+                        const int relSuf = k - sufBeg;
+                        if (origHpStart >= 0 && relSuf == origHpStart && slots_[i].inBattle) {
+                            slots_[i].bc.setHeavenlyPunishment(true);
+                        }
+                        float rew = 0.0f;
+                        bool done = false;
+                        bool trunc = false;
+                        stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
+                        if (done || trunc) {
+                            throw std::runtime_error("in-flight forked replay suffix terminated unexpectedly");
+                        }
+                    }
+                    const int replayedSuffix = end - sufBeg;
+                    if (origHpStart >= 0 && replayedSuffix == origHpStart && slots_[i].inBattle) {
+                        slots_[i].bc.setHeavenlyPunishment(true);
+                    }
+                    if (cfg_.heavenly_punishment && origHpStart < 0) {
+                        slots_[i].heavenlyPunishmentStartAction = replayedSuffix;
+                        if (slots_[i].inBattle) {
+                            slots_[i].bc.setHeavenlyPunishment(true);
+                        }
+                    }
+                } else {
+                    resetSlot(i, episodeSeeds[i], origHpStart);
+                    std::vector<EpisodeRecord> dummyComp;
+                    BehaviorCounters dummyBeh{};
+                    for (int k = beg; k < end; ++k) {
+                        const int relStep = k - beg;
+                        if (origHpStart >= 0 && relStep == origHpStart && slots_[i].inBattle) {
+                            slots_[i].bc.setHeavenlyPunishment(true);
+                        }
+                        float rew = 0.0f;
+                        bool done = false;
+                        bool trunc = false;
+                        stepSlotInternal(i, actions[k], false, rew, done, trunc, dummyComp, dummyBeh, nullptr, true);
+                        if (done || trunc) {
+                            throw std::runtime_error("in-flight replay episode terminated unexpectedly");
+                        }
+                    }
+                    const int replayedSteps = end - beg;
+                    if (origHpStart >= 0 && replayedSteps == origHpStart && slots_[i].inBattle) {
+                        slots_[i].bc.setHeavenlyPunishment(true);
+                    }
+                    if (cfg_.heavenly_punishment && origHpStart < 0) {
+                        // Hot-upgrade boundary: never charge historical actions; activate from here onward.
+                        slots_[i].heavenlyPunishmentStartAction = replayedSteps;
+                        if (slots_[i].inBattle) {
+                            slots_[i].bc.setHeavenlyPunishment(true);
+                        }
+                    }
+                }
+                slots_[i].nextSeed = nextSeeds[i];
+                if (episodeRewards != nullptr) {
+                    slots_[i].episodeReward = episodeRewards[i];
+                }
+                slots_[i].prefixVersion = std::max(prevVersions[i], slots_[i].prefixVersion) + 1;
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(slotErrMu);
+                if (!slotFirstErr) slotFirstErr = std::current_exception();
+            }
         });
+        if (slotFirstErr) {
+            std::rethrow_exception(slotFirstErr);
+        }
     }
 
 private:
+    std::uint64_t nextMidStartRand() {
+        std::uint64_t z = (midStartRngState_ += 0x9e3779b97f4a7c15ULL);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    }
+
+    void spawnMidStartOrReset(int idx) {
+        double activeW = 0.0;
+        for (int b = 0; b < 3; ++b) {
+            if (!actStartPools_[b].empty()) {
+                activeW += midStartWeights_[b];
+            }
+        }
+        if (activeW <= 0.0) {
+            resetSlot(idx);
+            return;
+        }
+        std::array<double, 3> effW = {0.0, 0.0, 0.0};
+        for (int b = 0; b < 3; ++b) {
+            if (!actStartPools_[b].empty()) {
+                const double normW = midStartWeights_[b] / activeW;
+                const double ramp = std::min(
+                    1.0,
+                    static_cast<double>(actStartPools_[b].size()) / static_cast<double>(std::max(1, midStartMinBucket_))
+                );
+                effW[b] = normW * ramp;
+            }
+        }
+        const double u = static_cast<double>(nextMidStartRand() >> 11) * (1.0 / 9007199254740992.0);
+        int chosenBucket = -1;
+        double acc = 0.0;
+        for (int b = 0; b < 3; ++b) {
+            acc += effW[b];
+            if (u < acc && !actStartPools_[b].empty()) {
+                chosenBucket = b;
+                break;
+            }
+        }
+        if (chosenBucket < 0) {
+            resetSlot(idx);
+            return;
+        }
+        auto &dq = actStartPools_[chosenBucket];
+        const std::size_t pick = static_cast<std::size_t>(nextMidStartRand() % dq.size());
+        const std::uint64_t nonce = nextMidStartRand() | 1ULL;
+        const auto &snap = dq[pick];
+
+        auto &s = slots_[idx];
+        const std::uint64_t prevDstVer = s.prefixVersion;
+        const std::uint64_t prevDstNextSeed = s.nextSeed;
+        s.gc = snap.gc;
+        if (snap.gc.map) {
+            s.gc.map = std::make_shared<sts::Map>(*snap.gc.map);
+        }
+        s.bc = BattleContext{};
+        s.cursor = snap.cursor;
+        s.pendingMultiMask = 0;
+        s.inBattle = false;
+        s.atExitAnchor = false;
+        s.episodeStartSeed = snap.sourceSeed;
+        s.nextSeed = prevDstNextSeed;
+        s.episodeSteps = 0;
+        s.episodeReward = 0.0f;
+        s.startAct = snap.act;
+        s.clearedAct3 = (snap.act >= 4) ? 1 : 0;
+        s.enteredAct4 = (snap.act >= 4) ? 1 : 0;
+        s.forkStep = static_cast<int>(snap.prefixActions.size());
+        s.forkRedetNonce = nonce;
+        s.forkPrefixHpStart = snap.hpStartAction;
+        s.heavenlyPunishmentStartAction = cfg_.heavenly_punishment ? 0 : -1;
+        slotActionHistory_[idx] = snap.prefixActions;
+        redeterminizeUpperSlot(idx, nonce);
+        s.prefixVersion = prevDstVer + 1;
+
+        if (midStartMaxUses_ > 0) {
+            if (--dq[pick].usesLeft <= 0) {
+                dq.erase(dq.begin() + static_cast<std::ptrdiff_t>(pick));
+            }
+        }
+    }
     void syncBattleEntry(
         int idx,
         bool autoReset,
@@ -906,6 +1341,7 @@ private:
                        s.gc.outcome == GameOutcome::PLAYER_VICTORY) ? 1 : 0;
         r.act3_clear = s.clearedAct3;
         r.act4_entry = s.enteredAct4;
+        r.start_act = s.startAct;
         r.end_act = s.gc.act;
         r.end_floor = s.gc.floorNum;
         r.keys = (s.gc.redKey ? 1 : 0) + (s.gc.greenKey ? 1 : 0) + (s.gc.blueKey ? 1 : 0);
@@ -921,7 +1357,7 @@ private:
             last.heavenlyPunishmentStartAction = s.heavenlyPunishmentStartAction;
             last.finishedAt = std::chrono::duration<double>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            if (last.won || last.act >= 4) {
+            if (s.startAct == 1 && (last.won || last.act >= 4)) {
                 last.actionHistory = slotActionHistory_[idx];
                 if (notableOut != nullptr) {
                     notableOut->push_back(last);
@@ -939,6 +1375,14 @@ private:
     ThreadPool pool_;
     std::vector<EnvSlot> slots_;
     std::vector<std::vector<std::int32_t>> slotActionHistory_;
+    std::vector<std::uint8_t> midStartMask_;
+    bool captureActStarts_ = false;
+    int actPoolMaxPerBucket_ = 1024;
+    int midStartMinBucket_ = 16;
+    int midStartMaxUses_ = 8;
+    std::uint64_t midStartRngState_ = 0x517cc1b727220a95ULL;
+    std::array<double, 3> midStartWeights_ = {1.0, 1.0, 1.0};
+    std::array<std::deque<ActStartSnapshot>, 3> actStartPools_;
     std::vector<std::optional<GameInventory>> lastInventories_;
     std::vector<GameInventory> notableCompleted_;
     std::vector<EpisodeRecord> completed_;

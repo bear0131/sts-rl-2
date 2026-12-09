@@ -31,6 +31,7 @@ class ModelConfig:
     # Distributional HL-Gauss value support (linear symlog_scale=0.0 matches linear Actor GAE!)
     value_n_bins: int = 64
     value_symlog_scale: float = 0.0
+    value_v_min: float = -0.05
     value_v_max: float = 1.85
     value_sigma_ratio: float = 0.75
     # Summarize MapDAG into 2 reachable-future tokens in Static Prefix S (eliminates 55-node run-ID barcode
@@ -105,6 +106,77 @@ class RewardSettings:
     shaping_hw_full: float = 0.25
     shaping_min_scale: float = 0.0
     shaping_max_drop: float = 0.05
+
+
+REWARD_PRESETS: dict[str, dict[str, float]] = {
+    "legacy_annealed": {
+        "floor_reward": 0.002,
+        "act1_bonus": 0.10,
+        "act2_bonus": 0.20,
+        "act3_bonus": 0.30,
+        "key_bonus": 0.02,
+        "act4_entry_bonus": 0.0,
+        "heart_bonus": 1.00,
+    },
+    # Static ~25:1 Heart reward (no training-time annealing):
+    # Max non-Heart cumulative across 56-57 floors + 3 acts + 3 keys + Act4 entry ~= 0.0402;
+    # Heart kill marginal bonus = +1.0000 (~24.9x marginal, ~25.9x total).
+    "static_heart25": {
+        "floor_reward": 0.0001,
+        "act1_bonus": 0.0045,
+        "act2_bonus": 0.0100,
+        "act3_bonus": 0.0150,
+        "key_bonus": 0.0010,
+        "act4_entry_bonus": 0.0020,
+        "heart_bonus": 1.0000,
+    },
+}
+
+
+def get_reward_preset(name: str) -> RewardSettings:
+    """Return a versioned RewardSettings instance for a named reward preset."""
+    if name not in REWARD_PRESETS:
+        raise ValueError(f"Unknown reward preset {name!r}; expected one of {sorted(REWARD_PRESETS)}")
+    params = REWARD_PRESETS[name]
+    is_static = name != "legacy_annealed"
+    return RewardSettings(
+        floor_reward=float(params["floor_reward"]),
+        act1_bonus=float(params["act1_bonus"]),
+        act2_bonus=float(params["act2_bonus"]),
+        act3_bonus=float(params["act3_bonus"]),
+        key_bonus=float(params["key_bonus"]),
+        act4_entry_bonus=float(params["act4_entry_bonus"]),
+        heart_bonus=float(params["heart_bonus"]),
+        shaping_min_scale=1.0 if is_static else 0.0,
+    )
+
+
+def build_native_reward_config(
+    settings: RewardSettings,
+    *,
+    heavenly_punishment: bool,
+    floor_scale: float = 1.0,
+    act1_scale: float = 1.0,
+    act2_scale: float = 1.0,
+    act3_scale: float = 1.0,
+    key_scale: float = 1.0,
+):
+    """Single shared C.RewardConfig builder used by both training and frozen evaluation."""
+    import sts_v2_native as C
+
+    rc = C.RewardConfig()
+    rc.floor_reward = float(settings.floor_reward) * float(floor_scale)
+    rc.act1_bonus = float(settings.act1_bonus) * float(act1_scale)
+    rc.act2_bonus = float(settings.act2_bonus) * float(act2_scale)
+    rc.act3_bonus = float(settings.act3_bonus) * float(act3_scale)
+    rc.key_bonus = float(settings.key_bonus) * float(key_scale)
+    rc.act4_entry_bonus = float(settings.act4_entry_bonus) * float(act3_scale)
+    rc.heart_bonus = float(settings.heart_bonus)
+    rc.enable_act4 = bool(settings.enable_act4)
+    rc.force_last_chance_keys = bool(settings.force_last_chance_keys)
+    rc.heavenly_punishment = bool(heavenly_punishment)
+    rc.max_episode_steps = int(settings.max_episode_steps)
+    return rc
 
 
 @dataclass
