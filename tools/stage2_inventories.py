@@ -40,7 +40,8 @@ def read_checkpoint_inventories(directory, number, world, expected_inode=None):
             env = C.VecStsEnv(replay["num_envs"], ascension=replay["ascension"], base_seed=1,
                               num_threads=1, reward_config=cfg, character=replay["character"])
             env.enable_inventory()
-            env.load_replay_state(replay)
+            slot_replay = {k: v for k, v in replay.items() if not k.startswith("pool_")}
+            env.load_replay_state(slot_replay)
             values = env.inventory_rows()
             for row in values:
                 if not row["terminal"]:
@@ -50,12 +51,14 @@ def read_checkpoint_inventories(directory, number, world, expected_inode=None):
         live = [row for row in values if not row["terminal"]]
         if sorted(r["slot"] for r in live) != list(range(replay["num_envs"])):
             raise ValueError("Incomplete live inventory slots")
+        fork_steps = replay.get("fork_steps")
         for r in live:
             slot = r["slot"]
             if "episode_rewards" in replay:
                 r["current_return"] = float(replay["episode_rewards"][slot])
-            if (int(r["seed"]) != int(replay["episode_seeds"][slot])
-                    or r["actions"] != int(replay["action_offsets"][slot + 1] - replay["action_offsets"][slot])):
+            fork_off = int(fork_steps[slot]) if (fork_steps is not None and int(fork_steps[slot]) >= 0) else 0
+            expected_actions = int(replay["action_offsets"][slot + 1] - replay["action_offsets"][slot]) - fork_off
+            if int(r["seed"]) != int(replay["episode_seeds"][slot]) or r["actions"] != expected_actions:
                 raise ValueError("Inventory seed or action count differs from the replay")
         for r in values:
             if not isinstance(r["deck"], list) or not isinstance(r["relics"], list):
