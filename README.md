@@ -209,3 +209,21 @@ Python 训练入口 `sts2.token_train --combat-return dual-gae` 支持用 `--out
 “能休息时的敲牌概率”取每次营火决策采样前模型给敲牌的概率，按当轮各训练机的实际机会数加权。第一条曲线涵盖所有能休息的营火，敲牌不可选时计 0。第二条只涵盖休息和敲牌都可选的营火。图例直接显示该轮的平均概率、实际敲牌次数和机会数。原始字段以 `upper/campfire_smith_when_rest_` 和 `upper/campfire_smith_when_both_` 开头。缺少任一机器的联合计数时该轮留空，机会数为零时平均概率留空。
 
 本机监守在任一训练机的系统盘或数据盘可用空间低于 25% 时发出 `disk` 提醒。机器断连、快照过期或缺少读数时，`disk_monitor` 表示当前采集不完整，已有的低空间提醒继续有效。仍可读取的磁盘照常报告余量。所有机器的两块盘在同一次有效采集中都达到 25% 后，下一次跌破阈值会重新报警。
+
+## Stage 2 续训启动检查
+
+单机四卡的 `sts2.v2.wmt_stage2` 续训可以在原有机器启动脚本中复用最终展开的 trainer 参数数组，替换启动 torchrun 的那一行。以下入口先在 CPU 上读取所有 rank 存档，检查通过才创建 torchrun。加 `--check-only` 可只做验收。运行目录和环境应与实际训练一致。
+
+```bash
+export STS2_PARENT_SOURCE=/path/to/parent/wmt_stage2.py
+export STS2_PARENT_CONFIG=/path/to/parent-launch.json
+export STS2_PARENT_HISTORY=/path/to/parent/rounds.jsonl
+export STS2_RESUME_POLICY=/path/to/reviewed-changes.json
+python -m sts2.v2.stage2_launch --nproc-per-node 4 \
+  --report "$report_path" --manifest-out "$new_manifest_path" -- "${trainer_args[@]}"
+```
+
+- 父记录需包含 `first_round`、`last_round` 和该段真实的 `argv`（trainer 字符串数组），或完整解析后的 `args`。父源码可从真实训练版本用 `git show REV:sts2/v2/wmt_stage2.py` 导出。同目录续训可能保留过时的 `history.json["args"]`。新启动的 `--manifest-out` 保存可供下一段使用的独立记录，仅新建文件。
+- 默认策略拒绝全部 CLI 差异。策略的 `changes` 按字段指定准确的 `[旧值, 新值]`，含路径、预算等差异。缺席字段写成 `{"absent":true}`。可另设 `"curves":{"reward":0.002}` 允许奖励倍率从上一轮实际值开始、每轮最多变化 0.002。即使批准修改相关参数，首轮起点跳变也会拦截。普通断点则对齐原调度的下一轮。
+- 检查使用各 rank 优化器组、checkpoint 的退火器状态、末轮训练日志和两版源码。默认只允许 PyTorch 的受限反序列化。旧文件确需完整 pickle 时，仅对自有可信存档设置 `STS2_TRUSTED_CHECKPOINT=1`。独立离线分析入口为 `python -m sts2.v2.resume_preflight --help`。训练启动器只接受实际 rank 文件。
+- 单机 launcher 固定本次选中的 checkpoint 轮号。各 worker 在初始化 DDP 前校验本次参数、环境、源码和分片文件标识。已有直接调用 `torchrun -m sts2.v2.wmt_stage2` 的启动脚本也会在 trainer 内强制检查，缺少父证据会退出。直接多 rank 模式须显式传 `--resume-round`，每个 worker 独立核对全部 rank。新训练和 eval-only 沿用原入口。
