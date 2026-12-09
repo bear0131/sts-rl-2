@@ -87,6 +87,22 @@ def compact(ck, *, require_env_replay: bool = True):
         require(ck.get("env_replay") is not None, "Missing env_replay payload (pass --allow-env-reset only if intended)")
     result = {k: ck[k] for k in ("round", "world_size", "reward_annealer", "mcfg", "critic_mcfg", "obs_version")}
     result["critic_present"] = ck["critic"] is not None
+    result["adv_norm_version"] = str(ck.get("adv_norm_version") or "l2_batch_v0")
+    ema = ck.get("adv_scale_ema")
+    result["adv_scale_ema_valid"] = (
+        isinstance(ema, dict)
+        and finite(ema.get("decay")) and 0.0 <= float(ema["decay"]) < 1.0
+        and finite(ema.get("eps")) and float(ema["eps"]) > 0.0
+        and isinstance(ema.get("raw"), dict)
+        and isinstance(ema.get("steps"), dict)
+        and set(ema["raw"].keys()) == set(ema["steps"].keys())
+        and all(
+            type(k) is str and k in ("upper", "combat")
+            and finite(ema["raw"][k]) and float(ema["raw"][k]) > 0.0
+            and type(ema["steps"][k]) is int and ema["steps"][k] > 0
+            for k in ema["raw"]
+        )
+    )
     for name in OPTS:
         opt = ck[name]
         result[name] = None if opt is None else [
@@ -256,6 +272,8 @@ def audit(parent, current, old, new, ck, row, policy, count, env_pair=None):
     for name, limit in curves.items():
         require(finite(limit) and limit >= 0, f"Invalid per-round absolute bound for {name}")
     before, after = dict(old), dict(new)
+    before["trainer.adv_norm_version"] = ck.get("adv_norm_version", parent.adv_norm_version)
+    after["trainer.adv_norm_version"] = current.adv_norm_version
     if env_pair:
         for target, env in zip((before, after), env_pair):
             for k in ENV:
@@ -276,6 +294,12 @@ def audit(parent, current, old, new, ck, row, policy, count, env_pair=None):
         params[k] = {"parent": a, "candidate": b, "status": status}
     for k in sorted(set(changes) - used):
         problems.append(f"Unused or mismatched policy entry: {k}")
+    if (
+        current.adv_norm_version == "l1_ema_v1"
+        and ck.get("adv_norm_version") == "l1_ema_v1"
+        and not ck.get("adv_scale_ema_valid", False)
+    ):
+        problems.append("Missing or invalid adv_scale_ema in l1_ema_v1 checkpoint")
     for cfg in (old, new):
         require(all(math.isfinite(v) for v in cfg.values() if isinstance(v, float)), "Non-finite CLI value")
         require(cfg["eval_every"] > 0 and cfg["macro_batch"] > 0, "Invalid eval or macro batch interval")

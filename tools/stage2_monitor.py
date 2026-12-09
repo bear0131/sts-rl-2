@@ -110,8 +110,14 @@ def console_round(line):
     point = {k: float(fields[key]) for key, k in (
         ("ep","ep_n"), ("fl","ep_fl"), ("rew","ep_reward_mean"), ("a1","ep_a1"),
         ("a2","ep_a2"), ("a3","ep_a3"), ("hw","ep_hw"), ("tr","ep_tr"), ("kl","approx_kl"),
-        ("clp","clip_frac"), ("gn","grad_norm"), ("lr","lr"), ("shp","shaping_scale"),
+        ("clp","clip_frac"), ("lr","lr"), ("shp","shaping_scale"),
         ("ep_reward_sum","ep_reward_sum")) if key in fields}
+    if "gn" in fields:
+        m_gn = re.match(r"^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", fields["gn"])
+        if m_gn:
+            point["grad_norm"] = float(m_gn.group(0))
+        else:
+            point["grad_norm"] = float(fields["gn"])
     for key in ("col","upd"):
         if key in fields:
             point[key + "_s"] = float(fields[key].removesuffix("s"))
@@ -119,7 +125,10 @@ def console_round(line):
         point["n_steps"] = int(count[1])
     for key, names in (
         ("ev(u/c/e)", ("ev_u","ev_c","ev_e")),
+        ("ev_s(u/c/e)", ("ev_sym_u","ev_sym_c","ev_sym_e")),
         ("ent(u/c)", ("ent_u","ent_c")),
+        ("ascale", ("u_adv_scale","c_adv_scale")),
+        ("astd", ("u_adv_std","c_adv_std")),
         ("shp_s", ("shaping_a1", "shaping_a2", "shaping_a3")),
     ):
         if key in fields:
@@ -226,6 +235,7 @@ def project(ref, data):
             row[f"game/act_{act}_won_mean"] = row[f"v2/act{act}_clear_rate"] = count / games if games else None
         for key in ("col_s", "upd_s", "sync_s", "c_enc_s", "c_gpu_s", "c_step_s",
                     "flat_s", "upper_s", "combat_s", "exit_s", "opt_s", "ev_u", "ev_c", "ev_e",
+                    "ev_sym_u", "ev_sym_c", "ev_sym_e", "u_adv_scale", "c_adv_scale", "u_adv_std", "c_adv_std",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
                     "shaping_a1", "shaping_a2", "shaping_a3", "shaping_fl", "shaping_key",

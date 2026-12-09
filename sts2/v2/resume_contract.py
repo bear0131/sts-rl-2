@@ -16,6 +16,7 @@ SUPPORTED = {
     "d57391ca7f0c910fbeec443f770e96a0a1bdbfc5f84381efa150933bea9a9eac": "Muon logging",
     "f5b5172e9b9f532fe89340fc23da066a0e6efde87904c7647f097ef5ad63cc4d": "Mandatory resume admission",
     "b130f6c2d45797b5b9ae3752fe92085ff802ff98efe8e0c72462b78e69deb586": "Static 25:1 Heart reward & natural mid-start pool",
+    "b656c09cec8bc1d4b6b82932d1e75693c7fe9e6e625f1f094eb3de9ca91f3e99": "DreamerV3-style EMA L1 advantage scaling & exact pooled symlog EV",
 }
 
 
@@ -54,6 +55,7 @@ class Trainer:
         self.ns = {"math": math, "argparse": argparse}
         exec(block([defs["scheduled_stage2_lr_scale"], defs["IntermediateRewardAnnealer"]]), self.ns)
         self.smooth = hasattr(self.ns["IntermediateRewardAnnealer"], "step_round")
+        self.adv_norm_version = "l1_ema_v1" if "AdvantageScaleEMA" in defs else "l2_batch_v0"
         parse = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("args = ap.parse_args("))
         end = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("annealer = "))
         # Rebuild literal argparse declarations only. A future side effect in the

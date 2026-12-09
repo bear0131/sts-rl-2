@@ -216,3 +216,23 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         data["journal"] = [dict(j1, muon_lr=0.0)]
         out3 = project(ref, data)
         self.assertNotIn("v2/stage2_muon_lr", out3["rows"][0])
+
+    def test_console_round_parses_v37_shared_gn_symlog_ev_and_ascale(self):
+        from tools.stage2_monitor import console_round
+        line = (
+            "[R330] col=18.9s upd=28.2s (16st) | ep=4121 fl=33.9 rew=0.0141 a1=3549 a2=1867 a3=30 hw=2 tr=0 | "
+            "ev(u/c/e)=0.42/0.53/0.41 ev_s(u/c/e)=0.73/0.91/0.75 ent(u/c)=0.44/0.68 kl=0.0033 clp=0.03 "
+            "kl_uc=0.0017/0.0038 clp_uc=0.02/0.03 ascale=0.0035/0.0009 astd=0.0110/0.0082 "
+            "gn=6.94(a=1.00/m=6.87,gc=0.06) lr=1.5e-04 shp=1.00 shp_s=1.00/1.00/1.00 | "
+            "mid(ep=1853[769/812/272] hw=3 row=14.9% pg=15.0% pool=4096/4096/14)"
+        )
+        pt = console_round(line)
+        self.assertAlmostEqual(pt["grad_norm"], 6.94)
+        self.assertAlmostEqual(pt["ev_u"], 0.42)
+        self.assertAlmostEqual(pt["ev_sym_u"], 0.73)
+        self.assertAlmostEqual(pt["ev_sym_c"], 0.91)
+        self.assertAlmostEqual(pt["ev_sym_e"], 0.75)
+        self.assertAlmostEqual(pt["u_adv_scale"], 0.0035)
+        self.assertAlmostEqual(pt["c_adv_scale"], 0.0009)
+        self.assertAlmostEqual(pt["u_adv_std"], 0.0110)
+        self.assertAlmostEqual(pt["c_adv_std"], 0.0082)

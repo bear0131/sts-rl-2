@@ -52,13 +52,23 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v36 static 25:1 Heart + symlog HL-Gauss + 75/25 mid-start + 2000R LR primary + v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v37 static 25:1 Heart + EMA L1 adv + symlog128 + 75/25 mid-start + 2000R LR primary + v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v37_static25_l1adv_symlog_mid25_2000r",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v37_static25_l1adv_symlog_mid25_2000r",
+        "label": "北京 v37 静态25:1+EMA-L1优势+symlog128+中途池+2000轮LR",
+        "short_name": "北京 v37 L1优势",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v36_static25_symlog_mid25_2000r",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v36_static25_symlog_mid25_2000r",
-        "label": "北京 v36 静态25:1心脏+symlog128+25%自然中途池+2000轮LR",
-        "short_name": "北京 v36 静态25:1",
+        "label": "北京 v36 静态25:1心脏(L2优势·停R346对照)",
+        "short_name": "北京 v36(停R346)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
@@ -789,6 +799,13 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
             ("ev_u", "v2/stage2_ev_u"),
             ("ev_c", "v2/stage2_ev_c"),
             ("ev_e", "v2/stage2_ev_e"),
+            ("ev_sym_u", "v2/stage2_ev_sym_u"),
+            ("ev_sym_c", "v2/stage2_ev_sym_c"),
+            ("ev_sym_e", "v2/stage2_ev_sym_e"),
+            ("u_adv_scale", "v2/stage2_u_adv_scale"),
+            ("c_adv_scale", "v2/stage2_c_adv_scale"),
+            ("u_adv_std", "v2/stage2_u_adv_std"),
+            ("c_adv_std", "v2/stage2_c_adv_std"),
             ("grad_norm", "v2/stage2_grad_norm"),
             ("lr", "v2/stage2_lr"),
             ("eta", "v2/stage2_eta"),

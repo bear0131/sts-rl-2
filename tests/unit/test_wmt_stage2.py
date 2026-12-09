@@ -1899,3 +1899,76 @@ def test_static_heart25_reward_preset_and_symlog_hl_gauss_and_2000r_lr() -> None
         cur = scheduled_stage2_lr_scale(r_i, warmup_rounds=15, decay_rounds=2000, min_lr_ratio=0.25)
         assert cur <= prev + 1e-12
         prev = cur
+
+
+def test_l1_advantage_scale_ema_and_symlog_ev() -> None:
+    """Verify DreamerV3-style EMA L1 advantage scaling resists 25:1 sparse Heart-win outliers
+    while preserving exact Gaussian equivalence, exact linearity, and symlog-space EV tracking.
+    """
+    from sts2.v2.wmt_stage2 import (
+        AdvantageScaleEMA,
+        _explained_variance,
+        _explained_variance_symlog,
+        _global_mean_l1_l2,
+    )
+
+    dev = torch.device("cpu")
+    rng = np.random.default_rng(2026)
+
+    # 1. On Gaussian data, L1-equivalent scale matches L2 std closely
+    g = rng.normal(loc=0.0, scale=0.002, size=50_000).astype(np.float32)
+    mu_g, l1_g, l2_g, cnt_g = _global_mean_l1_l2(g, dev, world_size=1)
+    assert cnt_g == 50_000
+    assert abs(mu_g) < 1e-4
+    assert abs(l1_g - l2_g) / l2_g < 0.03, f"Gaussian L1/L2 mismatch: l1={l1_g}, l2={l2_g}"
+
+    # 2. Under 0.015% +1.0 Heart-win outliers (static_heart25 sparse regime), L2 std inflates >5x
+    # while L1 scale stays within 1.25x of non-HW scale (preserving bulk PG/entropy balance).
+    bulk = rng.normal(loc=0.0, scale=0.0012, size=100_000).astype(np.float64)
+    outliers = np.full(15, 0.95, dtype=np.float64)
+    mixed = np.concatenate([bulk, outliers])
+    mu_m, l1_m, l2_m, cnt_m = _global_mean_l1_l2(mixed, dev, world_size=1)
+    assert cnt_m == 100_015
+    assert l2_m > 5.0 * 0.0012, f"Expected L2 blowup under 25:1 tail, got {l2_m}"
+    assert l1_m < 1.25 * 0.0012, f"L1 scale should resist 0.015% tail, got {l1_m}"
+    # Linear expectation preservation: dividing by positive scalar preserves E[A|HW] / E[A|bulk]
+    an_m = (mixed - mu_m) / l1_m
+    assert abs(float(np.mean(np.abs(an_m))) - math.sqrt(2.0 / math.pi)) < 0.01
+
+    # 3. AdvantageScaleEMA bias correction, smoothing, and checkpoint round-trip
+    ema = AdvantageScaleEMA(decay=0.80)
+    s1 = ema.update("combat", 0.0010)
+    assert math.isclose(s1, 0.0010, rel_tol=1e-6)  # exact bias correction on step 1
+    s2 = ema.update("combat", 0.0020)
+    expected_s2 = (0.80 * (0.20 * 0.0010) + 0.20 * 0.0020) / (1.0 - 0.80 ** 2)
+    assert math.isclose(s2, expected_s2, rel_tol=1e-6)
+    sd = ema.state_dict()
+    ema2 = AdvantageScaleEMA(decay=0.50)
+    ema2.load_state_dict(sd)
+    assert math.isclose(ema2.value("combat"), ema.value("combat"), rel_tol=1e-9)
+    assert ema2.update("combat", 0.0015) == ema.update("combat", 0.0015)
+
+    # 4. symlog EV stays high on 25:1 sparse-HW returns where raw EV collapses due to Bernoulli tail
+    base_v = rng.uniform(0.002, 0.030, size=50_000)
+    base_g = np.clip(base_v + rng.normal(0.0, 0.002, size=50_000), 0.0, 0.040)
+    hw_v = np.full(8, 0.05)
+    hw_g = np.full(8, 1.00)
+    pred = np.concatenate([base_v, hw_v])
+    tgt = np.concatenate([base_g, hw_g])
+    ev_raw = _explained_variance(pred, tgt)
+    ev_sym = _explained_variance_symlog(pred, tgt, symlog_scale=0.01)
+    assert ev_raw < 0.45, f"Expected raw EV collapse under rare 1.0 tail, got {ev_raw}"
+    assert ev_sym > 0.75, f"Expected symlog EV to remain healthy, got {ev_sym}"
+    assert math.isclose(_explained_variance_symlog(pred, tgt, 0.0), ev_raw, rel_tol=1e-9)
+
+    # 5. Exact DDP-pooled EV from summed moments beats naive rank-average EV under uneven ranks
+    from sts2.v2.wmt_stage2 import _ev_from_moments, _ev_moments
+
+    r0_p, r0_t = np.array([0.01, 0.01, 0.01]), np.array([0.01, 0.01, 0.01])
+    r1_p, r1_t = np.array([0.01, 0.02, 1.00]), np.array([0.01, 0.02, 1.00])
+    m0 = _ev_moments(r0_p, r0_t, 0.01)
+    m1 = _ev_moments(r1_p, r1_t, 0.01)
+    pooled_ev = _ev_from_moments(*(a + b for a, b in zip(m0, m1)))
+    direct_ev = _explained_variance_symlog(np.concatenate([r0_p, r1_p]), np.concatenate([r0_t, r1_t]), 0.01)
+    assert math.isclose(pooled_ev, 1.0, rel_tol=1e-9)
+    assert math.isclose(pooled_ev, direct_ev, rel_tol=1e-9)

@@ -113,8 +113,16 @@ def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) ->
         p.grad.copy_(g_avg.to(dtype=p.grad.dtype))
 
 
-def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) -> tuple[float, float]:
-    """Compute exact global (mean, std + 1e-6) across DDP ranks."""
+def _global_mean_l1_l2(
+    vals: np.ndarray,
+    device: torch.device,
+    world_size: int,
+) -> tuple[float, float, float, int]:
+    """Compute exact global (mean, L1-equivalent scale + 1e-6, L2 std + 1e-6, count) across DDP ranks.
+
+    L1-equivalent scale = sqrt(pi/2) * E[|x - mean|], which equals exact std for Gaussian
+    distributions while resisting <1% heavy-tailed terminal reward outliers (e.g. static 25:1 Heart wins).
+    """
     arr = vals.astype(np.float64)
     s1 = float(arr.sum()) if arr.size > 0 else 0.0
     s2 = float((arr * arr).sum()) if arr.size > 0 else 0.0
@@ -124,10 +132,111 @@ def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) ->
         dist.all_reduce(t, op=dist.ReduceOp.SUM)
         s1, s2, cnt = float(t[0].item()), float(t[1].item()), float(t[2].item())
     if cnt <= 0.0:
-        return 0.0, 1.0
+        return 0.0, 1.0, 1.0, 0
     mean = s1 / cnt
     var = max(0.0, (s2 / cnt) - mean * mean)
-    return mean, math.sqrt(var) + 1e-6
+    l2_std = math.sqrt(var) + 1e-6
+    abs_sum = float(np.abs(arr - mean).sum()) if arr.size > 0 else 0.0
+    if world_size > 1:
+        ta = torch.tensor([abs_sum], dtype=torch.float64, device=device)
+        dist.all_reduce(ta, op=dist.ReduceOp.SUM)
+        abs_sum = float(ta[0].item())
+    l1_scale = math.sqrt(math.pi * 0.5) * (abs_sum / cnt) + 1e-6
+    return mean, l1_scale, l2_std, int(round(cnt))
+
+
+def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) -> tuple[float, float]:
+    """Compute exact global (mean, std + 1e-6) across DDP ranks."""
+    mean, _l1_scale, l2_std, _cnt = _global_mean_l1_l2(vals, device, world_size)
+    return mean, l2_std
+
+
+ADV_NORM_VERSION = "l1_ema_v1"
+
+
+class AdvantageScaleEMA:
+    """DreamerV3-inspired bias-corrected EMA over global L1 advantage scales.
+
+    Dividing centered advantages by a single positive scalar EMA preserves exact linear
+    expectation (zero risk-aversion bias against rare high-value Heart wins) while keeping
+    bulk |A_norm| and the PG-to-entropy gradient ratio invariant across sparse-reward regimes.
+    """
+
+    def __init__(self, decay: float = 0.80, eps: float = 1e-6):
+        if not math.isfinite(float(decay)) or not (0.0 <= float(decay) < 1.0):
+            raise ValueError(f"decay must be in [0, 1), got {decay}")
+        if not math.isfinite(float(eps)) or float(eps) <= 0.0:
+            raise ValueError(f"eps must be positive, got {eps}")
+        self.decay = float(decay)
+        self.eps = float(eps)
+        self.raw: dict[str, float] = {}
+        self.steps: dict[str, int] = {}
+
+    def update(self, key: str, batch_scale: float) -> float:
+        val = max(float(batch_scale), self.eps)
+        if not math.isfinite(val):
+            return self.value(key)
+        n = self.steps.get(key, 0) + 1
+        prev = self.raw.get(key, 0.0)
+        raw = self.decay * prev + (1.0 - self.decay) * val
+        self.raw[key] = raw
+        self.steps[key] = n
+        denom = 1.0 - (self.decay ** n) if self.decay > 0.0 else 1.0
+        return max(raw / max(denom, 1e-12), self.eps)
+
+    def value(self, key: str, default: float = 1.0) -> float:
+        n = self.steps.get(key, 0)
+        if n <= 0:
+            return max(float(default), self.eps)
+        denom = 1.0 - (self.decay ** n) if self.decay > 0.0 else 1.0
+        return max(self.raw.get(key, 0.0) / max(denom, 1e-12), self.eps)
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "decay": self.decay,
+            "eps": self.eps,
+            "raw": dict(self.raw),
+            "steps": dict(self.steps),
+        }
+
+    @staticmethod
+    def validate_state_dict(state: Any) -> bool:
+        if not isinstance(state, dict):
+            return False
+        d_in = state.get("decay")
+        e_in = state.get("eps")
+        if type(d_in) not in (int, float) or not math.isfinite(float(d_in)) or not (0.0 <= float(d_in) < 1.0):
+            return False
+        if type(e_in) not in (int, float) or not math.isfinite(float(e_in)) or float(e_in) <= 0.0:
+            return False
+        raw_in = state.get("raw")
+        steps_in = state.get("steps")
+        if not isinstance(raw_in, dict) or not isinstance(steps_in, dict):
+            return False
+        if set(raw_in.keys()) != set(steps_in.keys()):
+            return False
+        for k in raw_in:
+            if type(k) is not str or k not in ("upper", "combat"):
+                return False
+            rv = raw_in[k]
+            sv = steps_in[k]
+            if type(rv) not in (int, float) or not math.isfinite(float(rv)) or float(rv) <= 0.0:
+                return False
+            if type(sv) is not int or sv <= 0:
+                return False
+        return True
+
+    def load_state_dict(self, state: dict[str, Any] | None, *, strict: bool = False) -> None:
+        if state is None:
+            if strict:
+                raise ValueError("Missing adv_scale_ema state_dict")
+            return
+        if not self.validate_state_dict(state):
+            raise ValueError(f"Malformed adv_scale_ema state_dict: {state!r}")
+        self.decay = float(state["decay"])
+        self.eps = float(state["eps"])
+        self.raw = {str(k): float(v) for k, v in state["raw"].items()}
+        self.steps = {str(k): int(v) for k, v in state["steps"].items()}
 
 
 def _masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.Tensor:
@@ -216,13 +325,46 @@ def scheduled_ref_kl_coef(
     return False, 1.0, cur
 
 
-def _explained_variance(pred: np.ndarray, target: np.ndarray) -> float:
-    if pred.size < 2:
+def _ev_moments(pred: np.ndarray, target: np.ndarray, symlog_scale: float = 0.0) -> tuple[float, float, float, float, float]:
+    """Return additive FP64 moments (cnt, sum_y, sum_y2, sum_err, sum_err2) for exact DDP-pooled EV."""
+    if pred.size == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+    p64 = pred.astype(np.float64, copy=False)
+    t64 = target.astype(np.float64, copy=False)
+    sc = float(symlog_scale)
+    if sc > 0.0:
+        p64 = np.sign(p64) * np.log1p(np.abs(p64) / sc)
+        t64 = np.sign(t64) * np.log1p(np.abs(t64) / sc)
+    err = t64 - p64
+    return (
+        float(t64.size),
+        float(t64.sum()),
+        float((t64 * t64).sum()),
+        float(err.sum()),
+        float((err * err).sum()),
+    )
+
+
+def _ev_from_moments(cnt: float, sum_y: float, sum_y2: float, sum_err: float, sum_err2: float) -> float:
+    """Compute exact pooled explained variance 1 - Var(y - y_hat) / Var(y) from global moments."""
+    if cnt < 2.0:
         return 0.0
-    var_y = float(np.var(target))
+    mean_y = sum_y / cnt
+    var_y = max(0.0, (sum_y2 / cnt) - mean_y * mean_y)
     if var_y < 1e-10:
         return 0.0
-    return float(1.0 - np.var(target - pred) / var_y)
+    mean_e = sum_err / cnt
+    var_e = max(0.0, (sum_err2 / cnt) - mean_e * mean_e)
+    return float(1.0 - var_e / var_y)
+
+
+def _explained_variance(pred: np.ndarray, target: np.ndarray) -> float:
+    return _ev_from_moments(*_ev_moments(pred, target, symlog_scale=0.0))
+
+
+def _explained_variance_symlog(pred: np.ndarray, target: np.ndarray, symlog_scale: float) -> float:
+    """Explained variance in the value head's symlog space (matches raw EV when symlog_scale <= 0)."""
+    return _ev_from_moments(*_ev_moments(pred, target, symlog_scale=symlog_scale))
 
 
 def _map_max_len_np(obs: dict[str, np.ndarray]) -> int:
@@ -1804,6 +1946,7 @@ def ppo_update_teacher_stage2(
     ref_teacher: TeacherV2 | None = None,
     pg_weight: float = 1.0,
     ref_kl_coef: float = 0.0,
+    adv_scale_ema: AdvantageScaleEMA | None = None,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -1975,11 +2118,20 @@ def ppo_update_teacher_stage2(
         exit_pref_arr = []
         exit_sort_key = []
 
-    # Normalize advantages strictly over PG-eligible (K>=2, non-truncated) rows so truncations stay exact 0.0!
-    u_mean, u_std = _global_mean_std(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
-    c_mean, c_std = _global_mean_std(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
-    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_raw - u_mean) / u_std, 0.0).astype(np.float32, copy=False)
-    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_raw - c_mean) / c_std, 0.0).astype(np.float32, copy=False)
+    # Normalize advantages strictly over PG-eligible (K>=2, non-truncated) rows using exact global
+    # L1-equivalent scale (with optional DreamerV3-style EMA smoothing) so rare high-value terminal
+    # rewards neither crush bulk Act 1-3 PG/entropy balance nor suffer non-linear clipping risk aversion.
+    u_mean, u_l1, u_std, u_cnt = _global_mean_l1_l2(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
+    c_mean, c_l1, c_std, c_cnt = _global_mean_l1_l2(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
+    if adv_scale_ema is not None:
+        update_ema = eff_pg_weight > 0.0
+        u_scale = adv_scale_ema.update("upper", u_l1) if (update_ema and u_cnt > 0) else adv_scale_ema.value("upper", u_l1)
+        c_scale = adv_scale_ema.update("combat", c_l1) if (update_ema and c_cnt > 0) else adv_scale_ema.value("combat", c_l1)
+    else:
+        u_scale = u_l1
+        c_scale = c_l1
+    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_raw - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
+    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_raw - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
     flat_combat_pg_lp = flat_combat_beh_lp if is_ppo_on_searched else flat_combat_old_lp
 
     total_rows = upper_n + combat_n + exit_n
@@ -1995,7 +2147,9 @@ def ppo_update_teacher_stage2(
             "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
             "kl_ref_u": 0.0, "kl_ref_c": 0.0,
             "u_adv_mean": float(u_mean), "u_adv_std": float(u_std),
+            "u_adv_l1": float(u_l1), "u_adv_scale": float(u_scale),
             "c_adv_mean": float(c_mean), "c_adv_std": float(c_std),
+            "c_adv_l1": float(c_l1), "c_adv_scale": float(c_scale),
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
             "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
@@ -2523,8 +2677,12 @@ def ppo_update_teacher_stage2(
         "kl_ref_c": vals["kl_ref_c"] / max(vals["cnt_c_multi"], 1.0),
         "u_adv_mean": float(u_mean),
         "u_adv_std": float(u_std),
+        "u_adv_l1": float(u_l1),
+        "u_adv_scale": float(u_scale),
         "c_adv_mean": float(c_mean),
         "c_adv_std": float(c_std),
+        "c_adv_l1": float(c_l1),
+        "c_adv_scale": float(c_scale),
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
@@ -3710,6 +3868,8 @@ def main() -> None:
         loaded_env_replay: dict[str, Any] | None = None
         loaded_rng_state: dict[str, Any] | None = None
         loaded_ema_state: dict[str, Any] | None = None
+        loaded_adv_scale_state: dict[str, Any] | None = None
+        loaded_adv_norm_version: str | None = None
         loaded_ref_anchor: dict[str, Any] | None = None
         if args.init_from_ckpt:
             src_round = "?"
@@ -3820,6 +3980,8 @@ def main() -> None:
                 eta = float(ck.get("eta", eta))
             start_round = int(ck["round"]) + 1
             loaded_ema_state = ck.get("teacher_ema")
+            loaded_adv_scale_state = ck.get("adv_scale_ema")
+            loaded_adv_norm_version = ck.get("adv_norm_version")
             loaded_env_replay = ck.get("env_replay")
             loaded_ref_anchor = ck.get("ref_anchor")
             loaded_rng_state = {
@@ -3858,6 +4020,20 @@ def main() -> None:
             teacher_ema = TeacherEMA(teacher, sigma_rel=eff_ema_sigma_rel)
         elif eff_ema_decay > 0.0:
             teacher_ema = TeacherEMA(teacher, decay=eff_ema_decay)
+
+        adv_scale_ema = AdvantageScaleEMA(decay=0.80)
+        if loaded_adv_norm_version == ADV_NORM_VERSION:
+            if not AdvantageScaleEMA.validate_state_dict(loaded_adv_scale_state):
+                raise RuntimeError(
+                    f"Resume checkpoint has adv_norm_version={ADV_NORM_VERSION!r} but missing/malformed adv_scale_ema"
+                )
+            adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
+        elif loaded_adv_scale_state is not None:
+            adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
+        if world_size > 1:
+            ase_obj = [adv_scale_ema.state_dict()]
+            dist.broadcast_object_list(ase_obj, src=0)
+            adv_scale_ema.load_state_dict(ase_obj[0])
         explicit_ema_cli = (float(args.ema_decay) > 0.0) or (float(args.ema_sigma_rel) > 0.0)
         if teacher_ema is not None:
             if is_main and loaded_ema_state is not None:
@@ -3870,6 +4046,7 @@ def main() -> None:
         # Free CPU checkpoint dicts so resume retains zero duplicate parameter/optimizer memory
         preloaded_ck = None
         loaded_ema_state = None
+        loaded_adv_scale_state = None
         ck = None
         ck_init = None
 
@@ -4393,9 +4570,13 @@ def main() -> None:
             c_mask = phases_buf == C.PHASE_COMBAT
             u_mask = phases_buf == C.PHASE_UPPER
             e_mask = phases_buf == C.PHASE_EXIT_ANCHOR
-            ev_c = _explained_variance(val_buf[c_mask], g_real_buf[c_mask])
-            ev_u = _explained_variance(val_buf[u_mask], g_real_buf[u_mask])
-            ev_e = _explained_variance(val_buf[e_mask], g_real_buf[e_mask])
+            val_symlog_scale = float(getattr(val_owner.value_head, "symlog_scale", 0.0))
+            ev_mom_c = _ev_moments(val_buf[c_mask], g_real_buf[c_mask], 0.0)
+            ev_mom_u = _ev_moments(val_buf[u_mask], g_real_buf[u_mask], 0.0)
+            ev_mom_e = _ev_moments(val_buf[e_mask], g_real_buf[e_mask], 0.0)
+            ev_sym_mom_c = _ev_moments(val_buf[c_mask], g_real_buf[c_mask], val_symlog_scale)
+            ev_sym_mom_u = _ev_moments(val_buf[u_mask], g_real_buf[u_mask], val_symlog_scale)
+            ev_sym_mom_e = _ev_moments(val_buf[e_mask], g_real_buf[e_mask], val_symlog_scale)
             val_mae = float(np.mean(np.abs(val_buf - g_real_buf)))
             val_bias = float(np.mean(val_buf - g_real_buf))
             exit_bias_sum = float(np.sum(val_buf[e_mask] - g_real_buf[e_mask])) if np.any(e_mask) else 0.0
@@ -4516,6 +4697,7 @@ def main() -> None:
                 ref_teacher=ref_teacher,
                 pg_weight=cur_pg_weight,
                 ref_kl_coef=cur_ref_kl,
+                adv_scale_ema=adv_scale_ema,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -4603,9 +4785,9 @@ def main() -> None:
                 float(ep_a3),
                 float(ep_hw),
                 float(ep_tr),
-                ev_c,
-                ev_u,
-                ev_e,
+                0.0,
+                0.0,
+                0.0,
                 val_mae,
                 val_bias,
                 ep_rew_sum,
@@ -4636,6 +4818,12 @@ def main() -> None:
                 float(pool_sz[0]),
                 float(pool_sz[1]),
                 float(pool_sz[2]),
+                *ev_mom_c,
+                *ev_mom_u,
+                *ev_mom_e,
+                *ev_sym_mom_c,
+                *ev_sym_mom_u,
+                *ev_sym_mom_e,
             ]
             agg_vec = torch.tensor(agg_list, dtype=torch.float64, device=device)
             if world_size > 1:
@@ -4675,9 +4863,6 @@ def main() -> None:
             g_ep_a3 = int(agg_vec[7].item())
             g_ep_hw = int(agg_vec[8].item())
             g_ep_tr = int(agg_vec[9].item())
-            g_ev_c = float(agg_vec[10].item()) / world_size
-            g_ev_u = float(agg_vec[11].item()) / world_size
-            g_ev_e = float(agg_vec[12].item()) / world_size
             g_val_mae = float(agg_vec[13].item()) / world_size
             g_val_bias = float(agg_vec[14].item()) / world_size
             g_ep_rew_sum = float(agg_vec[15].item())
@@ -4707,6 +4892,13 @@ def main() -> None:
             g_pool_a2 = int(agg_vec[_ext + 18].item())
             g_pool_a3 = int(agg_vec[_ext + 19].item())
             g_pool_a4 = int(agg_vec[_ext + 20].item())
+            _em = _ext + 21
+            g_ev_c = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(0, 5)))
+            g_ev_u = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(5, 10)))
+            g_ev_e = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(10, 15)))
+            g_ev_sym_c = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(15, 20)))
+            g_ev_sym_u = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(20, 25)))
+            g_ev_sym_e = _ev_from_moments(*(float(agg_vec[_em + i].item()) for i in range(25, 30)))
             g_total_rows = max(1, g_full_rows + g_mid_rows)
             g_total_pg_rows = max(1, g_full_pg_rows + g_mid_pg_rows)
             mid_row_frac = float(g_mid_rows) / float(g_total_rows)
@@ -4750,6 +4942,7 @@ def main() -> None:
                     "cuda_peak_res_mb_max": max(peak_res_ranks) if device.type == "cuda" else None,
                     **g_beh,
                     "ev_c": g_ev_c, "ev_u": g_ev_u, "ev_e": g_ev_e,
+                    "ev_sym_c": g_ev_sym_c, "ev_sym_u": g_ev_sym_u, "ev_sym_e": g_ev_sym_e,
                     "val_mae": g_val_mae, "val_bias": g_val_bias,
                     "exit_bias": g_exit_bias, "upper_bias": g_upper_bias,
                     **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"],
@@ -4766,9 +4959,12 @@ def main() -> None:
                 line = (
                     f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | "
                     f"ep={g_ep_n} fl={ep_fl:.1f} rew={ep_rew_mean:.4f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "
-                    f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
+                    f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} "
+                    f"ev_s(u/c/e)={g_ev_sym_u:.2f}/{g_ev_sym_c:.2f}/{g_ev_sym_e:.2f} "
+                    f"ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
                     f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
+                    f"ascale={t_upd['u_adv_scale']:.4f}/{t_upd['c_adv_scale']:.4f} "
                     f"astd={t_upd['u_adv_std']:.4f}/{t_upd['c_adv_std']:.4f} "
                     f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f} shp_s={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
                 )
@@ -4955,6 +5151,8 @@ def main() -> None:
                         "teacher": teacher.state_dict(),
                         "critic": critic.state_dict() if (decoupled_critic and critic is not None) else None,
                         "teacher_ema": teacher_ema.state_dict() if teacher_ema is not None else None,
+                        "adv_norm_version": ADV_NORM_VERSION,
+                        "adv_scale_ema": adv_scale_ema.state_dict(),
                         "ctrl": ctrl.state_dict(),
                         "opt_adam": opt_adam.state_dict(),
                         "opt_muon": opt_muon.state_dict() if opt_muon is not None else None,
