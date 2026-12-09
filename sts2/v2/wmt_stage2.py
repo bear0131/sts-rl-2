@@ -2935,6 +2935,24 @@ class IntermediateRewardAnnealer:
     def scales_tuple(self) -> tuple[float, float, float]:
         return (self.act1_scale, self.act2_scale, self.act3_scale)
 
+    def reset_scales(self, a1: float, a2: float, a3: float) -> tuple[float, float, float]:
+        """Explicitly set (act1, act2, act3) scales and sync targets before recomputing targets."""
+        vals = [float(a1), float(a2), float(a3)]
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError(f"Non-finite init scales: {vals}")
+        v1, v2, v3 = vals
+        if not (self.min_scale - 1e-12 <= v1 <= v2 + 1e-12 and v2 <= v3 + 1e-12 and v3 <= 1.0 + 1e-12):
+            raise ValueError(
+                f"Init scales must satisfy min_scale({self.min_scale}) <= a1 <= a2 <= a3 <= 1.0, got {vals}"
+            )
+        self.act1_scale = float(min(1.0, max(self.min_scale, v1)))
+        self.act2_scale = float(min(1.0, max(self.act1_scale, v2)))
+        self.act3_scale = float(min(1.0, max(self.act2_scale, v3)))
+        self.target_act1_scale = self.act1_scale
+        self.target_act2_scale = self.act2_scale
+        self.target_act3_scale = self.act3_scale
+        return self.scales_tuple()
+
     def targets_tuple(self) -> tuple[float, float, float]:
         return (self.target_act1_scale, self.target_act2_scale, self.target_act3_scale)
 
@@ -3207,6 +3225,8 @@ def main() -> None:
     ap.add_argument("--shaping-hw-full", type=float, default=0.25, help="Smoothed frozen Heart-win rate at which all intermediate rewards reach --shaping-min-scale")
     ap.add_argument("--shaping-min-scale", type=float, default=0.0, help="Floor multiplier for intermediate shaping rewards (0.0 = pure terminal Heart win)")
     ap.add_argument("--shaping-max-drop", type=float, default=0.05, help="Max reduction in any stage reward scale per eval cycle")
+    ap.add_argument("--shaping-init-scales", type=str, default="", help="Optional comma-separated 'a1,a2,a3' initial stage scales applied once when start_round == --shaping-init-at-round (e.g. '0.0,0.6967802427155247,1.0' to avoid inheriting a pre-save eval cliff)")
+    ap.add_argument("--shaping-init-at-round", type=int, default=0, help="Exact start_round at which --shaping-init-scales applies once (prevents re-overriding scales on later resumes)")
     ap.add_argument("--pure-heart-reward", action="store_true", default=False, help="Immediately zero all intermediate shaping rewards (act1/act2/act3/floor/key=0, heart_bonus=1.0, keep force_last_chance_keys)")
     ap.add_argument("--ref-teacher-ckpt", type=str, default="", help="Frozen reference TeacherV2 checkpoint for forward-KL policy anchoring D_KL(pi_ref || pi_theta)")
     ap.add_argument("--critic-recalib-until-round", type=int, default=0, help="Inclusive round boundary for Stage-1 policy-preserving Critic recalibration (pg_weight=0, forward-KL locked to --ref-teacher-ckpt; 0=disabled)")
@@ -3265,6 +3285,24 @@ def main() -> None:
         ap.error("--keep-milestone-every must be >= 0")
     if args.pure_heart_reward and args.shaping_min_scale != 0.0:
         ap.error("--pure-heart-reward requires --shaping-min-scale 0.0")
+    parsed_shaping_init: tuple[float, float, float] | None = None
+    if args.shaping_init_scales or args.shaping_init_at_round:
+        if not (args.shaping_init_scales and args.shaping_init_at_round > 0):
+            ap.error("--shaping-init-scales and --shaping-init-at-round (>0) must be specified together")
+        if args.pure_heart_reward:
+            ap.error("Cannot combine --pure-heart-reward with --shaping-init-scales")
+        parts = [p.strip() for p in args.shaping_init_scales.split(",")]
+        if len(parts) != 3:
+            ap.error(f"--shaping-init-scales must be 'a1,a2,a3', got {args.shaping_init_scales!r}")
+        try:
+            s_vals = tuple(float(p) for p in parts)
+        except ValueError as exc:
+            ap.error(f"Invalid --shaping-init-scales {args.shaping_init_scales!r}: {exc}")
+        if not all(math.isfinite(v) for v in s_vals):
+            ap.error(f"Non-finite --shaping-init-scales: {s_vals}")
+        if not (args.shaping_min_scale - 1e-12 <= s_vals[0] <= s_vals[1] + 1e-12 and s_vals[1] <= s_vals[2] + 1e-12 and s_vals[2] <= 1.0 + 1e-12):
+            ap.error(f"--shaping-init-scales must satisfy min_scale <= a1 <= a2 <= a3 <= 1.0, got {s_vals}")
+        parsed_shaping_init = (s_vals[0], s_vals[1], s_vals[2])
     if args.critic_recalib_until_round < 0:
         ap.error("--critic-recalib-until-round must be >= 0")
     if args.ent_decay_start_round < 1:
@@ -3688,6 +3726,13 @@ def main() -> None:
                     f"Resume critic_schema mismatch for {ckpt_p}: checkpoint has {ck_critic!r}, expected {val_owner.value_head.schema_id!r}"
                 )
             annealer.load_state_dict(ck.get("reward_annealer"))
+            if parsed_shaping_init is not None and (int(ck["round"]) + 1) == int(args.shaping_init_at_round):
+                annealer.reset_scales(*parsed_shaping_init)
+                if is_main:
+                    print(
+                        f"[Wave-WMT Stage2] applied --shaping-init-scales={parsed_shaping_init} at start_round={int(ck['round']) + 1}",
+                        flush=True,
+                    )
             annealer.recompute_targets()
             teacher.load_state_dict(ck["teacher"])
             if decoupled_critic and critic is not None:
@@ -3791,6 +3836,9 @@ def main() -> None:
 
         if args.pure_heart_reward:
             annealer.scale = 0.0
+        elif parsed_shaping_init is not None and (not args.resume_dir) and start_round == int(args.shaping_init_at_round):
+            annealer.reset_scales(*parsed_shaping_init)
+            annealer.recompute_targets()
 
         ref_teacher: TeacherV2 | None = None
         ref_src_round = "?"

@@ -1573,6 +1573,24 @@ def test_continuous_per_round_reward_annealing_and_legacy_resume() -> None:
     ann_pure.step_round(0.005)
     assert abs(ann_pure.act3_scale - 0.995) < 1e-9
 
+    # Fork continuity override (reset_scales at R481): overrides pre-save cliff 0.6169 back to R480's 0.69678
+    # and glides smoothly at low slope (-0.002/round) without jumping!
+    ann_cont = IntermediateRewardAnnealer(
+        a2_start=0.20, a2_full=0.65, a3_start=0.12, a3_full=0.45,
+        hw_start=0.05, hw_full=0.30, min_scale=0.0, max_drop=0.030, ema_alpha=0.5,
+    )
+    ann_cont.load_state_dict({
+        "act1_scale": 0.0, "act2_scale": 0.6169033940122146, "act3_scale": 1.0,
+        "a2_ema": 0.7768821586855665, "a3_ema": 0.2464218799759692, "hw_ema": 0.028065863996744156,
+    })
+    ann_cont.reset_scales(0.0, 0.6967802427155247, 1.0)
+    ann_cont.recompute_targets()
+    assert abs(ann_cont.act2_scale - 0.6967802427155247) < 1e-12
+    assert abs(ann_cont.target_act2_scale - (1.0 - (0.2464218799759692 - 0.12) / (0.45 - 0.12))) < 1e-9
+    ann_cont.step_round(0.030 / 15.0)
+    assert abs(ann_cont.act2_scale - (0.6967802427155247 - 0.002)) < 1e-12
+    assert ann_cont.act1_scale == 0.0 and ann_cont.act3_scale == 1.0
+
 
 def test_select_rank_ckpts_to_prune_protects_rolling_milestones_and_best() -> None:
     from pathlib import Path
