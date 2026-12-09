@@ -2,14 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-d590f32d-8bd7-44e8-8176-8496aacc6e76** · [用户留言](worklog/2026-12-10.md#user-d590f32d-8bd7-44e8-8176-8496aacc6e76)
-
-> 现在训练的进展曲线和v25b相比不大一样，我不太清楚是什么因素导致的
-
-**USER-f1f89325-ed25-401e-b910-bd525892673d** · [用户留言](worklog/2026-12-10.md#user-f1f89325-ed25-401e-b910-bd525892673d)
-
-> 主要是和v25b比。让astra再查一遍训练隐患，之后每50轮训练做一次监测
-
 （当前无待回复留言）
 
 ## 训练与工程待办
@@ -18,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**按 `USER-26b23d5e` 暂不设 `600M` 步数上限，优先把免退火静态 `25:1` 奖励 shape 跑好**；严守 `horizon >= 512`、`ppo_epochs = 1`；**现役主线 `v41` (`PID=932272`, `runs/stage2_ddp4_v41_static25_gmac_decoupled_256e_16st_mb2k_nomid_8000r`，`256e×512h=524k, global=32k, 16st/r, mid_start=0%, TokenBudget 102k/53k`) 已稳跑至 `R146 (76.5M)`**：四卡满载 **`90–95% / 441–482W`**、显存稳于 **`22.1–23.1 GiB / 31.8 GiB`**（`~30.8s/轮`）；独立种子 `R60 (31.5M)` 达 `EMA A1=53.1%, A2=3, fl=21.59`，**`R120 (62.9M)` 达 `NS A1=178/256 (69.5%), A2=9, fl=24.00` / `EMA A1=177 (69.1%), A2=11, fl=24.50`**〔同步数较 `v38/v39 R30` `EMA A1 +21–26%`、`A2 3.7–11×`，且以 `2/3` 步数反超 `v38 R45 (94.4M)`〕；最新训练 `R145–146` `fl=24.1–24.5, a2=93–115/轮`，公开监控站已同步至 `R143` + `[60, 120]` 评测） | **北极星目标（`v41` 满载在跑中：`R146 [76.5M]→R8020 [4.20B]`，`256e×512h=524k, global=32k, 16st/r, nomid, TokenBudget(102k/53k), DecoupledCritic 4L384`）**：按 `50 min` 巡检双维对照追踪 `v41` **`R180 (94.4M) / R240 (125.8M)+`** 独立种子 `A2` 爬坡、`A3` 破零、`ent(u/c)` 下探节奏与 Act 3/4 显存；后期平台期按 Beukman/AlphaDefect 规则无损翻倍 `macro_batch` 并减半 LR。[21:38Z 巡检：v41 R120 超 v38 R45、四卡 90–95% 满载](worklog/2026-12-10.md#patrol-2026-12-10-0538bjt-v41-r120-eval) · [20:58Z 巡检：R60 破纪录与 R82 显存护栏无损续训](worklog/2026-12-10.md#patrol-2026-12-10-0448bjt-v41-r60-eval-vram-resume) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），验证类 AlphaDefect 小批高频策略刷新 + 关闭中途续打 + Token-Budget 高 MFU + 解耦 Critic + GMAC `SR(λ)` 的零搜索碎心率爬坡。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**按 `USER-26b23d5e` 暂不设 `600M` 步数上限，优先把免退火静态 `25:1` 奖励 shape 跑好**；严守 `horizon >= 512`、`ppo_epochs = 1`；**现役主线 `v41` (`PID=932272`, `runs/stage2_ddp4_v41_static25_gmac_decoupled_256e_16st_mb2k_nomid_8000r`，`256e×512h=524k, global=32k, 16st/r, mid_start=0%, TokenBudget 102k/53k`) 已稳跑至 `R160+ (84M+)`**：四卡满载 `90–95% / 441–482W`、显存稳于 `19.1–21.2 / 22.2 GB`（`~30.8s/轮`）；独立种子 `R60 (31.5M)` 达 `EMA A1=53.1%, A2=3, fl=21.59`，`R120 (62.9M)` 达 `NS A1=69.5%, A2=9, fl=24.00 / EMA A1=69.1%, A2=11, fl=24.50`〔同 `1,920 st` 与 `v25b R120` EMA 几乎重合，按步数落后主因更新密度减半〕；**已按 `USER-f1f89325 / USER-d590f32d` 完成 `gpt-6.2-astra` 全面隐患审计〔无代码 bug，P0 显存已受控，P1 重点盯 `ent_c`/深幕首胜/Critic 尾部，裁决原配置续跑过 `R180/R240`〕并启动每 50 轮训练定量监测（`R200 / R250 / R300...`）**） | **北极星目标（`v41` 满载在跑中：`R160+→R8020 [4.20B]`，已接入每 50 轮精准监测：`R200 / R250 / R300...`）**：按每 50 轮清单（显存 `≥29G` 预警、`ent_c<0.30 & kl_c>0.015` 触发体检、冻结评测、Critic `ev_c`/`bias`、深幕与首胜冲击）对照 `v25b` 追踪 `v41` `R180 / R200 / R240 (3840st 对齐 v25b R240, 125.8M 对齐 v25b R480)`；后期平台期按 Beukman/AlphaDefect 规则无损翻倍 `macro_batch` 并减半 LR。[21:50Z 答复 USER-f1f89325/d590f32d：v25b 曲线拆解、Astra 隐患审计与每 50 轮监测落地](worklog/2026-12-10.md#reply-user-f1f89325-d590f32d) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），验证类 AlphaDefect 小批高频策略刷新 + 关闭中途续打 + Token-Budget 高 MFU + 解耦 Critic + GMAC `SR(λ)` 的零搜索碎心率爬坡。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |
