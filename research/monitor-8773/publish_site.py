@@ -94,6 +94,7 @@ def refresh():
                 row.setdefault(k,v)
         projected.append(run)
     projected = monitor.reconcile_live_and_archived(projected, monitor.load_archived_runs())
+    projected = monitor.stitch_branch_lineage(projected, specs)
     catalog = monitor.load_history_catalog(available_runs=projected)
     curves = monitor.build_public_bundle(projected, available, history_catalog=catalog)
     monitor.write_bundle_atomic(STATE, curves, available)

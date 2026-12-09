@@ -162,6 +162,38 @@ def _masked_forward_kl(
     return (ref_p * (safe_ref_lp - safe_cur_lp)).sum(dim=-1).clamp_min(0.0)
 
 
+@torch.no_grad()
+def _ref_upper_log_probs(
+    ref_teacher: TeacherV2,
+    obs_t: dict[str, torch.Tensor],
+    *,
+    map_max_len: int | None,
+    use_bf16: bool,
+) -> torch.Tensor:
+    """Compute detached FP32 reference upper log-probs in an isolated scope before learner forward."""
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        ref_out = ref_teacher.forward_upper(obs_t, map_max_len=map_max_len)
+    return F.log_softmax(ref_out["logits"].float(), dim=-1)
+
+
+@torch.no_grad()
+def _ref_combat_log_probs(
+    ref_teacher: TeacherV2,
+    pref_t: dict[str, torch.Tensor],
+    inv_t: torch.Tensor,
+    obs_t: dict[str, torch.Tensor],
+    *,
+    map_max_len: int | None,
+    use_bf16: bool,
+) -> torch.Tensor:
+    """Compute detached FP32 reference combat log-probs in an isolated scope before learner forward."""
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        ref_uniq_pref = ref_teacher.encode_prefix(pref_t, map_max_len=map_max_len, need_hidden=False)
+        ref_row_pref = ref_uniq_pref.gather(inv_t)
+        ref_out = ref_teacher.forward_combat_prior(ref_row_pref, obs_t)
+    return F.log_softmax(ref_out["prior_logits"].float(), dim=-1)
+
+
 def scheduled_ref_kl_coef(
     round_idx: int,
     *,
@@ -2138,6 +2170,11 @@ def ppo_update_teacher_stage2(
                     ret_t = torch.from_numpy(ret_np).to(device=device)
                     pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
+                    ref_lp_u: torch.Tensor | None = None
+                    if use_ref_kl:
+                        assert ref_teacher is not None
+                        ref_lp_u = _ref_upper_log_probs(ref_teacher, obs_t, map_max_len=u_map_max, use_bf16=use_bf16)
+
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
                     lmask = out["legal_mask"]
@@ -2155,11 +2192,7 @@ def ppo_update_teacher_stage2(
                         actor_loss = ((p_loss - ent_coef * ent_pg + fl_loss) * (eff_pg_weight * upper_policy_weight)).sum() / pg_denom
                     else:
                         actor_loss = lp_all.new_zeros(())
-                    if use_ref_kl:
-                        assert ref_teacher is not None
-                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            ref_out_u = ref_teacher.forward_upper(obs_t, map_max_len=u_map_max)
-                        ref_lp_u = F.log_softmax(ref_out_u["logits"].float(), dim=-1)
+                    if ref_lp_u is not None:
                         kl_ref_u = _masked_forward_kl(ref_lp_u, lp_all, lmask) * multi
                         actor_loss = actor_loss + (kl_ref_u * (eff_ref_kl * upper_policy_weight)).sum() / kl_denom
                         with torch.no_grad():
@@ -2234,6 +2267,13 @@ def ppo_update_teacher_stage2(
                     searched_t = torch.from_numpy(srch_np).to(device=device)
                     pg_mask = torch.from_numpy(pg_v_np).to(device=device)
 
+                    ref_lp_c: torch.Tensor | None = None
+                    if use_ref_kl:
+                        assert ref_teacher is not None
+                        ref_lp_c = _ref_combat_log_probs(
+                            ref_teacher, pref_t, inv_t, obs_t, map_max_len=p_map_max, use_bf16=use_bf16
+                        )
+
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                         row_pref = uniq_pref.gather(inv_t)
@@ -2289,13 +2329,7 @@ def ppo_update_teacher_stage2(
                         )
                     else:
                         actor_c_loss = lp_all.new_zeros(())
-                    if use_ref_kl:
-                        assert ref_teacher is not None
-                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            ref_uniq_pref = ref_teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
-                            ref_row_pref = ref_uniq_pref.gather(inv_t)
-                            ref_out_c = ref_teacher.forward_combat_prior(ref_row_pref, obs_t)
-                        ref_lp_c = F.log_softmax(ref_out_c["prior_logits"].float(), dim=-1)
+                    if ref_lp_c is not None:
                         kl_ref_c = _masked_forward_kl(ref_lp_c, lp_all, lmask) * multi
                         actor_c_loss = actor_c_loss + (kl_ref_c * eff_ref_kl).sum() / kl_denom
                         with torch.no_grad():
@@ -3157,7 +3191,8 @@ def main() -> None:
     ap.add_argument("--upper-policy-weight", type=float, default=1.5)
     ap.add_argument("--ent-start", type=float, default=0.012)
     ap.add_argument("--ent-end", type=float, default=0.002)
-    ap.add_argument("--ent-decay-rounds", type=int, default=0, help="Entropy decay horizon (0 = --rounds)")
+    ap.add_argument("--ent-decay-start-round", type=int, default=1, help="Absolute round where linear entropy decay begins (1 = legacy R1)")
+    ap.add_argument("--ent-decay-rounds", type=int, default=0, help="Entropy decay horizon from --ent-decay-start-round (0 = --rounds)")
     ap.add_argument("--combat-ent-scale", type=float, default=1.0, help="Multiplier on combat entropy bonus relative to --ent-start/--ent-end (e.g. 0.35)")
     ap.add_argument("--log-floor-start", type=float, default=0.002, help="Initial universal log-floor weight (decays linearly with entropy to --log-floor-end)")
     ap.add_argument("--log-floor-end", type=float, default=0.0, help="Final universal log-floor weight (0.0 = zero steady-state policy bias)")
@@ -3232,6 +3267,8 @@ def main() -> None:
         ap.error("--pure-heart-reward requires --shaping-min-scale 0.0")
     if args.critic_recalib_until_round < 0:
         ap.error("--critic-recalib-until-round must be >= 0")
+    if args.ent_decay_start_round < 1:
+        ap.error("--ent-decay-start-round must be >= 1")
     if not math.isfinite(args.recalib_kl_coef) or args.recalib_kl_coef < 0.0:
         ap.error("--recalib-kl-coef must be finite and non-negative")
     if not math.isfinite(args.ref_kl_coef) or args.ref_kl_coef < 0.0:
@@ -3870,13 +3907,14 @@ def main() -> None:
             teacher.enable_compiled_inference()
             if decoupled_critic and critic is not None:
                 critic.enable_compiled_inference()
-            if ref_teacher is not None:
-                ref_teacher.enable_compiled_inference()
+            # Intentionally keep frozen ref_teacher eager (no Dynamo cache/guard pressure on learner).
 
         nt_p = sum(p.numel() for p in teacher.parameters())
         nt_train_p = sum(p.numel() for p in teacher.parameters() if p.requires_grad)
         nc_train_p = sum(p.numel() for p in critic.parameters() if p.requires_grad) if (decoupled_critic and critic is not None) else 0
         nw_p = sum(p.numel() for p in ctrl.parameters())
+        eff_adam_wd = float(opt_adam.param_groups[0].get("weight_decay", args.weight_decay))
+        eff_muon_wd = float(opt_muon.param_groups[0].get("weight_decay", args.muon_weight_decay)) if opt_muon is not None else 0.0
         if is_main:
             critic_desc = (
                 f"DecoupledCritic={nc_train_p:,} (d={critic_mcfg.d_model},L={critic_mcfg.n_layers},H={critic_mcfg.n_heads}) "
@@ -3889,7 +3927,7 @@ def main() -> None:
                 f"meta={mcfg.card_meta_dim} plan={planned_total_steps/1e6:.1f}M] "
                 f"Actor={nt_train_p:,}/{nt_p:,} (d={mcfg.d_model},L={mcfg.n_layers},H={mcfg.n_heads}) + {critic_desc}+ WMT={nw_p:,} | "
                 f"opt={'SplitMuon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
-                f"micro={args.micro_batch} wd={args.weight_decay:.0e}/{args.muon_weight_decay:.0e} "
+                f"micro={args.micro_batch} wd={eff_adam_wd:.0e}/{eff_muon_wd:.3g} "
                 f"vcoef={args.value_coef:.2f} gae={args.gae_mode} "
                 f"critic={val_owner.value_head.schema_id} shp={annealer.scale:.2f} "
                 f"(a1/a2/a3={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}, "
@@ -4279,7 +4317,7 @@ def main() -> None:
                     for pg in opt_critic_muon.param_groups:
                         pg["lr"] = cur_lr_cm
 
-            prog_ent = min(1.0, float(max(0, r - 1)) / max(1, ent_decay_rounds))
+            prog_ent = min(1.0, max(0.0, float(r - args.ent_decay_start_round) / float(max(1, ent_decay_rounds))))
             cur_ent = args.ent_start + (args.ent_end - args.ent_start) * prog_ent
             cur_combat_ent = cur_ent * args.combat_ent_scale
             cur_log_floor = args.log_floor_start + (args.log_floor_end - args.log_floor_start) * prog_ent
@@ -4291,6 +4329,18 @@ def main() -> None:
                 ref_kl_end=args.ref_kl_end,
                 total_rounds=args.rounds,
             )
+            if (
+                ref_teacher is not None
+                and not in_critic_recalib
+                and args.ref_kl_coef == 0.0
+                and (args.ref_kl_end is None or args.ref_kl_end == 0.0)
+            ):
+                ref_teacher = None
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                if is_main:
+                    print(f"[Wave-WMT Stage2] released frozen ref_teacher before R{r} (Stage-2 ref_kl=0.0)", flush=True)
             t_upd = ppo_update_teacher_stage2(
                 teacher, opt_adam, opt_muon,
                 round_prefixes=pbank.round_prefixes,

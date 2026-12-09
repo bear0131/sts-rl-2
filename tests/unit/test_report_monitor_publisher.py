@@ -341,6 +341,139 @@ class TestReportMonitorPublisher(unittest.TestCase):
         encoded = json.dumps(bundle, ensure_ascii=False, allow_nan=False)
         self.assertGreater(len(encoded), 100000)
 
+    def test_stitch_branch_lineage_rebases_totals_idempotently_and_multihop(self) -> None:
+        from tools.report_monitor_publisher import stitch_branch_lineage
+
+        parent = {
+            "run_id": "v35",
+            "label": "Parent v35",
+            "branch_round": 0,
+            "branch_step": 0,
+            "rows": [
+                {
+                    "rollout_round": r,
+                    "global_timesteps": r * 100,
+                    "training_source": "v35",
+                    "v2/completed_total": r * 10,
+                    "v2/heart_wins_total": r,
+                    "v2/truncated_total": 0,
+                    "game/floor_mean": 10.0 + r,
+                }
+                for r in range(1, 5)
+            ],
+        }
+        child = {
+            "run_id": "v35c",
+            "label": "Child v35c",
+            "branch_round": 3,
+            "branch_step": 300,
+            "rows": [
+                {
+                    "rollout_round": 4,
+                    "global_timesteps": 400,
+                    "training_source": "v35c",
+                    "v2/completed_total": 12,
+                    "v2/heart_wins_total": 2,
+                    "v2/truncated_total": 1,
+                    "game/floor_mean": 44.0,
+                },
+                {
+                    "rollout_round": 5,
+                    "global_timesteps": 500,
+                    "training_source": "v35c",
+                    "v2/completed_total": 25,
+                    "v2/heart_wins_total": 4,
+                    "v2/truncated_total": 1,
+                    "game/floor_mean": 45.0,
+                },
+            ],
+        }
+        grandchild = {
+            "run_id": "v35d",
+            "label": "Grandchild v35d",
+            "branch_round": 4,
+            "branch_step": 400,
+            "rows": [
+                {
+                    "rollout_round": 5,
+                    "global_timesteps": 500,
+                    "training_source": "v35d",
+                    "v2/completed_total": 15,
+                    "v2/heart_wins_total": 3,
+                    "v2/truncated_total": 0,
+                    "game/floor_mean": 46.0,
+                }
+            ],
+        }
+        specs = (
+            {"run_id": "v35d", "parent_run_id": "v35c"},
+            {"run_id": "v35c", "parent_run_id": "v35"},
+            {"run_id": "v35"},
+        )
+        out = {r["run_id"]: r for r in stitch_branch_lineage([grandchild, child, parent], specs)}
+        c_rows = out["v35c"]["rows"]
+        self.assertEqual([r["rollout_round"] for r in c_rows], [1, 2, 3, 4, 5])
+        self.assertEqual(out["v35c"]["branch_round"], 3)
+        self.assertEqual(out["v35c"]["branch_step"], 300)
+        # R1..R3 from parent (total=30, hw=3); R4..R5 rebased cleanly (+30, +3)
+        self.assertEqual([r["v2/completed_total"] for r in c_rows], [10, 20, 30, 42, 55])
+        self.assertEqual([r["v2/heart_wins_total"] for r in c_rows], [1, 2, 3, 5, 7])
+        self.assertEqual([r["v2/truncated_total"] for r in c_rows], [0, 0, 0, 1, 1])
+        self.assertTrue(all(r["training_source"] == "v35c" for r in c_rows))
+        # Multi-hop grandchild inherits R1..R3 (v35) + R4 (v35c) + R5 (v35d)
+        g_rows = out["v35d"]["rows"]
+        self.assertEqual([r["rollout_round"] for r in g_rows], [1, 2, 3, 4, 5])
+        self.assertEqual([r["v2/completed_total"] for r in g_rows], [10, 20, 30, 42, 57])
+        self.assertEqual(g_rows[3]["game/floor_mean"], 44.0)
+        self.assertEqual(g_rows[4]["game/floor_mean"], 46.0)
+        # Idempotent: calling twice MUST NOT double-count cumulative totals
+        out2 = {r["run_id"]: r for r in stitch_branch_lineage(list(out.values()), specs)}
+        self.assertEqual(out2["v35c"]["rows"], c_rows)
+        self.assertEqual(out2["v35d"]["rows"], g_rows)
+
+    def test_fetch_beijing_inventory_supports_forked_run_starting_after_round_1(self) -> None:
+        from unittest import mock
+        from tools.report_monitor_publisher import fetch_beijing_inventory
+
+        spec = {
+            "run_id": "v35c_test",
+            "directory": "/tmp/fake_v35c",
+            "python": "/usr/bin/python3",
+            "native_dir": "/tmp/build",
+        }
+        projected = {
+            "run_id": "v35c_test",
+            "label": "v35c",
+            "ascension": 20,
+            "ranks": [{"rank": i, "alive": True, "saved_round": 495} for i in range(4)],
+            "rows": [
+                {"rollout_round": 481, "global_timesteps": 1008730112},
+                {"rollout_round": 495, "global_timesteps": 1038090240},
+            ],
+        }
+        fake_inv = {
+            "captured_at": 1796780000.0,
+            "rows": [
+                {"rank": 0, "slot": 0, "floor": 35, "hp": 50, "max_hp": 80, "gold": 120,
+                 "keys": 2, "current_return": 0.0, "actions": 200, "terminal": False,
+                 "deck": [["Strike", 0], ["Bash", 1]],
+                 "relics": ["Burning Blood"]},
+            ],
+            "catalog": {"cards": {}, "relics": {}},
+        }
+        fake_proc = mock.Mock(
+            returncode=0,
+            stdout=gzip.compress(json.dumps(fake_inv).encode("utf-8")),
+        )
+        with mock.patch("tools.report_monitor_publisher.subprocess.run", return_value=fake_proc):
+            inv = fetch_beijing_inventory(spec, projected, max_rows=32)
+        self.assertIsNotNone(inv)
+        assert inv is not None
+        self.assertEqual(inv["rollout_round"], 495)
+        self.assertEqual(inv["global_step"], 1038090240)
+        self.assertEqual(projected["rows"][1]["v2/inventory_slots"], 1)
+        self.assertEqual(projected["rows"][1]["v2/inventory_floor"], 35.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,7 @@ _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]
 DEFAULT_BEIJING_RUNS = (
     {
         "run_id": "stage2_ddp4_v35c_from_r480_pureheart_refkl_262k",
+        "parent_run_id": "stage2_ddp4_v35_600m_4L_4096e_64k_ep1_mri_sr125",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35c_from_r480_pureheart_refkl_262k",
         "label": "北京 v35c R480直切纯心脏 4L+262k+冻结R480教师KL保策略",
         "short_name": "北京 v35c 纯心脏+R480教师",
@@ -66,6 +67,7 @@ DEFAULT_BEIJING_RUNS = (
     },
     {
         "run_id": "stage2_ddp4_v35b_from_r480_smooth_pureheart_262k",
+        "parent_run_id": "stage2_ddp4_v35_600m_4L_4096e_64k_ep1_mri_sr125",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v35b_from_r480_smooth_pureheart_262k",
         "label": "北京 v35b R480连续平滑退火(R496停)",
         "short_name": "北京 v35b(停)",
@@ -346,7 +348,11 @@ def fetch_beijing_inventory(
     """Extract sanitized on-demand deck/relic inventory snapshot for the latest committed checkpoint."""
     ranks = projected.get("ranks") or []
     saved = min((int(r.get("saved_round") or 0) for r in ranks), default=0)
-    if saved <= 0 or saved > len(projected.get("rows") or []):
+    saved_row = next(
+        (r for r in (projected.get("rows") or []) if int(r.get("rollout_round") or 0) == saved),
+        None,
+    )
+    if saved <= 0 or saved_row is None:
         return None
     world = len(ranks)
     preload = f"export LD_PRELOAD={shlex.quote(run_spec['native_preload'])}\n" if run_spec.get("native_preload") else ""
@@ -374,8 +380,7 @@ def fetch_beijing_inventory(
     data = json.loads(gzip.decompress(proc.stdout))
     all_rows = data["rows"]
     means = inventory_means(all_rows)
-    if 0 < saved <= len(projected["rows"]) and projected["rows"][saved - 1]["rollout_round"] == saved:
-        projected["rows"][saved - 1].update({"v2/inventory_" + k: v for k, v in means.items()})
+    saved_row.update({"v2/inventory_" + k: v for k, v in means.items()})
     # Sort so highest-floor & live runs appear first, then cap row count for fast web loading
     sampled = sorted(
         all_rows,
@@ -389,7 +394,7 @@ def fetch_beijing_inventory(
             "run_id": projected["run_id"],
             "label": f"A{projected['ascension']} · {projected['label']}",
             "rollout_round": saved,
-            "global_step": projected["rows"][saved - 1]["global_timesteps"],
+            "global_step": saved_row["global_timesteps"],
             "captured_at": data["captured_at"],
             "updated_at": now,
             "present_ranks": list(range(world)),
@@ -1196,6 +1201,86 @@ def load_history_catalog(
     return catalog
 
 
+def stitch_branch_lineage(
+    runs: list[dict],
+    run_specs: tuple[dict, ...] = DEFAULT_BEIJING_RUNS,
+) -> list[dict]:
+    """Prepend parent lineage rows (R1..branch_round) onto forked runs and rebase cumulative counters.
+
+    Idempotent: runs whose rows already begin at rollout_round == 1 are returned untouched.
+    Supports multi-hop forks recursively with cycle protection.
+    """
+    parent_map: dict[str, str] = {
+        str(spec["run_id"]): str(spec["parent_run_id"])
+        for spec in run_specs
+        if spec.get("run_id") and spec.get("parent_run_id")
+    }
+    for run in runs:
+        if run.get("run_id") and run.get("parent_run_id"):
+            parent_map.setdefault(str(run["run_id"]), str(run["parent_run_id"]))
+
+    by_id: dict[str, dict] = {str(r["run_id"]): r for r in runs if r.get("run_id")}
+    resolved: dict[str, dict] = {}
+    visiting: set[str] = set()
+    _CUM_KEYS = ("v2/completed_total", "v2/heart_wins_total", "v2/truncated_total")
+
+    def _resolve(rid: str) -> dict:
+        if rid in resolved:
+            return resolved[rid]
+        run = by_id[rid]
+        if rid in visiting:
+            return run
+        rows = run.get("rows") or []
+        parent_id = parent_map.get(rid)
+        if not rows or not parent_id or parent_id not in by_id or parent_id == rid:
+            resolved[rid] = run
+            return run
+        first_r = int(rows[0].get("rollout_round") or 0)
+        if first_r <= 1:
+            resolved[rid] = run
+            return run
+        declared_br = int(run.get("branch_round") or 0)
+        fork_r = declared_br if (0 < declared_br < first_r) else (first_r - 1)
+        visiting.add(rid)
+        try:
+            parent = _resolve(parent_id)
+        finally:
+            visiting.discard(rid)
+        parent_rows = parent.get("rows") or []
+        prefix = sorted(
+            (dict(r, training_source=rid) for r in parent_rows if 1 <= int(r.get("rollout_round") or 0) <= fork_r),
+            key=lambda r: int(r["rollout_round"]),
+        )
+        if (
+            len(prefix) != fork_r
+            or int(prefix[0]["rollout_round"]) != 1
+            or int(prefix[-1]["rollout_round"]) != fork_r
+        ):
+            resolved[rid] = run
+            return run
+        base_last = prefix[-1]
+        tail: list[dict] = []
+        for r in rows:
+            nr = dict(r)
+            for k in _CUM_KEYS:
+                if k in nr and nr[k] is not None:
+                    base_val = base_last.get(k)
+                    if base_val is None:
+                        nr.pop(k, None)
+                    else:
+                        nr[k] = int(nr[k]) + int(base_val)
+            tail.append(nr)
+        stitched = dict(run)
+        stitched["rows"] = prefix + tail
+        stitched["branch_round"] = fork_r
+        if base_last.get("global_timesteps") is not None:
+            stitched["branch_step"] = int(base_last["global_timesteps"])
+        resolved[rid] = stitched
+        return stitched
+
+    return [_resolve(str(r["run_id"])) if r.get("run_id") else r for r in runs]
+
+
 def select_default_run(runs: list[dict]) -> dict:
     """Pick latest-started running training; fall back to latest-started archived training."""
     if not runs:
@@ -1276,6 +1361,7 @@ def collect_live_bundle(
                 inventories[proj["run_id"]] = inv
         projected_runs.append(proj)
     projected_runs = reconcile_live_and_archived(projected_runs, load_archived_runs())
+    projected_runs = stitch_branch_lineage(projected_runs, run_specs)
     catalog = load_history_catalog(available_runs=projected_runs)
     curves = build_public_bundle(projected_runs, inventories, history_catalog=catalog)
     return curves, inventories
