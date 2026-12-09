@@ -190,3 +190,29 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         data["journal"] = [j1, dict(j2, round=483, global_timesteps=483 * steps)]
         with self.assertRaisesRegex(ValueError, "Missing"):
             project(ref, data)
+
+    def test_explicit_muon_lr_works_before_history_and_overrides_stale_args(self):
+        ref = {"run_id": "v35e_fork", "label": "Fork", "ascension": 20}
+        steps = 4 * 1024 * 512
+        j1 = {
+            "round": 481, "global_timesteps": 481 * steps, "col_s": 19.0, "upd_s": 31.0, "n_steps": 8,
+            "ep_n": 3200, "ep_fl": 44.3, "ep_a1": 3000, "ep_a2": 2400, "ep_a3": 850, "ep_hw": 120, "ep_tr": 0,
+            "ev_u": 0.72, "ev_c": 0.93, "ev_e": 0.72, "ent_u": 0.09, "ent_c": 0.33,
+            "approx_kl": 0.0029, "clip_frac": 0.02, "grad_norm": 0.78, "lr": 2.3e-4, "muon_lr": 9.2e-4,
+        }
+        # Case 1: forked run before history.json exists (args lacks no_muon/lr_teacher/muon_lr)
+        data = {
+            "name": "v35e_fork", "world": 4, "active": [0, 1, 2, 3], "saved": 0, "committed": 0,
+            "history": {"world_size": 4, "args": {"out_dir": "/tmp/v35e_fork", "w_max": 0, "num_envs": 1024, "horizon": 512}, "rounds": [], "evals": []},
+            "journal": [j1], "tail": [], "profiles": [], "devices": {},
+        }
+        out = project(ref, data)
+        self.assertAlmostEqual(out["rows"][0]["v2/stage2_muon_lr"], 9.2e-4)
+        # Case 2: explicit muon_lr overrides stale R1 history.json args ratio (0.0011/0.00028 != 4.0)
+        data["history"]["args"].update(no_muon=False, lr_teacher=0.00028, muon_lr=0.0011)
+        out2 = project(ref, data)
+        self.assertAlmostEqual(out2["rows"][0]["v2/stage2_muon_lr"], 9.2e-4)
+        # Case 3: explicit muon_lr == 0.0 (--no-muon) omits v2/stage2_muon_lr even if stale args exist
+        data["journal"] = [dict(j1, muon_lr=0.0)]
+        out3 = project(ref, data)
+        self.assertNotIn("v2/stage2_muon_lr", out3["rows"][0])

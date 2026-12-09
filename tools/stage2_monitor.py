@@ -1,6 +1,7 @@
 """Project Stage 2 pure-PPO history and intervening console rounds onto 8773."""
 import inspect
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -227,7 +228,12 @@ def project(ref, data):
                     "c_pref_s", "c_u_s", "c_c_s", "c_e_s", "eta", "nodes", "pct_zero", "w_qft", "s_adv", "c_dist"):
             if key in point:
                 row["v2/stage2_" + key] = point[key]
-        if (n in precise_rounds and not args.get("no_muon", True)
+        if "muon_lr" in point and point["muon_lr"] is not None:
+            raw_muon_lr = point["muon_lr"]
+            if (isinstance(raw_muon_lr, (int, float)) and not isinstance(raw_muon_lr, bool)
+                    and math.isfinite(raw_muon_lr) and raw_muon_lr > 0):
+                row["v2/stage2_muon_lr"] = float(raw_muon_lr)
+        elif (n in precise_rounds and not args.get("no_muon", True)
                 and args.get("lr_teacher") and args.get("muon_lr") is not None and "lr" in point):
             row["v2/stage2_muon_lr"] = point["lr"] * args["muon_lr"] / args["lr_teacher"]
         if n in evals:

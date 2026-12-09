@@ -4356,6 +4356,22 @@ def main() -> None:
             if opt_muon is not None:
                 for pg in opt_muon.param_groups:
                     pg["lr"] = cur_lr_m
+            eff_adam_lrs = [float(pg["lr"]) for pg in opt_adam.param_groups]
+            eff_muon_lrs = [float(pg["lr"]) for pg in opt_muon.param_groups] if opt_muon is not None else []
+            cur_lr_m_eff = eff_muon_lrs[0] if eff_muon_lrs else 0.0
+            if is_main and r == start_round:
+                eff_adam_wds = [float(pg.get("weight_decay", 0.0)) for pg in opt_adam.param_groups]
+                eff_muon_wds = (
+                    [float(pg.get("weight_decay", 0.0)) for pg in opt_muon.param_groups]
+                    if opt_muon is not None
+                    else []
+                )
+                print(
+                    f"[Wave-WMT Stage2 Opt R{r:03d}] lr_scale={lr_scale:.6f} "
+                    f"adam_lr={eff_adam_lrs} adam_wd={eff_adam_wds} "
+                    f"muon_lr={eff_muon_lrs} muon_wd={eff_muon_wds}",
+                    flush=True,
+                )
             if decoupled_critic and opt_critic_adam is not None:
                 cur_lr_c = args.lr_critic * lr_scale
                 cur_lr_cm = args.muon_lr_critic * lr_scale
@@ -4571,7 +4587,9 @@ def main() -> None:
                     "round": r, "global_timesteps": int(prior_steps + (r - resume_start_round + 1) * steps_per_round),
                     "col_s": t_col, "upd_s": t_upd_s,
                     "c_enc_s": c_enc_s, "c_gpu_s": c_gpu_s, "c_step_s": c_step_s,
-                    "lr": cur_lr_t, "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
+                    "lr": cur_lr_t, "muon_lr": cur_lr_m_eff, "lr_scale": float(lr_scale),
+                    "adam_group_lrs": eff_adam_lrs, "muon_group_lrs": eff_muon_lrs,
+                    "ent_coef": cur_ent, "combat_ent_coef": cur_combat_ent,
                     "pg_weight": cur_pg_weight, "ref_kl_coef": cur_ref_kl, "in_critic_recalib": bool(in_critic_recalib),
                     "ema_updates": teacher_ema.updates if teacher_ema is not None else 0,
                     "shaping_scale": annealer.scale,
