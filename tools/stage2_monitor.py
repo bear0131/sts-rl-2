@@ -136,6 +136,16 @@ def console_round(line):
     ):
         if key in fields:
             point.update(zip(names, map(float, fields[key].split("/")), strict=True))
+    if "| mid(" in line:
+        mid_body = line.partition("| mid(")[2].partition(")")[0]
+        if m_mhw := re.search(r"\bhw=(\d+)\b", mid_body):
+            point["mid_ep_hw"] = int(m_mhw[1])
+            if "ep_hw" in point:
+                point["total_ep_hw"] = int(point["ep_hw"]) + int(m_mhw[1])
+        if m_pool := re.search(r"\bpool=(\d+)/(\d+)/(\d+)\b", mid_body):
+            point["pool_a2"] = int(m_pool[1])
+            point["pool_a3"] = int(m_pool[2])
+            point["pool_a4"] = int(m_pool[3])
     return point
 
 
@@ -241,6 +251,7 @@ def project(ref, data):
                     "ev_sym_u", "ev_sym_c", "ev_sym_e", "u_adv_scale", "c_adv_scale", "u_adv_std", "c_adv_std",
                     "dist_mean_mae", "tgt_hw_mass", "pred_hw_mass", "tgt_mid_mass", "pred_mid_mass",
                     "hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid",
+                    "mid_ep_hw", "total_ep_hw", "mid_row_frac", "pool_a2", "pool_a3", "pool_a4",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
                     "shaping_a1", "shaping_a2", "shaping_a3", "shaping_fl", "shaping_key",
