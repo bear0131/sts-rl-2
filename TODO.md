@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-9a928f8d-89e0-4fc0-9a59-8a46ecbffead** · [用户留言](worklog/2026-12-09.md#user-9a928f8d-89e0-4fc0-9a59-8a46ecbffead)
+
+> alphadefect 项目使用了专门的战斗训练。有没有和我们设计相近的训练项目可以作为参考，看一下总训练步数？
+
 **USER-c1ca90e7-cf16-4d00-ae37-a1bb41c79bc0** · [用户留言](worklog/2026-12-09.md#user-c1ca90e7-cf16-4d00-ae37-a1bb41c79bc0)
 
 > alphadefect 项目使用了专门的战斗训练。有没有和我们设计相近的训练项目可以作为参考，看一下总训练步数？
