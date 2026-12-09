@@ -88,11 +88,11 @@ def _broadcast_module(mod: nn.Module, src: int = 0) -> None:
 
 
 @torch.no_grad()
-def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) -> None:
-    """Coalesced FP32 gradient averaging across DDP ranks (safe for partially-unused params)."""
-    if world_size <= 1:
+def _sync_modules_grads(mods: list[nn.Module], device: torch.device, world_size: int) -> None:
+    """Coalesced FP32 gradient averaging across DDP ranks for one or more modules in a single collective."""
+    if world_size <= 1 or not mods:
         return
-    params = [p for p in mod.parameters() if p.requires_grad]
+    params = [p for mod in mods for p in mod.parameters() if p.requires_grad]
     if not params:
         return
     present = torch.tensor([1 if p.grad is not None else 0 for p in params], device=device, dtype=torch.int32)
@@ -111,6 +111,11 @@ def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) ->
     dist.all_reduce(flat, op=dist.ReduceOp.AVG)
     for p, g_avg in zip(active, torch._utils._unflatten_dense_tensors(flat, grads_fp32)):
         p.grad.copy_(g_avg.to(dtype=p.grad.dtype))
+
+
+def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) -> None:
+    """Coalesced FP32 gradient averaging across DDP ranks (safe for partially-unused params)."""
+    _sync_modules_grads([mod], device, world_size)
 
 
 def _global_mean_l1_l2(
@@ -602,14 +607,15 @@ def _chunk_upper_indices(
         return []
     if (not respect_32g_caps) or mb_size <= 512:
         return [g_upper[s0 : s0 + mb_size] for s0 in range(0, len(g_upper), mb_size)]
-    max_short = min(mb_size, 1024)
+    max_mid = min(mb_size, 1024)
+    max_short = min(mb_size, 2048)
     chunks: list[list[int]] = []
     cur: list[int] = []
     cur_max_t = 0
     for row_i in g_upper:
         t_len = upper_seq_lens[row_i]
         next_t = t_len if t_len > cur_max_t else cur_max_t
-        eff_cap = 512 if next_t > 115 else max_short
+        eff_cap = 512 if next_t > 115 else (max_mid if next_t > 75 else max_short)
         if cur and len(cur) >= eff_cap:
             chunks.append(cur)
             cur = [row_i]
@@ -648,11 +654,20 @@ def _chunk_combat_indices(
         s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
         next_u = cur_u + (1 if pref != last_pref else 0)
         next_s = s_len if s_len > cur_max_s else cur_max_s
-        eff_cap = (
-            512 if next_s > 155
-            else (640 if next_s > 125 else (768 if (next_s > 105 or next_u > 220) else mb_size))
-        )
-        if cur and len(cur) >= min(eff_cap, row_cap):
+        if next_s > 155:
+            eff_cap = 512
+        elif next_s > 125:
+            eff_cap = 640
+        elif next_s > 105:
+            eff_cap = 768
+        else:
+            s_eff = 32 if next_s < 32 else next_s
+            eff_cap = min(mb_size, max(768, 131072 // s_eff))
+        # Also bound total unique-prefix encode_prefix tokens (next_u * s_eff <= 81,920)
+        # so short Act 1/2 row-shuffled batches saturate 1536-2048 rows for high MFU while
+        # long Act 3/4 unique-prefix batches never spike activation VRAM.
+        uniq_over = (next_u * (32 if next_s < 32 else next_s)) > 81920
+        if cur and (len(cur) >= min(eff_cap, row_cap) or uniq_over):
             chunks.append(cur)
             cur = [row_i]
             cur_u = 1
@@ -740,6 +755,8 @@ def _eval_deferred_exit_records(
     device: torch.device,
     use_bf16: bool,
     micro_batch: int = 1024,
+    combat_micro_batch: int | None = None,
+    respect_32g_caps: bool = True,
     val_probs_buf: np.ndarray | None = None,
 ) -> None:
     """Batch-evaluate all rollout PHASE_EXIT_ANCHOR rows once per round instead of syncing every step."""
@@ -754,10 +771,27 @@ def _eval_deferred_exit_records(
         axis=0,
     )
     compact_map = bool(getattr(teacher, "compact_map_prefix", False))
-    order = np.argsort(pref_refs, kind="mergesort")
+    if flat_pref_obs:
+        n_prefixes = int(next(iter(flat_pref_obs.values())).shape[0])
+        flat_pref_map = (
+            np.full(n_prefixes, 2, dtype=np.int32)
+            if compact_map
+            else (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
+        )
+        pref_s_lens = (1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + flat_pref_map).astype(np.int32).tolist()
+    else:
+        pref_s_lens = []
+    pref_arr_list = pref_refs.tolist()
+    order_e = sorted(
+        range(len(pref_arr_list)),
+        key=lambda i: ((min(pref_s_lens[pref_arr_list[i]], 4095) if pref_s_lens else 0) << 20) | pref_arr_list[i],
+    )
     chunk_sz = max(1, int(micro_batch))
-    for s0 in range(0, len(order), chunk_sz):
-        idx = order[s0 : s0 + chunk_sz]
+    eff_c_mb = min(chunk_sz, int(combat_micro_batch)) if combat_micro_batch is not None else chunk_sz
+    for chunk in _chunk_combat_indices(
+        order_e, pref_arr_list, pref_s_lens, chunk_sz, eff_c_mb, respect_32g_caps=respect_32g_caps
+    ):
+        idx = np.asarray(chunk, dtype=np.intp)
         obs_np = _gather_flat_obs_np(flat_obs, idx)
         sub_refs = pref_refs[idx]
         uniq_refs, inv_raw = np.unique(sub_refs, return_inverse=True)
@@ -882,6 +916,8 @@ def _eval_deferred_critic_rollout(
             device=device,
             use_bf16=use_bf16,
             micro_batch=chunk_u,
+            combat_micro_batch=eff_combat_mb,
+            respect_32g_caps=respect_32g_caps,
             val_probs_buf=val_probs_buf,
         )
 
@@ -2592,20 +2628,30 @@ def ppo_update_teacher_stage2(
                 assert critic is not None
                 t0 = time.perf_counter()
                 if g_upper:
+                    def _prep_c_upper(chunk: list[int]):
+                        idx_arr = np.asarray(chunk, dtype=np.intp)
+                        obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
+                        u_map_max = None if all_compact_map else max(1, int(flat_upper_map_lens[idx_arr].max()))
+                        return (
+                            len(chunk), u_map_max, obs_np, flat_upper_ret[idx_arr],
+                            flat_upper_ret_dist[idx_arr] if flat_upper_ret_dist is not None else None,
+                        )
+
                     u_c_chunks = _chunk_upper_indices(
                         g_upper, upper_seq_lens, micro_batch, respect_32g_caps=respect_32g_caps
                     )
-                    for chunk in u_c_chunks:
-                        idx_arr = np.asarray(chunk, dtype=np.intp)
-                        obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
-                        u_map_max = max(1, int(flat_upper_map_lens[idx_arr].max()))
+                    uc_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(u_c_chunks) > 1) else None
+                    uc_fut = uc_pool.submit(_prep_c_upper, u_c_chunks[0]) if uc_pool is not None else None
+                    for ui, chunk in enumerate(u_c_chunks):
+                        if uc_fut is not None:
+                            prepped = uc_fut.result()
+                            uc_fut = uc_pool.submit(_prep_c_upper, u_c_chunks[ui + 1]) if (uc_pool is not None and ui + 1 < len(u_c_chunks)) else None
+                        else:
+                            prepped = _prep_c_upper(chunk)
+                        B_cu, u_map_max, obs_np, ret_np, ret_dist_np = prepped
                         obs_t = _to_device_dict(obs_np, device)
-                        ret_t = torch.from_numpy(flat_upper_ret[idx_arr]).to(device=device)
-                        ret_dist_t = (
-                            torch.from_numpy(flat_upper_ret_dist[idx_arr]).to(device=device)
-                            if flat_upper_ret_dist is not None
-                            else None
-                        )
+                        ret_t = torch.from_numpy(ret_np).to(device=device)
+                        ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                             out_v = critic.forward_upper(obs_t, map_max_len=u_map_max)
                         v_loss_raw = (
@@ -2617,31 +2663,42 @@ def ppo_update_teacher_stage2(
                         (v_loss.sum() / vf_denom).backward()
                         with torch.no_grad():
                             m_gpu["u_vf"] += v_loss.sum()
-                            m_gpu["cnt_u"] += float(len(chunk))
+                            m_gpu["cnt_u"] += float(B_cu)
                 t_upper_s += time.perf_counter() - t0
 
                 t0 = time.perf_counter()
                 if g_combat and eff_c_vcoef > 0.0:
-                    c_v_chunks = _chunk_combat_indices(
-                        g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                        respect_32g_caps=respect_32g_caps,
-                    )
-                    for chunk in c_v_chunks:
+                    def _prep_c_combat(chunk: list[int]):
                         idx_arr = np.asarray(chunk, dtype=np.intp)
                         obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
                         pref_refs = flat_combat_pref[idx_arr]
                         uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
                         pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
-                        p_map_max = max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                        p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                        return (
+                            len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                            flat_combat_ret[idx_arr],
+                            flat_combat_ret_dist[idx_arr] if flat_combat_ret_dist is not None else None,
+                        )
+
+                    c_v_chunks = _chunk_combat_indices(
+                        g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
+                        respect_32g_caps=respect_32g_caps,
+                    )
+                    cc_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(c_v_chunks) > 1) else None
+                    cc_fut = cc_pool.submit(_prep_c_combat, c_v_chunks[0]) if cc_pool is not None else None
+                    for ci, chunk in enumerate(c_v_chunks):
+                        if cc_fut is not None:
+                            prepped = cc_fut.result()
+                            cc_fut = cc_pool.submit(_prep_c_combat, c_v_chunks[ci + 1]) if (cc_pool is not None and ci + 1 < len(c_v_chunks)) else None
+                        else:
+                            prepped = _prep_c_combat(chunk)
+                        B_cc, obs_np, pref_np, inv_np, p_map_max, ret_np, ret_dist_np = prepped
                         obs_t = _to_device_dict(obs_np, device)
                         pref_t = _to_device_dict(pref_np, device)
-                        inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
-                        ret_t = torch.from_numpy(flat_combat_ret[idx_arr]).to(device=device)
-                        ret_dist_t = (
-                            torch.from_numpy(flat_combat_ret_dist[idx_arr]).to(device=device)
-                            if flat_combat_ret_dist is not None
-                            else None
-                        )
+                        inv_t = torch.from_numpy(inv_np).to(device=device)
+                        ret_t = torch.from_numpy(ret_np).to(device=device)
+                        ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                             uniq_pref = critic.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                             row_pref = uniq_pref.gather(inv_t)
@@ -2655,7 +2712,7 @@ def ppo_update_teacher_stage2(
                         (v_loss.sum() / vf_denom).backward()
                         with torch.no_grad():
                             m_gpu["c_vf"] += v_loss.sum()
-                            m_gpu["cnt_c"] += float(len(chunk))
+                            m_gpu["cnt_c"] += float(B_cc)
                 t_combat_s += time.perf_counter() - t0
 
             # 3. Exit Anchor microbatches (Critic only!)
@@ -2703,11 +2760,14 @@ def ppo_update_teacher_stage2(
 
             t0 = time.perf_counter()
             if world_size > 1:
+                sync_mods: list[nn.Module] = []
                 if not skip_actor_step:
-                    _sync_module_grads(teacher, device, world_size)
+                    sync_mods.append(teacher)
                 if decoupled:
                     assert critic is not None
-                    _sync_module_grads(critic, device, world_size)
+                    sync_mods.append(critic)
+                if sync_mods:
+                    _sync_modules_grads(sync_mods, device, world_size)
             t_sync_s += time.perf_counter() - t0
 
             t0 = time.perf_counter()

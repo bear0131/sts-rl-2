@@ -2,18 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-28797231-89c1-48e8-9ecd-8c733930b51a** · [用户留言](worklog/2026-12-10.md#user-28797231-89c1-48e8-9ecd-8c733930b51a)
-
-> 你得核查一下各种项目的一轮 rollout 多少次更新，我感觉这个每rollout更新频次很高
-
-**USER-530a523c-09e7-40b2-a9bb-7877e2a30424** · [用户留言](worklog/2026-12-10.md#user-530a523c-09e7-40b2-a9bb-7877e2a30424)
-
-> 另外之后先暂时不要启用中途续打，并且尽可能把 mfu 往上拉一拉
-
-**USER-12704963-f2af-4661-b1f0-828649f91007** · [用户留言](worklog/2026-12-10.md#user-12704963-f2af-4661-b1f0-828649f91007)
-
-> 尝试一下类似于 alphadefect 的小 batchsize 设计
-
 （当前无待回复留言）
 
 ## 训练与工程待办
@@ -22,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**按 `USER-26b23d5e` 暂不设 `600M` 步数上限，优先把免退火静态 `25:1` 奖励 shape 跑好**；严守 `horizon >= 512`、`ppo_epochs = 1`；**`v39` 在完成 `R30` 独立种子评测〔`NS A1=48.4%, A2=2, fl=20.39` / `EMA A1=47.7%, A2=3, fl=20.14`〕后于 `R35` 因禁用 32G 分块护栏触发 OOM 留档停机；经 `gpt-6.2-astra` 复审 `GO`，补齐 `wmt_stage2.py` 全链路 32G 护栏〔含 exit-anchor 分块〕与冷启动 `get_reward_preset` 变量修复后，于 `19:25Z` 干净从 `R1` 启动现役新主线 `v40` (`PID=873345`, `runs/stage2_ddp4_v40_static25_gmac_decoupled_32st_hlfix_mid125_2000r`)**：`DecoupledCritic (4L384, lr=2.4e-4/9.6e-4, vcoef=1.0)` + Actor `1.6e-4/6.4e-4` + GMAC `SR(λ)` + `static_heart25` + `EMA-L1` + `HLGaussHead` 冷启动修复〔`R1 u_vf/c_vf=1.68/1.32, Critic gn=0.38`〕+ **`--macro-batch 16384 (32st/r = 15.3 st/1M)` + `--lr-warmup-rounds 5`** + `--no-group-by-prefix` + `--mid-start-frac 0.125 (uses=2)` + `--eval-seed 900000000001` + `--micro-batch 1024 --combat-micro-batch 1024` 全链路 32G 护栏 + `expandable_segments:True`；`R1` 实测四卡显存仅 **`7.8–8.7 GiB / 31.8 GiB`**，稳态 `R2` 冒烟 `col=28.2s / upd=75.1s`，公开监控站已切至 `v40`） | **北极星目标（`v40` 在跑中：`R1..R2015 [4.23B]`，`DecoupledCritic 4L384, H=512, ep=1, 32st, warmup=5r, HLfix, grp_slot=False, mid=12.5%, uses=2`）**：按 `50 min` 巡检双维对照（同环境步 & 同墙钟）追踪 `v40` `R15/R30/R45/R60/R120+` 独立种子冻结评测、Act 3/4 长牌组显存余量，以及首场碎心时的 Actor 单步 `mmax / kl_c` 与 Act 1/2 基本功保持。[19:30Z 巡检：v39 R35 OOM 根因处置、全链路 32G 护栏与 v40 上线回执](worklog/2026-12-10.md#patrol-2026-12-10-0308bjt-v39-oom-v40-launch) · [18:48Z 答复 USER-ea53069b：起步差距两项根因与 HLGaussHead 冷启动修复](worklog/2026-12-10.md#reply-user-ea53069b) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），验证解耦 Critic + GMAC `SR(λ)` + 32 步跨局行打散 + `HLGaussHead` 冷启动修复 + `12.5%` 中途池整套组合在高频碎心期守住 Act 1/2 基本功并持续推高零搜索碎心率。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**按 `USER-26b23d5e` 暂不设 `600M` 步数上限，优先把免退火静态 `25:1` 奖励 shape 跑好**；严守 `horizon >= 512`、`ppo_epochs = 1`；**按 `USER-12704963 / USER-530a523c / USER-28797231` 核查 AlphaDefect（`arXiv:2611.31076v2` Table 9）及经典 PPO 项目每轮 rollout 更新次数〔主流 `8–16` 步〕，落地三项 100% 数学等价 MFU 改造〔Token-Budget 动态 32G 分块 + 合并 Actor/Critic 梯度同步 + Critic 异步预取，更新提速 `+49.2%`，Act 4 `s=180` 压测 `3.91 GiB`，`45/45` 单测全绿〕，有序停档 `v40` 于 `R10 [fl=12.6, a1=215]`，并于 `20:04Z` 干净从 `R1` 启动现役新主线 `v41` (`PID=913632`, `runs/stage2_ddp4_v41_static25_gmac_decoupled_256e_16st_mb2k_nomid_8000r`)**：`256e×512h×4 = 524k` rollout（策略刷新 `4×` 于 `v40`）+ `--macro-batch 8192 [global 32,768]`（**`16 st/rollout`**, `30.5 st/1M` = `v40` 的 `2×`）+ **`--mid-start-frac 0.0`（关闭中途续打）** + `--micro-batch 2048 --combat-micro-batch 2048` Token-Budget 护栏 + `DecoupledCritic 4L384` + GMAC `SR(λ)` + `static_heart25` + `HLGaussHead` 冷启动修复 + `EMA-L1` + `--eval-seed 900000000001`；`R2` 实测整轮 **`25.0s` (`col=12.0s / upd=13.0s`, `21.0k env_sps`, `47.7s/1M`)**、四卡显存 `16.6–17.9 GiB / 31.8 GiB`，公开监控站已切至 `v41`） | **北极星目标（`v41` 在跑中：`R1..R8020 [4.20B]`，`256e×512h=524k, global=32k, 16st/r, nomid, TokenBudget-mb2k, DecoupledCritic 4L384`）**：按 `50 min` 巡检双维对照（同环境步 & 同墙钟）追踪 `v41` **`R60 (31.5M) / R120 (62.9M) / R180 / R240+`** 独立种子冻结评测（对齐 `v38/v39 R15/R30/R45/R60`）、Act 3/4 显存与碎心期基本功；后期平台期按 Beukman/AlphaDefect 规则无损翻倍 `macro_batch` 并减半 LR。[20:08Z 答复 USER-12704963/530a523c/28797231、MFU 改造与 v41 上线回执](worklog/2026-12-10.md#reply-user-12704963-530a523c-28797231-v41-launch) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），严守 `horizon >= 512`、`ppo_epochs = 1` 与全部原始建模约束（无奖励魔改/无强制动作/无定向探索/无修复开关），验证类 AlphaDefect 小批高频策略刷新 + 关闭中途续打 + Token-Budget 高 MFU + 解耦 Critic + GMAC `SR(λ)` 的零搜索碎心率爬坡。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |

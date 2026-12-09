@@ -2368,3 +2368,131 @@ def test_hl_gauss_prior_bias_calibration_for_static_heart25() -> None:
             raise AssertionError(f"Expected ValueError for uniform_tail={bad_tail!r}")
         except ValueError:
             pass
+
+
+def test_within_step_sort_and_chunk_equivalence_row_shuffle() -> None:
+    """Verify within-step sorting + chunking under group_by_prefix=False preserves exact
+    multi-microbatch gradient accumulation equivalence vs single-chunk full-group update."""
+    import copy
+    from sts2.v2.model import ModelConfig, TeacherV2
+    from sts2.v2.wmt_stage2 import (
+        TeacherPrefixBank,
+        WaveWMTController,
+        WMTConfig,
+        build_critic_optimizers,
+        build_stage2_optimizers,
+        ppo_update_teacher_stage2,
+    )
+
+    torch.manual_seed(1234)
+    device = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=64, n_layers=1, n_heads=2, ffn_dim=128,
+        compact_map_prefix=True,
+        card_meta_dim=int(getattr(C, "CARD_META_DIM", 0)),
+        value_n_bins=32, value_v_min=-0.002, value_v_max=1.2,
+        value_symlog_scale=0.01, value_sigma_ratio=0.75,
+    )
+    teacher_a = TeacherV2(mcfg).to(device)
+    critic_a = TeacherV2(mcfg).to(device)
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, d_node_in=64, d_act_in=64, max_nodes=8)).to(device)
+    for p in teacher_a.value_head.parameters():
+        p.requires_grad_(False)
+    teacher_a.value_token.requires_grad_(False)
+    for dead_a in ("search_feat_proj", "fusion_blocks", "fusion_head", "budget_head"):
+        for p in getattr(teacher_a, dead_a).parameters():
+            p.requires_grad_(False)
+    for dead_c in ("upper_policy_head", "combat_prior_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head"):
+        for p in getattr(critic_a, dead_c).parameters():
+            p.requires_grad_(False)
+
+    teacher_b = copy.deepcopy(teacher_a)
+    critic_b = copy.deepcopy(critic_a)
+
+    env = C.VecStsEnv(8, 20, 20261241, 2, C.RewardConfig(), "ironclad")
+    pbank = TeacherPrefixBank(8, device)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    for t in range(24):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, teacher_a, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            acts[u_s] = uo["legal_action_id"][:, 0]
+            upper_recs.append({"t": t, "slots": u_s, "obs": uo, "act": np.zeros(len(u_s), dtype=np.int32), "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            last_idx = np.maximum(0, co["n_legal"].astype(np.intp) - 1)
+            acts[c_s] = co["legal_action_id"][np.arange(len(c_s)), last_idx]
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": np.zeros(len(c_s), dtype=np.int32),
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+
+    rng_in = np.random.default_rng(99)
+    ret = rng_in.uniform(0.0, 0.2, size=(24, 8)).astype(np.float32)
+    adv = rng_in.normal(size=(24, 8)).astype(np.float32)
+
+    opt_a_adam, opt_a_muon, _ = build_stage2_optimizers(teacher_a, ctrl, lr_teacher=1e-4, muon_lr=4e-4)
+    opt_ca_adam, opt_ca_muon = build_critic_optimizers(critic_a, lr_critic=2e-4, muon_lr_critic=8e-4)
+    m_a = ppo_update_teacher_stage2(
+        teacher_a, opt_a_adam, opt_a_muon,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv,
+        device=device, use_bf16=False, epochs=1, macro_batch=64, micro_batch=4096,
+        group_by_prefix=False, rng_seed=777,
+        critic=critic_a, opt_critic_adam=opt_ca_adam, opt_critic_muon=opt_ca_muon,
+    )
+
+    opt_b_adam, opt_b_muon, _ = build_stage2_optimizers(teacher_b, ctrl, lr_teacher=1e-4, muon_lr=4e-4)
+    opt_cb_adam, opt_cb_muon = build_critic_optimizers(critic_b, lr_critic=2e-4, muon_lr_critic=8e-4)
+    m_b = ppo_update_teacher_stage2(
+        teacher_b, opt_b_adam, opt_b_muon,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv,
+        device=device, use_bf16=False, epochs=1, macro_batch=64, micro_batch=12, combat_micro_batch=12,
+        group_by_prefix=False, rng_seed=777,
+        critic=critic_b, opt_critic_adam=opt_cb_adam, opt_critic_muon=opt_cb_muon,
+    )
+
+    assert m_a["n_steps"] == m_b["n_steps"] and m_a["n_steps"] >= 2
+    for (n1, p1), (n2, p2) in zip(teacher_a.named_parameters(), teacher_b.named_parameters()):
+        assert n1 == n2
+        diff = float((p1 - p2).abs().max().item())
+        assert diff < 1e-5, f"Actor param {n1} diverged under within-step sorted chunking: max_diff={diff:.3e}"
+    for (n1, p1), (n2, p2) in zip(critic_a.named_parameters(), critic_b.named_parameters()):
+        assert n1 == n2
+        diff = float((p1 - p2).abs().max().item())
+        assert diff < 1e-5, f"Critic param {n1} diverged under within-step sorted chunking: max_diff={diff:.3e}"
+
+
+def test_token_budget_32g_chunking_bounds_long_and_saturates_short() -> None:
+    """Verify token-budget 32G caps let short Act 1/2 batches saturate up to 1365-2048 rows
+    while bounding worst-case 100%-unique-prefix Act 4 sequences (s=180) below 512 rows."""
+    from sts2.v2.wmt_stage2 import _chunk_combat_indices, _chunk_upper_indices
+
+    c_short = _chunk_combat_indices(list(range(2048)), list(range(2048)), [60] * 2048, mb_size=2048, combat_micro_batch=2048)
+    assert max(map(len, c_short)) >= 1280 and sum(map(len, c_short)) == 2048
+    c_mid = _chunk_combat_indices(list(range(2048)), list(range(2048)), [100] * 2048, mb_size=2048, combat_micro_batch=2048)
+    assert max(map(len, c_mid)) <= 900 and sum(map(len, c_mid)) == 2048
+    c_act4 = _chunk_combat_indices(list(range(2048)), list(range(2048)), [180] * 2048, mb_size=2048, combat_micro_batch=2048)
+    assert max(map(len, c_act4)) <= 512 and sum(map(len, c_act4)) == 2048
+
+    u_short = _chunk_upper_indices(list(range(2048)), [65] * 2048, mb_size=2048)
+    assert [len(x) for x in u_short] == [2048]
+    u_long = _chunk_upper_indices(list(range(2048)), [160] * 2048, mb_size=2048)
+    assert max(map(len, u_long)) == 512 and sum(map(len, u_long)) == 2048
