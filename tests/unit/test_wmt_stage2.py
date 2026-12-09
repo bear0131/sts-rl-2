@@ -2297,6 +2297,19 @@ def test_gmac_sr_distributional_targets_shift_bimodal_and_dual_clock_parity() ->
     )
     assert abs(res_bi["u_vf"] - res_uni["u_vf"]) > 0.05, f"targets_dist did not affect u_vf: {res_bi['u_vf']} vs {res_uni['u_vf']}"
     assert not torch.allclose(t_bi.value_head.fc2.weight, t_uni.value_head.fc2.weight)
+    # Row-level shuffle (group_by_prefix=False) + per-step max gradient & max adv leverage telemetry
+    out_shuf = ppo_update_teacher_stage2(
+        t_bi, oa_bi, om_bi,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=u_recs, combat_records=c_recs, exit_records=e_recs,
+        targets=tgts_s, advantages=advs_s, targets_dist=tgts_d,
+        group_by_prefix=False,
+        device=dev, use_bf16=False, epochs=1, macro_batch=16, micro_batch=16, rng_seed=888,
+    )
+    assert out_shuf["n_steps"] >= 2.0
+    assert out_shuf["max_grad_norm_step"] >= out_shuf["grad_norm"] - 1e-6
+    assert out_shuf["max_muon_grad_norm_step"] >= out_shuf["muon_grad_norm"] - 1e-6
+    assert out_shuf["max_u_adv_norm"] >= 0.0 and out_shuf["max_c_adv_norm"] >= 0.0
 
     # 7. Eval-train seed overlap detector (with run-budget horizon)
     ov = _find_eval_train_seed_overlap(20261237, 20261201, 256, 128, 4)

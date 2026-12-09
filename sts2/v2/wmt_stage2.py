@@ -2200,6 +2200,8 @@ def ppo_update_teacher_stage2(
         c_scale = c_l1
     flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_raw - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
     flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_raw - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
+    u_adv_max = float(np.max(np.abs(flat_upper_adv[flat_upper_pg_valid]))) if np.any(flat_upper_pg_valid) else 0.0
+    c_adv_max = float(np.max(np.abs(flat_combat_adv[flat_combat_pg_valid]))) if np.any(flat_combat_pg_valid) else 0.0
     flat_combat_pg_lp = flat_combat_beh_lp if is_ppo_on_searched else flat_combat_old_lp
 
     total_rows = upper_n + combat_n + exit_n
@@ -2219,6 +2221,8 @@ def ppo_update_teacher_stage2(
             "c_adv_mean": float(c_mean), "c_adv_std": float(c_std),
             "c_adv_l1": float(c_l1), "c_adv_scale": float(c_scale),
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
+            "max_grad_norm_step": 0.0, "max_adam_grad_norm_step": 0.0, "max_muon_grad_norm_step": 0.0,
+            "max_u_adv_norm": float(u_adv_max), "max_c_adv_norm": float(c_adv_max),
             "critic_grad_norm": 0.0,
             "n_steps": 0.0, "flat_s": 0.0, "upper_s": 0.0, "combat_s": 0.0, "exit_s": 0.0, "sync_s": 0.0, "opt_s": 0.0,
         }
@@ -2228,12 +2232,6 @@ def ppo_update_teacher_stage2(
     if decoupled and opt_critic_adam is None:
         raise ValueError("Decoupled critic requires opt_critic_adam")
     skip_actor_step = decoupled and (eff_pg_weight == 0.0)
-
-    all_items: list[tuple[int, int]] = (
-        [(0, i) for i in range(upper_n)]
-        + [(1, i) for i in range(combat_n)]
-        + [(2, i) for i in range(exit_n)]
-    ) if not group_by_prefix else []
 
     teacher.train()
     if decoupled:
@@ -2281,14 +2279,14 @@ def ppo_update_teacher_stage2(
             )
         else:
             perm = rng.permutation(total_rows)
+            b_u = upper_n
+            b_uc = upper_n + combat_n
             group_splits = []
-            for g_idx in range(n_groups):
-                grp = perm[g_idx * macro_batch : (g_idx + 1) * macro_batch]
-                group_splits.append((
-                    [all_items[k][1] for k in grp if all_items[k][0] == 0],
-                    [all_items[k][1] for k in grp if all_items[k][0] == 1],
-                    [all_items[k][1] for k in grp if all_items[k][0] == 2],
-                ))
+            for grp in np.array_split(perm, n_groups):
+                g_u = grp[grp < b_u].tolist()
+                g_c = (grp[(grp >= b_u) & (grp < b_uc)] - b_u).tolist()
+                g_e = (grp[grp >= b_uc] - b_uc).tolist()
+                group_splits.append((g_u, g_c, g_e))
 
         # Separate exact global-mean denominators:
         #   vf_denom = global mean row count per rank (all rows: upper + combat + exit)
@@ -2756,9 +2754,15 @@ def ppo_update_teacher_stage2(
     if world_size > 1:
         dist.all_reduce(vec, op=dist.ReduceOp.SUM)
     vals = {k: float(vec[i].item()) for i, k in enumerate(_mkeys)}
-    gn_mean = float(torch.stack(grad_norms).float().mean().item()) if grad_norms else 0.0
-    a_gn_mean = float(torch.stack(adam_grad_norms).float().mean().item()) if adam_grad_norms else 0.0
-    m_gn_mean = float(torch.stack(muon_grad_norms).float().mean().item()) if muon_grad_norms else 0.0
+    gn_stack = torch.stack(grad_norms).float() if grad_norms else None
+    a_gn_stack = torch.stack(adam_grad_norms).float() if adam_grad_norms else None
+    m_gn_stack = torch.stack(muon_grad_norms).float() if muon_grad_norms else None
+    gn_mean = float(gn_stack.mean().item()) if gn_stack is not None else 0.0
+    a_gn_mean = float(a_gn_stack.mean().item()) if a_gn_stack is not None else 0.0
+    m_gn_mean = float(m_gn_stack.mean().item()) if m_gn_stack is not None else 0.0
+    gn_max = float(gn_stack.max().item()) if gn_stack is not None else 0.0
+    a_gn_max = float(a_gn_stack.max().item()) if a_gn_stack is not None else 0.0
+    m_gn_max = float(m_gn_stack.max().item()) if m_gn_stack is not None else 0.0
     gclip_mean = float(torch.stack(grad_clip_hits).float().mean().item()) if grad_clip_hits else 0.0
     c_gn_mean = float(torch.stack(critic_grad_norms).float().mean().item()) if critic_grad_norms else 0.0
     if world_size > 1:
@@ -2769,6 +2773,13 @@ def ppo_update_teacher_stage2(
         m_gn_mean = float(gn_t[2].item())
         gclip_mean = float(gn_t[3].item())
         c_gn_mean = float(gn_t[4].item())
+        mx_t = torch.tensor([gn_max, a_gn_max, m_gn_max, u_adv_max, c_adv_max], dtype=torch.float64, device=device)
+        dist.all_reduce(mx_t, op=dist.ReduceOp.MAX)
+        gn_max = float(mx_t[0].item())
+        a_gn_max = float(mx_t[1].item())
+        m_gn_max = float(mx_t[2].item())
+        u_adv_max = float(mx_t[3].item())
+        c_adv_max = float(mx_t[4].item())
 
     return {
         "u_pg": vals["u_pg"] / max(vals["cnt_u_pg"], 1.0),
@@ -2798,6 +2809,11 @@ def ppo_update_teacher_stage2(
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
+        "max_grad_norm_step": gn_max,
+        "max_adam_grad_norm_step": a_gn_max,
+        "max_muon_grad_norm_step": m_gn_max,
+        "max_u_adv_norm": u_adv_max,
+        "max_c_adv_norm": c_adv_max,
         "grad_clip_frac": gclip_mean,
         "critic_grad_norm": c_gn_mean,
         "n_steps": float(n_steps),
@@ -4715,6 +4731,19 @@ def main() -> None:
         if args.resume_dir:
             if loaded_env_replay is not None and hasattr(env, "load_replay_state"):
                 env.load_replay_state(loaded_env_replay)
+                if mid_start_active and hasattr(env, "configure_mid_start"):
+                    saved_mid_rng = (
+                        int(loaded_env_replay["mid_start_rng_state"])
+                        if isinstance(loaded_env_replay, dict) and "mid_start_rng_state" in loaded_env_replay
+                        else int(args.seed + 77773 + rank * 100003)
+                    )
+                    env.configure_mid_start(
+                        n_full_slots,
+                        max_per_bucket=int(args.mid_start_pool_size),
+                        min_bucket_size=int(args.mid_start_min_bucket),
+                        max_uses=int(args.mid_start_max_uses),
+                        rng_seed=saved_mid_rng,
+                    )
                 if is_main:
                     print(f"[Wave-WMT Stage2 DDP] restored in-flight env_replay on all {world_size} ranks", flush=True)
             elif not args.allow_env_reset:
@@ -5536,7 +5565,7 @@ def main() -> None:
                 gn_str = (
                     f"gn={t_upd['grad_norm']:.2f}/{t_upd['critic_grad_norm']:.2f}"
                     if decoupled_critic
-                    else f"gn={t_upd['grad_norm']:.2f}(a={t_upd['adam_grad_norm']:.2f}/m={t_upd['muon_grad_norm']:.2f},gc={t_upd['grad_clip_frac']:.2f})"
+                    else f"gn={t_upd['grad_norm']:.2f}(a={t_upd['adam_grad_norm']:.2f}/m={t_upd['muon_grad_norm']:.2f},mmax={t_upd['max_muon_grad_norm_step']:.2f},gc={t_upd['grad_clip_frac']:.2f})"
                 )
                 line = (
                     f"[R{r:03d}] col={t_col:.1f}s upd={t_upd_s:.1f}s ({int(t_upd['n_steps'])}st) | "

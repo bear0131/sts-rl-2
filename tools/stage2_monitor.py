@@ -119,6 +119,8 @@ def console_round(line):
             point["grad_norm"] = float(m_gn.group(0))
         else:
             point["grad_norm"] = float(fields["gn"])
+        if m_mmax := re.search(r"\bmmax=([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", fields["gn"]):
+            point["max_muon_grad_norm_step"] = float(m_mmax.group(1))
     for key in ("col","upd"):
         if key in fields:
             point[key + "_s"] = float(fields[key].removesuffix("s"))
@@ -252,6 +254,8 @@ def project(ref, data):
                     "dist_mean_mae", "tgt_hw_mass", "pred_hw_mass", "tgt_mid_mass", "pred_mid_mass",
                     "hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid",
                     "mid_ep_hw", "total_ep_hw", "mid_row_frac", "pool_a2", "pool_a3", "pool_a4",
+                    "max_grad_norm_step", "max_adam_grad_norm_step", "max_muon_grad_norm_step",
+                    "max_u_adv_norm", "max_c_adv_norm",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
                     "shaping_a1", "shaping_a2", "shaping_a3", "shaping_fl", "shaping_key",
