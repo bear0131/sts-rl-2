@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-6c239ac4-63a7-474d-b61e-e5b3ecb523ca** · [用户留言](worklog/2026-12-09.md#user-6c239ac4-63a7-474d-b61e-e5b3ecb523ca)
+
+> advantage 不是有归一化吗，这个退化背后是不是藏着更深的问题
+
 **USER-237ed28b-f95c-40aa-95bb-c1c36c90ad01** · [用户留言](worklog/2026-12-09.md#user-237ed28b-f95c-40aa-95bb-c1c36c90ad01)
 
 > 还好运气很好留了 R480 顶峰的存档，这样可以回退回去对比了
