@@ -608,7 +608,7 @@ def _chunk_upper_indices(
     if (not respect_32g_caps) or mb_size <= 512:
         return [g_upper[s0 : s0 + mb_size] for s0 in range(0, len(g_upper), mb_size)]
     max_mid = min(mb_size, 1024)
-    max_short = min(mb_size, 2048)
+    max_short = min(mb_size, 1536)
     chunks: list[list[int]] = []
     cur: list[int] = []
     cur_max_t = 0
@@ -662,11 +662,11 @@ def _chunk_combat_indices(
             eff_cap = 768
         else:
             s_eff = 32 if next_s < 32 else next_s
-            eff_cap = min(mb_size, max(768, 131072 // s_eff))
-        # Also bound total unique-prefix encode_prefix tokens (next_u * s_eff <= 81,920)
-        # so short Act 1/2 row-shuffled batches saturate 1536-2048 rows for high MFU while
-        # long Act 3/4 unique-prefix batches never spike activation VRAM.
-        uniq_over = (next_u * (32 if next_s < 32 else next_s)) > 81920
+            eff_cap = min(mb_size, 1536, max(768, 102400 // s_eff))
+        # Also bound total unique-prefix encode_prefix tokens (next_u * s_eff <= 53,248)
+        # so Act 1/2 batches run 1024-1536 rows for high MFU while Act 2/3/4 long decks
+        # stay comfortably under ~21 GiB on 32 GiB GPUs with DecoupledCritic.
+        uniq_over = (next_u * (32 if next_s < 32 else next_s)) > 53248
         if cur and (len(cur) >= min(eff_cap, row_cap) or uniq_over):
             chunks.append(cur)
             cur = [row_i]
@@ -2049,7 +2049,7 @@ def ppo_update_teacher_stage2(
     eff_combat_ent = float(ent_coef) if combat_ent_coef is None else float(combat_ent_coef)
     if device.type == "cuda":
         total_vram = int(torch.cuda.get_device_properties(device).total_memory)
-        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.85 * total_vram):
+        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.72 * total_vram):
             torch.cuda.empty_cache()
     use_dist_targets = targets_dist is not None
     if use_dist_targets:
@@ -2811,7 +2811,7 @@ def ppo_update_teacher_stage2(
         critic.eval()
     if device.type == "cuda":
         total_vram = int(torch.cuda.get_device_properties(device).total_memory)
-        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.85 * total_vram):
+        if total_vram > 0 and torch.cuda.memory_reserved(device) > int(0.72 * total_vram):
             torch.cuda.empty_cache()
     vec = torch.stack([m_gpu[k] for k in _mkeys])
     if world_size > 1:

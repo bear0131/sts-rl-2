@@ -2481,18 +2481,18 @@ def test_within_step_sort_and_chunk_equivalence_row_shuffle() -> None:
 
 
 def test_token_budget_32g_chunking_bounds_long_and_saturates_short() -> None:
-    """Verify token-budget 32G caps let short Act 1/2 batches saturate up to 1365-2048 rows
-    while bounding worst-case 100%-unique-prefix Act 4 sequences (s=180) below 512 rows."""
+    """Verify token-budget 32G caps let short Act 1/2 batches saturate up to 887-1536 rows
+    while bounding worst-case 100%-unique-prefix Act 4 sequences (s=180) well below 512 rows."""
     from sts2.v2.wmt_stage2 import _chunk_combat_indices, _chunk_upper_indices
 
     c_short = _chunk_combat_indices(list(range(2048)), list(range(2048)), [60] * 2048, mb_size=2048, combat_micro_batch=2048)
-    assert max(map(len, c_short)) >= 1280 and sum(map(len, c_short)) == 2048
+    assert 800 <= max(map(len, c_short)) <= 1536 and sum(map(len, c_short)) == 2048
     c_mid = _chunk_combat_indices(list(range(2048)), list(range(2048)), [100] * 2048, mb_size=2048, combat_micro_batch=2048)
-    assert max(map(len, c_mid)) <= 900 and sum(map(len, c_mid)) == 2048
+    assert max(map(len, c_mid)) <= 600 and sum(map(len, c_mid)) == 2048
     c_act4 = _chunk_combat_indices(list(range(2048)), list(range(2048)), [180] * 2048, mb_size=2048, combat_micro_batch=2048)
-    assert max(map(len, c_act4)) <= 512 and sum(map(len, c_act4)) == 2048
+    assert max(map(len, c_act4)) <= 350 and sum(map(len, c_act4)) == 2048
 
     u_short = _chunk_upper_indices(list(range(2048)), [65] * 2048, mb_size=2048)
-    assert [len(x) for x in u_short] == [2048]
+    assert max(map(len, u_short)) == 1536 and sum(map(len, u_short)) == 2048
     u_long = _chunk_upper_indices(list(range(2048)), [160] * 2048, mb_size=2048)
     assert max(map(len, u_long)) == 512 and sum(map(len, u_long)) == 2048
