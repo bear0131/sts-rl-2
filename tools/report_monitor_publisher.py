@@ -52,13 +52,24 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v42 AlphaDefect-inspired 6L256 mainline + v41b-vstd25/v41b/v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v42b ent 0.010/0.005 R240 branch + v42 + v41b-vstd25/v41b/v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v42b_ent010_005_from_r240",
+        "parent_run_id": "stage2_ddp4_v42_ad_ladder_6L256_zscore_128e128h_8k_2ep",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v42b_ent010_005_from_r240",
+        "label": "北京 v42b AlphaDefect风格纯RL框架(R240无损滑降ent 0.015/0.003·6L256+渐进阶梯+Z-score+2ep)",
+        "short_name": "北京 v42b(AD框架)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v42_ad_ladder_6L256_zscore_128e128h_8k_2ep",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v42_ad_ladder_6L256_zscore_128e128h_8k_2ep",
-        "label": "北京 v42 AlphaDefect风格纯RL框架(6L256共享+渐进阶梯奖励+Z-score+2ep+65k批)",
-        "short_name": "北京 v42(AD框架)",
+        "label": "北京 v42 AlphaDefect风格初版(ent 0.05/0.01·停R291对照)",
+        "short_name": "北京 v42(停R291)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
