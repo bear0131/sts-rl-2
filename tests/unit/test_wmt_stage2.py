@@ -1977,6 +1977,121 @@ def test_l1_advantage_scale_ema_and_symlog_ev() -> None:
     assert math.isclose(pooled_ev, direct_ev, rel_tol=1e-9)
 
 
+def test_damped_vstd_advantage_scaling_and_ema_migration() -> None:
+    """Verify l1_ema_vstd_v1 damped state-conditional Critic sigma_theta(s) scaling:
+    1. Chunked _compute_val_probs_std matches exact moments and flags malformed rows as NaN.
+    2. _apply_damped_vstd_scaling preserves within-state ordering, boosts low-sigma states up to
+       sqrt(1 + alpha^2)/alpha, damps high-sigma tails, collapses to w=1 on uniform/zero spread,
+       and strictly rejects malformed eligible rows while ignoring NaN on non-eligible rows.
+    3. AdvantageScaleEMA performs one-time L_loc/L_raw head rescaling on l1_ema_v1 -> l1_ema_vstd_v1
+       migration, persists deferred empty-head migration, and never double-converts after reload.
+    """
+    import math
+    from sts2.v2.wmt_stage2 import (
+        ADV_NORM_VERSION,
+        ADV_VSTD_ALPHA,
+        AdvantageScaleEMA,
+        _apply_damped_vstd_scaling,
+        _compute_val_probs_std,
+    )
+
+    assert ADV_NORM_VERSION == "l1_ema_vstd_v1"
+    assert math.isclose(ADV_VSTD_ALPHA, 0.25, rel_tol=1e-9)
+
+    centers = np.array([0.0, 0.01, 1.0], dtype=np.float32)
+    # Row 0: point mass at 0.01 -> std = 0
+    # Row 1: Bernoulli(p=0.25) on {0.0, 1.0} -> std = sqrt(0.1875) = 0.4330127
+    # Row 2: unnormalized [2, 2, 0] -> normalized [0.5, 0.5, 0] on {0.0, 0.01} -> std = 0.005
+    # Row 3: malformed all-zero row -> NaN
+    # Row 4: malformed negative prob -> NaN
+    probs = np.array(
+        [
+            [0.0, 1.0, 0.0],
+            [0.75, 0.0, 0.25],
+            [2.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-0.1, 1.1, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    stds = _compute_val_probs_std(probs, centers, chunk=2)
+    assert stds.shape == (5,)
+    assert math.isclose(float(stds[0]), 0.0, abs_tol=1e-7)
+    assert math.isclose(float(stds[1]), math.sqrt(0.25 * 0.75), rel_tol=1e-5)
+    assert math.isclose(float(stds[2]), 0.005, rel_tol=1e-5)
+    assert np.isnan(stds[3]) and np.isnan(stds[4])
+
+    # Exact formula check with non-eligible malformed row ignored
+    adv_raw = np.array([0.002, 0.004, 0.001, 0.75, 99.0], dtype=np.float32)
+    vstd = np.array([0.008, 0.008, 0.002, 0.4330127, np.nan], dtype=np.float32)
+    valid = np.array([True, True, True, True, False], dtype=np.bool_)
+    scaled, b_h, med = _apply_damped_vstd_scaling(
+        adv_raw, vstd, valid, alpha=0.25, device=torch.device("cpu"), world_size=1
+    )
+    exp_bh = float(vstd[:4].mean())
+    assert math.isclose(b_h, exp_bh, rel_tol=1e-6)
+    assert math.isclose(med, float(np.median(vstd[:4])), rel_tol=1e-6)
+    for idx in range(4):
+        exp_w = math.sqrt(1.0 + 0.25**2) / math.sqrt((float(vstd[idx]) / exp_bh) ** 2 + 0.25**2)
+        assert math.isclose(float(scaled[idx]), float(adv_raw[idx]) * exp_w, rel_tol=1e-5)
+    # Within-state ordering / ratio preserved for identical sigma rows (rows 0 & 1)
+    assert math.isclose(float(scaled[1]) / float(scaled[0]), float(adv_raw[1]) / float(adv_raw[0]), rel_tol=1e-5)
+    # Non-eligible row untouched
+    assert math.isclose(float(scaled[4]), 99.0, rel_tol=1e-6)
+
+    # Constant positive spread (cold start) and exact zero spread both collapse to w = 1
+    for const_val in (0.05, 0.0):
+        c_std = np.full(4, const_val, dtype=np.float32)
+        sc_c, _, _ = _apply_damped_vstd_scaling(
+            adv_raw[:4], c_std, np.ones(4, dtype=np.bool_), alpha=0.25, device=torch.device("cpu"), world_size=1
+        )
+        np.testing.assert_allclose(sc_c, adv_raw[:4], rtol=1e-5, atol=1e-7)
+
+    # Malformed eligible row strictly raises ValueError
+    raised = False
+    try:
+        _apply_damped_vstd_scaling(
+            adv_raw, vstd, np.ones(5, dtype=np.bool_), alpha=0.25, device=torch.device("cpu"), world_size=1
+        )
+    except ValueError as exc:
+        raised = "Malformed" in str(exc)
+    assert raised, "Expected ValueError on malformed eligible val_std row"
+
+    # One-time EMA head migration with deferred empty head & no double conversion
+    ema = AdvantageScaleEMA(decay=0.80)
+    for _ in range(5):
+        ema.update("upper", 0.0030)
+        ema.update("combat", 0.0010)
+    old_u_raw = ema.raw["upper"]
+    old_c_raw = ema.raw["combat"]
+    old_u_steps = ema.steps["upper"]
+    ema.mark_pending_migration()
+    assert ema.pending_migration == {"upper", "combat"}
+    # Migrate only upper now; combat deferred -> persists across save/reload!
+    r_u = ema.migrate_head("upper", raw_l1=0.0030, loc_l1=0.0045)
+    assert r_u is not None and math.isclose(r_u, 1.5, rel_tol=1e-9)
+    assert math.isclose(ema.raw["upper"], old_u_raw * 1.5, rel_tol=1e-9)
+    assert ema.steps["upper"] == old_u_steps
+    assert ema.pending_migration == {"combat"}
+    sd_mid = ema.state_dict()
+    assert sd_mid.get("pending_migration") == ["combat"]
+    assert AdvantageScaleEMA.validate_state_dict(sd_mid)
+    ema_reloaded = AdvantageScaleEMA(decay=0.80)
+    ema_reloaded.load_state_dict(sd_mid, strict=True)
+    # Upper is already migrated -> second call is a no-op
+    assert ema_reloaded.migrate_head("upper", raw_l1=0.0030, loc_l1=0.0090) is None
+    assert math.isclose(ema_reloaded.raw["upper"], old_u_raw * 1.5, rel_tol=1e-9)
+    # Combat completes migration once, then pending_migration disappears from state_dict
+    r_c = ema_reloaded.migrate_head("combat", raw_l1=0.0010, loc_l1=0.0012)
+    assert r_c is not None and math.isclose(r_c, 1.2, rel_tol=1e-9)
+    assert math.isclose(ema_reloaded.raw["combat"], old_c_raw * 1.2, rel_tol=1e-9)
+    assert "pending_migration" not in ema_reloaded.state_dict()
+    assert AdvantageScaleEMA.validate_state_dict(ema_reloaded.state_dict())
+    # Malformed pending_migration rejected
+    bad_sd = dict(sd_mid, pending_migration=["bogus"])
+    assert not AdvantageScaleEMA.validate_state_dict(bad_sd)
+
+
 def test_gmac_sr_distributional_targets_shift_bimodal_and_dual_clock_parity() -> None:
     """Verify paper-native GMAC SR(lambda) (Nam et al., ICML 2021 §4.1):
     1. Zero shift dispersion across 50 consecutive tiny +0.0001 floor_reward shifts.

@@ -103,6 +103,13 @@ def compact(ck, *, require_env_replay: bool = True):
             and type(ema["steps"][k]) is int and ema["steps"][k] > 0
             for k in ema["raw"]
         )
+        and (
+            ema.get("pending_migration") is None
+            or (
+                isinstance(ema.get("pending_migration"), list)
+                and all(type(k) is str and k in ("upper", "combat") and k in ema["raw"] for k in ema["pending_migration"])
+            )
+        )
     )
     for name in OPTS:
         opt = ck[name]
@@ -297,12 +304,13 @@ def audit(parent, current, old, new, ck, row, policy, count, env_pair=None):
         params[k] = {"parent": a, "candidate": b, "status": status}
     for k in sorted(set(changes) - used):
         problems.append(f"Unused or mismatched policy entry: {k}")
+    ema_adv_versions = {"l1_ema_v1", "l1_ema_vstd_v1"}
     if (
-        current.adv_norm_version == "l1_ema_v1"
-        and ck.get("adv_norm_version") == "l1_ema_v1"
+        current.adv_norm_version in ema_adv_versions
+        and ck.get("adv_norm_version") in ema_adv_versions
         and not ck.get("adv_scale_ema_valid", False)
     ):
-        problems.append("Missing or invalid adv_scale_ema in l1_ema_v1 checkpoint")
+        problems.append(f"Missing or invalid adv_scale_ema in {ck.get('adv_norm_version')} checkpoint")
     for cfg in (old, new):
         require(all(math.isfinite(v) for v in cfg.values() if isinstance(v, float)), "Non-finite CLI value")
         require(cfg["eval_every"] > 0 and cfg["macro_batch"] > 0, "Invalid eval or macro batch interval")

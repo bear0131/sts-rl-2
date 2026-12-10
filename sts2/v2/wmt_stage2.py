@@ -156,8 +156,92 @@ def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) ->
     return mean, l2_std
 
 
-ADV_NORM_VERSION = "l1_ema_v1"
+ADV_NORM_VERSION = "l1_ema_vstd_v1"
+ADV_VSTD_ALPHA = 0.25
 CRITIC_TARGET_VERSION = "gmac_sr_v1"
+
+
+def _compute_val_probs_std(
+    val_probs: np.ndarray,
+    centers: np.ndarray,
+    *,
+    chunk: int = 8192,
+) -> np.ndarray:
+    """Compute per-state distributional Critic std sigma_theta(s) in raw return units.
+
+    Processes rows in bounded chunks to avoid allocating a rollout-sized float64 tensor.
+    Rows with malformed probabilities (NaN/inf, negative, or non-positive sum) yield NaN
+    so downstream PG-eligibility scaling strictly rejects invalid eligible rows.
+    """
+    if val_probs.ndim < 2:
+        raise ValueError(f"val_probs must have shape (..., n_bins), got {tuple(val_probs.shape)}")
+    c64 = np.asarray(centers, dtype=np.float64).reshape(-1)
+    n_bins = int(c64.size)
+    if int(val_probs.shape[-1]) != n_bins:
+        raise ValueError(f"val_probs last dim {val_probs.shape[-1]} != len(centers) {n_bins}")
+    lead_shape = val_probs.shape[:-1]
+    flat = val_probs.reshape(-1, n_bins)
+    n_rows = int(flat.shape[0])
+    out = np.full(n_rows, np.nan, dtype=np.float32)
+    step = max(1, int(chunk))
+    for i in range(0, n_rows, step):
+        p = np.asarray(flat[i : i + step], dtype=np.float64)
+        s = p.sum(axis=1)
+        ok = np.all(np.isfinite(p), axis=1) & np.all(p >= 0.0, axis=1) & np.isfinite(s) & (s > 0.0)
+        if np.any(ok):
+            pn = p[ok] / s[ok, None]
+            m = pn @ c64
+            var = np.maximum(0.0, (pn * (c64[None, :] - m[:, None]) ** 2).sum(axis=1))
+            sub = np.full(p.shape[0], np.nan, dtype=np.float32)
+            sub[ok] = np.sqrt(var).astype(np.float32, copy=False)
+            out[i : i + step] = sub
+    return out.reshape(lead_shape)
+
+
+def _apply_damped_vstd_scaling(
+    adv_raw: np.ndarray,
+    val_std: np.ndarray | None,
+    valid_mask: np.ndarray,
+    *,
+    alpha: float,
+    device: torch.device,
+    world_size: int,
+) -> tuple[np.ndarray, float, float]:
+    """Scale PG-eligible advantages by dimensionless state-conditional Critic spread.
+
+    For eligible rows i in pool h:
+      b_h = global_mean(sigma_i)
+      w_i = sqrt(1 + alpha^2) / sqrt((sigma_i / b_h)^2 + alpha^2)
+      x_i = w_i * A_raw_i
+
+    Preserves within-state action ordering (w_i depends strictly on detached state s_i),
+    collapses identically to w_i = 1 when spread is constant/zero or val_std is absent,
+    and keeps every DDP rank aligned on collectives even with zero local eligible rows.
+    """
+    if val_std is None:
+        return adv_raw.astype(np.float32, copy=True), 0.0, 0.0
+    if not math.isfinite(float(alpha)) or float(alpha) <= 0.0:
+        raise ValueError(f"alpha must be finite and > 0, got {alpha}")
+    vs_local = np.asarray(val_std[valid_mask], dtype=np.float64)
+    if vs_local.size > 0 and (not np.all(np.isfinite(vs_local)) or np.any(vs_local < 0.0)):
+        raise ValueError("Malformed non-finite or negative Critic val_std on PG-eligible rows")
+    loc_sum = float(vs_local.sum()) if vs_local.size > 0 else 0.0
+    loc_cnt = float(vs_local.size)
+    if world_size > 1:
+        t = torch.tensor([loc_sum, loc_cnt], dtype=torch.float64, device=device)
+        dist.all_reduce(t, op=dist.ReduceOp.SUM)
+        tot_sum, tot_cnt = float(t[0].item()), float(t[1].item())
+    else:
+        tot_sum, tot_cnt = loc_sum, loc_cnt
+    b_h = (tot_sum / tot_cnt) if tot_cnt > 0.0 else 0.0
+    med_local = float(np.median(vs_local)) if vs_local.size > 0 else 0.0
+    scaled = np.asarray(adv_raw, dtype=np.float32).copy()
+    if tot_cnt > 0.0 and b_h > 0.0 and vs_local.size > 0:
+        a2 = float(alpha) * float(alpha)
+        ratio = vs_local / b_h
+        w = math.sqrt(1.0 + a2) / np.sqrt(ratio * ratio + a2)
+        scaled[valid_mask] = (np.asarray(adv_raw[valid_mask], dtype=np.float64) * w).astype(np.float32, copy=False)
+    return scaled, float(b_h), med_local
 
 
 class AdvantageScaleEMA:
@@ -166,6 +250,7 @@ class AdvantageScaleEMA:
     Dividing centered advantages by a single positive scalar EMA preserves exact linear
     expectation (zero risk-aversion bias against rare high-value Heart wins) while keeping
     bulk |A_norm| and the PG-to-entropy gradient ratio invariant across sparse-reward regimes.
+    Supports explicit one-time head rescaling when migrating from l1_ema_v1 -> l1_ema_vstd_v1.
     """
 
     def __init__(self, decay: float = 0.80, eps: float = 1e-6):
@@ -177,6 +262,27 @@ class AdvantageScaleEMA:
         self.eps = float(eps)
         self.raw: dict[str, float] = {}
         self.steps: dict[str, int] = {}
+        self.pending_migration: set[str] = set()
+
+    def mark_pending_migration(self, keys: Any = None) -> None:
+        src = self.raw.keys() if keys is None else keys
+        self.pending_migration = {str(k) for k in src if str(k) in self.raw}
+
+    def migrate_head(self, key: str, raw_l1: float, loc_l1: float) -> float | None:
+        if key not in self.pending_migration:
+            return None
+        self.pending_migration.discard(key)
+        if (
+            key in self.raw
+            and math.isfinite(float(raw_l1))
+            and math.isfinite(float(loc_l1))
+            and float(raw_l1) > 0.0
+            and float(loc_l1) > 0.0
+        ):
+            ratio = float(loc_l1) / float(raw_l1)
+            self.raw[key] = max(self.raw[key] * ratio, self.eps)
+            return ratio
+        return None
 
     def update(self, key: str, batch_scale: float) -> float:
         val = max(float(batch_scale), self.eps)
@@ -198,12 +304,15 @@ class AdvantageScaleEMA:
         return max(self.raw.get(key, 0.0) / max(denom, 1e-12), self.eps)
 
     def state_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "decay": self.decay,
             "eps": self.eps,
             "raw": dict(self.raw),
             "steps": dict(self.steps),
         }
+        if self.pending_migration:
+            out["pending_migration"] = sorted(self.pending_migration)
+        return out
 
     @staticmethod
     def validate_state_dict(state: Any) -> bool:
@@ -230,6 +339,10 @@ class AdvantageScaleEMA:
                 return False
             if type(sv) is not int or sv <= 0:
                 return False
+        pm = state.get("pending_migration")
+        if pm is not None:
+            if not isinstance(pm, list) or not all(type(k) is str and k in ("upper", "combat") and k in raw_in for k in pm):
+                return False
         return True
 
     def load_state_dict(self, state: dict[str, Any] | None, *, strict: bool = False) -> None:
@@ -243,6 +356,8 @@ class AdvantageScaleEMA:
         self.eps = float(state["eps"])
         self.raw = {str(k): float(v) for k, v in state["raw"].items()}
         self.steps = {str(k): int(v) for k, v in state["steps"].items()}
+        pm = state.get("pending_migration")
+        self.pending_migration = set(pm) if pm is not None else set()
 
 
 def _masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.Tensor:
@@ -2024,6 +2139,8 @@ def ppo_update_teacher_stage2(
     pg_weight: float = 1.0,
     ref_kl_coef: float = 0.0,
     adv_scale_ema: AdvantageScaleEMA | None = None,
+    val_std_buf: np.ndarray | None = None,
+    adv_vstd_alpha: float = ADV_VSTD_ALPHA,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -2098,6 +2215,11 @@ def ppo_update_teacher_stage2(
             else None
         )
         flat_upper_adv_raw = advantages[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+        flat_upper_vstd = (
+            val_std_buf[flat_upper_t, flat_upper_s].astype(np.float32, copy=False)
+            if val_std_buf is not None
+            else None
+        )
         flat_upper_trunc = (
             trunc_buf[flat_upper_t, flat_upper_s].astype(np.bool_, copy=False)
             if trunc_buf is not None
@@ -2128,6 +2250,7 @@ def ppo_update_teacher_stage2(
         flat_upper_ret = np.empty(0, dtype=np.float32)
         flat_upper_ret_dist = None
         flat_upper_adv_raw = np.empty(0, dtype=np.float32)
+        flat_upper_vstd = np.empty(0, dtype=np.float32) if val_std_buf is not None else None
         flat_upper_trunc = np.empty(0, dtype=np.bool_)
         flat_upper_pg_valid = np.empty(0, dtype=np.bool_)
         flat_upper_map_lens = np.empty(0, dtype=np.int32)
@@ -2150,6 +2273,11 @@ def ppo_update_teacher_stage2(
             else None
         )
         flat_combat_adv_raw = advantages[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+        flat_combat_vstd = (
+            val_std_buf[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+            if val_std_buf is not None
+            else None
+        )
         flat_combat_trunc = (
             trunc_buf[flat_combat_t, flat_combat_s].astype(np.bool_, copy=False)
             if trunc_buf is not None
@@ -2195,6 +2323,7 @@ def ppo_update_teacher_stage2(
         flat_combat_ret = np.empty(0, dtype=np.float32)
         flat_combat_ret_dist = None
         flat_combat_adv_raw = np.empty(0, dtype=np.float32)
+        flat_combat_vstd = np.empty(0, dtype=np.float32) if val_std_buf is not None else None
         flat_combat_trunc = np.empty(0, dtype=np.bool_)
         flat_combat_pg_valid = np.empty(0, dtype=np.bool_)
         combat_pref_arr = []
@@ -2222,20 +2351,43 @@ def ppo_update_teacher_stage2(
         exit_pref_arr = []
         exit_sort_key = []
 
-    # Normalize advantages strictly over PG-eligible (K>=2, non-truncated) rows using exact global
-    # L1-equivalent scale (with optional DreamerV3-style EMA smoothing) so rare high-value terminal
-    # rewards neither crush bulk Act 1-3 PG/entropy balance nor suffer non-linear clipping risk aversion.
-    u_mean, u_l1, u_std, u_cnt = _global_mean_l1_l2(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
-    c_mean, c_l1, c_std, c_cnt = _global_mean_l1_l2(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
+    # Normalize advantages strictly over PG-eligible (K>=2, non-truncated) rows:
+    # 1. Dimensionless state-conditional Critic spread scaling (damped by adv_vstd_alpha) lifts
+    #    low-variance regimes (e.g. Act 3 prior to high clear rates) while damping expected
+    #    high-variance tails, preserving within-state action ordering.
+    # 2. Center after scaling and divide by global EMA-L1 scale (with one-time L_loc/L_raw
+    #    calibration when migrating from an l1_ema_v1 checkpoint).
+    flat_upper_adv_loc, u_vstd_mean, u_vstd_med = _apply_damped_vstd_scaling(
+        flat_upper_adv_raw, flat_upper_vstd, flat_upper_pg_valid,
+        alpha=adv_vstd_alpha, device=device, world_size=world_size,
+    )
+    flat_combat_adv_loc, c_vstd_mean, c_vstd_med = _apply_damped_vstd_scaling(
+        flat_combat_adv_raw, flat_combat_vstd, flat_combat_pg_valid,
+        alpha=adv_vstd_alpha, device=device, world_size=world_size,
+    )
+    u_mean, u_l1, u_std, u_cnt = _global_mean_l1_l2(flat_upper_adv_loc[flat_upper_pg_valid], device, world_size)
+    c_mean, c_l1, c_std, c_cnt = _global_mean_l1_l2(flat_combat_adv_loc[flat_combat_pg_valid], device, world_size)
+    u_mig_ratio = 1.0
+    c_mig_ratio = 1.0
     if adv_scale_ema is not None:
         update_ema = eff_pg_weight > 0.0
+        if update_ema and u_cnt > 0 and "upper" in adv_scale_ema.pending_migration:
+            _, u_raw_l1, _, _ = _global_mean_l1_l2(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
+            mr = adv_scale_ema.migrate_head("upper", u_raw_l1, u_l1)
+            if mr is not None:
+                u_mig_ratio = mr
+        if update_ema and c_cnt > 0 and "combat" in adv_scale_ema.pending_migration:
+            _, c_raw_l1, _, _ = _global_mean_l1_l2(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
+            mr = adv_scale_ema.migrate_head("combat", c_raw_l1, c_l1)
+            if mr is not None:
+                c_mig_ratio = mr
         u_scale = adv_scale_ema.update("upper", u_l1) if (update_ema and u_cnt > 0) else adv_scale_ema.value("upper", u_l1)
         c_scale = adv_scale_ema.update("combat", c_l1) if (update_ema and c_cnt > 0) else adv_scale_ema.value("combat", c_l1)
     else:
         u_scale = u_l1
         c_scale = c_l1
-    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_raw - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
-    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_raw - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
+    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_loc - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
+    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_loc - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
     u_adv_max = float(np.max(np.abs(flat_upper_adv[flat_upper_pg_valid]))) if np.any(flat_upper_pg_valid) else 0.0
     c_adv_max = float(np.max(np.abs(flat_combat_adv[flat_combat_pg_valid]))) if np.any(flat_combat_pg_valid) else 0.0
     flat_combat_pg_lp = flat_combat_beh_lp if is_ppo_on_searched else flat_combat_old_lp
@@ -2256,6 +2408,9 @@ def ppo_update_teacher_stage2(
             "u_adv_l1": float(u_l1), "u_adv_scale": float(u_scale),
             "c_adv_mean": float(c_mean), "c_adv_std": float(c_std),
             "c_adv_l1": float(c_l1), "c_adv_scale": float(c_scale),
+            "u_vstd_mean": float(u_vstd_mean), "c_vstd_mean": float(c_vstd_mean),
+            "u_vstd_med": float(u_vstd_med), "c_vstd_med": float(c_vstd_med),
+            "u_vstd_mig_ratio": float(u_mig_ratio), "c_vstd_mig_ratio": float(c_mig_ratio),
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
             "max_grad_norm_step": 0.0, "max_adam_grad_norm_step": 0.0, "max_muon_grad_norm_step": 0.0,
             "max_u_adv_norm": float(u_adv_max), "max_c_adv_norm": float(c_adv_max),
@@ -2869,6 +3024,12 @@ def ppo_update_teacher_stage2(
         "c_adv_std": float(c_std),
         "c_adv_l1": float(c_l1),
         "c_adv_scale": float(c_scale),
+        "u_vstd_mean": float(u_vstd_mean),
+        "c_vstd_mean": float(c_vstd_mean),
+        "u_vstd_med": float(u_vstd_med),
+        "c_vstd_med": float(c_vstd_med),
+        "u_vstd_mig_ratio": float(u_mig_ratio),
+        "c_vstd_mig_ratio": float(c_mig_ratio),
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
@@ -4580,6 +4741,13 @@ def main() -> None:
                     f"Resume checkpoint has adv_norm_version={ADV_NORM_VERSION!r} but missing/malformed adv_scale_ema"
                 )
             adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
+        elif loaded_adv_norm_version == "l1_ema_v1":
+            if not AdvantageScaleEMA.validate_state_dict(loaded_adv_scale_state):
+                raise RuntimeError(
+                    "Resume checkpoint has adv_norm_version='l1_ema_v1' but missing/malformed adv_scale_ema"
+                )
+            adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
+            adv_scale_ema.mark_pending_migration()
         elif loaded_adv_scale_state is not None:
             adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
         if world_size > 1:
@@ -5310,6 +5478,10 @@ def main() -> None:
                     torch.cuda.empty_cache()
                 if is_main:
                     print(f"[Wave-WMT Stage2] released frozen ref_teacher before R{r} (Stage-2 ref_kl=0.0)", flush=True)
+            val_std_buf = _compute_val_probs_std(
+                val_probs_buf,
+                val_owner.value_head.centers.detach().cpu().numpy(),
+            )
             t_upd = ppo_update_teacher_stage2(
                 teacher, opt_adam, opt_muon,
                 round_prefixes=pbank.round_prefixes,
@@ -5347,6 +5519,8 @@ def main() -> None:
                 pg_weight=cur_pg_weight,
                 ref_kl_coef=cur_ref_kl,
                 adv_scale_ema=adv_scale_ema,
+                val_std_buf=val_std_buf,
+                adv_vstd_alpha=ADV_VSTD_ALPHA,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -5618,6 +5792,13 @@ def main() -> None:
                     "ev_c": g_ev_c, "ev_u": g_ev_u, "ev_e": g_ev_e,
                     "ev_sym_c": g_ev_sym_c, "ev_sym_u": g_ev_sym_u, "ev_sym_e": g_ev_sym_e,
                     "critic_target_version": CRITIC_TARGET_VERSION,
+                    "adv_norm_version": ADV_NORM_VERSION,
+                    "u_vstd_mean": t_upd["u_vstd_mean"],
+                    "c_vstd_mean": t_upd["c_vstd_mean"],
+                    "u_vstd_med": t_upd["u_vstd_med"],
+                    "c_vstd_med": t_upd["c_vstd_med"],
+                    "u_vstd_mig_ratio": t_upd["u_vstd_mig_ratio"],
+                    "c_vstd_mig_ratio": t_upd["c_vstd_mig_ratio"],
                     "dist_mean_mae": g_dist_mean_mae,
                     "tgt_hw_mass": g_tgt_hw_mass, "pred_hw_mass": g_pred_hw_mass,
                     "tgt_mid_mass": g_tgt_mid_mass, "pred_mid_mass": g_pred_mid_mass,
@@ -5824,6 +6005,13 @@ def main() -> None:
                         "obs_version": int(C.OBS_VERSION),
                         "critic_schema": val_owner.value_head.schema_id,
                         "critic_target_version": CRITIC_TARGET_VERSION,
+                    "adv_norm_version": ADV_NORM_VERSION,
+                    "u_vstd_mean": t_upd["u_vstd_mean"],
+                    "c_vstd_mean": t_upd["c_vstd_mean"],
+                    "u_vstd_med": t_upd["u_vstd_med"],
+                    "c_vstd_med": t_upd["c_vstd_med"],
+                    "u_vstd_mig_ratio": t_upd["u_vstd_mig_ratio"],
+                    "c_vstd_mig_ratio": t_upd["c_vstd_mig_ratio"],
                         "reward_preset": str(args.reward_preset),
                         "reward_settings": asdict(base_reward_settings),
                         "reward_annealer": annealer.state_dict(),

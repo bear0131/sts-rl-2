@@ -49,7 +49,7 @@ class Stage2LaunchTests(unittest.TestCase):
         ann.step_round(step)
         ck = {"round":480, "world_size":4, "obs_version":1, "mcfg":{"d_model":384}, "critic_mcfg":None,
               "teacher":{"w":1}, "env_replay":{"slots":1024},
-              "adv_norm_version": "l1_ema_v1",
+              "adv_norm_version": "l1_ema_vstd_v1",
               "critic_target_version": "gmac_sr_v1",
               "adv_scale_ema": {"decay": 0.8, "eps": 1e-6, "raw": {"upper": 0.003, "combat": 0.001}, "steps": {"upper": 10, "combat": 10}},
               "critic":None, "reward_annealer":ann.state_dict(), "opt_critic_adam":None, "opt_critic_muon":None,
@@ -188,22 +188,42 @@ class Stage2LaunchTests(unittest.TestCase):
             bad["adv_scale_ema"] = {"decay": 0.8, "eps": 1e-6, "raw": {"combat": 0.002}, "steps": {"combat": 2, "upper": 4}}
             write(p, bad)
         self.assertEqual(launch.main(self.flags), 1)
-        # 1c. Damaged l1_ema_v1 checkpoint missing adv_scale_ema blocks
+        # 1c. Damaged l1_ema_vstd_v1 checkpoint missing adv_scale_ema blocks
         for rank in range(4):
             p = self.root / f"rank{rank}" / "stage2_r480.pt"
             bad = gate.read(p)
             bad.pop("adv_scale_ema", None)
             write(p, bad)
         self.assertEqual(launch.main(self.flags), 1)
-        # 2. Legacy l2_batch_v0 checkpoint resumed under l1_ema_v1 blocks without explicit policy approval
+        # 1d. Migration l1_ema_v1 -> l1_ema_vstd_v1 requires explicit policy approval AND valid adv_scale_ema
+        for rank in range(4):
+            p = self.root / f"rank{rank}" / "stage2_r480.pt"
+            v1 = gate.read(p)
+            v1["adv_norm_version"] = "l1_ema_v1"
+            v1["adv_scale_ema"] = {"decay": 0.8, "eps": 1e-6, "raw": {"upper": 0.003, "combat": 0.001}, "steps": {"upper": 10, "combat": 10}}
+            write(p, v1)
+        self.assertEqual(launch.main(self.flags), 1)
+        pol_vstd = self.root / "v1_to_vstd_policy.json"
+        write(pol_vstd, {"changes": {"trainer.adv_norm_version": ["l1_ema_v1", "l1_ema_vstd_v1"]}})
+        with patch.dict(os.environ, {"STS2_RESUME_POLICY": str(pol_vstd)}):
+            self.assertEqual(launch.main(["--check-only", *self.flags]), 0)
+        # Missing adv_scale_ema during l1_ema_v1 -> l1_ema_vstd_v1 migration must still block even with policy!
+        for rank in range(4):
+            p = self.root / f"rank{rank}" / "stage2_r480.pt"
+            v1_bad = gate.read(p)
+            v1_bad.pop("adv_scale_ema", None)
+            write(p, v1_bad)
+        with patch.dict(os.environ, {"STS2_RESUME_POLICY": str(pol_vstd)}):
+            self.assertEqual(launch.main(["--check-only", *self.flags]), 1)
+        # 2. Legacy l2_batch_v0 checkpoint resumed under l1_ema_vstd_v1 blocks without explicit policy approval
         for rank in range(4):
             p = self.root / f"rank{rank}" / "stage2_r480.pt"
             leg = gate.read(p)
             leg.pop("adv_norm_version", None)
             write(p, leg)
         self.assertEqual(launch.main(self.flags), 1)
-        pol = self.root / "l2_to_l1_policy.json"
-        write(pol, {"changes": {"trainer.adv_norm_version": ["l2_batch_v0", "l1_ema_v1"]}})
+        pol = self.root / "l2_to_vstd_policy.json"
+        write(pol, {"changes": {"trainer.adv_norm_version": ["l2_batch_v0", "l1_ema_vstd_v1"]}})
         with patch.dict(os.environ, {"STS2_RESUME_POLICY": str(pol)}):
             self.assertEqual(launch.main(["--check-only", *self.flags]), 0)
 

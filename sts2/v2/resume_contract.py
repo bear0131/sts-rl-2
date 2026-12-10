@@ -20,6 +20,7 @@ SUPPORTED = {
     "bf0619d0a7eea2aa0384ed9e3c69e056992607110e89a1d6b3d2403f91dafa79": "Paper-native GMAC SR(lambda) distributional critic targets & disjoint eval seed",
     "5883b00892059a4d29fb4e7246c1f7f57514327a4a462cc6a21e21495af20fcd": "Vectorized row-level PPO shuffling, post-replay mid_start config override, and per-step max grad telemetry",
     "bfd7093a73a07c655b3f03dcae8ad6fdfdcd17700fb1d3c5836617f4abfbd165": "Calibrated HLGaussHead cold-start bias prior (3*floor_reward + 1e-4 tail) on fresh starts only",
+    "ce72d467259d6e28281263d951d4e869a9040497bcf34f1c3265f492d2b97a4e": "Damped state-conditional Critic sigma_theta(s) advantage scaling (l1_ema_vstd_v1, alpha=0.25) with one-time EMA seam calibration",
 }
 
 
@@ -49,7 +50,13 @@ def block(nodes):
 class Trainer:
     def __init__(self, path):
         source = Path(path).read_text()
-        defs = {n.name: n for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        parsed_mod = ast.parse(source)
+        defs = {n.name: n for n in parsed_mod.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        top_consts: dict[str, str] = {}
+        for node in parsed_mod.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    top_consts[node.targets[0].id] = node.value.value
         main = defs["main"]
         self.version = contract_id(source, main, defs)
         if self.version not in SUPPORTED:
@@ -58,9 +65,13 @@ class Trainer:
         self.ns = {"math": math, "argparse": argparse}
         exec(block([defs["scheduled_stage2_lr_scale"], defs["IntermediateRewardAnnealer"]]), self.ns)
         self.smooth = hasattr(self.ns["IntermediateRewardAnnealer"], "step_round")
-        self.adv_norm_version = "l1_ema_v1" if "AdvantageScaleEMA" in defs else "l2_batch_v0"
-        self.critic_target_version = (
-            "gmac_sr_v1" if "compute_dual_clock_gmac_sr_targets" in defs else "scalar_gae_v0"
+        self.adv_norm_version = top_consts.get(
+            "ADV_NORM_VERSION",
+            "l1_ema_v1" if "AdvantageScaleEMA" in defs else "l2_batch_v0",
+        )
+        self.critic_target_version = top_consts.get(
+            "CRITIC_TARGET_VERSION",
+            "gmac_sr_v1" if "compute_dual_clock_gmac_sr_targets" in defs else "scalar_gae_v0",
         )
         parse = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("args = ap.parse_args("))
         end = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("annealer = "))
