@@ -52,13 +52,24 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v43 Tsallis q=2 + combat_aux + LR 1.5e-4 + v42b/v42/v41b-vstd25/v41b/v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v43b R1440 mid_start=35% branch + v43 + v42b/v42/v41b-vstd25/v41b/v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v43b_mid35_uses2_from_r1440",
+        "parent_run_id": "stage2_ddp4_v43_ad_tsallis_caux_6L256_lr15_128e128h_8k_2ep",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43b_mid35_uses2_from_r1440",
+        "label": "北京 v43b R1440无损热升(中后期在途池35% uses=2·Tsallis q=2+combat_aux+LR1.5e-4)",
+        "short_name": "北京 v43b(中后期池35%)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v43_ad_tsallis_caux_6L256_lr15_128e128h_8k_2ep",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43_ad_tsallis_caux_6L256_lr15_128e128h_8k_2ep",
-        "label": "北京 v43 AlphaDefect风格纯RL+Tsallis q=2稀疏熵+combat_aux残血胜负辅助头+LR1.5e-4(6L256·128e×128h·8k·2ep)",
-        "short_name": "北京 v43(Tsallis+Aux)",
+        "label": "北京 v43 纯全流程父线(Tsallis q=2+combat_aux+LR1.5e-4·停R1503/R1440分支)",
+        "short_name": "北京 v43(全流程父线)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
