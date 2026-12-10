@@ -8,6 +8,8 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
+from .config import is_static_reward_preset
+
 # Reviewed restore/step ordering and optimizer grouping. CLI declarations are read
 # independently so a changed default is compared with the historical revision.
 SUPPORTED = {
@@ -21,6 +23,7 @@ SUPPORTED = {
     "5883b00892059a4d29fb4e7246c1f7f57514327a4a462cc6a21e21495af20fcd": "Vectorized row-level PPO shuffling, post-replay mid_start config override, and per-step max grad telemetry",
     "bfd7093a73a07c655b3f03dcae8ad6fdfdcd17700fb1d3c5836617f4abfbd165": "Calibrated HLGaussHead cold-start bias prior (3*floor_reward + 1e-4 tail) on fresh starts only",
     "ce72d467259d6e28281263d951d4e869a9040497bcf34f1c3265f492d2b97a4e": "Damped state-conditional Critic sigma_theta(s) advantage scaling (l1_ema_vstd_v1, alpha=0.25) with one-time EMA seam calibration",
+    "2ea0902a13aac55fa3f644b6dc76461ccece82c295166d0d3f2f5aa0fc959809": "AlphaDefect-style pure-RL framework: ad_ladder_v1 static progressive reward, zscore_v1 per-group DDP standardization, global union grad clip, and DDP-safe end-of-epoch target_kl early stopping",
 }
 
 
@@ -62,7 +65,7 @@ class Trainer:
         if self.version not in SUPPORTED:
             raise ValueError(f"Unreviewed trainer control flow {self.version} ({path})")
         self.sha256 = hashlib.sha256(source.encode()).hexdigest()
-        self.ns = {"math": math, "argparse": argparse}
+        self.ns = {"math": math, "argparse": argparse, "is_static_reward_preset": is_static_reward_preset}
         exec(block([defs["scheduled_stage2_lr_scale"], defs["IntermediateRewardAnnealer"]]), self.ns)
         self.smooth = hasattr(self.ns["IntermediateRewardAnnealer"], "step_round")
         self.adv_norm_version = top_consts.get(

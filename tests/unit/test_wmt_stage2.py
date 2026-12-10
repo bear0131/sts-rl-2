@@ -1995,8 +1995,8 @@ def test_damped_vstd_advantage_scaling_and_ema_migration() -> None:
         _compute_val_probs_std,
     )
 
-    assert ADV_NORM_VERSION == "l1_ema_vstd_v1"
-    assert math.isclose(ADV_VSTD_ALPHA, 0.25, rel_tol=1e-9)
+    assert ADV_NORM_VERSION == "zscore_v1"
+    assert math.isclose(ADV_VSTD_ALPHA, 0.0, rel_tol=1e-9)
 
     centers = np.array([0.0, 0.01, 1.0], dtype=np.float32)
     # Row 0: point mass at 0.01 -> std = 0
@@ -2611,3 +2611,127 @@ def test_token_budget_32g_chunking_bounds_long_and_saturates_short() -> None:
     assert max(map(len, u_short)) == 1536 and sum(map(len, u_short)) == 2048
     u_long = _chunk_upper_indices(list(range(2048)), [160] * 2048, mb_size=2048)
     assert max(map(len, u_long)) == 512 and sum(map(len, u_long)) == 2048
+
+
+def test_v42_ad_ladder_preset_zscore_union_clip_and_target_kl_stop() -> None:
+    """Verify v42 AlphaDefect-style framework invariants:
+    1. ad_ladder_v1 preset is static (shaping_min_scale=1.0), progressive (~8.42 total), and
+       _dist_mass_thresholds scales Heart/mid thresholds strictly above max non-Heart return.
+    2. ppo_update_teacher_stage2 uses zscore_v1 (u_adv_scale == u_adv_std, c_adv_scale == c_adv_std),
+       enforces union Adam+Muon grad norm clip, and stops epoch 2 cleanly via exact Schulman k3
+       end-of-epoch KL when ep_end_kl > 1.5 * target_kl while running all epochs when below cap.
+    """
+    import math
+    from sts2.v2.config import ModelConfig, get_reward_preset, is_static_reward_preset
+    from sts2.v2.model import TeacherV2
+    from sts2.v2.wmt import WMTConfig
+    from sts2.v2.wmt_stage1 import WaveWMTController
+    from sts2.v2.wmt_stage2 import (
+        ADV_NORM_VERSION,
+        TeacherPrefixBank,
+        _dist_mass_thresholds,
+        build_stage2_optimizers,
+        ppo_update_teacher_stage2,
+    )
+
+    assert ADV_NORM_VERSION == "zscore_v1"
+    assert is_static_reward_preset("ad_ladder_v1")
+    assert is_static_reward_preset("static_heart25")
+    assert not is_static_reward_preset("legacy_annealed")
+    rs = get_reward_preset("ad_ladder_v1")
+    assert math.isclose(rs.floor_reward, 0.02)
+    assert math.isclose(rs.act1_bonus, 0.25)
+    assert math.isclose(rs.act2_bonus, 0.75)
+    assert math.isclose(rs.act3_bonus, 1.50)
+    assert math.isclose(rs.key_bonus, 0.10)
+    assert math.isclose(rs.act4_entry_bonus, 0.50)
+    assert math.isclose(rs.heart_bonus, 4.00)
+    assert math.isclose(rs.shaping_min_scale, 1.0)
+    hw_thr, mid_lo = _dist_mass_thresholds(rs)
+    non_heart_max = 57.0 * 0.02 + 0.25 + 0.75 + 1.50 + 0.30 + 0.50
+    assert non_heart_max < mid_lo < hw_thr < (non_heart_max + rs.heart_bonus)
+
+    torch.manual_seed(42)
+    mcfg = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        value_n_bins=32, value_v_min=-0.20, value_v_max=9.40, value_symlog_scale=0.0,
+        compact_map_prefix=True,
+    )
+    device = torch.device("cpu")
+    teacher_hi = TeacherV2(mcfg).to(device)
+    teacher_lo = TeacherV2(mcfg).to(device)
+    teacher_lo.load_state_dict(teacher_hi.state_dict())
+    ctrl = WaveWMTController(WMTConfig(d_model=32, n_layers=1, n_heads=2)).to(device)
+
+    env = C.VecStsEnv(8, 20, 20261242, 2, C.RewardConfig(), "ironclad")
+    pbank = TeacherPrefixBank(8, device)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    rng_env = np.random.default_rng(7)
+    for t in range(20):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, teacher_hi, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            act_u = np.array([int(rng_env.integers(0, max(1, int(n)))) for n in uo["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(u_s):
+                acts[sl] = int(uo["legal_action_id"][k_i, act_u[k_i]])
+            upper_recs.append({
+                "t": t, "slots": u_s, "obs": uo, "act": act_u,
+                "old_lp": np.full(len(u_s), -0.5, dtype=np.float32),
+            })
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            act_c = np.array([int(rng_env.integers(0, max(1, int(n)))) for n in co["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(c_s):
+                acts[sl] = int(co["legal_action_id"][k_i, act_c[k_i]])
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": act_c,
+                "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool),
+                "target_probs": None,
+            })
+        env.step_all(acts, True)
+
+    rng_in = np.random.default_rng(123)
+    ret = rng_in.uniform(0.0, 2.0, size=(20, 8)).astype(np.float32)
+    adv = rng_in.normal(loc=0.5, scale=2.5, size=(20, 8)).astype(np.float32)
+
+    # High target_kl -> both epochs execute cleanly
+    opt_a1, opt_m1, _ = build_stage2_optimizers(teacher_hi, ctrl, lr_teacher=3e-4, muon_lr=6e-4, weight_decay=0.0, muon_weight_decay=0.0)
+    m_hi = ppo_update_teacher_stage2(
+        teacher_hi, opt_a1, opt_m1,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv,
+        device=device, use_bf16=False, epochs=2, macro_batch=64, micro_batch=64,
+        group_by_prefix=False, max_grad_norm=1.0, target_kl=10.0, rng_seed=99,
+    )
+    assert m_hi["epochs_ran"] == 2.0
+    assert m_hi["kl_early_stop"] == 0.0
+    assert m_hi["ep_end_kl"] >= 0.0
+    assert math.isclose(m_hi["u_adv_scale"], max(m_hi["u_adv_std"], 1e-6), rel_tol=1e-6)
+    assert math.isclose(m_hi["c_adv_scale"], max(m_hi["c_adv_std"], 1e-6), rel_tol=1e-6)
+
+    # Tight target_kl -> stops cleanly after epoch 1
+    opt_a2, opt_m2, _ = build_stage2_optimizers(teacher_lo, ctrl, lr_teacher=3e-4, muon_lr=6e-4, weight_decay=0.0, muon_weight_decay=0.0)
+    m_lo = ppo_update_teacher_stage2(
+        teacher_lo, opt_a2, opt_m2,
+        round_prefixes=pbank.round_prefixes,
+        upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv,
+        device=device, use_bf16=False, epochs=2, macro_batch=64, micro_batch=64,
+        group_by_prefix=False, max_grad_norm=1.0, target_kl=1e-9, rng_seed=99,
+    )
+    assert m_lo["epochs_ran"] == 1.0
+    assert m_lo["kl_early_stop"] == 1.0
+    assert m_lo["n_steps"] == m_hi["n_steps"] / 2.0

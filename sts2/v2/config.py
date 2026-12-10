@@ -130,7 +130,26 @@ REWARD_PRESETS: dict[str, dict[str, float]] = {
         "act4_entry_bonus": 0.0020,
         "heart_bonus": 1.0000,
     },
+    # AlphaDefect-inspired progressive milestone ladder (static, zero training-time annealing):
+    # 56 floors (+1.12) + A1 (+0.25) + A2 (+0.75) + A3 (+1.50) + 3 keys (+0.30) + Act4 entry (+0.50)
+    # + Heart (+4.00) ~= 8.42 total (~0.57 -> ~1.09 -> ~2.14 -> ~4.62 per act, zero 25:1 cliff).
+    "ad_ladder_v1": {
+        "floor_reward": 0.02,
+        "act1_bonus": 0.25,
+        "act2_bonus": 0.75,
+        "act3_bonus": 1.50,
+        "key_bonus": 0.10,
+        "act4_entry_bonus": 0.50,
+        "heart_bonus": 4.00,
+    },
 }
+
+
+def is_static_reward_preset(name: str) -> bool:
+    """Return True if the named reward preset uses static rewards without training-time annealing."""
+    if name not in REWARD_PRESETS:
+        raise ValueError(f"Unknown reward preset {name!r}; expected one of {sorted(REWARD_PRESETS)}")
+    return name != "legacy_annealed"
 
 
 def get_reward_preset(name: str) -> RewardSettings:
@@ -138,7 +157,7 @@ def get_reward_preset(name: str) -> RewardSettings:
     if name not in REWARD_PRESETS:
         raise ValueError(f"Unknown reward preset {name!r}; expected one of {sorted(REWARD_PRESETS)}")
     params = REWARD_PRESETS[name]
-    is_static = name != "legacy_annealed"
+    is_static = is_static_reward_preset(name)
     return RewardSettings(
         floor_reward=float(params["floor_reward"]),
         act1_bonus=float(params["act1_bonus"]),

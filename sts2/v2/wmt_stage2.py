@@ -39,7 +39,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import sts_v2_native as C
-from .config import ModelConfig, RewardSettings, build_native_reward_config, get_reward_preset
+from .config import (
+    REWARD_PRESETS,
+    ModelConfig,
+    RewardSettings,
+    build_native_reward_config,
+    get_reward_preset,
+    is_static_reward_preset,
+)
 from .evaluate import _make_vec_env
 from .model import FastRMSNorm, PrefixCache, TeacherV2
 from .ppo import PureFloat32Muon
@@ -156,8 +163,8 @@ def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) ->
     return mean, l2_std
 
 
-ADV_NORM_VERSION = "l1_ema_vstd_v1"
-ADV_VSTD_ALPHA = 0.25
+ADV_NORM_VERSION = "zscore_v1"
+ADV_VSTD_ALPHA = 0.0
 CRITIC_TARGET_VERSION = "gmac_sr_v1"
 
 
@@ -2141,6 +2148,7 @@ def ppo_update_teacher_stage2(
     adv_scale_ema: AdvantageScaleEMA | None = None,
     val_std_buf: np.ndarray | None = None,
     adv_vstd_alpha: float = ADV_VSTD_ALPHA,
+    target_kl: float = 0.0,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -2159,6 +2167,9 @@ def ppo_update_teacher_stage2(
         raise ValueError(f"pg_weight must be finite and >= 0, got {pg_weight}")
     if not math.isfinite(eff_ref_kl) or eff_ref_kl < 0.0:
         raise ValueError(f"ref_kl_coef must be finite and >= 0, got {ref_kl_coef}")
+    eff_target_kl = float(target_kl)
+    if not math.isfinite(eff_target_kl) or eff_target_kl < 0.0:
+        raise ValueError(f"target_kl must be finite and >= 0, got {target_kl}")
     use_ref_kl = (ref_teacher is not None) and (eff_ref_kl > 0.0)
     if use_ref_kl:
         assert ref_teacher is not None
@@ -2351,43 +2362,14 @@ def ppo_update_teacher_stage2(
         exit_pref_arr = []
         exit_sort_key = []
 
-    # Normalize advantages strictly over PG-eligible (K>=2, non-truncated) rows:
-    # 1. Dimensionless state-conditional Critic spread scaling (damped by adv_vstd_alpha) lifts
-    #    low-variance regimes (e.g. Act 3 prior to high clear rates) while damping expected
-    #    high-variance tails, preserving within-state action ordering.
-    # 2. Center after scaling and divide by global EMA-L1 scale (with one-time L_loc/L_raw
-    #    calibration when migrating from an l1_ema_v1 checkpoint).
-    flat_upper_adv_loc, u_vstd_mean, u_vstd_med = _apply_damped_vstd_scaling(
-        flat_upper_adv_raw, flat_upper_vstd, flat_upper_pg_valid,
-        alpha=adv_vstd_alpha, device=device, world_size=world_size,
-    )
-    flat_combat_adv_loc, c_vstd_mean, c_vstd_med = _apply_damped_vstd_scaling(
-        flat_combat_adv_raw, flat_combat_vstd, flat_combat_pg_valid,
-        alpha=adv_vstd_alpha, device=device, world_size=world_size,
-    )
-    u_mean, u_l1, u_std, u_cnt = _global_mean_l1_l2(flat_upper_adv_loc[flat_upper_pg_valid], device, world_size)
-    c_mean, c_l1, c_std, c_cnt = _global_mean_l1_l2(flat_combat_adv_loc[flat_combat_pg_valid], device, world_size)
-    u_mig_ratio = 1.0
-    c_mig_ratio = 1.0
-    if adv_scale_ema is not None:
-        update_ema = eff_pg_weight > 0.0
-        if update_ema and u_cnt > 0 and "upper" in adv_scale_ema.pending_migration:
-            _, u_raw_l1, _, _ = _global_mean_l1_l2(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
-            mr = adv_scale_ema.migrate_head("upper", u_raw_l1, u_l1)
-            if mr is not None:
-                u_mig_ratio = mr
-        if update_ema and c_cnt > 0 and "combat" in adv_scale_ema.pending_migration:
-            _, c_raw_l1, _, _ = _global_mean_l1_l2(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
-            mr = adv_scale_ema.migrate_head("combat", c_raw_l1, c_l1)
-            if mr is not None:
-                c_mig_ratio = mr
-        u_scale = adv_scale_ema.update("upper", u_l1) if (update_ema and u_cnt > 0) else adv_scale_ema.value("upper", u_l1)
-        c_scale = adv_scale_ema.update("combat", c_l1) if (update_ema and c_cnt > 0) else adv_scale_ema.value("combat", c_l1)
-    else:
-        u_scale = u_l1
-        c_scale = c_l1
-    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_loc - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
-    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_loc - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
+    # AlphaDefect-style per-group DDP-global Z-score standardization strictly over
+    # PG-eligible (K>=2, non-truncated) raw advantages, separately for upper and combat.
+    u_mean, u_l1, u_std, u_cnt = _global_mean_l1_l2(flat_upper_adv_raw[flat_upper_pg_valid], device, world_size)
+    c_mean, c_l1, c_std, c_cnt = _global_mean_l1_l2(flat_combat_adv_raw[flat_combat_pg_valid], device, world_size)
+    u_scale = max(float(u_std), 1e-6)
+    c_scale = max(float(c_std), 1e-6)
+    flat_upper_adv = np.where(flat_upper_pg_valid, (flat_upper_adv_raw - u_mean) / u_scale, 0.0).astype(np.float32, copy=False)
+    flat_combat_adv = np.where(flat_combat_pg_valid, (flat_combat_adv_raw - c_mean) / c_scale, 0.0).astype(np.float32, copy=False)
     u_adv_max = float(np.max(np.abs(flat_upper_adv[flat_upper_pg_valid]))) if np.any(flat_upper_pg_valid) else 0.0
     c_adv_max = float(np.max(np.abs(flat_combat_adv[flat_combat_pg_valid]))) if np.any(flat_combat_pg_valid) else 0.0
     flat_combat_pg_lp = flat_combat_beh_lp if is_ppo_on_searched else flat_combat_old_lp
@@ -2408,9 +2390,11 @@ def ppo_update_teacher_stage2(
             "u_adv_l1": float(u_l1), "u_adv_scale": float(u_scale),
             "c_adv_mean": float(c_mean), "c_adv_std": float(c_std),
             "c_adv_l1": float(c_l1), "c_adv_scale": float(c_scale),
-            "u_vstd_mean": float(u_vstd_mean), "c_vstd_mean": float(c_vstd_mean),
-            "u_vstd_med": float(u_vstd_med), "c_vstd_med": float(c_vstd_med),
-            "u_vstd_mig_ratio": float(u_mig_ratio), "c_vstd_mig_ratio": float(c_mig_ratio),
+            "u_vstd_mean": 0.0, "c_vstd_mean": 0.0,
+            "u_vstd_med": 0.0, "c_vstd_med": 0.0,
+            "u_vstd_mig_ratio": 1.0, "c_vstd_mig_ratio": 1.0,
+            "epochs_ran": 0.0, "kl_early_stop": 0.0,
+            "ep_end_kl": 0.0, "ep_end_kl_u": 0.0, "ep_end_kl_c": 0.0,
             "grad_norm": 0.0, "adam_grad_norm": 0.0, "muon_grad_norm": 0.0, "grad_clip_frac": 0.0,
             "max_grad_norm_step": 0.0, "max_adam_grad_norm_step": 0.0, "max_muon_grad_norm_step": 0.0,
             "max_u_adv_norm": float(u_adv_max), "max_c_adv_norm": float(c_adv_max),
@@ -2461,9 +2445,105 @@ def ppo_update_teacher_stage2(
     eff_c_vcoef = float(value_coef) * float(combat_value_weight)
     clip_cap = float(max_grad_norm) if float(max_grad_norm) > 0.0 else float("inf")
     n_steps = 0
+    epochs_ran = 0
+    kl_early_stop = 0.0
+    ep_end_kl = 0.0
+    ep_end_kl_u = 0.0
+    ep_end_kl_c = 0.0
     t_upper_s = t_combat_s = t_exit_s = t_sync_s = t_opt_s = 0.0
 
-    for _ in range(epochs):
+    def _partition_grad_l2(params: list[torch.nn.Parameter]) -> torch.Tensor:
+        sq = torch.zeros((), dtype=torch.float32, device=device)
+        for p in params:
+            if p.grad is not None:
+                g = p.grad.detach().float()
+                sq = sq + g.mul(g).sum()
+        return sq.sqrt()
+
+    @torch.no_grad()
+    def _measure_endpoint_kl() -> tuple[float, float, float, float]:
+        """Exact DDP-global end-of-epoch nonnegative Schulman k3 KL (expm1(d) - d) in FP32."""
+        was_training = teacher.training
+        teacher.eval()
+        kl_u_sum = torch.zeros((), dtype=torch.float64, device=device)
+        cnt_u_sum = torch.zeros((), dtype=torch.float64, device=device)
+        kl_c_sum = torch.zeros((), dtype=torch.float64, device=device)
+        cnt_c_sum = torch.zeros((), dtype=torch.float64, device=device)
+        try:
+            u_valid_idx = np.nonzero(flat_upper_pg_valid)[0].tolist()
+            if u_valid_idx:
+                u_valid_idx.sort(key=lambda i: upper_seq_lens[i])
+                for chunk in _chunk_upper_indices(
+                    u_valid_idx, upper_seq_lens, micro_batch, respect_32g_caps=respect_32g_caps
+                ):
+                    idx_arr = np.asarray(chunk, dtype=np.intp)
+                    obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
+                    u_map_max = None if all_compact_map else max(1, int(flat_upper_map_lens[idx_arr].max()))
+                    obs_t = _to_device_dict(obs_np, device)
+                    act_t = torch.from_numpy(flat_upper_act[idx_arr]).to(device=device)
+                    old_lp = torch.from_numpy(flat_upper_old_lp[idx_arr]).to(device=device, dtype=torch.float32)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
+                    lp_all = F.log_softmax(out["logits"].float(), dim=-1)
+                    new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
+                    d = new_lp - old_lp
+                    k3 = torch.expm1(d) - d
+                    kl_u_sum += k3.to(torch.float64).sum()
+                    cnt_u_sum += float(len(chunk))
+
+            c_valid_idx = np.nonzero(flat_combat_pg_valid)[0].tolist()
+            if c_valid_idx:
+                c_valid_idx.sort(key=lambda i: combat_sort_key[i])
+                for chunk in _chunk_combat_indices(
+                    c_valid_idx, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
+                    respect_32g_caps=respect_32g_caps,
+                ):
+                    idx_arr = np.asarray(chunk, dtype=np.intp)
+                    obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
+                    pref_refs = flat_combat_pref[idx_arr]
+                    uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
+                    pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
+                    p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                    obs_t = _to_device_dict(obs_np, device)
+                    pref_t = _to_device_dict(pref_np, device)
+                    inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
+                    act_t = torch.from_numpy(flat_combat_act[idx_arr]).to(device=device)
+                    old_lp = torch.from_numpy(flat_combat_pg_lp[idx_arr]).to(device=device, dtype=torch.float32)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                        row_pref = uniq_pref.gather(inv_t)
+                        out = teacher.forward_combat_prior(row_pref, obs_t)
+                    lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
+                    new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
+                    d = new_lp - old_lp
+                    k3 = torch.expm1(d) - d
+                    kl_c_sum += k3.to(torch.float64).sum()
+                    cnt_c_sum += float(len(chunk))
+        finally:
+            if was_training:
+                teacher.train()
+
+        vec_kl = torch.stack([kl_u_sum, cnt_u_sum, kl_c_sum, cnt_c_sum])
+        if world_size > 1:
+            dist.all_reduce(vec_kl, op=dist.ReduceOp.SUM)
+        g_kl_u = float(vec_kl[0].item())
+        g_cnt_u = float(vec_kl[1].item())
+        g_kl_c = float(vec_kl[2].item())
+        g_cnt_c = float(vec_kl[3].item())
+        tot_cnt = g_cnt_u + g_cnt_c
+        if tot_cnt <= 0.0:
+            return 0.0, 0.0, 0.0, 0.0
+        mean_kl = (g_kl_u + g_kl_c) / tot_cnt
+        mean_u = g_kl_u / g_cnt_u if g_cnt_u > 0.0 else 0.0
+        mean_c = g_kl_c / g_cnt_c if g_cnt_c > 0.0 else 0.0
+        if not (math.isfinite(mean_kl) and math.isfinite(mean_u) and math.isfinite(mean_c)):
+            raise RuntimeError(
+                f"Non-finite end-of-epoch KL detected: total={mean_kl}, upper={mean_u}, combat={mean_c}"
+            )
+        return mean_kl, mean_u, mean_c, tot_cnt
+
+    for ep_idx in range(epochs):
+        epochs_ran += 1
         if group_by_prefix:
             group_splits = _build_slot_grouped_splits(
                 flat_upper_s, flat_combat_s, flat_exit_s, combat_pref_arr, exit_pref_arr, n_groups, rng
@@ -2928,12 +3008,16 @@ def ppo_update_teacher_stage2(
             t0 = time.perf_counter()
             if not skip_actor_step:
                 if teacher_muon_params:
-                    gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                    gn_m = torch.nn.utils.clip_grad_norm_(teacher_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                    gn_tot = torch.hypot(gn_a, gn_m)
-                    hit = ((gn_a > clip_cap) | (gn_m > clip_cap)).float()
+                    gn_a = _partition_grad_l2(teacher_adam_params)
+                    gn_m = _partition_grad_l2(teacher_muon_params)
+                    gn_tot = torch.nn.utils.clip_grad_norm_(
+                        teacher_adam_params + teacher_muon_params, clip_cap
+                    ).detach().to(device=device, dtype=torch.float32)
+                    hit = (gn_tot > clip_cap).float()
                 else:
-                    gn_a = torch.nn.utils.clip_grad_norm_(teacher_adam_params or list(teacher.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32)
+                    gn_a = torch.nn.utils.clip_grad_norm_(
+                        teacher_adam_params or list(teacher.parameters()), clip_cap
+                    ).detach().to(device=device, dtype=torch.float32)
                     gn_m = torch.zeros((), dtype=torch.float32, device=device)
                     gn_tot = gn_a
                     hit = (gn_a > clip_cap).float()
@@ -2949,9 +3033,10 @@ def ppo_update_teacher_stage2(
             if decoupled:
                 assert critic is not None and opt_critic_adam is not None
                 if critic_muon_params:
-                    c_gn_a = torch.nn.utils.clip_grad_norm_(critic_adam_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                    c_gn_m = torch.nn.utils.clip_grad_norm_(critic_muon_params, clip_cap).detach().to(device=device, dtype=torch.float32)
-                    critic_grad_norms.append(torch.hypot(c_gn_a, c_gn_m))
+                    c_gn_tot = torch.nn.utils.clip_grad_norm_(
+                        critic_adam_params + critic_muon_params, clip_cap
+                    ).detach().to(device=device, dtype=torch.float32)
+                    critic_grad_norms.append(c_gn_tot)
                 else:
                     critic_grad_norms.append(torch.nn.utils.clip_grad_norm_(critic_adam_params or list(critic.parameters()), clip_cap).detach().to(device=device, dtype=torch.float32))
                 opt_critic_adam.step()
@@ -2959,6 +3044,17 @@ def ppo_update_teacher_stage2(
                     opt_critic_muon.step()
             t_opt_s += time.perf_counter() - t0
             n_steps += 1
+
+        if (
+            eff_target_kl > 0.0
+            and eff_pg_weight > 0.0
+            and not skip_actor_step
+            and ep_idx + 1 < epochs
+        ):
+            ep_end_kl, ep_end_kl_u, ep_end_kl_c, ep_end_cnt = _measure_endpoint_kl()
+            if ep_end_cnt > 0.0 and ep_end_kl > 1.5 * eff_target_kl:
+                kl_early_stop = 1.0
+                break
 
     teacher.eval()
     if decoupled:
@@ -3024,12 +3120,17 @@ def ppo_update_teacher_stage2(
         "c_adv_std": float(c_std),
         "c_adv_l1": float(c_l1),
         "c_adv_scale": float(c_scale),
-        "u_vstd_mean": float(u_vstd_mean),
-        "c_vstd_mean": float(c_vstd_mean),
-        "u_vstd_med": float(u_vstd_med),
-        "c_vstd_med": float(c_vstd_med),
-        "u_vstd_mig_ratio": float(u_mig_ratio),
-        "c_vstd_mig_ratio": float(c_mig_ratio),
+        "u_vstd_mean": 0.0,
+        "c_vstd_mean": 0.0,
+        "u_vstd_med": 0.0,
+        "c_vstd_med": 0.0,
+        "u_vstd_mig_ratio": 1.0,
+        "c_vstd_mig_ratio": 1.0,
+        "epochs_ran": float(epochs_ran),
+        "kl_early_stop": float(kl_early_stop),
+        "ep_end_kl": float(ep_end_kl),
+        "ep_end_kl_u": float(ep_end_kl_u),
+        "ep_end_kl_c": float(ep_end_kl_c),
         "grad_norm": gn_mean,
         "adam_grad_norm": a_gn_mean,
         "muon_grad_norm": m_gn_mean,
@@ -3657,6 +3758,20 @@ def compute_dual_clock_gmac_sr_targets(
     return targets_out.cpu().numpy()
 
 
+def _dist_mass_thresholds(rs: RewardSettings) -> tuple[float, float]:
+    """Return `(hw_threshold, mid_lo)` scaled cleanly to the active reward preset."""
+    non_heart_cap = (
+        57.0 * float(rs.floor_reward)
+        + float(rs.act1_bonus)
+        + float(rs.act2_bonus)
+        + float(rs.act3_bonus)
+        + 3.0 * float(rs.key_bonus)
+        + float(rs.act4_entry_bonus)
+    )
+    hb = float(rs.heart_bonus)
+    return non_heart_cap + 0.80 * hb, non_heart_cap + 0.11 * hb
+
+
 def _compute_dist_target_metrics(
     val_probs_buf: np.ndarray,
     g_dist_buf: np.ndarray,
@@ -4063,7 +4178,8 @@ def main() -> None:
     ap.add_argument("--value-v-min", type=float, default=-0.05, help="HL-Gauss lower support bound (e.g. -0.002 for symlog_scale=0.010)")
     ap.add_argument("--value-v-max", type=float, default=1.85, help="HL-Gauss upper support bound")
     ap.add_argument("--value-sigma-ratio", type=float, default=0.75, help="HL-Gauss Gaussian smoothing sigma_ratio in bin-width units (e.g. 1.25 to avoid narrow-sigma collapse gradients)")
-    ap.add_argument("--reward-preset", type=str, default="legacy_annealed", choices=["legacy_annealed", "static_heart25"], help="Versioned reward preset shared across training & frozen eval ('static_heart25' = zero training-time annealing, ~25:1 Heart ratio)")
+    ap.add_argument("--reward-preset", type=str, default="legacy_annealed", choices=["legacy_annealed", "static_heart25", "ad_ladder_v1"], help="Versioned reward preset shared across training & frozen eval ('ad_ladder_v1' = AlphaDefect-style progressive ladder; 'static_heart25' = ~25:1 Heart ratio)")
+    ap.add_argument("--target-kl", type=float, default=0.0, help="End-of-epoch DDP-global Schulman k3 KL cap (0 = disabled; >0 stops next epoch when KL > 1.5 * target_kl)")
     ap.add_argument("--mid-start-frac", type=float, default=0.0, help="Fraction of training slots respawned from natural on-policy Act 2/3/4 entry pool (0.0 = 100%% Floor-1; e.g. 0.25 = 75%% Floor-1 / 25%% mid-start)")
     ap.add_argument("--mid-start-pool-size", type=int, default=1024, help="Per-rank FIFO capacity per Act bucket (Act 2/3/4) for natural mid-start pool")
     ap.add_argument("--mid-start-min-bucket", type=int, default=16, help="Linear ramp threshold per Act bucket to avoid overfitting sparse early entries")
@@ -4163,8 +4279,10 @@ def main() -> None:
         ap.error("--keep-milestone-every must be >= 0")
     if args.pure_heart_reward and args.shaping_min_scale != 0.0:
         ap.error("--pure-heart-reward requires --shaping-min-scale 0.0")
-    if args.reward_preset == "static_heart25" and (args.pure_heart_reward or args.shaping_init_scales or args.shaping_init_at_round):
-        ap.error("--reward-preset static_heart25 cannot be combined with --pure-heart-reward or --shaping-init-scales")
+    if is_static_reward_preset(args.reward_preset) and (args.pure_heart_reward or args.shaping_init_scales or args.shaping_init_at_round):
+        ap.error(f"--reward-preset {args.reward_preset} cannot be combined with --pure-heart-reward or --shaping-init-scales")
+    if not math.isfinite(args.target_kl) or args.target_kl < 0.0:
+        ap.error("--target-kl must be finite and >= 0")
     parsed_shaping_init: tuple[float, float, float] | None = None
     if args.shaping_init_scales or args.shaping_init_at_round:
         if not (args.shaping_init_scales and args.shaping_init_at_round > 0):
@@ -4204,7 +4322,7 @@ def main() -> None:
             f"Slot-grouped macrobatches require --num-envs ({args.num_envs}) >= planned macrobatch groups "
             f"({n_groups_plan} = ceil({args.num_envs}*{args.horizon}/{args.macro_batch})); increase --num-envs or --macro-batch."
         )
-    eff_shaping_min_scale = 1.0 if args.reward_preset == "static_heart25" else args.shaping_min_scale
+    eff_shaping_min_scale = 1.0 if is_static_reward_preset(args.reward_preset) else args.shaping_min_scale
     annealer = IntermediateRewardAnnealer(
         a2_start=args.shaping_a2_start,
         a2_full=args.shaping_a2_full,
@@ -4734,26 +4852,10 @@ def main() -> None:
         elif eff_ema_decay > 0.0:
             teacher_ema = TeacherEMA(teacher, decay=eff_ema_decay)
 
-        adv_scale_ema = AdvantageScaleEMA(decay=0.80)
-        if loaded_adv_norm_version == ADV_NORM_VERSION:
-            if not AdvantageScaleEMA.validate_state_dict(loaded_adv_scale_state):
-                raise RuntimeError(
-                    f"Resume checkpoint has adv_norm_version={ADV_NORM_VERSION!r} but missing/malformed adv_scale_ema"
-                )
+        adv_scale_ema: AdvantageScaleEMA | None = None
+        if loaded_adv_scale_state is not None and AdvantageScaleEMA.validate_state_dict(loaded_adv_scale_state):
+            adv_scale_ema = AdvantageScaleEMA(decay=0.80)
             adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
-        elif loaded_adv_norm_version == "l1_ema_v1":
-            if not AdvantageScaleEMA.validate_state_dict(loaded_adv_scale_state):
-                raise RuntimeError(
-                    "Resume checkpoint has adv_norm_version='l1_ema_v1' but missing/malformed adv_scale_ema"
-                )
-            adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
-            adv_scale_ema.mark_pending_migration()
-        elif loaded_adv_scale_state is not None:
-            adv_scale_ema.load_state_dict(loaded_adv_scale_state, strict=True)
-        if world_size > 1:
-            ase_obj = [adv_scale_ema.state_dict()]
-            dist.broadcast_object_list(ase_obj, src=0)
-            adv_scale_ema.load_state_dict(ase_obj[0])
         explicit_ema_cli = (float(args.ema_decay) > 0.0) or (float(args.ema_sigma_rel) > 0.0)
         if teacher_ema is not None:
             if is_main and loaded_ema_state is not None:
@@ -5012,7 +5114,7 @@ def main() -> None:
 
         save_every = args.save_every if args.save_every > 0 else args.eval_every
         ent_decay_rounds = args.ent_decay_rounds if args.ent_decay_rounds > 0 else args.rounds
-        shaping_step_per_round = 0.0 if args.reward_preset == "static_heart25" else float(args.shaping_max_drop) / float(max(1, int(args.eval_every)))
+        shaping_step_per_round = 0.0 if is_static_reward_preset(args.reward_preset) else float(args.shaping_max_drop) / float(max(1, int(args.eval_every)))
 
         # Track best frozen-eval checkpoints (auto-pinned against pruning on all DDP ranks)
         best_ema_round = 0
@@ -5373,11 +5475,14 @@ def main() -> None:
                     device=device,
                 )
 
+            hw_thr, mid_lo_thr = _dist_mass_thresholds(base_reward_settings)
             dist_m = _compute_dist_target_metrics(
                 val_probs_buf,
                 g_dist_buf,
                 g_real_buf,
                 val_owner.value_head.centers.detach().cpu().numpy(),
+                hw_threshold=hw_thr,
+                mid_lo=mid_lo_thr,
             )
 
             for rec in wmt_records:
@@ -5521,6 +5626,7 @@ def main() -> None:
                 adv_scale_ema=adv_scale_ema,
                 val_std_buf=val_std_buf,
                 adv_vstd_alpha=ADV_VSTD_ALPHA,
+                target_kl=args.target_kl,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -6005,13 +6111,8 @@ def main() -> None:
                         "obs_version": int(C.OBS_VERSION),
                         "critic_schema": val_owner.value_head.schema_id,
                         "critic_target_version": CRITIC_TARGET_VERSION,
-                    "adv_norm_version": ADV_NORM_VERSION,
-                    "u_vstd_mean": t_upd["u_vstd_mean"],
-                    "c_vstd_mean": t_upd["c_vstd_mean"],
-                    "u_vstd_med": t_upd["u_vstd_med"],
-                    "c_vstd_med": t_upd["c_vstd_med"],
-                    "u_vstd_mig_ratio": t_upd["u_vstd_mig_ratio"],
-                    "c_vstd_mig_ratio": t_upd["c_vstd_mig_ratio"],
+                        "adv_norm_version": ADV_NORM_VERSION,
+                        "adv_scale_ema": adv_scale_ema.state_dict() if adv_scale_ema is not None else None,
                         "reward_preset": str(args.reward_preset),
                         "reward_settings": asdict(base_reward_settings),
                         "reward_annealer": annealer.state_dict(),
@@ -6022,8 +6123,6 @@ def main() -> None:
                         "teacher": teacher.state_dict(),
                         "critic": critic.state_dict() if (decoupled_critic and critic is not None) else None,
                         "teacher_ema": teacher_ema.state_dict() if teacher_ema is not None else None,
-                        "adv_norm_version": ADV_NORM_VERSION,
-                        "adv_scale_ema": adv_scale_ema.state_dict(),
                         "ctrl": ctrl.state_dict(),
                         "opt_adam": opt_adam.state_dict(),
                         "opt_muon": opt_muon.state_dict() if opt_muon is not None else None,

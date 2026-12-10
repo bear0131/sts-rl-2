@@ -216,7 +216,8 @@ def saved_boundary(parent, old, ck, row, problems):
         value = state[k]
         require((k in EMAS and value is None) or (finite(value) and 0 <= value <= 1), f"Invalid saved {k}")
     for k in ("a2_start", "a2_full", "a3_start", "a3_full", "hw_start", "hw_full", "min_scale", "max_drop"):
-        expected = 1.0 if (k == "min_scale" and old.get("reward_preset") == "static_heart25") else old["shaping_" + k]
+        is_static = old.get("reward_preset", "legacy_annealed") != "legacy_annealed"
+        expected = 1.0 if (k == "min_scale" and is_static) else old["shaping_" + k]
         require(close(expected, state[k]), f"Parent config conflicts with checkpoint {k}")
     endpoint = round_values(parent, old, ck, r)
     observed = [row["shaping_" + k] for k in ("a1", "a2", "a3", "fl", "key")]
