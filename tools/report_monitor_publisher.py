@@ -52,14 +52,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v43c R1920 DR#8 H=256+LR7.5e-5 branch + v43b + v43 + v42b/v42/v41b-vstd25/v41b/v41/v40/v39/v38/v37/v36/v35d/v35 comparisons)
+# Default Beijing Stage 2 runs (v43d R2520 Plan B 256e*256h=262k + 32k global_mb branch + v43c + v43b + v43 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
+        "parent_run_id": "stage2_ddp4_v43c_dr8_h256_lr75_from_r1920",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
+        "label": "北京 v43d R2520无损扩容(方案B·256e×256h[262k]+32k大Batch[16st/r]+LR7.5e-5/1.5e-4+纯等价提速)",
+        "short_name": "北京 v43d(方案B·32k)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v43c_dr8_h256_lr75_from_r1920",
         "parent_run_id": "stage2_ddp4_v43b_mid35_uses2_from_r1440",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43c_dr8_h256_lr75_from_r1920",
-        "label": "北京 v43c R1920无损热升(DR#8降噪阶梯①·H=256[131k]+30r滑降LR7.5e-5/1.5e-4+中后期池35%)",
-        "short_name": "北京 v43c(DR#8降噪①)",
+        "label": "北京 v43c R1920无损热升(DR#8降噪阶梯①·H=256[131k]+LR7.5e-5·停R2601/R2520分支)",
+        "short_name": "北京 v43c(停R2601)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

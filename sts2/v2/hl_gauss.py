@@ -94,7 +94,7 @@ class HLGaussHead(nn.Module):
             h = F.silu(self.fc1(h))
             return self.fc2(h)
 
-    def expectation_and_std(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def expectation_std_and_probs(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         with torch.amp.autocast(device_type=logits.device.type, enabled=False):
             probs = F.softmax(logits.float(), dim=-1)
             c = self.centers.to(device=logits.device, dtype=torch.float32)
@@ -104,7 +104,11 @@ class HLGaussHead(nn.Module):
             # All STS returns are strictly non-negative; clamping decoded expectation to >= 0
             # prevents negative V(s) from turning zero-reward terminal death into positive advantage
             # while keeping the [-0.05, 2.05] cross-entropy support symmetric around 0.0.
-            return raw_mean.clamp_min(0.0), std
+            return raw_mean.clamp_min(0.0), std, probs
+
+    def expectation_and_std(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        mean, std, _ = self.expectation_std_and_probs(logits)
+        return mean, std
 
     def target_probs(self, targets: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(device_type=targets.device.type, enabled=False):

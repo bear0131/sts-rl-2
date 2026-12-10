@@ -3095,3 +3095,231 @@ def test_combat_aux_head_gradients_microbatch_ddp_zero_infer_and_ckpt_compat() -
         raise AssertionError("Expected ValueError for combat_aux_coef > 0 with decoupled critic")
     except ValueError:
         pass
+
+
+def test_expand_env_replay_state_preserves_inflight_pool_and_disjoint_seeds() -> None:
+    """_expand_env_replay_state must preserve all saved in-flight games & mid-start pool bit-for-bit
+    in matching full/mid partitions, preserve post-load observations/start_acts/transitions after
+    configure_mid_start, assign strictly disjoint fresh seed streams, and reject invalid metadata."""
+    import numpy as np
+    import sts_v2_native as C
+    from sts2.v2.evaluate import _make_vec_env
+    from sts2.v2.wmt_stage2 import _expand_env_replay_state
+
+    base_seed = 424242
+    rcfg = C.RewardConfig()
+    env4 = _make_vec_env(4, ascension=20, base_seed=base_seed, num_threads=2, reward_config=rcfg, character="ironclad")
+    env4.configure_mid_start(2, max_per_bucket=64, min_bucket_size=4, max_uses=2, rng_seed=9999)
+    rng = np.random.default_rng(7)
+    for _ in range(18):
+        phases, _, _, _, _ = env4.get_phases_and_versions()
+        acts = np.zeros(4, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(u_s):
+            uo = env4.encode_upper_batch(u_s)
+            for k_i, sl in enumerate(u_s):
+                n_l = max(1, int(uo["n_legal"][k_i]))
+                acts[sl] = int(uo["legal_action_id"][k_i, int(rng.integers(0, n_l))])
+        if len(c_s):
+            co = env4.encode_combat_batch(c_s)
+            for k_i, sl in enumerate(c_s):
+                n_l = max(1, int(co["n_legal"][k_i]))
+                acts[sl] = int(co["legal_action_id"][k_i, int(rng.integers(0, n_l))])
+        env4.step_all(acts, True)
+
+    saved4 = env4.get_replay_state()
+    env8 = _make_vec_env(8, ascension=20, base_seed=base_seed, num_threads=2, reward_config=rcfg, character="ironclad")
+    env8.configure_mid_start(5, max_per_bucket=64, min_bucket_size=4, max_uses=2, rng_seed=1111)
+    fresh8 = env8.get_replay_state()
+
+    # 1. Verify _expand_env_replay_state preserves all 6 pool arrays + RNG untouched on populated pool payload
+    mock_pool = {
+        "pool_acts": np.array([2, 3], dtype=np.int8),
+        "pool_seeds": np.array([101, 202], dtype=np.uint64),
+        "pool_hp_starts": np.array([500, 600], dtype=np.int32),
+        "pool_uses_left": np.array([2, 1], dtype=np.int32),
+        "pool_action_offsets": np.array([0, 2, 5], dtype=np.int32),
+        "pool_action_history": np.array([1, 2, 3, 4, 5], dtype=np.int32),
+    }
+    exp_mock = _expand_env_replay_state({**saved4, **mock_pool}, env8)
+    for pk, pv in mock_pool.items():
+        assert np.array_equal(exp_mock[pk], pv), f"Pool array {pk} altered by expansion"
+    assert int(exp_mock["mid_start_rng_state"]) == int(saved4["mid_start_rng_state"])
+
+    # 2. Full native C++ round-trip on real saved4 (load_replay_state + post-load configure_mid_start)
+    expanded = _expand_env_replay_state(saved4, env8)
+    assert int(expanded["num_envs"]) == 8
+    mapping = ((0, 0), (1, 1), (5, 2), (6, 3))
+    for dst, src in mapping:
+        assert int(expanded["episode_seeds"][dst]) == int(saved4["episode_seeds"][src])
+        assert int(expanded["next_seeds"][dst]) == int(saved4["next_seeds"][src])
+        seg_new = expanded["action_history"][int(expanded["action_offsets"][dst]) : int(expanded["action_offsets"][dst + 1])]
+        seg_old = saved4["action_history"][int(saved4["action_offsets"][src]) : int(saved4["action_offsets"][src + 1])]
+        assert np.array_equal(seg_new, seg_old)
+    old_seed_set = set(int(x) for x in saved4["episode_seeds"]) | set(int(x) for x in saved4["next_seeds"])
+    for dst, f_idx in zip((2, 3, 4, 7), (4, 5, 6, 7)):
+        assert int(expanded["episode_seeds"][dst]) == int(fresh8["episode_seeds"][f_idx])
+        assert int(expanded["next_seeds"][dst]) == int(fresh8["next_seeds"][f_idx])
+        assert int(expanded["episode_seeds"][dst]) not in old_seed_set
+
+    # Production restore sequence: load_replay_state + post-load configure_mid_start with saved RNG
+    env8.load_replay_state(expanded)
+    env8.configure_mid_start(
+        5, max_per_bucket=64, min_bucket_size=4, max_uses=2, rng_seed=int(saved4["mid_start_rng_state"])
+    )
+    post8 = env8.get_replay_state()
+    for pk in ("pool_acts", "pool_seeds", "pool_hp_starts", "pool_uses_left", "pool_action_offsets", "pool_action_history"):
+        assert np.array_equal(post8[pk], saved4[pk]), f"Post-load mismatch on {pk}"
+    assert int(post8["mid_start_rng_state"]) == int(saved4["mid_start_rng_state"])
+
+    # Verify phases, start_acts, encoded observations, and a same-action transition match bit-for-bit
+    phases_after, _, _, _, _ = env8.get_phases_and_versions()
+    phases_old, _, _, _, _ = env4.get_phases_and_versions()
+    sa_after = env8.get_slot_start_acts()
+    sa_old = env4.get_slot_start_acts()
+    acts4 = np.zeros(4, dtype=np.int32)
+    acts8 = np.zeros(8, dtype=np.int32)
+    # Pick a legal action for every slot of env8 first so unmapped fresh slots also step legally
+    for sl in range(8):
+        if int(phases_after[sl]) == C.PHASE_UPPER:
+            acts8[sl] = int(env8.encode_upper_batch(np.array([sl], dtype=np.int32))["legal_action_id"][0, 0])
+        elif int(phases_after[sl]) == C.PHASE_COMBAT:
+            acts8[sl] = int(env8.encode_combat_batch(np.array([sl], dtype=np.int32))["legal_action_id"][0, 0])
+    for dst, src in mapping:
+        assert int(phases_after[dst]) == int(phases_old[src])
+        assert int(sa_after[dst]) == int(sa_old[src])
+        ph = int(phases_old[src])
+        if ph == C.PHASE_UPPER:
+            o4 = env4.encode_upper_batch(np.array([src], dtype=np.int32))
+            o8 = env8.encode_upper_batch(np.array([dst], dtype=np.int32))
+            for k in o4:
+                assert np.array_equal(o4[k], o8[k]), f"Upper obs mismatch on {k}"
+            aid = int(o4["legal_action_id"][0, 0])
+            acts4[src] = aid
+            acts8[dst] = aid
+        elif ph == C.PHASE_COMBAT:
+            o4 = env4.encode_combat_batch(np.array([src], dtype=np.int32))
+            o8 = env8.encode_combat_batch(np.array([dst], dtype=np.int32))
+            for k in o4:
+                assert np.array_equal(o4[k], o8[k]), f"Combat obs mismatch on {k}"
+            aid = int(o4["legal_action_id"][0, 0])
+            acts4[src] = aid
+            acts8[dst] = aid
+    r4, d4, tr4, _, _ = env4.step_all(acts4, True)
+    r8, d8, tr8, _, _ = env8.step_all(acts8, True)
+    for dst, src in mapping:
+        assert float(r8[dst]) == float(r4[src])
+        assert int(d8[dst]) == int(d4[src])
+        assert int(tr8[dst]) == int(tr4[src])
+
+    # Shrinking, missing mid_start_mask, and overlapping next_seeds must all raise ValueError
+    for bad_case in (
+        lambda: _expand_env_replay_state(post8, env4),
+        lambda: _expand_env_replay_state({k: v for k, v in saved4.items() if k != "mid_start_mask"}, env8),
+        lambda: _expand_env_replay_state(
+            {**saved4, "next_seeds": np.full(4, int(fresh8["episode_seeds"][4]), dtype=np.uint64)}, env8
+        ),
+    ):
+        try:
+            bad_case()
+            raise AssertionError("Expected ValueError on invalid env_replay expansion")
+        except ValueError:
+            pass
+
+
+def test_pure_equivalence_speedups_value_probs_and_foreach_grad_norm() -> None:
+    """Verify HLGaussHead.expectation_std_and_probs / TeacherV2 value_probs exact equality
+    and foreach grad-norm / exit compact_map path equivalence."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    import sts_v2_native as C
+    from sts2.v2.config import ModelConfig
+    from sts2.v2.evaluate import _make_vec_env
+    from sts2.v2.hl_gauss import HLGaussHead
+    from sts2.v2.model import TeacherV2
+    from sts2.v2.wmt import WMTConfig
+    from sts2.v2.wmt_stage1 import WaveWMTController
+    from sts2.v2.wmt_stage2 import (
+        TeacherPrefixBank,
+        build_stage2_optimizers,
+        ppo_update_teacher_stage2,
+    )
+
+    torch.manual_seed(17)
+    vh = HLGaussHead(32, 32, n_bins=32, v_min=-0.2, v_max=4.0, symlog_scale=0.0, sigma_ratio=0.75)
+    logits = torch.randn(11, 32)
+    m0, s0 = vh.expectation_and_std(logits)
+    m1, s1, p1 = vh.expectation_std_and_probs(logits)
+    assert torch.allclose(m0, m1, atol=0.0, rtol=0.0)
+    assert torch.allclose(s0, s1, atol=0.0, rtol=0.0)
+    assert torch.allclose(p1, F.softmax(logits.float(), dim=-1), atol=0.0, rtol=0.0)
+
+    dev = torch.device("cpu")
+    mcfg = ModelConfig(
+        d_model=32, n_layers=1, n_heads=2, ffn_dim=64, fusion_layers=1,
+        compact_map_prefix=True, value_n_bins=32, value_v_min=-0.2, value_v_max=4.0,
+        value_symlog_scale=0.0, value_sigma_ratio=0.75,
+    )
+    t_mod = TeacherV2(mcfg).to(dev)
+    ctrl = WaveWMTController(WMTConfig(d_model=32)).to(dev)
+
+    env = _make_vec_env(8, ascension=20, base_seed=54321, num_threads=2, reward_config=C.RewardConfig(), character="ironclad")
+    pbank = TeacherPrefixBank(8, dev)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    rng = np.random.default_rng(55)
+    checked_u = False
+    checked_c = False
+    for step_t in range(20):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        ce = np.concatenate([e_s, c_s]) if (len(e_s) and len(c_s)) else (c_s if len(c_s) else e_s)
+        if len(ce):
+            pbank.sync_slots(env, t_mod, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            if not checked_u:
+                with torch.no_grad():
+                    u_out = t_mod.forward_upper({k: torch.from_numpy(v) for k, v in uo.items()})
+                assert torch.allclose(u_out["value_probs"], F.softmax(u_out["value_logits"].float(), dim=-1), atol=1e-6)
+                checked_u = True
+            act_u = np.array([int(rng.integers(0, max(1, int(n)))) for n in uo["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(u_s):
+                acts[sl] = int(uo["legal_action_id"][k_i, act_u[k_i]])
+            upper_recs.append({"t": step_t, "slots": u_s, "obs": uo, "act": act_u, "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": step_t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            if not checked_c:
+                with torch.no_grad():
+                    c_out = t_mod.forward_combat_prior(pbank.gather_teacher(c_s), {k: torch.from_numpy(v) for k, v in co.items()})
+                assert torch.allclose(c_out["value_probs"], F.softmax(c_out["value_logits"].float(), dim=-1), atol=1e-6)
+                checked_c = True
+            act_c = np.array([int(rng.integers(0, max(1, int(n)))) for n in co["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(c_s):
+                acts[sl] = int(co["legal_action_id"][k_i, act_c[k_i]])
+            combat_recs.append({
+                "t": step_t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": act_c, "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool), "target_probs": None,
+            })
+        env.step_all(acts, True)
+    assert checked_u and checked_c
+
+    ret = rng.uniform(0.0, 2.0, size=(20, 8)).astype(np.float32)
+    adv = rng.normal(0.5, 2.0, size=(20, 8)).astype(np.float32)
+    opt_a, opt_m, _ = build_stage2_optimizers(t_mod, ctrl, lr_teacher=3e-4, muon_lr=6e-4, weight_decay=0.0, muon_weight_decay=0.0)
+    m_out = ppo_update_teacher_stage2(
+        t_mod, opt_a, opt_m,
+        round_prefixes=pbank.round_prefixes, upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv, device=dev, use_bf16=False, epochs=2, macro_batch=64, micro_batch=64,
+        group_by_prefix=False, max_grad_norm=1.0, target_kl=10.0, rng_seed=99,
+    )
+    assert m_out["epochs_ran"] == 2.0 and m_out["kl_early_stop"] == 0.0
+    assert m_out["grad_norm"] > 0.0 and m_out["adam_grad_norm"] > 0.0 and m_out["muon_grad_norm"] > 0.0

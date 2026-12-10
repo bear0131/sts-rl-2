@@ -1115,12 +1115,13 @@ class TeacherV2(nn.Module):
         logits = self.upper_policy_head(h_act).squeeze(-1).float()
         logits = logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
-        v_pred, v_std = self.value_head.expectation_and_std(v_logits)
+        v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
         return {
             "logits": logits,
             "legal_mask": a_valid,
             "value": v_pred,
             "value_logits": v_logits,
+            "value_probs": v_probs,
             "value_std": v_std,
         }
 
@@ -1417,7 +1418,7 @@ class TeacherV2(nn.Module):
         prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
         prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
-        v_pred, v_std = self.value_head.expectation_and_std(v_logits)
+        v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
         out: dict[str, torch.Tensor] = {
             "prior_logits": prior_logits,
             "action_hidden": action_hidden,
@@ -1425,6 +1426,7 @@ class TeacherV2(nn.Module):
             "legal_mask": a_valid,
             "value": v_pred,
             "value_logits": v_logits,
+            "value_probs": v_probs,
             "value_std": v_std,
         }
         if return_combat_aux and self.combat_aux_head is not None:

@@ -116,8 +116,12 @@ def _sync_modules_grads(mods: list[nn.Module], device: torch.device, world_size:
     grads_fp32 = [p.grad.detach().float() for p in active]
     flat = torch._utils._flatten_dense_tensors(grads_fp32)
     dist.all_reduce(flat, op=dist.ReduceOp.AVG)
-    for p, g_avg in zip(active, torch._utils._unflatten_dense_tensors(flat, grads_fp32)):
-        p.grad.copy_(g_avg.to(dtype=p.grad.dtype))
+    unflat = torch._utils._unflatten_dense_tensors(flat, grads_fp32)
+    if all(p.grad.dtype == torch.float32 for p in active):
+        torch._foreach_copy_([p.grad for p in active], unflat)
+    else:
+        for p, g_avg in zip(active, unflat):
+            p.grad.copy_(g_avg.to(dtype=p.grad.dtype))
 
 
 def _sync_module_grads(mod: nn.Module, device: torch.device, world_size: int) -> None:
@@ -2667,12 +2671,11 @@ def ppo_update_teacher_stage2(
     t_upper_s = t_combat_s = t_exit_s = t_sync_s = t_opt_s = 0.0
 
     def _partition_grad_l2(params: list[torch.nn.Parameter]) -> torch.Tensor:
-        sq = torch.zeros((), dtype=torch.float32, device=device)
-        for p in params:
-            if p.grad is not None:
-                g = p.grad.detach().float()
-                sq = sq + g.mul(g).sum()
-        return sq.sqrt()
+        grads = [p.grad.detach().float() for p in params if p.grad is not None]
+        if not grads:
+            return torch.zeros((), dtype=torch.float32, device=device)
+        norms = torch._foreach_norm(grads, 2.0)
+        return torch.linalg.vector_norm(torch.stack(norms))
 
     @torch.no_grad()
     def _measure_endpoint_kl() -> tuple[float, float, float, float]:
@@ -3213,43 +3216,54 @@ def ppo_update_teacher_stage2(
             val_net = critic if decoupled else teacher
             assert val_net is not None
             t0 = time.perf_counter()
-            exit_chunks = _chunk_combat_indices(
-                g_exit, exit_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                respect_32g_caps=respect_32g_caps,
-            )
-            for chunk in exit_chunks:
-                idx_arr = np.asarray(chunk, dtype=np.intp)
-                obs_np = _gather_flat_obs_np(flat_exit_obs, idx_arr)
-                pref_refs = flat_exit_pref[idx_arr]
-                uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
-                pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
-                p_map_max = max(1, int(flat_pref_map_lens[uniq_refs].max()))
+            if g_exit:
+                def _prep_exit(chunk: list[int]):
+                    idx_arr = np.asarray(chunk, dtype=np.intp)
+                    obs_np = _gather_flat_obs_np(flat_exit_obs, idx_arr)
+                    pref_refs = flat_exit_pref[idx_arr]
+                    uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
+                    pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
+                    p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                    return (
+                        len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                        flat_exit_ret[idx_arr],
+                        flat_exit_ret_dist[idx_arr] if flat_exit_ret_dist is not None else None,
+                    )
 
-                obs_t = _to_device_dict(obs_np, device)
-                pref_t = _to_device_dict(pref_np, device)
-                inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
-                ret_t = torch.from_numpy(flat_exit_ret[idx_arr]).to(device=device)
-                ret_dist_t = (
-                    torch.from_numpy(flat_exit_ret_dist[idx_arr]).to(device=device)
-                    if flat_exit_ret_dist is not None
-                    else None
+                exit_chunks = _chunk_combat_indices(
+                    g_exit, exit_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
+                    respect_32g_caps=respect_32g_caps,
                 )
+                e_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(exit_chunks) > 1) else None
+                e_fut = e_pool.submit(_prep_exit, exit_chunks[0]) if e_pool is not None else None
+                for ei, chunk in enumerate(exit_chunks):
+                    if e_fut is not None:
+                        prepped = e_fut.result()
+                        e_fut = e_pool.submit(_prep_exit, exit_chunks[ei + 1]) if (e_pool is not None and ei + 1 < len(exit_chunks)) else None
+                    else:
+                        prepped = _prep_exit(chunk)
+                    B_e, obs_np, pref_np, inv_np, p_map_max, ret_np, ret_dist_np = prepped
+                    obs_t = _to_device_dict(obs_np, device)
+                    pref_t = _to_device_dict(pref_np, device)
+                    inv_t = torch.from_numpy(inv_np).to(device=device)
+                    ret_t = torch.from_numpy(ret_np).to(device=device)
+                    ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
 
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    uniq_pref = val_net.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
-                    row_pref = uniq_pref.gather(inv_t)
-                    _, v_logits = val_net.forward_exit(row_pref, obs_t, return_logits=True)
-                vf_e_raw = (
-                    val_net.value_head.loss_probs(v_logits, ret_dist_t)
-                    if ret_dist_t is not None
-                    else val_net.value_head.loss(v_logits, ret_t)
-                )
-                vf_e = vf_e_raw * value_coef
-                (vf_e.sum() / vf_denom).backward()
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        uniq_pref = val_net.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                        row_pref = uniq_pref.gather(inv_t)
+                        _, v_logits = val_net.forward_exit(row_pref, obs_t, return_logits=True)
+                    vf_e_raw = (
+                        val_net.value_head.loss_probs(v_logits, ret_dist_t)
+                        if ret_dist_t is not None
+                        else val_net.value_head.loss(v_logits, ret_t)
+                    )
+                    vf_e = vf_e_raw * value_coef
+                    (vf_e.sum() / vf_denom).backward()
 
-                with torch.no_grad():
-                    m_gpu["e_vf"] += vf_e.sum()
-                    m_gpu["cnt_e"] += float(len(chunk))
+                    with torch.no_grad():
+                        m_gpu["e_vf"] += vf_e.sum()
+                        m_gpu["cnt_e"] += float(B_e)
             t_exit_s += time.perf_counter() - t0
 
             t0 = time.perf_counter()
@@ -4355,6 +4369,142 @@ class IntermediateRewardAnnealer:
                     setattr(self, ema_key, float(min(1.0, max(0.0, fval))))
 
 
+def _expand_env_replay_state(
+    loaded_env_replay: dict[str, Any],
+    env: Any,
+) -> dict[str, Any]:
+    """Losslessly expand a saved VecStsEnv replay dict from old_n to new_n > old_n slots.
+
+    Preserves every saved in-flight game bit-for-bit in its matching full/mid-start partition,
+    preserves 100% of the saved mid-start snapshot pool & RNG state, and populates the
+    (new_n - old_n) newly added slots strictly from fresh slots [old_n..new_n-1] so new
+    episode seed streams are guaranteed disjoint from all historical slots [0..old_n-1].
+    """
+    fresh = env.get_replay_state()
+    old_n = int(loaded_env_replay["num_envs"])
+    new_n = int(fresh["num_envs"])
+    if old_n == new_n:
+        return loaded_env_replay
+    if old_n > new_n:
+        raise ValueError(
+            f"Cannot shrink env_replay from {old_n} to {new_n} slots; pass --allow-env-reset only if intended."
+        )
+    if int(loaded_env_replay["ascension"]) != int(fresh["ascension"]):
+        raise ValueError(
+            f"env_replay ascension mismatch: {loaded_env_replay['ascension']} vs {fresh['ascension']}"
+        )
+    if "character" in loaded_env_replay and "character" in fresh and loaded_env_replay["character"] != fresh["character"]:
+        raise ValueError(
+            f"env_replay character mismatch: {loaded_env_replay['character']} vs {fresh['character']}"
+        )
+
+    if "mid_start_mask" not in loaded_env_replay:
+        raise ValueError(
+            "Saved env_replay missing mid_start_mask; cannot losslessly preserve full/mid slot partitions during expansion."
+        )
+    old_mid = np.asarray(loaded_env_replay["mid_start_mask"], dtype=np.uint8) != 0
+    if old_mid.size != old_n:
+        raise ValueError(f"Saved mid_start_mask size {old_mid.size} != num_envs {old_n}")
+    new_mid = np.asarray(fresh["mid_start_mask"], dtype=np.uint8) != 0 if "mid_start_mask" in fresh else np.zeros(new_n, dtype=bool)
+
+    old_full_idx = np.nonzero(~old_mid)[0].tolist()
+    old_mid_idx = np.nonzero(old_mid)[0].tolist()
+    new_full_idx = np.nonzero(~new_mid)[0].tolist()
+    new_mid_idx = np.nonzero(new_mid)[0].tolist()
+    if len(old_full_idx) > len(new_full_idx) or len(old_mid_idx) > len(new_mid_idx):
+        raise ValueError(
+            f"Cannot fit saved env_replay partition (full={len(old_full_idx)}, mid={len(old_mid_idx)}) "
+            f"into target partition (full={len(new_full_idx)}, mid={len(new_mid_idx)})."
+        )
+
+    # Map each target slot to either ("old", old_slot) or ("fresh", fresh_slot in [old_n, new_n)).
+    slot_src: list[tuple[str, int] | None] = [None] * new_n
+    for dst, src in zip(new_full_idx, old_full_idx):
+        slot_src[dst] = ("old", src)
+    for dst, src in zip(new_mid_idx, old_mid_idx):
+        slot_src[dst] = ("old", src)
+    fresh_dsts = new_full_idx[len(old_full_idx) :] + new_mid_idx[len(old_mid_idx) :]
+    assert len(fresh_dsts) == (new_n - old_n)
+    for dst, f_idx in zip(fresh_dsts, range(old_n, new_n)):
+        slot_src[dst] = ("fresh", f_idx)
+
+    # Verify new ordinary seed streams [old_n..new_n-1] do not collide with any saved next_seeds.
+    old_next_arr = np.asarray(loaded_env_replay["next_seeds"], dtype=np.uint64)
+    fresh_ep_new = np.asarray(fresh["episode_seeds"], dtype=np.uint64)[old_n:new_n]
+    fresh_nx_new = np.asarray(fresh["next_seeds"], dtype=np.uint64)[old_n:new_n]
+    if old_next_arr.size != old_n:
+        raise ValueError(f"Saved next_seeds size {old_next_arr.size} != num_envs {old_n}")
+    min_fresh_seed = int(min(int(fresh_ep_new.min()), int(fresh_nx_new.min())))
+    max_old_next = int(old_next_arr.max())
+    if max_old_next >= min_fresh_seed:
+        raise ValueError(
+            f"Saved next_seeds max ({max_old_next}) overlaps fresh slot seed range starting at {min_fresh_seed}; "
+            "cannot guarantee disjoint ordinary seed streams."
+        )
+
+    out: dict[str, Any] = dict(fresh)
+    slot_keys = (
+        "episode_seeds",
+        "next_seeds",
+        "heavenly_punishment_start_actions",
+        "episode_rewards",
+        "fork_steps",
+        "fork_redet_nonces",
+        "fork_prefix_hp_starts",
+        "start_acts",
+    )
+    for k in slot_keys:
+        if k not in fresh:
+            continue
+        if k not in loaded_env_replay:
+            raise ValueError(f"Saved env_replay missing required per-slot key {k!r} for lossless expansion.")
+        f_arr = np.asarray(fresh[k])
+        o_arr = np.asarray(loaded_env_replay[k], dtype=f_arr.dtype)
+        if o_arr.size != old_n:
+            raise ValueError(f"Saved env_replay[{k!r}] size {o_arr.size} != num_envs {old_n}")
+        merged = np.empty_like(f_arr)
+        for dst, entry in enumerate(slot_src):
+            assert entry is not None
+            tag, idx = entry
+            merged[dst] = o_arr[idx] if tag == "old" else f_arr[idx]
+        out[k] = merged
+
+    old_offs = np.asarray(loaded_env_replay["action_offsets"], dtype=np.int32)
+    old_acts = np.asarray(loaded_env_replay["action_history"], dtype=np.int32)
+    fresh_offs = np.asarray(fresh["action_offsets"], dtype=np.int32)
+    fresh_acts = np.asarray(fresh["action_history"], dtype=np.int32)
+    new_offs = np.zeros(new_n + 1, dtype=np.int32)
+    act_chunks: list[np.ndarray] = []
+    pos = 0
+    for dst, entry in enumerate(slot_src):
+        assert entry is not None
+        tag, idx = entry
+        if tag == "old":
+            seg = old_acts[int(old_offs[idx]) : int(old_offs[idx + 1])]
+        else:
+            seg = fresh_acts[int(fresh_offs[idx]) : int(fresh_offs[idx + 1])]
+        if seg.size > 0:
+            act_chunks.append(seg)
+            pos += int(seg.size)
+        new_offs[dst + 1] = pos
+    out["action_offsets"] = new_offs
+    out["action_history"] = np.concatenate(act_chunks, axis=0).astype(np.int32, copy=False) if act_chunks else np.empty(0, dtype=np.int32)
+
+    # Preserve 100% of the saved mid-start snapshot pool & RNG state!
+    for pk in (
+        "pool_acts",
+        "pool_seeds",
+        "pool_hp_starts",
+        "pool_uses_left",
+        "pool_action_offsets",
+        "pool_action_history",
+        "mid_start_rng_state",
+    ):
+        if pk in loaded_env_replay:
+            out[pk] = loaded_env_replay[pk]
+    return out
+
+
 def select_rank_ckpts_to_prune(
     ckpt_paths: list[Path],
     *,
@@ -5351,7 +5501,13 @@ def main() -> None:
             )
         if args.resume_dir:
             if loaded_env_replay is not None and hasattr(env, "load_replay_state"):
-                env.load_replay_state(loaded_env_replay)
+                saved_env_n = int(loaded_env_replay.get("num_envs", args.num_envs))
+                replay_to_load = (
+                    _expand_env_replay_state(loaded_env_replay, env)
+                    if saved_env_n != int(args.num_envs)
+                    else loaded_env_replay
+                )
+                env.load_replay_state(replay_to_load)
                 if mid_start_active and hasattr(env, "configure_mid_start"):
                     saved_mid_rng = (
                         int(loaded_env_replay["mid_start_rng_state"])
@@ -5366,7 +5522,14 @@ def main() -> None:
                         rng_seed=saved_mid_rng,
                     )
                 if is_main:
-                    print(f"[Wave-WMT Stage2 DDP] restored in-flight env_replay on all {world_size} ranks", flush=True)
+                    if saved_env_n != int(args.num_envs):
+                        print(
+                            f"[Wave-WMT Stage2 DDP] expanded in-flight env_replay {saved_env_n}->{args.num_envs} "
+                            f"(preserving all {saved_env_n} in-flight games & mid_start_pool) on all {world_size} ranks",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[Wave-WMT Stage2 DDP] restored in-flight env_replay on all {world_size} ranks", flush=True)
             elif not args.allow_env_reset:
                 raise RuntimeError("Resume checkpoint missing env_replay; pass --allow-env-reset to reset in-flight envs.")
         pool = (
@@ -5504,7 +5667,7 @@ def main() -> None:
                         u_pack_gpu = torch.cat(
                             [
                                 torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0),
-                                F.softmax(u_out["value_logits"].float(), dim=-1).T,
+                                u_out["value_probs"].T,
                             ],
                             dim=0,
                         )
@@ -5539,7 +5702,7 @@ def main() -> None:
                             c_pack_gpu = torch.cat(
                                 [
                                     torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0),
-                                    F.softmax(c_out["value_logits"].float(), dim=-1).T,
+                                    c_out["value_probs"].T,
                                 ],
                                 dim=0,
                             )
