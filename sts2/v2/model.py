@@ -509,6 +509,18 @@ class TeacherV2(nn.Module):
             symlog_scale=float(getattr(cfg, "value_symlog_scale", 0.0)),
         )
 
+        # Optional AlphaDefect-style training-only combat outcome head: [fight_won_logit, post_fight_hp_frac]
+        self.combat_aux_head: nn.Module | None = None
+        if bool(getattr(cfg, "combat_aux_head", False)):
+            self.combat_aux_head = nn.Sequential(
+                FastRMSNorm(d),
+                nn.Linear(d, d // 2),
+                nn.SiLU(),
+                nn.Linear(d // 2, 2),
+            )
+            nn.init.normal_(self.combat_aux_head[-1].weight, std=0.02)
+            nn.init.zeros_(self.combat_aux_head[-1].bias)
+
         # Learned Adaptive Search-Budget Controller (detached from game backbone)
         self.num_budget_tiers = len(cfg.budget_tiers)
         self.budget_head = nn.Sequential(
@@ -1254,6 +1266,8 @@ class TeacherV2(nn.Module):
         self,
         prefix: PrefixCache,
         combat_obs: dict[str, torch.Tensor],
+        *,
+        return_combat_aux: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Combat forward WITHOUT search features -> produces strong prior_logits + V + action_hidden."""
         comp_ct = self.__dict__.get("_compiled_train_combat_tok" if self.training else "_compiled_combat_tok")
@@ -1404,7 +1418,7 @@ class TeacherV2(nn.Module):
         prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, v_std = self.value_head.expectation_and_std(v_logits)
-        return {
+        out: dict[str, torch.Tensor] = {
             "prior_logits": prior_logits,
             "action_hidden": action_hidden,
             "root_summary": root_summary,
@@ -1413,6 +1427,10 @@ class TeacherV2(nn.Module):
             "value_logits": v_logits,
             "value_std": v_std,
         }
+        if return_combat_aux and self.combat_aux_head is not None:
+            with torch.amp.autocast(device_type=h_val.device.type, enabled=False):
+                out["combat_aux_out"] = self.combat_aux_head(h_val.float())
+        return out
 
     def forward_combat_fusion(
         self,
@@ -1642,7 +1660,7 @@ class TeacherV2(nn.Module):
             "pile_zone_emb", "pile_proj", "select_proj",
             "combat_card_meta_proj",
             "combat_verb_emb", "combat_act_flt_proj", "pot_act_proj", "pot_slot_act_emb",
-            "combat_prior_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head",
+            "combat_prior_head", "combat_aux_head", "search_feat_proj", "fusion_blocks", "fusion_head", "budget_head",
         )
         combat_ids: set[int] = set()
         for attr in combat_only_attrs:

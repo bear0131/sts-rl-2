@@ -37,6 +37,9 @@ class ModelConfig:
     # Summarize MapDAG into 2 reachable-future tokens in Static Prefix S (eliminates 55-node run-ID barcode
     # while keeping full MapDAGEncoderV2 node embeddings bound to legal MAP actions). Default False for legacy ckpts.
     compact_map_prefix: bool = False
+    # AlphaDefect-style training-only auxiliary head predicting [fight_won_logit, post_fight_hp_frac]
+    # from combat value representation (zero inference overhead; default False for strict legacy ckpt loading).
+    combat_aux_head: bool = False
 
 
 @dataclass

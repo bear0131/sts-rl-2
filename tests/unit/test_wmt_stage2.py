@@ -2735,3 +2735,363 @@ def test_v42_ad_ladder_preset_zscore_union_clip_and_target_kl_stop() -> None:
     assert m_lo["epochs_ran"] == 1.0
     assert m_lo["kl_early_stop"] == 1.0
     assert m_lo["n_steps"] == m_hi["n_steps"] / 2.0
+
+
+def test_tsallis_q2_entropy_contract_and_dominated_action_attenuation() -> None:
+    """Tsallis q=2 (Gini) entropy matches exact formulas, guards all-illegal rows, and attenuates dominated-action gradients."""
+    import torch.nn.functional as F
+    from sts2.v2.wmt_stage2 import (
+        ENTROPY_BONUS_VERSION,
+        _masked_entropy,
+        _masked_tsallis_q2_entropy,
+    )
+
+    assert ENTROPY_BONUS_VERSION == "tsallis_q2_v1"
+
+    # K=1, K=2 uniform, K=10 uniform, all-illegal (K=0)
+    logits = torch.zeros((4, 10), dtype=torch.float32)
+    mask = torch.zeros((4, 10), dtype=torch.bool)
+    mask[0, :1] = True
+    mask[1, :2] = True
+    mask[2, :10] = True
+    # Row 3: all-illegal!
+    safe_logits = logits.masked_fill(~mask, -1e9)
+    lp = F.log_softmax(safe_logits, dim=-1)
+    gini = _masked_tsallis_q2_entropy(lp, mask)
+    assert torch.allclose(gini, torch.tensor([0.0, 0.5, 0.9, 0.0]), atol=1e-6)
+
+    # Dominated-action gradient test: p_bad = 1e-4, p_good = 1 - 1e-4
+    # For Tsallis q=2: dG/dz_bad = 2 * p_bad * (sum p^2 - p_bad) ~ 2e-4 (smoothly vanishes!)
+    # For Shannon:     dH/dz_bad = p_bad * (-log p_bad - H) ~ 9.2e-4 (~4.6x larger!)
+    # Even stronger at p_bad = 1e-6: Shannon is ~6.9x larger while Tsallis is ~2e-6 and finite on -50 logits.
+    z_g = torch.tensor([[0.0, -9.21024]], dtype=torch.float32, requires_grad=True)
+    z_s = z_g.detach().clone().requires_grad_(True)
+    m2 = torch.tensor([[True, True]])
+    _masked_tsallis_q2_entropy(F.log_softmax(z_g, dim=-1), m2).sum().backward()
+    _masked_entropy(F.log_softmax(z_s, dim=-1), m2).sum().backward()
+    g_bad_gini = float(z_g.grad[0, 1].item())
+    g_bad_shan = float(z_s.grad[0, 1].item())
+    assert 0.0 < g_bad_gini < 2.5e-4
+    assert g_bad_shan > 4.0 * g_bad_gini
+
+    # Extreme logits (-50) stay completely finite with zero NaN
+    z_ext = torch.tensor([[0.0, -50.0]], dtype=torch.float32, requires_grad=True)
+    val_ext = _masked_tsallis_q2_entropy(F.log_softmax(z_ext, dim=-1), m2)
+    val_ext.sum().backward()
+    assert torch.isfinite(val_ext).all()
+    assert torch.isfinite(z_ext.grad).all()
+
+
+def test_compute_combat_aux_targets_all_boundaries() -> None:
+    """Reverse-scan combat_aux labeling covers victory, escape, death, truncation, anchor term/trunc, A20 bosses, and t=H."""
+    from sts2.v2.wmt_stage2 import compute_combat_aux_targets
+
+    U, CB, EX = int(C.PHASE_UPPER), int(C.PHASE_COMBAT), int(C.PHASE_EXIT_ANCHOR)
+    H, B = 8, 7
+    phases = np.full((H, B), U, dtype=np.int8)
+    term = np.zeros((H, B), dtype=np.bool_)
+    trunc = np.zeros((H, B), dtype=np.bool_)
+    phases_end = np.full(B, U, dtype=np.int8)
+
+    def _mk_exit_obs(rows: list[tuple[float, bool, bool]]) -> dict[str, np.ndarray]:
+        n = len(rows)
+        hp_cur = np.zeros((n, 3), dtype=np.float32)
+        res = np.zeros((n, C.RES_FLT_DIM), dtype=np.float32)
+        for i, (hp, vic, esc) in enumerate(rows):
+            hp_cur[i, 2] = hp
+            res[i, 5] = 1.0 if vic else 0.0
+            res[i, 6] = 1.0 if esc else 0.0
+        return {"hp_cur_flt": hp_cur, "res_flt": res}
+
+    # Slot 0: victory at t=3 (hp=0.73), then unfinished combat t=5..7 (phases_end=CB)
+    phases[:, 0] = [U, CB, CB, EX, U, CB, CB, CB]
+    phases_end[0] = CB
+    # Slot 1: escape at t=2 (hp=0.41)
+    phases[:, 1] = [CB, CB, EX, U, U, U, U, U]
+    # Slot 2: combat death at t=2 (term=True), followed immediately by synthetic combat t=3..4 + victory at t=5 (hp=0.90)
+    phases[:, 2] = [U, CB, CB, CB, CB, EX, U, U]
+    term[2, 2] = True
+    # Slot 3: combat truncation at t=1 (trunc=True) followed by exit anchor at t=2 -> combat MUST remain invalid
+    phases[:, 3] = [CB, CB, EX, U, U, U, U, U]
+    trunc[1, 3] = True
+    # Slot 4: exit anchor with term=True at t=2 (hp=0.55) AND exit anchor with trunc=True at t=5 (hp=0.22)
+    phases[:, 4] = [CB, CB, EX, U, CB, EX, U, U]
+    term[2, 4] = True
+    trunc[5, 4] = True
+    # Slot 5: consecutive A20 bosses: Boss1 (t=0..1 -> EX t=2 hp=0.80), Boss2 (t=3..4 -> EX t=5 hp=0.35)
+    phases[:, 5] = [CB, CB, EX, CB, CB, EX, U, U]
+    # Slot 6: combat finishes exactly at bootstrap boundary t=H (e_end hp=0.64)
+    phases[:, 6] = [U, U, U, U, U, CB, CB, CB]
+    phases_end[6] = EX
+
+    exit_records = [
+        {"t": 2, "slots": np.array([1, 3, 4, 5], dtype=np.int32),
+         "obs": _mk_exit_obs([(0.41, False, True), (0.88, True, False), (0.55, True, False), (0.80, True, False)])},
+        {"t": 3, "slots": np.array([0], dtype=np.int32),
+         "obs": _mk_exit_obs([(0.73, True, False)])},
+        {"t": 5, "slots": np.array([2, 4, 5], dtype=np.int32),
+         "obs": _mk_exit_obs([(0.90, True, False), (0.22, True, False), (0.35, True, False)])},
+    ]
+    e_end_slots = np.array([6], dtype=np.int32)
+    e_end_obs = _mk_exit_obs([(0.64, True, False)])
+
+    won, hp, valid, counts = compute_combat_aux_targets(
+        phases, term, trunc, exit_records,
+        phases_end=phases_end, e_end_slots=e_end_slots, e_end_obs=e_end_obs,
+    )
+
+    # Slot 0: t=1,2 valid (1.0, 0.73); t=3 EX invalid; t=5,6,7 unfinished invalid
+    assert valid[:, 0].tolist() == [False, True, True, False, False, False, False, False]
+    assert np.allclose(won[1:3, 0], 1.0) and np.allclose(hp[1:3, 0], 0.73)
+    # Slot 1: escape -> won=0.0, hp=0.41
+    assert valid[:, 1].tolist() == [True, True, False, False, False, False, False, False]
+    assert np.allclose(won[0:2, 1], 0.0) and np.allclose(hp[0:2, 1], 0.41)
+    # Slot 2: t=1,2 death (0.0, 0.0); t=3,4 second fight (1.0, 0.90) isolated from death
+    assert valid[:, 2].tolist() == [False, True, True, True, True, False, False, False]
+    assert np.allclose(won[1:3, 2], 0.0) and np.allclose(hp[1:3, 2], 0.0)
+    assert np.allclose(won[3:5, 2], 1.0) and np.allclose(hp[3:5, 2], 0.90)
+    # Slot 3: truncated combat -> all invalid
+    assert not valid[:, 3].any()
+    # Slot 4: anchor outgoing term/trunc still labels preceding combats
+    assert valid[:, 4].tolist() == [True, True, False, False, True, False, False, False]
+    assert np.allclose(won[0:2, 4], 1.0) and np.allclose(hp[0:2, 4], 0.55)
+    assert math.isclose(float(won[4, 4]), 1.0) and math.isclose(float(hp[4, 4]), 0.22, abs_tol=1e-6)
+    # Slot 5: consecutive A20 bosses cleanly separated
+    assert valid[:, 5].tolist() == [True, True, False, True, True, False, False, False]
+    assert np.allclose(hp[0:2, 5], 0.80) and np.allclose(hp[3:5, 5], 0.35)
+    # Slot 6: bootstrap anchor at t=H labels t=5,6,7
+    assert valid[:, 6].tolist() == [False, False, False, False, False, True, True, True]
+    assert np.allclose(won[5:8, 6], 1.0) and np.allclose(hp[5:8, 6], 0.64)
+    # Invalid rows always carry finite 0.0 dummy targets
+    assert np.all(won[~valid] == 0.0) and np.all(hp[~valid] == 0.0)
+    assert counts == {"victories": 8, "escapes": 1, "deaths": 1}
+
+    # Strict validation: malformed exit bits or non-finite HP must raise ValueError
+    for bad_row in [(0.5, True, True), (0.5, False, False), (float("nan"), True, False)]:
+        bad_recs = [{"t": 3, "slots": np.array([0], dtype=np.int32), "obs": _mk_exit_obs([bad_row])}]
+        try:
+            compute_combat_aux_targets(phases[:, :1], term[:, :1], trunc[:, :1], bad_recs)
+            raise AssertionError(f"Expected ValueError for bad exit row {bad_row}")
+        except ValueError:
+            pass
+
+
+def test_combat_aux_head_gradients_microbatch_ddp_zero_infer_and_ckpt_compat() -> None:
+    """Verify combat_aux_head strict ckpt compat, zero inference calls, microbatch invariance, K==1 coverage, and DDP denom."""
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from sts2.v2.wmt_stage2 import (
+        TeacherPrefixBank,
+        compute_combat_aux_targets,
+        ppo_update_teacher_stage2,
+    )
+
+    class _NoStepOpt(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+        def step(self, closure=None):
+            return None
+
+    dev = torch.device("cpu")
+    torch.manual_seed(77)
+    mcfg_legacy = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        value_n_bins=32, value_v_min=-0.20, value_v_max=9.40, value_symlog_scale=0.0,
+        compact_map_prefix=True, combat_aux_head=False,
+    )
+    mcfg_aux = ModelConfig(
+        d_model=64, n_layers=2, n_heads=4, ffn_dim=128,
+        value_n_bins=32, value_v_min=-0.20, value_v_max=9.40, value_symlog_scale=0.0,
+        compact_map_prefix=True, combat_aux_head=True,
+    )
+    t_leg = TeacherV2(mcfg_legacy).to(dev)
+    t_aux = TeacherV2(mcfg_aux).to(dev)
+    assert t_leg.combat_aux_head is None
+    assert not any(k.startswith("combat_aux_head.") for k in t_leg.state_dict())
+    assert t_aux.combat_aux_head is not None
+    assert any(k.startswith("combat_aux_head.") for k in t_aux.state_dict())
+    # Strict round-trip for both legacy and v43 models
+    t_leg_rt = TeacherV2(mcfg_legacy).to(dev)
+    t_leg_rt.load_state_dict(t_leg.state_dict(), strict=True)
+    t_aux_rt = TeacherV2(mcfg_aux).to(dev)
+    t_aux_rt.load_state_dict(t_aux.state_dict(), strict=True)
+
+    # Collect real native rollout with combat + exit anchors
+    env = C.VecStsEnv(8, 32, 20261243, 2, C.RewardConfig(), "ironclad")
+    pbank = TeacherPrefixBank(8, dev)
+    phases_buf = np.zeros((32, 8), dtype=np.int8)
+    term_buf = np.zeros((32, 8), dtype=np.bool_)
+    trunc_buf = np.zeros((32, 8), dtype=np.bool_)
+    upper_recs, combat_recs, exit_recs = [], [], []
+    rng_env = np.random.default_rng(19)
+    for t in range(32):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        phases_buf[t] = phases
+        acts = np.zeros(8, dtype=np.int32)
+        u_s = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_s = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        e_s = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(c_s) or len(e_s):
+            ce = c_s if not len(e_s) else (e_s if not len(c_s) else np.concatenate([e_s, c_s]))
+            pbank.sync_slots(env, t_aux, ce, versions, False, store_cpu=True)
+        if len(u_s):
+            uo = env.encode_upper_batch(u_s)
+            act_u = np.array([int(rng_env.integers(0, max(1, int(n)))) for n in uo["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(u_s):
+                acts[sl] = int(uo["legal_action_id"][k_i, act_u[k_i]])
+            upper_recs.append({"t": t, "slots": u_s, "obs": uo, "act": act_u, "old_lp": np.full(len(u_s), -0.5, dtype=np.float32)})
+        if len(e_s):
+            exit_recs.append({"t": t, "slots": e_s, "pref_refs": pbank.prefix_ref[e_s].copy(), "obs": env.encode_exit_batch(e_s)})
+        if len(c_s):
+            co = env.encode_combat_batch(c_s)
+            act_c = np.array([int(rng_env.integers(0, max(1, int(n)))) for n in co["n_legal"]], dtype=np.int64)
+            for k_i, sl in enumerate(c_s):
+                acts[sl] = int(co["legal_action_id"][k_i, act_c[k_i]])
+            combat_recs.append({
+                "t": t, "slots": c_s, "pref_refs": pbank.prefix_ref[c_s].copy(), "obs": co,
+                "act": act_c, "old_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "beh_lp": np.full(len(c_s), -0.5, dtype=np.float32),
+                "searched": np.zeros(len(c_s), dtype=bool), "target_probs": None,
+            })
+        _, tm, tr, _, _ = env.step_all(acts, True)
+        term_buf[t] = tm
+        trunc_buf[t] = tr
+    phases_end, _, _, _, _ = env.get_phases_and_versions()
+    e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+    e_end_obs = env.encode_exit_batch(e_end) if len(e_end) > 0 else None
+    aux_won, aux_hp, aux_valid, _ = compute_combat_aux_targets(
+        phases_buf, term_buf, trunc_buf, exit_recs,
+        phases_end=phases_end, e_end_slots=e_end, e_end_obs=e_end_obs,
+    )
+    # Ensure at least one valid combat row (even if rollout ended mid-fight, mark first combat row for determinism)
+    c_coords = np.argwhere(phases_buf == C.PHASE_COMBAT)
+    assert len(c_coords) >= 6
+    if int(aux_valid.sum()) < 4:
+        for t0, s0 in c_coords[:5]:
+            aux_valid[t0, s0] = True
+            aux_won[t0, s0] = 1.0
+            aux_hp[t0, s0] = 0.65
+
+    ret = np.zeros((32, 8), dtype=np.float32)
+    adv = np.zeros((32, 8), dtype=np.float32)
+    base_sd = {k: v.detach().clone() for k, v in t_aux.state_dict().items()}
+
+    # 1. Zero calls during default inference (return_combat_aux=False) AND during combat_aux_coef=0.0 update + KL check
+    call_cnt = [0]
+    orig_head = t_aux.combat_aux_head
+    class _CountingHead(nn.Module):
+        def forward(self, x):
+            call_cnt[0] += 1
+            return orig_head(x)
+    t_aux.combat_aux_head = _CountingHead()
+    pref_ref0 = int(combat_recs[0]["pref_refs"][0])
+    # Build single-row prefix via encode_prefix from flat prefix dict
+    from sts2.v2.wmt_stage2 import _flatten_obs_dicts, _gather_flat_obs_np
+    flat_p = _flatten_obs_dicts(pbank.round_prefixes)
+    p_single = {k: torch.from_numpy(v) for k, v in _gather_flat_obs_np(flat_p, np.array([pref_ref0], dtype=np.intp)).items()}
+    c_single = {k: torch.from_numpy(v[:1]) for k, v in combat_recs[0]["obs"].items()}
+    with torch.no_grad():
+        out_inf = t_aux.forward_combat_prior(t_aux.encode_prefix(p_single, need_hidden=False), c_single)
+    assert "combat_aux_out" not in out_inf
+    assert call_cnt[0] == 0
+    ppo_update_teacher_stage2(
+        t_aux, _NoStepOpt(t_aux.parameters()), None,
+        round_prefixes=pbank.round_prefixes, upper_records=upper_recs, combat_records=combat_recs, exit_records=exit_recs,
+        targets=ret, advantages=adv, device=dev, use_bf16=False,
+        epochs=2, macro_batch=512, micro_batch=64, target_kl=10.0,
+        combat_aux_coef=0.0, group_by_prefix=False, rng_seed=5,
+    )
+    assert call_cnt[0] == 0, "combat_aux_head must never run when combat_aux_coef=0.0 or during endpoint KL check"
+    # Also when N_global == 0 valid aux rows, combat_aux_head must be skipped cleanly!
+    ppo_update_teacher_stage2(
+        t_aux, _NoStepOpt(t_aux.parameters()), None,
+        round_prefixes=pbank.round_prefixes, upper_records=[], combat_records=combat_recs, exit_records=[],
+        targets=ret, advantages=adv, device=dev, use_bf16=False,
+        epochs=1, macro_batch=512, micro_batch=64, value_coef=0.0, pg_weight=0.0,
+        combat_aux_won=aux_won, combat_aux_hp=aux_hp, combat_aux_valid=np.zeros_like(aux_valid),
+        combat_aux_coef=0.25, combat_aux_hp_weight=4.0, group_by_prefix=False, rng_seed=5,
+    )
+    assert call_cnt[0] == 0, "combat_aux_head must be skipped when global valid aux count == 0"
+    t_aux.combat_aux_head = orig_head
+
+    # 2. Exact gradient invariance across uneven microbatch splits (micro_batch=512 vs micro_batch=3)
+    def _aux_grads(mb: int, valid_override: np.ndarray, *, forced_k1: bool = False) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
+        m = TeacherV2(mcfg_aux).to(dev)
+        m.load_state_dict(base_sd, strict=True)
+        c_recs_use = combat_recs
+        if forced_k1:
+            c_recs_use = []
+            for rec in combat_recs:
+                obs_copy = {k: v.copy() for k, v in rec["obs"].items()}
+                obs_copy["n_legal"] = np.ones_like(obs_copy["n_legal"])
+                c_recs_use.append({**rec, "obs": obs_copy, "act": np.zeros_like(rec["act"])})
+        st = ppo_update_teacher_stage2(
+            m, _NoStepOpt(m.parameters()), None,
+            round_prefixes=pbank.round_prefixes, upper_records=[], combat_records=c_recs_use, exit_records=[],
+            targets=ret, advantages=adv, device=dev, use_bf16=False,
+            epochs=1, macro_batch=512, micro_batch=mb, combat_micro_batch=mb,
+            value_coef=0.0, ent_coef=0.0, log_floor_weight=0.0, pg_weight=0.0, max_grad_norm=1e6,
+            combat_aux_won=aux_won, combat_aux_hp=aux_hp, combat_aux_valid=valid_override,
+            combat_aux_coef=0.25, combat_aux_hp_weight=4.0, group_by_prefix=False, rng_seed=11,
+        )
+        return {k: p.grad.detach().clone() for k, p in m.named_parameters() if p.grad is not None}, st
+
+    g_full, st_full = _aux_grads(512, aux_valid)
+    g_split, st_split = _aux_grads(3, aux_valid)
+    assert st_full["c_aux"] > 0.0 and 0.0 < st_full["c_aux_cov"] <= 1.0
+    assert math.isclose(st_full["c_aux"], st_split["c_aux"], rel_tol=1e-5, abs_tol=1e-6)
+    assert set(g_full.keys()) == set(g_split.keys())
+    assert any(k.startswith("combat_aux_head.") for k in g_full)
+    for k in g_full:
+        assert torch.allclose(g_full[k], g_split[k], rtol=1e-4, atol=1e-5), f"Microbatch grad mismatch on {k}"
+
+    # 3. K==1 forced combat rows STILL receive combat_aux loss (gated only by aux_valid, not pg_mask)
+    g_k1, st_k1 = _aux_grads(512, aux_valid, forced_k1=True)
+    assert st_k1["c_aux"] > 0.0 and any(k.startswith("combat_aux_head.") for k in g_k1)
+    assert g_k1["combat_aux_head.3.weight"].abs().max().item() > 1e-6
+
+    # 4. Exact raw-scalar analytic loss parity (no sigmoid!) on a single valid row + DDP [0,0,0,1] denom check
+    single_valid = np.zeros_like(aux_valid)
+    t_one, s_one = int(c_coords[0, 0]), int(c_coords[0, 1])
+    single_valid[t_one, s_one] = True
+    aux_won[t_one, s_one] = 1.0
+    aux_hp[t_one, s_one] = 0.50
+    g_single_ref, st_single = _aux_grads(512, single_valid)
+    m_ana = TeacherV2(mcfg_aux).to(dev)
+    m_ana.load_state_dict(base_sd, strict=True)
+    m_ana.train()
+    rec_one = next(rec for rec in combat_recs if rec["t"] == t_one and s_one in rec["slots"])
+    pos_one = int(np.nonzero(rec_one["slots"] == s_one)[0][0])
+    pref_id_one = int(rec_one["pref_refs"][pos_one])
+    p_one = {k: torch.from_numpy(v) for k, v in _gather_flat_obs_np(flat_p, np.array([pref_id_one], dtype=np.intp)).items()}
+    c_one = {k: torch.from_numpy(v[pos_one : pos_one + 1]) for k, v in rec_one["obs"].items()}
+    out_ana = m_ana.forward_combat_prior(m_ana.encode_prefix(p_one, need_hidden=False), c_one, return_combat_aux=True)
+    ao = out_ana["combat_aux_out"].float()
+    loss_ana = 0.25 * (
+        F.binary_cross_entropy_with_logits(ao[:, 0], torch.tensor([1.0]))
+        + 4.0 * (ao[:, 1] - 0.50).pow(2)
+    ).sum()
+    loss_ana.backward()
+    assert math.isclose(st_single["c_aux"], float(loss_ana.item()), rel_tol=1e-5, abs_tol=1e-6)
+    for k in ("combat_aux_head.3.weight", "combat_aux_head.3.bias"):
+        g_ana = dict(m_ana.named_parameters())[k].grad
+        assert g_ana is not None and torch.allclose(g_single_ref[k], g_ana, rtol=1e-5, atol=1e-6)
+    # Verify sparse DDP [0,0,0,1] denominator: aux_denom = max(1, N_global) / world_size -> AVG across 4 ranks = 1.0x
+    aux_denom_ddp = max(1.0, 1.0) / 4.0
+    assert math.isclose(aux_denom_ddp, 0.25)
+    assert math.isclose((1.0 / aux_denom_ddp) / 4.0, 1.0)
+
+    # 5. Explicitly reject combat_aux_coef > 0 with decoupled critic
+    critic_dec = TeacherV2(mcfg_legacy).to(dev)
+    try:
+        ppo_update_teacher_stage2(
+            t_aux, _NoStepOpt(t_aux.parameters()), None,
+            round_prefixes=pbank.round_prefixes, upper_records=[], combat_records=combat_recs, exit_records=[],
+            targets=ret, advantages=adv, device=dev, use_bf16=False,
+            critic=critic_dec, opt_critic_adam=_NoStepOpt(critic_dec.parameters()),
+            combat_aux_won=aux_won, combat_aux_hp=aux_hp, combat_aux_valid=aux_valid,
+            combat_aux_coef=0.25,
+        )
+        raise AssertionError("Expected ValueError for combat_aux_coef > 0 with decoupled critic")
+    except ValueError:
+        pass

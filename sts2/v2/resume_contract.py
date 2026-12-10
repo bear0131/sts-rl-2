@@ -24,6 +24,7 @@ SUPPORTED = {
     "bfd7093a73a07c655b3f03dcae8ad6fdfdcd17700fb1d3c5836617f4abfbd165": "Calibrated HLGaussHead cold-start bias prior (3*floor_reward + 1e-4 tail) on fresh starts only",
     "ce72d467259d6e28281263d951d4e869a9040497bcf34f1c3265f492d2b97a4e": "Damped state-conditional Critic sigma_theta(s) advantage scaling (l1_ema_vstd_v1, alpha=0.25) with one-time EMA seam calibration",
     "2ea0902a13aac55fa3f644b6dc76461ccece82c295166d0d3f2f5aa0fc959809": "AlphaDefect-style pure-RL framework: ad_ladder_v1 static progressive reward, zscore_v1 per-group DDP standardization, global union grad clip, and DDP-safe end-of-epoch target_kl early stopping",
+    "616ff8991c8cf906db19107950d231d917105f69d4959d6adeb641b06cbf257b": "Sparse Tsallis q=2 (Gini) entropy bonus & AlphaDefect-style training-only combat outcome (win BCE + raw post-combat HP MSE) auxiliary head",
 }
 
 
@@ -76,6 +77,7 @@ class Trainer:
             "CRITIC_TARGET_VERSION",
             "gmac_sr_v1" if "compute_dual_clock_gmac_sr_targets" in defs else "scalar_gae_v0",
         )
+        self.entropy_bonus_version = top_consts.get("ENTROPY_BONUS_VERSION", "shannon_v0")
         parse = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("args = ap.parse_args("))
         end = next(i for i, n in enumerate(main.body) if ast.unparse(n).startswith("annealer = "))
         # Rebuild literal argparse declarations only. A future side effect in the

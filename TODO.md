@@ -2,10 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-7fd0601a-20e1-4d22-9032-22df7d4712dc** · [用户留言](worklog/2026-12-10.md#user-7fd0601a-20e1-4d22-9032-22df7d4712dc)
-
-> 可以稍微激进一些，没必要每次只改一个变量，优先先拿到一个效果好的训练比较好，比如那个论文的熵的方案可以直接用一下试试
-
 （当前无待回复留言）
 
 ## 训练与工程待办
@@ -14,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**AlphaDefect 风格纯 RL 新框架 `v42 → v42b` 稳跑至 `R793+ [52.0M]`（`PID=70805`, `runs/stage2_ddp4_v42b_ent010_005_from_r240`, 公开监控站实时同步）**：① **`R720 (47.2M 步 / 11,520st)`** 独立种子冻评 `NS A1=78.9%, A2=13 (5.1%), fl=26.10` \| **`EMA A1=226/256 (88.3%), A2=20 (7.8% 新高), fl=28.54, p50=31`**〔仍领先同预算 `v41b` ~3×，但相对 `R480 (NS 26.19/EMA 28.26)` `NS` 连平 240 轮、`EMA - NS = +2.44 fl`、`ep1_kl=0.028` 偏热、`gold=59.9%` 偏黄〕；② **按 `USER-ad5c1a18` 确立控制变量消融路线**（中间阶段允许单变量实验定位高价值组件，最终严格回归规则约束）：收尾 `v42b R960 (62.9M)` 干净基线后依次验证 **① Beukman 第一阶梯降噪 (`131k` + `LR/2`) → ② `combat_aux` 预测本场胜负与战后残血比例辅助头（纯 Python 零 C++ 改动，不改奖励/无推理开销） → ③ Tsallis $q=2$ 稀疏熵 vs 领奖上界对照**） | **北极星目标（`v42b` 冲刺 `R960 [62.9M]` 干净基线封存点，约 11–15 min 到达）**：验收 `R960` 后立刻启动控制变量消融序列（先 `R960` 降噪验证或同步落地 `combat_aux` 残血预测头单变量对照）。[20:54 BJT 答复 USER-ad5c1a18：v42b R720 冻评与 combat_aux 控制变量实验路线](worklog/2026-12-10.md#reply-user-ad5c1a18-v42b-r720-controlled-ablation-plan) · [20:27 BJT 规则适配差异清单](worklog/2026-12-10.md#reply-user-58cb496d-v42b-r480-rule-diff) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），中间阶段单变量控制量化各项辅助机制真实收益，最终主线严守全部纯 RL 规则约束。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**按 `USER-7fd0601a / USER-ad5c1a18` 落地组合升级版 `v43` 并于 `BJ4-5090` 四卡从 `R1` 干净上线（`PID=115204`, `runs/stage2_ddp4_v43_ad_tsallis_caux_6L256_lr15_128e128h_8k_2ep`，公开监控站已切流并同步至 `R19+`）**：① **稀疏 Tsallis $q=2$（Gini）熵奖励**〔`ENTROPY_BONUS_VERSION="tsallis_q2_v1"`, `ent=0.025/0.006`, `log_floor=0.0`〕+ **AlphaDefect 风格纯训练期 `combat_aux` 残血/胜负辅助头**〔`aux_coef=0.25, hp_w=4.0`，裸标量 MSE + BCE，零 C++ 改动/零推理开销/不改奖励〕+ **校准 LR `1.5e-4/3.0e-4` (warmup 20r)** on `128×4×128=65.5k/r, 8k global, 2ep, target_kl=0.03`；② `gpt-6.2-astra` (`session 01a26012`) 复审闭环、`70/70` 单测全绿 + 旧存档 `v42b stage2_r960.pt` `strict=True` 通过；③ **首 15 轮（仅 `0.98M` 步）实盘表现极佳**：`5.29s/轮`、显存 `10.9/13.7 GiB`、**`gold` 已达 `76.1%`**〔秒破 `v42b R1135` 仍困于 `55–62%` 的瓶颈〕、`c_aux` 覆盖 `94–95%`（`win 0.689→0.195, hp 0.188→0.0111`）、`ev_c=0.91` 并出首个自然过一幕；④ 干净基线 `v42b` 已封存留档于 `R960 [62.9M]`〔`NS 26.91/A1=81.2%/A2=8` \| `EMA 29.31/A1=89.5%/A2=23, p50=33`〕并于 `R1135` 优雅停机） | **北极星目标（`v43` 四卡冲刺首站 `R240 [15.7M]` 独立种子冻评，约 23 min 到达）**：同 `15.7M` 预算直面 `v42 R240 (NS 24.26 / EMA 26.38, A1=84.8%, A2=12)` 与 `v42b R480/R960`，同步核查三组健康灯（行为 `gold/rel/pot/fsm`、分布/Critic `ev/c_aux/ep1_kl`、系统显存/磁盘）与公开监控站。[21:28 BJT 答复 USER-7fd0601a：v42b R960 留档与 v43 Tsallis+combat_aux 上线](worklog/2026-12-10.md#reply-user-7fd0601a-v43-tsallis-caux-launch) | 严格原版规则 256 局冻结无搜索评测（独立种子 `eval_seed=900000000001`），中间阶段验证高价值组件（当前 `combat_aux` 严格纯训练期/零推理开销/零奖励改动），最终主线严守全部纯 RL 规则约束。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |

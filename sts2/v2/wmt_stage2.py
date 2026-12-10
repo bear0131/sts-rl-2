@@ -166,6 +166,7 @@ def _global_mean_std(vals: np.ndarray, device: torch.device, world_size: int) ->
 ADV_NORM_VERSION = "zscore_v1"
 ADV_VSTD_ALPHA = 0.0
 CRITIC_TARGET_VERSION = "gmac_sr_v1"
+ENTROPY_BONUS_VERSION = "tsallis_q2_v1"
 
 
 def _compute_val_probs_std(
@@ -371,6 +372,175 @@ def _masked_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.
     lp = log_probs.float().masked_fill(~legal_mask, 0.0)
     probs = log_probs.float().exp() * legal_mask.float()
     return -(probs * lp).sum(dim=-1)
+
+
+def _masked_tsallis_q2_entropy(log_probs: torch.Tensor, legal_mask: torch.Tensor) -> torch.Tensor:
+    """Exact legal-masked Tsallis q=2 (Gini) sparse entropy: 1 - sum_{a in legal} pi(a)^2.
+
+    Returns 0.0 for all-illegal rows and attenuates dominated-action gradients as O(pi(a))
+    instead of Shannon's diverging -log(pi(a)).
+    """
+    probs = log_probs.float().exp() * legal_mask.float()
+    has_legal = legal_mask.any(dim=-1)
+    gini = (1.0 - (probs * probs).sum(dim=-1)).clamp_min(0.0)
+    return torch.where(has_legal, gini, probs.new_zeros(probs.shape[:-1]))
+
+
+def _extract_exit_aux_outcomes(
+    slots: np.ndarray,
+    obs: dict[str, np.ndarray],
+    *,
+    context: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract and validate (won, hp_frac) from native PHASE_EXIT_ANCHOR observations."""
+    n = int(len(slots))
+    hp_cur = np.asarray(obs["hp_cur_flt"], dtype=np.float64)
+    res_flt = np.asarray(obs["res_flt"], dtype=np.float64)
+    if hp_cur.ndim != 2 or hp_cur.shape[0] != n or hp_cur.shape[1] < 3:
+        raise ValueError(f"{context}: malformed hp_cur_flt shape {tuple(hp_cur.shape)} for {n} slots")
+    if res_flt.ndim != 2 or res_flt.shape[0] != n or res_flt.shape[1] < 7:
+        raise ValueError(f"{context}: malformed res_flt shape {tuple(res_flt.shape)} for {n} slots")
+    hp_ratio = hp_cur[:, 2]
+    is_vic = res_flt[:, 5] > 0.5
+    is_esc = res_flt[:, 6] > 0.5
+    if not np.all(np.isfinite(hp_ratio)):
+        raise ValueError(f"{context}: non-finite hp_cur_flt[:, 2] in PHASE_EXIT_ANCHOR obs")
+    if not np.all(is_vic ^ is_esc):
+        bad = np.nonzero(~(is_vic ^ is_esc))[0].tolist()
+        raise ValueError(
+            f"{context}: expected exactly one of isExitVictory/isExitEscape bits set on exit anchor, bad rows={bad}"
+        )
+    won = is_vic.astype(np.float32)
+    hp = np.clip(hp_ratio, 0.0, 1.0).astype(np.float32)
+    return won, hp
+
+
+def compute_combat_aux_targets(
+    phases_buf: np.ndarray,
+    term_buf: np.ndarray,
+    trunc_buf: np.ndarray,
+    exit_records: list[dict[str, Any]],
+    *,
+    phases_end: np.ndarray | None = None,
+    e_end_slots: np.ndarray | None = None,
+    e_end_obs: dict[str, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
+    """Reverse-scan rollout trajectories to label each completed combat step with (won, post_hp_frac).
+
+    Rules per slot s scanning backward from t = H-1 .. 0 (carry initialized at t = H from e_end):
+      - PHASE_EXIT_ANCHOR at t: replaces carry with (won, hp, valid=True) even if outgoing transition
+        terminated/truncated (e.g. Heart win or truncation on anchor); anchor itself has aux_valid=False.
+      - PHASE_COMBAT with trunc_buf[t, s]: invalidates carry before labeling (t, s).
+      - PHASE_COMBAT with term_buf[t, s] (and not trunc): sets carry=(0.0, 0.0, True) before labeling (t, s).
+      - Ordinary PHASE_COMBAT: inherits current carry (valid=False if combat is unfinished at horizon H).
+      - PHASE_UPPER (or other non-combat): clears carry and leaves aux_valid=False.
+    """
+    H, B = phases_buf.shape
+    if term_buf.shape != (H, B) or trunc_buf.shape != (H, B):
+        raise ValueError(
+            f"Shape mismatch: phases_buf={phases_buf.shape}, term_buf={term_buf.shape}, trunc_buf={trunc_buf.shape}"
+        )
+    aux_won = np.zeros((H, B), dtype=np.float32)
+    aux_hp = np.zeros((H, B), dtype=np.float32)
+    aux_valid = np.zeros((H, B), dtype=np.bool_)
+
+    exit_by_t: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for rec in exit_records:
+        t_rec = int(rec["t"])
+        if not (0 <= t_rec < H):
+            raise ValueError(f"exit_record step t={t_rec} out of bounds [0, {H})")
+        slots_arr = np.asarray(rec["slots"], dtype=np.intp)
+        if slots_arr.size == 0:
+            continue
+        won_arr, hp_arr = _extract_exit_aux_outcomes(slots_arr, rec["obs"], context=f"exit_records[t={t_rec}]")
+        if t_rec in exit_by_t:
+            prev_s, prev_w, prev_h = exit_by_t[t_rec]
+            exit_by_t[t_rec] = (
+                np.concatenate([prev_s, slots_arr]),
+                np.concatenate([prev_w, won_arr]),
+                np.concatenate([prev_h, hp_arr]),
+            )
+        else:
+            exit_by_t[t_rec] = (slots_arr, won_arr, hp_arr)
+
+    carry_valid = np.zeros(B, dtype=np.bool_)
+    carry_won = np.zeros(B, dtype=np.float32)
+    carry_hp = np.zeros(B, dtype=np.float32)
+
+    if phases_end is not None:
+        exp_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.intp)
+        got_end = np.asarray(e_end_slots, dtype=np.intp) if e_end_slots is not None else np.empty(0, dtype=np.intp)
+        if set(exp_end.tolist()) != set(got_end.tolist()):
+            raise ValueError(
+                f"Bootstrap exit anchor slots mismatch: phases_end has {exp_end.tolist()}, got e_end_slots={got_end.tolist()}"
+            )
+    n_victories = 0
+    n_escapes = 0
+    n_deaths = 0
+    if e_end_slots is not None and len(e_end_slots) > 0:
+        if e_end_obs is None:
+            raise ValueError("e_end_obs must be provided when e_end_slots is non-empty")
+        end_s = np.asarray(e_end_slots, dtype=np.intp)
+        end_w, end_h = _extract_exit_aux_outcomes(end_s, e_end_obs, context="e_end_obs")
+        carry_valid[end_s] = True
+        carry_won[end_s] = end_w
+        carry_hp[end_s] = end_h
+        n_victories += int((end_w > 0.5).sum())
+        n_escapes += int((end_w <= 0.5).sum())
+
+    ph_combat = int(C.PHASE_COMBAT)
+    ph_exit = int(C.PHASE_EXIT_ANCHOR)
+    for t in range(H - 1, -1, -1):
+        ph = phases_buf[t]
+        is_exit = ph == ph_exit
+        is_combat = ph == ph_combat
+        is_other = ~(is_exit | is_combat)
+        term = term_buf[t].astype(np.bool_, copy=False)
+        trunc = trunc_buf[t].astype(np.bool_, copy=False)
+
+        if np.any(is_other):
+            carry_valid[is_other] = False
+            carry_won[is_other] = 0.0
+            carry_hp[is_other] = 0.0
+
+        if np.any(is_exit):
+            if t not in exit_by_t:
+                raise ValueError(f"Missing exit_records entry for PHASE_EXIT_ANCHOR at t={t}")
+            e_s, e_w, e_h = exit_by_t[t]
+            exp_s = np.nonzero(is_exit)[0].astype(np.intp)
+            if set(e_s.tolist()) != set(exp_s.tolist()):
+                raise ValueError(
+                    f"exit_records slots mismatch at t={t}: phases_buf has {exp_s.tolist()}, records have {e_s.tolist()}"
+                )
+            carry_valid[e_s] = True
+            carry_won[e_s] = e_w
+            carry_hp[e_s] = e_h
+            n_victories += int((e_w > 0.5).sum())
+            n_escapes += int((e_w <= 0.5).sum())
+
+        if np.any(is_combat):
+            c_trunc = is_combat & trunc
+            if np.any(c_trunc):
+                carry_valid[c_trunc] = False
+                carry_won[c_trunc] = 0.0
+                carry_hp[c_trunc] = 0.0
+            c_death = is_combat & term & (~trunc)
+            if np.any(c_death):
+                carry_valid[c_death] = True
+                carry_won[c_death] = 0.0
+                carry_hp[c_death] = 0.0
+                n_deaths += int(c_death.sum())
+            c_lab = is_combat & carry_valid
+            if np.any(c_lab):
+                aux_valid[t, c_lab] = True
+                aux_won[t, c_lab] = carry_won[c_lab]
+                aux_hp[t, c_lab] = carry_hp[c_lab]
+
+    return aux_won, aux_hp, aux_valid, {
+        "victories": n_victories,
+        "escapes": n_escapes,
+        "deaths": n_deaths,
+    }
 
 
 def _state_dict_sha256(sd: dict[str, torch.Tensor]) -> str:
@@ -2149,6 +2319,11 @@ def ppo_update_teacher_stage2(
     val_std_buf: np.ndarray | None = None,
     adv_vstd_alpha: float = ADV_VSTD_ALPHA,
     target_kl: float = 0.0,
+    combat_aux_won: np.ndarray | None = None,
+    combat_aux_hp: np.ndarray | None = None,
+    combat_aux_valid: np.ndarray | None = None,
+    combat_aux_coef: float = 0.0,
+    combat_aux_hp_weight: float = 4.0,
 ) -> dict[str, float]:
     """Fast unified macro-batch PPO + Scalar Value + optional Wave-WMT Posterior KL Self-Distillation.
 
@@ -2170,6 +2345,29 @@ def ppo_update_teacher_stage2(
     eff_target_kl = float(target_kl)
     if not math.isfinite(eff_target_kl) or eff_target_kl < 0.0:
         raise ValueError(f"target_kl must be finite and >= 0, got {target_kl}")
+    eff_caux_coef = float(combat_aux_coef)
+    eff_caux_hp_w = float(combat_aux_hp_weight)
+    if not math.isfinite(eff_caux_coef) or eff_caux_coef < 0.0:
+        raise ValueError(f"combat_aux_coef must be finite and >= 0, got {combat_aux_coef}")
+    if not math.isfinite(eff_caux_hp_w) or eff_caux_hp_w < 0.0:
+        raise ValueError(f"combat_aux_hp_weight must be finite and >= 0, got {combat_aux_hp_weight}")
+    use_combat_aux = eff_caux_coef > 0.0
+    if use_combat_aux:
+        if critic is not None and critic is not teacher:
+            raise ValueError("combat_aux_coef > 0 is unsupported with decoupled critic")
+        if getattr(teacher, "combat_aux_head", None) is None:
+            raise ValueError("combat_aux_coef > 0 requires teacher built with combat_aux_head=True")
+        if combat_aux_won is None or combat_aux_hp is None or combat_aux_valid is None:
+            raise ValueError("combat_aux_coef > 0 requires combat_aux_won, combat_aux_hp, and combat_aux_valid")
+        if (
+            combat_aux_won.shape != targets.shape
+            or combat_aux_hp.shape != targets.shape
+            or combat_aux_valid.shape != targets.shape
+        ):
+            raise ValueError(
+                f"combat_aux target shapes {combat_aux_won.shape}/{combat_aux_hp.shape}/{combat_aux_valid.shape} "
+                f"incompatible with targets {targets.shape}"
+            )
     use_ref_kl = (ref_teacher is not None) and (eff_ref_kl > 0.0)
     if use_ref_kl:
         assert ref_teacher is not None
@@ -2299,6 +2497,15 @@ def ppo_update_teacher_stage2(
             & (~flat_combat_trunc)
             & (np.ones(combat_n, dtype=np.bool_) if is_ppo_on_searched else (~flat_combat_searched))
         )
+        if use_combat_aux:
+            assert combat_aux_won is not None and combat_aux_hp is not None and combat_aux_valid is not None
+            flat_combat_aux_won = combat_aux_won[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+            flat_combat_aux_hp = combat_aux_hp[flat_combat_t, flat_combat_s].astype(np.float32, copy=False)
+            flat_combat_aux_valid = combat_aux_valid[flat_combat_t, flat_combat_s].astype(np.bool_, copy=False)
+        else:
+            flat_combat_aux_won = np.zeros(combat_n, dtype=np.float32)
+            flat_combat_aux_hp = np.zeros(combat_n, dtype=np.float32)
+            flat_combat_aux_valid = np.zeros(combat_n, dtype=np.bool_)
         if flat_combat_searched.any() and prior_distill_coef > 0.0:
             max_leg_c_all = max(
                 int(flat_combat_obs["legal_action_id"].shape[1]),
@@ -2337,6 +2544,9 @@ def ppo_update_teacher_stage2(
         flat_combat_vstd = np.empty(0, dtype=np.float32) if val_std_buf is not None else None
         flat_combat_trunc = np.empty(0, dtype=np.bool_)
         flat_combat_pg_valid = np.empty(0, dtype=np.bool_)
+        flat_combat_aux_won = np.empty(0, dtype=np.float32)
+        flat_combat_aux_hp = np.empty(0, dtype=np.float32)
+        flat_combat_aux_valid = np.empty(0, dtype=np.bool_)
         combat_pref_arr = []
         combat_sort_key = []
 
@@ -2383,7 +2593,9 @@ def ppo_update_teacher_stage2(
     if n_groups == 0:
         return {
             "u_pg": 0.0, "u_vf": 0.0, "c_pg": 0.0, "c_vf": 0.0, "c_dist": 0.0, "e_vf": 0.0,
-            "ent_u": 0.0, "ent_c": 0.0, "approx_kl": 0.0, "clip_frac": 0.0,
+            "c_aux": 0.0, "c_aux_win": 0.0, "c_aux_hp": 0.0, "c_aux_cov": 0.0,
+            "ent_u": 0.0, "ent_c": 0.0, "gini_u": 0.0, "gini_c": 0.0,
+            "approx_kl": 0.0, "clip_frac": 0.0,
             "kl_u": 0.0, "kl_c": 0.0, "clip_u": 0.0, "clip_c": 0.0,
             "kl_ref_u": 0.0, "kl_ref_c": 0.0,
             "u_adv_mean": float(u_mean), "u_adv_std": float(u_std),
@@ -2415,7 +2627,9 @@ def ppo_update_teacher_stage2(
     rng = np.random.default_rng(rng_seed)
     _mkeys = (
         "u_pg", "u_vf", "c_pg", "c_vf", "c_kl", "e_vf",
-        "ent_u", "ent_c", "kl", "clip", "kl_u", "kl_c", "clip_u", "clip_c",
+        "c_aux", "c_aux_win", "c_aux_hp", "cnt_c_aux",
+        "ent_u", "ent_c", "gini_u", "gini_c",
+        "kl", "clip", "kl_u", "kl_c", "clip_u", "clip_c",
         "kl_ref_u", "kl_ref_c",
         "cnt_u", "cnt_c", "cnt_c_dist", "cnt_e", "cnt_u_multi", "cnt_c_multi", "cnt_pg_multi",
         "cnt_u_pg", "cnt_c_pg",
@@ -2578,22 +2792,37 @@ def ppo_update_teacher_stage2(
             )
             for gu, gc, _ge in group_splits
         ]
+        local_aux_sizes = [
+            float(int(flat_combat_aux_valid[np.asarray(gc, dtype=np.intp)].sum()) if (use_combat_aux and gc) else 0)
+            for _gu, gc, _ge in group_splits
+        ]
         if world_size > 1:
-            sz_t = torch.tensor([local_vf_sizes, local_pg_sizes, local_kl_sizes], dtype=torch.float64, device=device)
+            sz_t = torch.tensor(
+                [local_vf_sizes, local_pg_sizes, local_kl_sizes, local_aux_sizes],
+                dtype=torch.float64,
+                device=device,
+            )
             dist.all_reduce(sz_t, op=dist.ReduceOp.SUM)
             sz_cpu = sz_t.cpu().tolist()
             vf_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[0]]
             pg_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[1]]
             kl_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[2]]
+            aux_totals = [float(x) for x in sz_cpu[3]]
+            aux_denoms = [max(1.0, float(x)) / float(world_size) for x in sz_cpu[3]]
         else:
             vf_denoms = [max(1.0, x) for x in local_vf_sizes]
             pg_denoms = [max(1.0, x) for x in local_pg_sizes]
             kl_denoms = [max(1.0, x) for x in local_kl_sizes]
+            aux_totals = list(local_aux_sizes)
+            aux_denoms = [max(1.0, x) for x in local_aux_sizes]
 
         for g_idx, (g_upper, g_combat, g_exit) in enumerate(group_splits):
             vf_denom = vf_denoms[g_idx]
             pg_denom = pg_denoms[g_idx]
             kl_denom = kl_denoms[g_idx]
+            aux_total = aux_totals[g_idx]
+            aux_denom = aux_denoms[g_idx]
+            group_use_aux = use_combat_aux and (aux_total > 0.0)
             if len(g_upper) > 1:
                 g_upper.sort(key=upper_seq_lens.__getitem__)
             if len(g_combat) > 1:
@@ -2679,12 +2908,13 @@ def ppo_update_teacher_stage2(
                     ratio = (new_lp - old_lp).clamp(-20.0, 20.0).exp()
                     p_loss = -torch.minimum(ratio * adv_t, ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps) * adv_t) * pg_mask
                     ent_all = _masked_entropy(lp_all, lmask) * multi
-                    ent_pg = ent_all * pg_mask
+                    gini_all = _masked_tsallis_q2_entropy(lp_all, lmask) * multi
+                    gini_pg = gini_all * pg_mask
                     fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight) * pg_mask
                     # Scale the entire upper actor objective uniformly by upper_policy_weight so AdamW
                     # never sees a silently diluted ent_coef / log_floor_weight ratio on upper heads!
                     if eff_pg_weight > 0.0:
-                        actor_loss = ((p_loss - ent_coef * ent_pg + fl_loss) * (eff_pg_weight * upper_policy_weight)).sum() / pg_denom
+                        actor_loss = ((p_loss - ent_coef * gini_pg + fl_loss) * (eff_pg_weight * upper_policy_weight)).sum() / pg_denom
                     else:
                         actor_loss = lp_all.new_zeros(())
                     if ref_lp_u is not None:
@@ -2710,6 +2940,7 @@ def ppo_update_teacher_stage2(
                             m_gpu["u_vf"] += v_loss.sum()
                             m_gpu["cnt_u"] += float(B_u)
                         m_gpu["ent_u"] += ent_all.sum()
+                        m_gpu["gini_u"] += gini_all.sum()
                         u_kl_sum = ((old_lp - new_lp) * pg_mask).sum()
                         u_clp_sum = (((ratio - 1.0).abs() > clip_eps).float() * pg_mask).sum()
                         u_pg_cnt = pg_mask.sum()
@@ -2743,6 +2974,9 @@ def ppo_update_teacher_stage2(
                         flat_combat_adv[idx_arr], flat_combat_ret[idx_arr],
                         flat_combat_ret_dist[idx_arr] if flat_combat_ret_dist is not None else None,
                         srch_np, flat_combat_pg_valid[idx_arr].astype(np.float32, copy=False), tp_np,
+                        flat_combat_aux_won[idx_arr],
+                        flat_combat_aux_hp[idx_arr],
+                        flat_combat_aux_valid[idx_arr].astype(np.float32, copy=False),
                     )
 
                 c_chunks = _chunk_combat_indices(
@@ -2757,7 +2991,11 @@ def ppo_update_teacher_stage2(
                         c_fut = c_pool.submit(_prep_combat, c_chunks[ci + 1]) if (c_pool is not None and ci + 1 < len(c_chunks)) else None
                     else:
                         prepped = _prep_combat(chunk)
-                    B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np, adv_np, ret_np, ret_dist_np, srch_np, pg_v_np, tp_np = prepped
+                    (
+                        B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np,
+                        adv_np, ret_np, ret_dist_np, srch_np, pg_v_np, tp_np,
+                        aux_won_np, aux_hp_np, aux_v_np,
+                    ) = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     pref_t = _to_device_dict(pref_np, device)
                     inv_t = torch.from_numpy(inv_np).to(device=device)
@@ -2779,13 +3017,14 @@ def ppo_update_teacher_stage2(
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
                         row_pref = uniq_pref.gather(inv_t)
-                        out = teacher.forward_combat_prior(row_pref, obs_t)
+                        out = teacher.forward_combat_prior(row_pref, obs_t, return_combat_aux=group_use_aux)
 
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
                     lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
                     ent_all = _masked_entropy(lp_all, lmask) * multi
-                    ent_pg = ent_all * pg_mask
+                    gini_all = _masked_tsallis_q2_entropy(lp_all, lmask) * multi
+                    gini_pg = gini_all * pg_mask
                     fl_loss = _universal_log_floor_loss(lp_all, lmask, weight=log_floor_weight) * pg_mask
 
                     # Fully on-device masked surrogate (zero .any() / nonzero() CUDA host syncs!)
@@ -2826,7 +3065,7 @@ def ppo_update_teacher_stage2(
 
                     if eff_pg_weight > 0.0:
                         actor_c_loss = (
-                            ((p_loss - eff_combat_ent * ent_pg + fl_loss) * eff_pg_weight).sum() / pg_denom
+                            ((p_loss - eff_combat_ent * gini_pg + fl_loss) * eff_pg_weight).sum() / pg_denom
                             + (dist_loss * eff_pg_weight).sum() / vf_denom
                         )
                     else:
@@ -2846,6 +3085,19 @@ def ppo_update_teacher_stage2(
                         v_loss = v_loss_raw * eff_c_vcoef
                         if eff_c_vcoef > 0.0:
                             total_c_loss = total_c_loss + v_loss.sum() / vf_denom
+                    aux_loss_t: torch.Tensor | None = None
+                    aux_win_t: torch.Tensor | None = None
+                    aux_hp_loss_t: torch.Tensor | None = None
+                    aux_mask_t: torch.Tensor | None = None
+                    if group_use_aux:
+                        aux_out = out["combat_aux_out"].float()
+                        aux_won_t = torch.from_numpy(aux_won_np).to(device=device)
+                        aux_hp_t = torch.from_numpy(aux_hp_np).to(device=device)
+                        aux_mask_t = torch.from_numpy(aux_v_np).to(device=device)
+                        aux_win_t = F.binary_cross_entropy_with_logits(aux_out[:, 0], aux_won_t, reduction="none") * aux_mask_t
+                        aux_hp_loss_t = (aux_out[:, 1] - aux_hp_t).pow(2) * aux_mask_t
+                        aux_loss_t = eff_caux_coef * (aux_win_t + eff_caux_hp_w * aux_hp_loss_t)
+                        total_c_loss = total_c_loss + aux_loss_t.sum() / aux_denom
                     if total_c_loss.requires_grad:
                         total_c_loss.backward()
 
@@ -2854,7 +3106,14 @@ def ppo_update_teacher_stage2(
                         if not decoupled:
                             m_gpu["c_vf"] += v_loss.sum()
                             m_gpu["cnt_c"] += float(B_c)
+                        if aux_loss_t is not None:
+                            assert aux_win_t is not None and aux_hp_loss_t is not None and aux_mask_t is not None
+                            m_gpu["c_aux"] += aux_loss_t.sum()
+                            m_gpu["c_aux_win"] += aux_win_t.sum()
+                            m_gpu["c_aux_hp"] += aux_hp_loss_t.sum()
+                            m_gpu["cnt_c_aux"] += aux_mask_t.sum()
                         m_gpu["ent_c"] += ent_all.sum()
+                        m_gpu["gini_c"] += gini_all.sum()
                         m_gpu["cnt_c_multi"] += multi.sum()
             t_combat_s += time.perf_counter() - t0
 
@@ -3102,8 +3361,14 @@ def ppo_update_teacher_stage2(
         "c_vf": vals["c_vf"] / max(vals["cnt_c"], 1.0),
         "c_dist": vals["c_kl"] / max(vals["cnt_c_dist"], 1.0),
         "e_vf": vals["e_vf"] / max(vals["cnt_e"], 1.0),
+        "c_aux": vals["c_aux"] / max(vals["cnt_c_aux"], 1.0),
+        "c_aux_win": vals["c_aux_win"] / max(vals["cnt_c_aux"], 1.0),
+        "c_aux_hp": vals["c_aux_hp"] / max(vals["cnt_c_aux"], 1.0),
+        "c_aux_cov": vals["cnt_c_aux"] / max(vals["cnt_c"], 1.0),
         "ent_u": vals["ent_u"] / max(vals["cnt_u_multi"], 1.0),
         "ent_c": vals["ent_c"] / max(vals["cnt_c_multi"], 1.0),
+        "gini_u": vals["gini_u"] / max(vals["cnt_u_multi"], 1.0),
+        "gini_c": vals["gini_c"] / max(vals["cnt_c_multi"], 1.0),
         "approx_kl": vals["kl"] / max(vals["cnt_pg_multi"], 1.0),
         "clip_frac": vals["clip"] / max(vals["cnt_pg_multi"], 1.0),
         "kl_u": vals["kl_u"] / max(vals["cnt_u_pg"], 1.0),
@@ -4186,6 +4451,8 @@ def main() -> None:
     ap.add_argument("--mid-start-max-uses", type=int, default=8, help="Max forks per captured Act-entry snapshot before retiring (0 = unlimited)")
     ap.add_argument("--value-coef", type=float, default=1.0, help="Weight on HL-Gauss critic cross-entropy loss (1.0 for decoupled Critic)")
     ap.add_argument("--combat-value-weight", type=float, default=1.0, help="Relative multiplier on combat HL-Gauss v_loss vs upper/exit (e.g. 0.25 to prevent combat_vf trunk hijacking)")
+    ap.add_argument("--combat-aux-coef", type=float, default=0.0, help="AlphaDefect-style training-only combat outcome (win BCE + post-combat HP MSE) auxiliary loss weight (0 = disabled)")
+    ap.add_argument("--combat-aux-hp-weight", type=float, default=4.0, help="Relative weight on raw post-combat remaining HP MSE inside combat_aux loss")
     ap.add_argument("--max-grad-norm", type=float, default=5.0, help="Independent gradient-norm guardrail for AdamW and Muon parameter groups")
     ap.add_argument("--value-lr-mult", type=float, default=1.0, help="AdamW LR multiplier for value_head/value_token in shared-trunk mode")
     ap.add_argument("--max-total-steps", type=int, default=0, help="Optional hard cap on total env steps across all ranks (0 = disabled)")
@@ -4267,6 +4534,12 @@ def main() -> None:
         ap.error("--mid-start-pool-size and --mid-start-min-bucket must be >= 1 and --mid-start-max-uses >= 0")
     if not math.isfinite(args.combat_value_weight) or args.combat_value_weight < 0.0:
         ap.error("--combat-value-weight must be finite and non-negative")
+    if not math.isfinite(args.combat_aux_coef) or args.combat_aux_coef < 0.0:
+        ap.error("--combat-aux-coef must be finite and non-negative")
+    if not math.isfinite(args.combat_aux_hp_weight) or args.combat_aux_hp_weight < 0.0:
+        ap.error("--combat-aux-hp-weight must be finite and non-negative")
+    if args.combat_aux_coef > 0.0 and args.critic_n_layers > 0:
+        ap.error("--combat-aux-coef > 0 is unsupported with decoupled critic (--critic-n-layers > 0)")
     if not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0.0:
         ap.error("--max-grad-norm must be finite and positive")
     if args.combat_value_lambda is not None and (not math.isfinite(args.combat_value_lambda) or not (0.0 <= args.combat_value_lambda <= 1.0)):
@@ -4525,6 +4798,7 @@ def main() -> None:
             "value_v_max": float(args.value_v_max),
             "value_sigma_ratio": float(args.value_sigma_ratio),
             "compact_map_prefix": bool(args.compact_map_prefix),
+            "combat_aux_head": bool(args.combat_aux_coef > 0.0),
         }
         if preloaded_ck is not None and isinstance(preloaded_ck.get("mcfg"), dict):
             ck_m = dict(preloaded_ck["mcfg"])
@@ -4545,6 +4819,8 @@ def main() -> None:
                 ck_m["value_sigma_ratio"] = 0.75
             if "compact_map_prefix" not in ck_m:
                 ck_m["compact_map_prefix"] = False
+            if "combat_aux_head" not in ck_m:
+                ck_m["combat_aux_head"] = False
             mcfg_dict.update(ck_m)
 
         decoupled_critic = int(args.critic_n_layers) > 0
@@ -4588,6 +4864,10 @@ def main() -> None:
         if decoupled_critic and args.w_max > 0:
             raise ValueError(
                 f"Decoupled Critic requires pure zero-search training (--w-max 0), got --w-max {args.w_max}"
+            )
+        if args.combat_aux_coef > 0.0 and not bool(mcfg_dict.get("combat_aux_head", False)):
+            raise RuntimeError(
+                "Cannot enable --combat-aux-coef > 0 when resuming/warm-starting a checkpoint built with combat_aux_head=False"
             )
         if args.critic_recalib_until_round > 0 and (not decoupled_critic) and (not args.ref_teacher_ckpt or args.recalib_kl_coef <= 0.0):
             raise ValueError(
@@ -5017,7 +5297,8 @@ def main() -> None:
                 f"opt={'SplitMuon+AdamW' if opt_muon is not None else 'AdamW'} ep={args.ppo_epochs} mb={args.macro_batch}x{world_size} "
                 f"micro={args.micro_batch} wd={eff_adam_wd:.0e}/{eff_muon_wd:.3g} "
                 f"vcoef={args.value_coef:.2f} gae={args.gae_mode} "
-                f"critic={val_owner.value_head.schema_id} critic_tgt={CRITIC_TARGET_VERSION} reward={args.reward_preset} "
+                f"critic={val_owner.value_head.schema_id} critic_tgt={CRITIC_TARGET_VERSION} ent_mode={ENTROPY_BONUS_VERSION} "
+                f"caux={args.combat_aux_coef:.2f}(hpw={args.combat_aux_hp_weight:.1f}) reward={args.reward_preset} "
                 f"eval_seed={args.eval_seed} "
                 f"mid_start={args.mid_start_frac:.0%}(pool={args.mid_start_pool_size},min={args.mid_start_min_bucket},uses={args.mid_start_max_uses}) "
                 f"shp={annealer.scale:.2f} "
@@ -5405,6 +5686,7 @@ def main() -> None:
             u_end = np.nonzero(phases_end == C.PHASE_UPPER)[0].astype(np.int32)
             c_end = np.nonzero(phases_end == C.PHASE_COMBAT)[0].astype(np.int32)
             e_end = np.nonzero(phases_end == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+            e_end_obs_np: dict[str, np.ndarray] | None = None
             with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 if len(u_end) > 0:
                     uo_end = env.encode_upper_batch(u_end)
@@ -5422,13 +5704,14 @@ def main() -> None:
                     v_next[c_end] = c_end_out["value"].float().cpu().numpy()
                     p_next[c_end] = F.softmax(c_end_out["value_logits"].float(), dim=-1).cpu().numpy()
                 if len(e_end) > 0:
+                    e_end_obs_np = env.encode_exit_batch(e_end)
                     if decoupled_critic:
                         pref_ee_np = env.encode_static_prefixes(e_end)
                         ee_pref = val_owner.encode_prefix(_to_device_dict(pref_ee_np, device), map_max_len=_map_max_len_np(pref_ee_np), need_hidden=False)
-                        ev_end, ev_end_logits = val_owner.forward_exit(ee_pref, _to_device_dict(env.encode_exit_batch(e_end), device), return_logits=True)
+                        ev_end, ev_end_logits = val_owner.forward_exit(ee_pref, _to_device_dict(e_end_obs_np, device), return_logits=True)
                     else:
                         pbank.sync_slots(env, teacher, e_end, versions_end, use_bf16, store_cpu=False)
-                        ev_end, ev_end_logits = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(env.encode_exit_batch(e_end), device), return_logits=True)
+                        ev_end, ev_end_logits = teacher.forward_exit(pbank.gather_teacher(e_end), _to_device_dict(e_end_obs_np, device), return_logits=True)
                     v_next[e_end] = ev_end.float().cpu().numpy()
                     p_next[e_end] = F.softmax(ev_end_logits.float(), dim=-1).cpu().numpy()
 
@@ -5587,6 +5870,20 @@ def main() -> None:
                 val_probs_buf,
                 val_owner.value_head.centers.detach().cpu().numpy(),
             )
+            combat_aux_won: np.ndarray | None = None
+            combat_aux_hp: np.ndarray | None = None
+            combat_aux_valid: np.ndarray | None = None
+            caux_counts: dict[str, int] = {"victories": 0, "escapes": 0, "deaths": 0}
+            if args.combat_aux_coef > 0.0:
+                combat_aux_won, combat_aux_hp, combat_aux_valid, caux_counts = compute_combat_aux_targets(
+                    phases_buf,
+                    term_buf,
+                    trunc_buf,
+                    exit_records,
+                    phases_end=phases_end,
+                    e_end_slots=e_end,
+                    e_end_obs=e_end_obs_np,
+                )
             t_upd = ppo_update_teacher_stage2(
                 teacher, opt_adam, opt_muon,
                 round_prefixes=pbank.round_prefixes,
@@ -5627,6 +5924,11 @@ def main() -> None:
                 val_std_buf=val_std_buf,
                 adv_vstd_alpha=ADV_VSTD_ALPHA,
                 target_kl=args.target_kl,
+                combat_aux_won=combat_aux_won,
+                combat_aux_hp=combat_aux_hp,
+                combat_aux_valid=combat_aux_valid,
+                combat_aux_coef=args.combat_aux_coef,
+                combat_aux_hp_weight=args.combat_aux_hp_weight,
             )
 
             w_upd: dict[str, float] = {"vf_loss": 0.0, "qf_tree_loss": 0.0, "s_adv": float(F.softplus(ctrl.head.q_gain_scale).item()), "max_replay_err": 0.0}
@@ -5765,6 +6067,9 @@ def main() -> None:
                 dist_m["hw_row_pred_hw_sum"],
                 dist_m["hw_row_tgt_mid_sum"],
                 dist_m["hw_row_pred_mid_sum"],
+                float(caux_counts["victories"]),
+                float(caux_counts["escapes"]),
+                float(caux_counts["deaths"]),
             ]
             agg_vec = torch.tensor(agg_list, dtype=torch.float64, device=device)
             if world_size > 1:
@@ -5853,6 +6158,9 @@ def main() -> None:
             g_hw_row_pred_hw = float(agg_vec[_dm + 8].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
             g_hw_row_tgt_mid = float(agg_vec[_dm + 9].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
             g_hw_row_pred_mid = float(agg_vec[_dm + 10].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
+            g_caux_vic = int(agg_vec[_dm + 11].item())
+            g_caux_esc = int(agg_vec[_dm + 12].item())
+            g_caux_death = int(agg_vec[_dm + 13].item())
             g_total_rows = max(1, g_full_rows + g_mid_rows)
             g_total_pg_rows = max(1, g_full_pg_rows + g_mid_pg_rows)
             mid_row_frac = float(g_mid_rows) / float(g_total_rows)
@@ -5899,6 +6207,12 @@ def main() -> None:
                     "ev_sym_c": g_ev_sym_c, "ev_sym_u": g_ev_sym_u, "ev_sym_e": g_ev_sym_e,
                     "critic_target_version": CRITIC_TARGET_VERSION,
                     "adv_norm_version": ADV_NORM_VERSION,
+                    "entropy_bonus_version": ENTROPY_BONUS_VERSION,
+                    "combat_aux_coef": float(args.combat_aux_coef),
+                    "combat_aux_hp_weight": float(args.combat_aux_hp_weight),
+                    "caux_fights_vic": g_caux_vic,
+                    "caux_fights_esc": g_caux_esc,
+                    "caux_fights_death": g_caux_death,
                     "u_vstd_mean": t_upd["u_vstd_mean"],
                     "c_vstd_mean": t_upd["c_vstd_mean"],
                     "u_vstd_med": t_upd["u_vstd_med"],
@@ -5931,12 +6245,18 @@ def main() -> None:
                     f"ev_s(u/c/e)={g_ev_sym_u:.2f}/{g_ev_sym_c:.2f}/{g_ev_sym_e:.2f} "
                     f"dm={g_dist_mean_mae:.4f} hwm={g_hw_row_tgt_hw:.2f}/{g_hw_row_pred_hw:.2f} midm={g_hw_row_tgt_mid:.2f}/{g_hw_row_pred_mid:.2f} "
                     f"ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
+                    f"gini(u/c)={t_upd['gini_u']:.2f}/{t_upd['gini_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
                     f"kl_uc={t_upd['kl_u']:.4f}/{t_upd['kl_c']:.4f} clp_uc={t_upd['clip_u']:.2f}/{t_upd['clip_c']:.2f} "
                     f"ascale={t_upd['u_adv_scale']:.4f}/{t_upd['c_adv_scale']:.4f} "
                     f"astd={t_upd['u_adv_std']:.4f}/{t_upd['c_adv_std']:.4f} "
                     f"{gn_str} lr={cur_lr_t:.1e} shp={annealer.scale:.2f} shp_s={annealer.act1_scale:.2f}/{annealer.act2_scale:.2f}/{annealer.act3_scale:.2f}"
                 )
+                if args.combat_aux_coef > 0.0:
+                    line += (
+                        f" | caux={t_upd['c_aux']:.4f}(w={t_upd['c_aux_win']:.3f}/hp={t_upd['c_aux_hp']:.4f},"
+                        f"cov={100*t_upd['c_aux_cov']:.0f}%)"
+                    )
                 if mid_start_active:
                     line += (
                         f" | mid(ep={g_mid_ep_n}[{g_mid_ep_a2}/{g_mid_ep_a3}/{g_mid_ep_a4}] hw={g_mid_ep_hw} "
@@ -6112,6 +6432,7 @@ def main() -> None:
                         "critic_schema": val_owner.value_head.schema_id,
                         "critic_target_version": CRITIC_TARGET_VERSION,
                         "adv_norm_version": ADV_NORM_VERSION,
+                        "entropy_bonus_version": ENTROPY_BONUS_VERSION,
                         "adv_scale_ema": adv_scale_ema.state_dict() if adv_scale_ema is not None else None,
                         "reward_preset": str(args.reward_preset),
                         "reward_settings": asdict(base_reward_settings),
