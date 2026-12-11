@@ -785,9 +785,19 @@ class TeacherV2(nn.Module):
         map_max_len: int | None = None,
         *,
         need_hidden: bool = True,
+        s_max_len: int | None = None,
     ) -> PrefixCache:
         """Encode Static Prefix S once per combat room and cache K/V across all layers."""
         x, s_valid = self._build_static_tokens_fast(prefix_obs, map_max_len=map_max_len)
+        # Pack active static tokens (block 0 set; run_tok at idx 0 is always valid and preserved by stable sort).
+        if x.shape[1] > 2:
+            s_max = (
+                max(2, int(s_valid.sum(dim=1).max().item()))
+                if s_max_len is None
+                else max(2, int(s_max_len))
+            )
+            if s_max < x.shape[1]:
+                x, s_valid = _pack_active_tokens(x, s_valid, max_len=s_max)
         x = _to_autocast_dtype(x)
         # Bidirectional attention within S, broadcastable [B, 1, 1, S] mask
         allow = _make_safe_key_mask(s_valid)
@@ -999,9 +1009,20 @@ class TeacherV2(nn.Module):
         self,
         upper_obs: dict[str, torch.Tensor],
         map_max_len: int | None = None,
+        *,
+        s_max_len: int | None = None,
+        r_max_len: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Full forward for upper (overworld) screens."""
         s_tok, s_valid, map_tok_full = self._build_static_tokens_fast(upper_obs, return_map_grid=True, map_max_len=map_max_len)
+        if s_tok.shape[1] > 2:
+            s_max = (
+                max(2, int(s_valid.sum(dim=1).max().item()))
+                if s_max_len is None
+                else max(2, int(s_max_len))
+            )
+            if s_max < s_tok.shape[1]:
+                s_tok, s_valid = _pack_active_tokens(s_tok, s_valid, max_len=s_max)
         B, S, D = s_tok.shape
         dev = s_tok.device
 
@@ -1060,6 +1081,16 @@ class TeacherV2(nn.Module):
                 map_idx = map_y * 7 + legal_aid.clamp(0, 6)
                 node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
                 a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
+
+        if r_tok.shape[1] > 3:
+            r_max = (
+                max(3, int(r_valid.sum(dim=1).max().item()))
+                if r_max_len is None
+                else max(3, int(r_max_len))
+            )
+            if r_max < r_tok.shape[1]:
+                r_tok, r_valid = _pack_active_tokens(r_tok, r_valid, max_len=r_max)
+                R = r_tok.shape[1]
 
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
@@ -1269,6 +1300,7 @@ class TeacherV2(nn.Module):
         combat_obs: dict[str, torch.Tensor],
         *,
         return_combat_aux: bool = False,
+        br_max_len: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Combat forward WITHOUT search features -> produces strong prior_logits + V + action_hidden."""
         comp_ct = self.__dict__.get("_compiled_train_combat_tok" if self.training else "_compiled_combat_tok")
@@ -1353,30 +1385,43 @@ class TeacherV2(nn.Module):
             a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
             a_tok = a_tok + self.combat_act_flt_proj(combat_obs["legal_act_flt"].float())
 
+        # Pack active [b_tok, r_tok] tokens (all in attention block 1, no seq-position dependence;
+        # player token at idx 0 is always valid and strictly preserved at idx 0 by stable=True).
+        br_tok = torch.cat([b_tok, r_tok], dim=1)
+        br_valid = torch.cat([b_valid, r_valid], dim=1)
+        br_max = (
+            max(4, int(br_valid.sum(dim=1).max().item()))
+            if br_max_len is None
+            else max(4, int(br_max_len))
+        )
+        if br_max < br_tok.shape[1]:
+            br_tok, br_valid = _pack_active_tokens(br_tok, br_valid, max_len=br_max)
+        NBR = br_tok.shape[1]
+
         v_tok = self.value_token.expand(B, 1, D)
         v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
 
-        x = _to_autocast_dtype(torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1))
-        Q = NB + NR + K + 1
-        key_valid = torch.cat([prefix.s_valid, b_valid, r_valid, a_valid, v_valid], dim=1)
+        x = _to_autocast_dtype(torch.cat([br_tok, a_tok, v_tok], dim=1))
+        Q = NBR + K + 1
+        key_valid = torch.cat([prefix.s_valid, br_valid, a_valid, v_valid], dim=1)
 
-        # Block mask over queries [B, R, A, V] attending to keys [S, B, R, A, V]
-        # [B, R] -> attend to [S, B, R]
-        # [A]    -> attend to [S, B, R, A]
-        # [V]    -> attend to [S, B, R, V] (NEVER A!)
+        # Block mask over queries [BR, A, V] attending to keys [S, BR, A, V]
+        # [BR]   -> attend to [S, BR]
+        # [A]    -> attend to [S, BR, A]
+        # [V]    -> attend to [S, BR, V] (NEVER A!)
         q_blk = torch.empty(Q, dtype=torch.long, device=dev)
-        q_blk[: NB + NR] = 1
-        q_blk[NB + NR : NB + NR + K] = 2
-        q_blk[NB + NR + K :] = 3
+        q_blk[:NBR] = 1
+        q_blk[NBR : NBR + K] = 2
+        q_blk[NBR + K :] = 3
 
         k_blk = torch.empty(S + Q, dtype=torch.long, device=dev)
         k_blk[:S] = 0
-        k_blk[S : S + NB + NR] = 1
-        k_blk[S + NB + NR : S + NB + NR + K] = 2
-        k_blk[S + NB + NR + K :] = 3
+        k_blk[S : S + NBR] = 1
+        k_blk[S + NBR : S + NBR + K] = 2
+        k_blk[S + NBR + K :] = 3
 
         causal = q_blk.unsqueeze(1) >= k_blk.unsqueeze(0)
-        causal[NB + NR + K :, S + NB + NR : S + NB + NR + K] = False  # V never sees A!
+        causal[NBR + K :, S + NBR : S + NBR + K] = False  # V never sees A!
         allow = causal[None, None, :, :] & key_valid[:, None, None, :]
         allow = _make_safe_mask(allow)
 
@@ -1412,7 +1457,7 @@ class TeacherV2(nn.Module):
             x = self.final_norm(x)
 
         root_summary = x[:, 0]  # player token
-        action_hidden = x[:, NB + NR : NB + NR + K]
+        action_hidden = x[:, NBR : NBR + K]
         h_val = x[:, -1]
 
         prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()

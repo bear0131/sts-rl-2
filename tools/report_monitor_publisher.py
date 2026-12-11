@@ -52,14 +52,24 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v43d_qcap R4320 Q+S 32G-cap fix branch + v43d + v43c + v43b + v43 + historical comparisons)
+# Default Beijing Stage 2 runs (v44 from-scratch nocaux + active token packing + v43d_qcap R5640 milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v44_ad_tsallis_nocaux_6L256_lr15_128e128h_8k_2ep",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v44_ad_tsallis_nocaux_6L256_lr15_128e128h_8k_2ep",
+        "label": "北京 v44 关战斗辅助头重训(caux=0.0+无损Token打包+Tsallis q=2·128e×128h/8k)",
+        "short_name": "北京 v44(无caux+打包)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v43d_qcap_from_r4320",
         "parent_run_id": "stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43d_qcap_from_r4320",
-        "label": "北京 v43d R4320无损续训(战斗Q+S显存双护栏修复·方案B 262k/32k)",
-        "short_name": "北京 v43d(Q+S护栏)",
+        "label": "北京 v43d R4320无损续训(战斗Q+S双护栏·停R5640/1.02B·EMA HW=44[17.2%] fl=47.15)",
+        "short_name": "北京 v43d(停R5640对照)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

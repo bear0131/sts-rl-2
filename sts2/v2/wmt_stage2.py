@@ -1142,24 +1142,93 @@ def _collate_obs_dicts(dicts: list[dict[str, np.ndarray]], device: torch.device)
 
 def _prefix_true_lens_np(
     pref_np: dict[str, np.ndarray],
-    map_max_len: int,
+    map_max_len: int | None,
     *,
     compact_map_prefix: bool = False,
 ) -> np.ndarray:
-    """Compute exact last-valid-token + 1 prefix lengths on CPU (matches TeacherV2._build_static_tokens)."""
+    """Compute exact last-valid-token + 1 prefix lengths on CPU (matches packed TeacherV2.encode_prefix)."""
     d_cap = int(pref_np["deck_id"].shape[1])
     r_cap = int(pref_np["relic_id"].shape[1])
+    n_deck = np.clip(np.asarray(pref_np["n_deck"], dtype=np.int64), 0, d_cap)
+    n_rel = np.clip(np.asarray(pref_np["n_relics"], dtype=np.int64), 0, r_cap)
     if compact_map_prefix:
-        return np.full(len(pref_np["n_deck"]), 1 + d_cap + r_cap + 2, dtype=np.int32)
-    m_cap = max(1, int(map_max_len))
-    n_deck = np.clip(np.asarray(pref_np["n_deck"], dtype=np.int32), 0, d_cap)
-    n_rel = np.clip(np.asarray(pref_np["n_relics"], dtype=np.int32), 0, r_cap)
-    n_map = np.clip((np.asarray(pref_np["map_room"]) > 0).sum(axis=1).astype(np.int32), 0, m_cap)
+        T = 1 + d_cap + r_cap + 2
+        if len(n_deck) == 0:
+            return np.empty(0, dtype=np.int32)
+        # Compact-map encode_prefix passes s_max_len = max(2, max(3 + n_deck + n_rel));
+        # if s_max < T, every row's active tokens are stably packed within [:3 + n_deck + n_rel].
+        row_bound = 3 + n_deck + n_rel
+        s_max = max(2, int(row_bound.max()))
+        if T > 2 and s_max < T:
+            return row_bound.astype(np.int32)
+        return np.full(len(n_deck), T, dtype=np.int32)
+    m_arr = np.asarray(pref_np["map_room"]) > 0
+    m_width = int(m_arr.shape[1])
+    m_cap = max(1, min(m_width, int(map_max_len))) if map_max_len is not None else max(1, m_width)
+    n_map = np.clip(m_arr.sum(axis=1, dtype=np.int64), 0, m_cap)
+    T = 1 + d_cap + r_cap + m_cap
+    if len(n_deck) == 0:
+        return np.empty(0, dtype=np.int32)
+    valid_cnt = 1 + n_deck + n_rel + n_map
+    s_max = max(2, int(valid_cnt.max()))
+    if T > 2 and s_max < T:
+        return valid_cnt.astype(np.int32)
+    # Full-width shortcut (no outer s_tok packing): also respect inner _pack_active_tokens shortcut when m_cap >= m_width.
+    if m_cap >= m_width:
+        pos = np.arange(1, m_width + 1, dtype=np.int64)[None, :]
+        map_last = (m_arr.astype(np.int64) * pos).max(axis=1)
+    else:
+        map_last = n_map
     return np.where(
-        n_map > 0,
-        1 + d_cap + r_cap + n_map,
+        map_last > 0,
+        1 + d_cap + r_cap + map_last,
         np.where(n_rel > 0, 1 + d_cap + n_rel, np.where(n_deck > 0, 1 + n_deck, 1)),
     ).astype(np.int32)
+
+
+def _static_s_max_len_np(obs_np: dict[str, np.ndarray], *, compact_map: bool) -> int | None:
+    """CPU upper bound on active static prefix tokens (avoids GPU->CPU .item() sync during packing)."""
+    if not compact_map:
+        return None
+    n_deck_arr = np.asarray(obs_np["n_deck"], dtype=np.int64)
+    if len(n_deck_arr) == 0:
+        return 2
+    d_cap = max(2, int(obs_np["deck_id"].shape[1]))
+    r_cap = max(2, int(obs_np["relic_id"].shape[1]))
+    n_d = np.clip(n_deck_arr, 0, d_cap)
+    n_r = np.clip(np.asarray(obs_np["n_relics"], dtype=np.int64), 0, r_cap)
+    return max(2, int((3 + n_d + n_r).max()))
+
+
+def _resource_r_max_len_np(obs_np: dict[str, np.ndarray]) -> int:
+    """CPU exact max active resource tokens (3 base + rcounter + potion) for zero-sync packing."""
+    n_rc_arr = np.asarray(obs_np["n_rcounters"], dtype=np.int64)
+    if len(n_rc_arr) == 0:
+        return 3
+    rc_cap = max(2, int(obs_np["rcounter_id"].shape[1]))
+    pot_cap = max(2, int(obs_np["potion_set_id"].shape[1]))
+    n_rc = np.clip(n_rc_arr, 0, rc_cap)
+    n_pot = np.clip(np.asarray(obs_np["n_potions"], dtype=np.int64), 0, pot_cap)
+    return max(3, int((3 + n_rc + n_pot).max()))
+
+
+def _combat_br_max_len_np(obs_np: dict[str, np.ndarray]) -> int:
+    """CPU exact max active [b_tok, r_tok] tokens (4 base + 8 variable fields) for zero-sync packing."""
+    n_hand_arr = np.asarray(obs_np["n_hand"], dtype=np.int64)
+    if len(n_hand_arr) == 0:
+        return 4
+    tot = (
+        4
+        + np.clip(n_hand_arr, 0, max(2, int(obs_np["hand_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_enemies"], dtype=np.int64), 0, max(2, int(obs_np["enemy_int"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_known_top"], dtype=np.int64), 0, max(2, int(obs_np["known_top_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_stasis"], dtype=np.int64), 0, max(2, int(obs_np["stasis_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_pile_entries"], dtype=np.int64), 0, max(2, int(obs_np["pile_card_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_select"], dtype=np.int64), 0, max(2, int(obs_np["select_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_rcounters"], dtype=np.int64), 0, max(2, int(obs_np["rcounter_id"].shape[1])))
+        + np.clip(np.asarray(obs_np["n_potions"], dtype=np.int64), 0, max(2, int(obs_np["potion_set_id"].shape[1])))
+    )
+    return max(4, int(tot.max()))
 
 
 @torch.no_grad()
@@ -1424,8 +1493,9 @@ class TeacherPrefixBank:
             pref_np, p_map_max, compact_map_prefix=compact_map
         )
         pref_t = _to_device_dict(pref_np, self.device)
+        p_s_max = _static_s_max_len_np(pref_np, compact_map=compact_map)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+            t_cache = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
         new_s = t_cache.s_valid.shape[1]
         self._ensure_capacity(new_s, t_cache)
 
@@ -2847,53 +2917,85 @@ def ppo_update_teacher_stage2(
             u_valid_idx = np.nonzero(flat_upper_pg_valid)[0].tolist()
             if u_valid_idx:
                 u_valid_idx.sort(key=lambda i: upper_seq_lens[i])
-                for chunk in _chunk_upper_indices(
+                uk_chunks = _chunk_upper_indices(
                     u_valid_idx, upper_seq_lens, micro_batch, respect_32g_caps=respect_32g_caps
-                ):
+                )
+                def _prep_uk(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
                     u_map_max = None if all_compact_map else max(1, int(flat_upper_map_lens[idx_arr].max()))
+                    return (
+                        len(chunk), u_map_max,
+                        _static_s_max_len_np(obs_np, compact_map=all_compact_map),
+                        _resource_r_max_len_np(obs_np),
+                        obs_np, flat_upper_act[idx_arr], flat_upper_old_lp[idx_arr],
+                    )
+                uk_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(uk_chunks) > 1) else None
+                uk_fut = uk_pool.submit(_prep_uk, uk_chunks[0]) if uk_pool is not None else None
+                for uki, chunk in enumerate(uk_chunks):
+                    if uk_fut is not None:
+                        prepped = uk_fut.result()
+                        uk_fut = uk_pool.submit(_prep_uk, uk_chunks[uki + 1]) if (uk_pool is not None and uki + 1 < len(uk_chunks)) else None
+                    else:
+                        prepped = _prep_uk(chunk)
+                    B_uk, u_map_max, u_s_max, u_r_max, obs_np, act_np, old_lp_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
-                    act_t = torch.from_numpy(flat_upper_act[idx_arr]).to(device=device)
-                    old_lp = torch.from_numpy(flat_upper_old_lp[idx_arr]).to(device=device, dtype=torch.float32)
+                    act_t = torch.from_numpy(act_np).to(device=device)
+                    old_lp = torch.from_numpy(old_lp_np).to(device=device, dtype=torch.float32)
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
+                        out = teacher.forward_upper(obs_t, map_max_len=u_map_max, s_max_len=u_s_max, r_max_len=u_r_max)
                     lp_all = F.log_softmax(out["logits"].float(), dim=-1)
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
                     d = new_lp - old_lp
                     k3 = torch.expm1(d) - d
                     kl_u_sum += k3.to(torch.float64).sum()
-                    cnt_u_sum += float(len(chunk))
+                    cnt_u_sum += float(B_uk)
 
             c_valid_idx = np.nonzero(flat_combat_pg_valid)[0].tolist()
             if c_valid_idx:
                 c_valid_idx.sort(key=lambda i: combat_sort_key[i])
-                for chunk in _chunk_combat_indices(
+                ck_chunks = _chunk_combat_indices(
                     c_valid_idx, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
                     respect_32g_caps=respect_32g_caps, combat_q_fields=combat_q_fields,
                     prefix_s_fields=prefix_s_fields,
-                ):
+                )
+                def _prep_ck(chunk: list[int]):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
                     pref_refs = flat_combat_pref[idx_arr]
                     uniq_refs, inv_raw = np.unique(pref_refs, return_inverse=True)
                     pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
                     p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
+                    return (
+                        len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                        _static_s_max_len_np(pref_np, compact_map=all_compact_map),
+                        _combat_br_max_len_np(obs_np),
+                        flat_combat_act[idx_arr], flat_combat_pg_lp[idx_arr],
+                    )
+                ck_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(ck_chunks) > 1) else None
+                ck_fut = ck_pool.submit(_prep_ck, ck_chunks[0]) if ck_pool is not None else None
+                for cki, chunk in enumerate(ck_chunks):
+                    if ck_fut is not None:
+                        prepped = ck_fut.result()
+                        ck_fut = ck_pool.submit(_prep_ck, ck_chunks[cki + 1]) if (ck_pool is not None and cki + 1 < len(ck_chunks)) else None
+                    else:
+                        prepped = _prep_ck(chunk)
+                    B_ck, obs_np, pref_np, inv_np, p_map_max, p_s_max, c_br_max, act_np, old_lp_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     pref_t = _to_device_dict(pref_np, device)
-                    inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
-                    act_t = torch.from_numpy(flat_combat_act[idx_arr]).to(device=device)
-                    old_lp = torch.from_numpy(flat_combat_pg_lp[idx_arr]).to(device=device, dtype=torch.float32)
+                    inv_t = torch.from_numpy(inv_np).to(device=device)
+                    act_t = torch.from_numpy(act_np).to(device=device)
+                    old_lp = torch.from_numpy(old_lp_np).to(device=device, dtype=torch.float32)
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
                         row_pref = uniq_pref.gather(inv_t)
-                        out = teacher.forward_combat_prior(row_pref, obs_t)
+                        out = teacher.forward_combat_prior(row_pref, obs_t, br_max_len=c_br_max)
                     lp_all = F.log_softmax(out["prior_logits"].float(), dim=-1)
                     new_lp = lp_all.gather(1, act_t.unsqueeze(-1)).squeeze(-1)
                     d = new_lp - old_lp
                     k3 = torch.expm1(d) - d
                     kl_c_sum += k3.to(torch.float64).sum()
-                    cnt_c_sum += float(len(chunk))
+                    cnt_c_sum += float(B_ck)
         finally:
             if was_training:
                 teacher.train()
@@ -3028,7 +3130,10 @@ def ppo_update_teacher_stage2(
                     obs_np = _gather_flat_obs_np(flat_upper_obs, idx_arr)
                     u_map_max = None if all_compact_map else max(1, int(flat_upper_map_lens[idx_arr].max()))
                     return (
-                        len(chunk), u_map_max, obs_np,
+                        len(chunk), u_map_max,
+                        _static_s_max_len_np(obs_np, compact_map=all_compact_map),
+                        _resource_r_max_len_np(obs_np),
+                        obs_np,
                         flat_upper_act[idx_arr], flat_upper_old_lp[idx_arr],
                         flat_upper_adv[idx_arr], flat_upper_ret[idx_arr],
                         flat_upper_ret_dist[idx_arr] if flat_upper_ret_dist is not None else None,
@@ -3046,7 +3151,7 @@ def ppo_update_teacher_stage2(
                         u_fut = u_pool.submit(_prep_upper, u_chunks[ui + 1]) if (u_pool is not None and ui + 1 < len(u_chunks)) else None
                     else:
                         prepped = _prep_upper(chunk)
-                    B_u, u_map_max, obs_np, act_np, old_lp_np, adv_np, ret_np, ret_dist_np, pg_v_np = prepped
+                    B_u, u_map_max, u_s_max, u_r_max, obs_np, act_np, old_lp_np, adv_np, ret_np, ret_dist_np, pg_v_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     act_t = torch.from_numpy(act_np).to(device=device)
                     old_lp = torch.from_numpy(old_lp_np).to(device=device)
@@ -3061,7 +3166,7 @@ def ppo_update_teacher_stage2(
                         ref_lp_u = _ref_upper_log_probs(ref_teacher, obs_t, map_max_len=u_map_max, use_bf16=use_bf16)
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        out = teacher.forward_upper(obs_t, map_max_len=u_map_max)
+                        out = teacher.forward_upper(obs_t, map_max_len=u_map_max, s_max_len=u_s_max, r_max_len=u_r_max)
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
                     lp_all = F.log_softmax(out["logits"].float(), dim=-1)
@@ -3131,6 +3236,8 @@ def ppo_update_teacher_stage2(
                         tp_np = flat_combat_tprobs[idx_arr, :max_leg]
                     return (
                         len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                        _static_s_max_len_np(pref_np, compact_map=all_compact_map),
+                        _combat_br_max_len_np(obs_np),
                         flat_combat_act[idx_arr], flat_combat_pg_lp[idx_arr],
                         flat_combat_adv[idx_arr], flat_combat_ret[idx_arr],
                         flat_combat_ret_dist[idx_arr] if flat_combat_ret_dist is not None else None,
@@ -3154,7 +3261,7 @@ def ppo_update_teacher_stage2(
                     else:
                         prepped = _prep_combat(chunk)
                     (
-                        B_c, obs_np, pref_np, inv_np, p_map_max, act_np, old_lp_np,
+                        B_c, obs_np, pref_np, inv_np, p_map_max, p_s_max, c_br_max, act_np, old_lp_np,
                         adv_np, ret_np, ret_dist_np, srch_np, pg_v_np, tp_np,
                         aux_won_np, aux_hp_np, aux_v_np,
                     ) = prepped
@@ -3177,9 +3284,9 @@ def ppo_update_teacher_stage2(
                         )
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                        uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
                         row_pref = uniq_pref.gather(inv_t)
-                        out = teacher.forward_combat_prior(row_pref, obs_t, return_combat_aux=group_use_aux)
+                        out = teacher.forward_combat_prior(row_pref, obs_t, return_combat_aux=group_use_aux, br_max_len=c_br_max)
 
                     lmask = out["legal_mask"]
                     multi = (lmask.sum(dim=-1) >= 2).float()
@@ -3333,6 +3440,8 @@ def ppo_update_teacher_stage2(
                         p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
                         return (
                             len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                            _static_s_max_len_np(pref_np, compact_map=all_compact_map),
+                            _combat_br_max_len_np(obs_np),
                             flat_combat_ret[idx_arr],
                             flat_combat_ret_dist[idx_arr] if flat_combat_ret_dist is not None else None,
                         )
@@ -3350,16 +3459,16 @@ def ppo_update_teacher_stage2(
                             cc_fut = cc_pool.submit(_prep_c_combat, c_v_chunks[ci + 1]) if (cc_pool is not None and ci + 1 < len(c_v_chunks)) else None
                         else:
                             prepped = _prep_c_combat(chunk)
-                        B_cc, obs_np, pref_np, inv_np, p_map_max, ret_np, ret_dist_np = prepped
+                        B_cc, obs_np, pref_np, inv_np, p_map_max, p_s_max, c_br_max, ret_np, ret_dist_np = prepped
                         obs_t = _to_device_dict(obs_np, device)
                         pref_t = _to_device_dict(pref_np, device)
                         inv_t = torch.from_numpy(inv_np).to(device=device)
                         ret_t = torch.from_numpy(ret_np).to(device=device)
                         ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            uniq_pref = critic.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                            uniq_pref = critic.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
                             row_pref = uniq_pref.gather(inv_t)
-                            out_v = critic.forward_combat_prior(row_pref, obs_t)
+                            out_v = critic.forward_combat_prior(row_pref, obs_t, br_max_len=c_br_max)
                         v_loss_raw = (
                             critic.value_head.loss_probs(out_v["value_logits"], ret_dist_t)
                             if ret_dist_t is not None
@@ -3386,6 +3495,7 @@ def ppo_update_teacher_stage2(
                     p_map_max = None if all_compact_map else max(1, int(flat_pref_map_lens[uniq_refs].max()))
                     return (
                         len(chunk), obs_np, pref_np, inv_raw.astype(np.int64, copy=False), p_map_max,
+                        _static_s_max_len_np(pref_np, compact_map=all_compact_map),
                         flat_exit_ret[idx_arr],
                         flat_exit_ret_dist[idx_arr] if flat_exit_ret_dist is not None else None,
                     )
@@ -3402,7 +3512,7 @@ def ppo_update_teacher_stage2(
                         e_fut = e_pool.submit(_prep_exit, exit_chunks[ei + 1]) if (e_pool is not None and ei + 1 < len(exit_chunks)) else None
                     else:
                         prepped = _prep_exit(chunk)
-                    B_e, obs_np, pref_np, inv_np, p_map_max, ret_np, ret_dist_np = prepped
+                    B_e, obs_np, pref_np, inv_np, p_map_max, p_s_max, ret_np, ret_dist_np = prepped
                     obs_t = _to_device_dict(obs_np, device)
                     pref_t = _to_device_dict(pref_np, device)
                     inv_t = torch.from_numpy(inv_np).to(device=device)
@@ -3410,7 +3520,7 @@ def ppo_update_teacher_stage2(
                     ret_dist_t = torch.from_numpy(ret_dist_np).to(device=device) if ret_dist_np is not None else None
 
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        uniq_pref = val_net.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+                        uniq_pref = val_net.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
                         row_pref = uniq_pref.gather(inv_t)
                         _, v_logits = val_net.forward_exit(row_pref, obs_t, return_logits=True)
                     vf_e_raw = (
@@ -5815,10 +5925,17 @@ def main() -> None:
                     t0 = time.perf_counter()
                     uo = env.encode_upper_batch(u_slots)
                     u_map_max = None if compact_map_t else _map_max_len_np(uo)
+                    u_s_max = _static_s_max_len_np(uo, compact_map=compact_map_t)
+                    u_r_max = _resource_r_max_len_np(uo)
                     c_enc_s += time.perf_counter() - t0
                     t0 = time.perf_counter()
                     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        u_out = teacher.forward_upper(_to_device_dict(uo, device), map_max_len=u_map_max)
+                        u_out = teacher.forward_upper(
+                            _to_device_dict(uo, device),
+                            map_max_len=u_map_max,
+                            s_max_len=u_s_max,
+                            r_max_len=u_r_max,
+                        )
                     u_logits = u_out["logits"].float()
                     u_lp_all = F.log_softmax(u_logits, dim=-1)
                     u_choice = _sample_categorical_gumbel(u_lp_all, u_out["legal_mask"])
@@ -5850,10 +5967,15 @@ def main() -> None:
                     if pure_nosearch_step:
                         t0 = time.perf_counter()
                         co = env.encode_combat_batch(c_slots)
+                        c_br_max = _combat_br_max_len_np(co)
                         c_enc_s += time.perf_counter() - t0
                         t0 = time.perf_counter()
                         with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            c_out = teacher.forward_combat_prior(pbank.gather_teacher(c_slots), _to_device_dict(co, device))
+                            c_out = teacher.forward_combat_prior(
+                                pbank.gather_teacher(c_slots),
+                                _to_device_dict(co, device),
+                                br_max_len=c_br_max,
+                            )
                         c_logits = c_out["prior_logits"].float()
                         c_lp_all = F.log_softmax(c_logits, dim=-1)
                         c_choice = _sample_categorical_gumbel(c_lp_all, c_out["legal_mask"])

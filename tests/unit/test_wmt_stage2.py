@@ -1458,7 +1458,8 @@ def test_map_act_proj_init_and_compact_prefix_len_and_ema_preserve() -> None:
         assert 0.25 <= in_rms <= 1.20, f"{tag} block[0] input RMS should be O(1), got {in_rms:.4f}"
         assert out_rms / in_rms <= 2.5, f"{tag} block[0] residual jump should be O(1), got {out_rms/in_rms:.2f}x"
 
-    # _prefix_true_lens_np keeps both compact map tokens even when n_map == 1
+    # _prefix_true_lens_np keeps both compact map tokens (+2) even when n_map == 1,
+    # returning tight packed per-row bounds when s_max < T and full T on the full-width shortcut.
     pref_np = {
         "deck_id": np.zeros((2, 10), dtype=np.int16),
         "relic_id": np.zeros((2, 4), dtype=np.int16),
@@ -1467,7 +1468,9 @@ def test_map_act_proj_init_and_compact_prefix_len_and_ema_preserve() -> None:
         "map_room": np.array([[1, 0, 0], [0, 0, 0]], dtype=np.int16),
     }
     lens_c = _prefix_true_lens_np(pref_np, map_max_len=1, compact_map_prefix=True)
-    assert list(lens_c) == [1 + 10 + 4 + 2, 1 + 10 + 4 + 2]
+    assert list(lens_c) == [1 + 5 + 2 + 2, 1 + 5 + 2 + 2]
+    pref_full = {**pref_np, "n_deck": np.array([10, 5], dtype=np.int32), "n_relics": np.array([4, 2], dtype=np.int32)}
+    assert list(_prefix_true_lens_np(pref_full, map_max_len=1, compact_map_prefix=True)) == [1 + 10 + 4 + 2, 1 + 10 + 4 + 2]
 
     # TeacherEMA preserve_schedule=True keeps explicit CLI sigma_rel
     ema_old = TeacherEMA(t_net, sigma_rel=0.06)
@@ -3439,7 +3442,8 @@ def test_combat_chunking_caps_dynamic_query_tokens_for_32g_safety() -> None:
     with torch.no_grad():
         pref_cache = model.encode_prefix(p_obs_t, need_hidden=False)
     actual_s = int(pref_cache.s_valid.shape[1])
-    assert actual_s == 105, f"Expected mixed-prefix S=105, got {actual_s}"
+    # Active token packing collapses mixed (deck=70,relics=7) + (deck=45,relics=32) with 0 valid map tokens from 105 -> 78 <= 105!
+    assert actual_s == 78 and actual_s <= 105, f"Expected packed mixed-prefix S=78 (<=105), got {actual_s}"
     ps_fields = _prefix_s_fields_from_obs(p_obs_np, np.array([2, 2], dtype=np.int32))
     assert ps_fields is not None
     # 1000 rows grouped by prefix ([0]*500 + [1]*500 -> only 2 unique prefixes, so uniq_over never triggers!)
@@ -3523,7 +3527,9 @@ def test_combat_chunking_caps_dynamic_query_tokens_for_32g_safety() -> None:
     assert qf_real is not None
     est_q = _chunk_q([0, 1], qf_real)
 
-    # Eager branch: keeps width=1 for 5 zero/one fields -> actual_q = est_q - 5 <= est_q
+    # Eager branch packs [b_tok, r_tok] to max active count (row0=18, row1=20 -> NBR=20, Q=22 <= est_q)
+    from sts2.v2.wmt_stage2 import _combat_br_max_len_np
+    expected_packed_q = _combat_br_max_len_np(c_obs_np) + 1 + 1
     captured_q: list[int] = []
     hk = model.blocks[0].register_forward_pre_hook(lambda _m, inp: captured_q.append(int(inp[0].shape[1])))
     try:
@@ -3532,9 +3538,9 @@ def test_combat_chunking_caps_dynamic_query_tokens_for_32g_safety() -> None:
     finally:
         hk.remove()
     assert len(captured_q) == 1
-    assert captured_q[0] <= est_q and (est_q - captured_q[0]) == 5
+    assert captured_q[0] == expected_packed_q and captured_q[0] <= est_q
 
-    # Compiled tokenizer branch in forward_combat_prior (exercises _pad_dim1_min2 + orig_k=1 trim) -> exact equality!
+    # Compiled tokenizer branch in forward_combat_prior (exercises _pad_dim1_min2 + orig_k=1 trim) -> same packed Q <= est_q!
     captured_comp_q: list[int] = []
     model.__dict__["_compiled_combat_tok"] = model._build_combat_dyn_core
     hk2 = model.blocks[0].register_forward_pre_hook(lambda _m, inp: captured_comp_q.append(int(inp[0].shape[1])))
@@ -3546,4 +3552,226 @@ def test_combat_chunking_caps_dynamic_query_tokens_for_32g_safety() -> None:
         model.__dict__.pop("_compiled_combat_tok", None)
     assert len(captured_comp_q) == 1
     assert int(out_comp["prior_logits"].shape[1]) == 1
-    assert captured_comp_q[0] == est_q, f"Compiled Q mismatch: {captured_comp_q[0]} vs {est_q}"
+    assert captured_comp_q[0] == expected_packed_q and captured_comp_q[0] <= est_q
+
+
+def test_active_token_packing_exact_equivalence_and_zero_sync_bounds() -> None:
+    """Active token packing in encode_prefix / forward_combat_prior / forward_upper must be
+    mathematically identical to unpacked attention while shrinking padded sequence lengths."""
+    from sts2.v2.model import (
+        PrefixCache,
+        _idx_valid,
+        _make_safe_key_mask,
+        _make_safe_mask,
+        _to_autocast_dtype,
+    )
+    from sts2.v2.wmt_stage2 import (
+        TeacherPrefixBank,
+        _combat_br_max_len_np,
+        _resource_r_max_len_np,
+        _static_s_max_len_np,
+    )
+
+    torch.manual_seed(20261211)
+    mcfg = ModelConfig(
+        d_model=64,
+        n_heads=4,
+        n_layers=2,
+        ffn_dim=128,
+        compact_map_prefix=True,
+        combat_aux_head=True,
+    )
+    model = TeacherV2(mcfg).eval()
+
+    # Collect real heterogeneous upper & combat observations from VecStsEnv
+    env = C.VecStsEnv(8, ascension=20, base_seed=20261211, num_threads=2)
+    pbank = TeacherPrefixBank(8, torch.device("cpu"))
+    u_obs_np = None
+    c_obs_np = None
+    c_pref_np = None
+    for _ in range(24):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        actions = np.zeros(8, dtype=np.int32)
+        u_slots = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        c_slots = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(u_slots) >= 2 and u_obs_np is None:
+            u_obs_np = env.encode_upper_batch(u_slots)
+        if len(u_slots):
+            uo = env.encode_upper_batch(u_slots)
+            actions[u_slots] = uo["legal_action_id"][:, 0].astype(np.int32)
+        if len(c_slots):
+            pbank.sync_slots(env, model, c_slots, versions, use_bf16=False, store_cpu=True)
+            co = env.encode_combat_batch(c_slots)
+            if len(c_slots) >= 2 and c_obs_np is None:
+                c_obs_np = co
+                c_pref_np = env.encode_static_prefixes(c_slots)
+            actions[c_slots] = co["legal_action_id"][:, 0].astype(np.int32)
+        env.step_all(actions, True)
+        if u_obs_np is not None and c_obs_np is not None:
+            break
+    assert u_obs_np is not None and c_obs_np is not None and c_pref_np is not None
+
+    # Inject heterogeneous field lengths (e.g. row 0 has select cards, row 1 has extra pile & relics)
+    # so packing genuinely shrinks BOTH s_tok and [b_tok, r_tok] strictly below unpacked width.
+    B_c = int(c_obs_np["player_flt"].shape[0])
+    c_obs_het = {k: v.copy() for k, v in c_obs_np.items()}
+    sel_w = max(6, int(c_obs_het["select_id"].shape[1]))
+    c_obs_het["select_id"] = np.zeros((B_c, sel_w), dtype=np.int32)
+    c_obs_het["select_flt"] = np.zeros((B_c, sel_w, C.SELECT_FLT_DIM), dtype=np.float32)
+    c_obs_het["n_select"] = np.zeros(B_c, dtype=np.int32)
+    c_obs_het["n_select"][0] = 4  # row 0 has select cards, other rows have 0
+    c_obs_het["n_pile_entries"][0] = min(2, int(c_obs_het["n_pile_entries"][0]))
+    c_pref_het = {k: v.copy() for k, v in c_pref_np.items()}
+    d_w = max(14, int(c_pref_het["deck_id"].shape[1]))
+    r_w = max(8, int(c_pref_het["relic_id"].shape[1]))
+    c_pref_het["deck_id"] = np.pad(c_pref_het["deck_id"], ((0, 0), (0, d_w - c_pref_het["deck_id"].shape[1])))
+    c_pref_het["deck_flt"] = np.pad(c_pref_het["deck_flt"], ((0, 0), (0, d_w - c_pref_het["deck_flt"].shape[1]), (0, 0)))
+    c_pref_het["relic_id"] = np.pad(c_pref_het["relic_id"], ((0, 0), (0, r_w - c_pref_het["relic_id"].shape[1])))
+    c_pref_het["n_deck"][0] = 12
+    c_pref_het["n_relics"][0] = 1
+    c_pref_het["n_deck"][1] = 2
+    c_pref_het["n_relics"][1] = 6
+
+    c_obs_t = {k: torch.from_numpy(v) for k, v in c_obs_het.items()}
+    c_pref_t = {k: torch.from_numpy(v) for k, v in c_pref_het.items()}
+    u_obs_t = {k: torch.from_numpy(v) for k, v in u_obs_np.items()}
+
+    # CPU upper-bound helpers must shrink strictly below unpacked width and match exact .item() path
+    s_bound = _static_s_max_len_np(c_pref_het, compact_map=True)
+    assert s_bound is not None and s_bound < (1 + d_w + r_w + 2)
+    assert _static_s_max_len_np(c_pref_het, compact_map=False) is None
+    br_bound = _combat_br_max_len_np(c_obs_het)
+    r_bound = _resource_r_max_len_np(u_obs_np)
+
+    # Empty-batch & wide int64 overflow edge cases (clip before narrowing!)
+    empty_pref = {"n_deck": np.empty(0, dtype=np.int32), "n_relics": np.empty(0, dtype=np.int32), "deck_id": np.zeros((0, 1)), "relic_id": np.zeros((0, 1))}
+    assert _static_s_max_len_np(empty_pref, compact_map=True) == 2
+    assert _resource_r_max_len_np({"n_rcounters": np.empty(0, dtype=np.int32), "n_potions": np.empty(0, dtype=np.int32), "rcounter_id": np.zeros((0, 1)), "potion_set_id": np.zeros((0, 1))}) == 3
+    assert _combat_br_max_len_np({"n_hand": np.empty(0, dtype=np.int32)}) == 4
+    overflow_r = _resource_r_max_len_np({
+        "n_rcounters": np.array([2**32], dtype=np.int64),
+        "n_potions": np.array([0], dtype=np.int64),
+        "rcounter_id": np.zeros((1, 4), dtype=np.int32),
+        "potion_set_id": np.zeros((1, 2), dtype=np.int32),
+    })
+    assert overflow_r == 7, f"Expected 3+4=7 without int32 overflow, got {overflow_r}"
+
+    with torch.no_grad():
+        # Reference UNPACKED encode_prefix + forward_combat_prior
+        s_tok_ref, s_val_ref = model._build_static_tokens_fast(c_pref_t)
+        x_s = _to_autocast_dtype(s_tok_ref)
+        allow_s = _make_safe_key_mask(s_val_ref)
+        ks_ref, vs_ref = [], []
+        for blk in model.blocks:
+            x_s, k, v = blk(x_s, attn_mask=allow_s, return_kv=True)
+            ks_ref.append(k)
+            vs_ref.append(v)
+        pref_ref = PrefixCache(s_hidden=x_s, k_layers=ks_ref, v_layers=vs_ref, s_valid=s_val_ref)
+
+        b_tok, b_valid, hand_tok, enemy_tok, sel_tok = model._build_combat_board_tokens(c_obs_t)
+        r_tok, r_valid = model._build_resource_tokens(c_obs_t)
+        B, NB, D = b_tok.shape
+        NR = r_tok.shape[1]
+        S_ref = pref_ref.s_valid.shape[1]
+        verb = c_obs_t["legal_verb"].long().clamp(0, 7)
+        src = c_obs_t["legal_src"].long()
+        tgt = c_obs_t["legal_tgt"].long()
+        K = verb.shape[1]
+        a_valid = _idx_valid(c_obs_t["n_legal"].long(), K)
+        a_tok = model.combat_verb_emb(verb) + model._role(model.ROLE_ACTION, b_tok.device)
+        is_play = (verb == 1) | (verb == 2)
+        is_pot = (verb == 3) | (verb == 4)
+        is_pick = (verb == 5)
+        has_tgt = (verb == 2) | (verb == 4)
+        a_tok = a_tok + hand_tok.gather(1, src.clamp(0, max(0, hand_tok.shape[1] - 1)).unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
+        p_slot = src.clamp(0, 4)
+        p_id = c_obs_t["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+        a_tok = a_tok + (model.pot_act_proj(model.potion_emb(p_id)) + model.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
+        a_tok = a_tok + sel_tok.gather(1, src.clamp(0, max(0, sel_tok.shape[1] - 1)).unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
+        a_tok = a_tok + enemy_tok.gather(1, tgt.clamp(0, max(0, enemy_tok.shape[1] - 1)).unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
+        a_tok = a_tok + model.combat_act_flt_proj(c_obs_t["legal_act_flt"].float())
+        v_tok = model.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool)
+        x_ref = _to_autocast_dtype(torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1))
+        Q_ref = NB + NR + K + 1
+        kv_ref = torch.cat([pref_ref.s_valid, b_valid, r_valid, a_valid, v_valid], dim=1)
+        qb = torch.empty(Q_ref, dtype=torch.long)
+        qb[: NB + NR] = 1
+        qb[NB + NR : NB + NR + K] = 2
+        qb[NB + NR + K :] = 3
+        kb = torch.empty(S_ref + Q_ref, dtype=torch.long)
+        kb[:S_ref] = 0
+        kb[S_ref : S_ref + NB + NR] = 1
+        kb[S_ref + NB + NR : S_ref + NB + NR + K] = 2
+        kb[S_ref + NB + NR + K :] = 3
+        cau = qb.unsqueeze(1) >= kb.unsqueeze(0)
+        cau[NB + NR + K :, S_ref + NB + NR : S_ref + NB + NR + K] = False
+        al_ref = _make_safe_mask(cau[None, None, :, :] & kv_ref[:, None, None, :])
+        for i, blk in enumerate(model.blocks):
+            x_ref = blk(x_ref, attn_mask=al_ref, prefix_kv=(pref_ref.k_layers[i], pref_ref.v_layers[i]))
+        x_ref = model.final_norm(x_ref)
+        ref_root = x_ref[:, 0]
+        ref_act_h = x_ref[:, NB + NR : NB + NR + K]
+        ref_hval = x_ref[:, -1]
+        ref_logits = model.combat_prior_head(ref_act_h).squeeze(-1).float().masked_fill(~a_valid, -1e9)
+        ref_vlogits = model.value_head.forward_logits(ref_hval)
+        ref_aux = model.combat_aux_head(ref_hval.float())
+
+        # Packed auto (.item()) AND packed zero-sync CPU upper bounds
+        pref_auto = model.encode_prefix(c_pref_t, need_hidden=False)
+        pref_cpu = model.encode_prefix(c_pref_t, need_hidden=False, s_max_len=s_bound)
+        assert pref_auto.s_valid.shape[1] < s_val_ref.shape[1]
+        assert pref_cpu.s_valid.shape[1] <= s_bound
+
+        out_auto = model.forward_combat_prior(pref_auto, c_obs_t, return_combat_aux=True)
+        out_cpu = model.forward_combat_prior(pref_cpu, c_obs_t, return_combat_aux=True, br_max_len=br_bound)
+        for out_p in (out_auto, out_cpu):
+            assert torch.allclose(out_p["prior_logits"][a_valid], ref_logits[a_valid], atol=1e-5, rtol=1e-5)
+            assert torch.allclose(out_p["value_logits"], ref_vlogits, atol=1e-5, rtol=1e-5)
+            assert torch.allclose(out_p["root_summary"], ref_root, atol=1e-5, rtol=1e-5)
+            assert torch.allclose(out_p["action_hidden"][a_valid], ref_act_h[a_valid], atol=1e-5, rtol=1e-5)
+            assert torch.allclose(out_p["combat_aux_out"], ref_aux, atol=1e-5, rtol=1e-5)
+
+        # Upper: compare packed auto & packed CPU bounds against an explicit UNPACKED reference!
+        s_u_ref, sv_u_ref, map_full_u = model._build_static_tokens_fast(u_obs_t, return_map_grid=True)
+        r_u_ref, rv_u_ref = model._build_resource_tokens(u_obs_t)
+        o_u_ref, ov_u_ref = model._build_upper_objects(u_obs_t)
+        Bu, Su, Du = s_u_ref.shape
+        Ru, Ou = r_u_ref.shape[1], o_u_ref.shape[1]
+        laid = u_obs_t["legal_action_id"].long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+        loid = u_obs_t["legal_obj_idx"].long().clamp(0, max(0, Ou - 1))
+        Ku = laid.shape[1]
+        av_u = _idx_valid(u_obs_t["n_legal"].long(), Ku)
+        au_tok = o_u_ref.gather(1, loid.unsqueeze(-1).expand(Bu, Ku, Du)) + model.upper_act_id_emb(model._upper_canon_aid[laid]) + model._role(model.ROLE_ACTION, s_u_ref.device)
+        if Ou > 0:
+            gk = u_obs_t["obj_kind"].long().gather(1, loid)
+            ge1 = u_obs_t["obj_ent1"].long().gather(1, loid)
+            gy = u_obs_t["obj_flt"][..., 1].float().gather(1, loid)
+            ism = (gk == 1) & (laid < 7) & (ge1 != 7) & av_u
+            midx = torch.round(gy * 14.0).long().clamp(0, 14) * 7 + laid.clamp(0, 6)
+            au_tok = au_tok + model.map_act_proj(model.map_act_norm(map_full_u.gather(1, midx.unsqueeze(-1).expand(Bu, Ku, Du)))) * ism.to(au_tok.dtype).unsqueeze(-1)
+        vu_tok = model.value_token.expand(Bu, 1, Du)
+        xu_ref = _to_autocast_dtype(torch.cat([s_u_ref, r_u_ref, o_u_ref, au_tok, vu_tok], dim=1))
+        av_all = torch.cat([sv_u_ref, rv_u_ref, ov_u_ref, av_u, torch.ones((Bu, 1), dtype=torch.bool)], dim=1)
+        Tu = Su + Ru + Ou + Ku + 1
+        bid = torch.empty(Tu, dtype=torch.long)
+        bid[:Su] = 0; bid[Su : Su + Ru] = 1; bid[Su + Ru : Su + Ru + Ou] = 2; bid[Su + Ru + Ou : Su + Ru + Ou + Ku] = 3; bid[Su + Ru + Ou + Ku :] = 4
+        cu = bid.unsqueeze(1) >= bid.unsqueeze(0)
+        cu[Su + Ru + Ou + Ku :, Su + Ru + Ou : Su + Ru + Ou + Ku] = False
+        alu = _make_safe_mask(cu[None, None, :, :] & av_all[:, None, None, :])
+        for blk in model.blocks:
+            xu_ref = blk(xu_ref, attn_mask=alu)
+        xu_ref = model.final_norm(xu_ref)
+        u_ref_logits = model.upper_policy_head(xu_ref[:, Su + Ru + Ou : Su + Ru + Ou + Ku]).squeeze(-1).float().masked_fill(~av_u, -1e9)
+        u_ref_vlogits = model.value_head.forward_logits(xu_ref[:, -1])
+
+        u_auto = model.forward_upper(u_obs_t)
+        u_cpu = model.forward_upper(
+            u_obs_t,
+            s_max_len=_static_s_max_len_np(u_obs_np, compact_map=True),
+            r_max_len=r_bound,
+        )
+        um = u_auto["legal_mask"]
+        for u_p in (u_auto, u_cpu):
+            assert torch.allclose(u_p["logits"][um], u_ref_logits[um], atol=1e-5, rtol=1e-5)
+            assert torch.allclose(u_p["value_logits"], u_ref_vlogits, atol=1e-5, rtol=1e-5)
