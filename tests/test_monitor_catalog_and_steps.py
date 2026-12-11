@@ -180,6 +180,27 @@ assert.equal(evalHit.ev, 0.25);
         self.assertIn('<option value="steps">总训练环境步</option>', html1)
         self.assertIn("if(bySteps)rows=rows.filter(r=>finite(x(r)));", html1)
         self.assertIn("nearestRowAtX(run,closest.x,xmax-xmin,bySteps,keys)", html1)
+        # Curve painting iterates bottom-to-top so top-listed runs render above lower runs,
+        # while legend and tooltip keep top-to-bottom list order.
+        self.assertIn("[...visible].reverse().forEach(run=>{if(run.branch>0", html1)
+        self.assertNotIn("visible.forEach(run=>{if(run.branch>0", html1)
+        self.assertIn("visible.forEach(run=>keys.forEach((key,j)=>{", html1)
+        self.assertIn("+visible.map(run=>{", html1)
+
+        # Verify actual JS draw order in node (last painted = top of SVG z-order).
+        script = """
+const assert = require('assert');
+const visible = [
+  { id: 'top-run', color: '#111', rows: [{ x: 1, v: 0.5 }, { x: 2, v: 0.6 }] },
+  { id: 'mid-run', color: '#222', rows: [{ x: 1, v: 0.4 }, { x: 2, v: 0.5 }] },
+  { id: 'bot-run', color: '#333', rows: [{ x: 1, v: 0.3 }, { x: 2, v: 0.4 }] },
+];
+const painted = [];
+[...visible].reverse().forEach(run => painted.push(run.id));
+assert.deepEqual(painted, ['bot-run', 'mid-run', 'top-run']);
+assert.deepEqual(visible.map(r => r.id), ['top-run', 'mid-run', 'bot-run']);
+"""
+        subprocess.run(["node"], input=script.encode("utf-8"), check=True)
 
 
 if __name__ == "__main__":

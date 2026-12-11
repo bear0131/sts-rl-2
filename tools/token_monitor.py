@@ -174,6 +174,13 @@ def workspace_html(html):
             if html.count(before) != 1:
                 raise ValueError("unsupported step-axis template fragment: " + before[:80])
             html = html.replace(before, after, 1)
+    # Paint curves from bottom to top of the selected list so higher-listed runs render on top.
+    draw_old = "visible.forEach(run=>{if(run.branch>0"
+    draw_new = "[...visible].reverse().forEach(run=>{if(run.branch>0"
+    if draw_new not in html:
+        if html.count(draw_old) != 1:
+            raise ValueError("unsupported plot draw-order template fragment")
+        html = html.replace(draw_old, draw_new, 1)
     if 'id="monitor-workspace-style"' in html:
         start = html.index('<style id="monitor-workspace-style">')
         end = html.index("</style>", start) + len("</style>")
