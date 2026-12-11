@@ -52,14 +52,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v43d R2520 Plan B 256e*256h=262k + 32k global_mb branch + v43c + v43b + v43 + historical comparisons)
+# Default Beijing Stage 2 runs (v43d_qcap R4320 Q+S 32G-cap fix branch + v43d + v43c + v43b + v43 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "stage2_ddp4_v43d_qcap_from_r4320",
+        "parent_run_id": "stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
+        "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43d_qcap_from_r4320",
+        "label": "北京 v43d R4320无损续训(战斗Q+S显存双护栏修复·方案B 262k/32k)",
+        "short_name": "北京 v43d(Q+S护栏)",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
         "parent_run_id": "stage2_ddp4_v43c_dr8_h256_lr75_from_r1920",
         "directory": "/root/autodl-tmp/sts-rl-2-v23/runs/stage2_ddp4_v43d_planb_256e256h_mb8k_32k_from_r2520",
-        "label": "北京 v43d R2520无损扩容(方案B·256e×256h[262k]+32k大Batch[16st/r]+LR7.5e-5/1.5e-4+纯等价提速)",
-        "short_name": "北京 v43d(方案B·32k)",
+        "label": "北京 v43d R2520无损扩容(方案B·256e×256h[262k]+32k大Batch·R4326 OOM/R4320分支)",
+        "short_name": "北京 v43d(R4320分支)",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",

@@ -924,6 +924,57 @@ def _chunk_upper_indices(
     return chunks
 
 
+_COMBAT_Q_COUNT_KEYS: tuple[str, ...] = (
+    "n_hand",
+    "n_enemies",
+    "n_known_top",
+    "n_stasis",
+    "n_pile_entries",
+    "n_select",
+    "n_rcounters",
+    "n_potions",
+    "n_legal",
+)
+# Hard 32 GiB GPU token caps for forward_combat_prior (B, Q, 2*ffn) activations and B*(Q+S) KV/mask buffers.
+# Normal Act 1-4 combat chunks (Q~120-150) still pack ~950-1200 rows at full throughput, while rare late-game
+# infinite/status/exhaust-select outliers (Q~350-800) split automatically instead of triggering OOM.
+_COMBAT_32G_Q_TOKEN_CAP = 147456
+_COMBAT_32G_TOT_TOKEN_CAP = 229376
+
+
+def _combat_q_fields_from_obs(flat_obs: dict[str, np.ndarray], n_rows: int) -> tuple[list[int], ...] | None:
+    """Extract per-row combat dynamic count lists matching forward_combat_prior's exact query length Q."""
+    if n_rows <= 0 or not flat_obs:
+        return None
+    if not any(k in flat_obs for k in _COMBAT_Q_COUNT_KEYS):
+        return None
+    zeros: list[int] | None = None
+    fields: list[list[int]] = []
+    for k in _COMBAT_Q_COUNT_KEYS:
+        arr = flat_obs.get(k)
+        if arr is not None:
+            fields.append(np.asarray(arr, dtype=np.int32).tolist())
+        else:
+            if zeros is None:
+                zeros = [0] * n_rows
+            fields.append(zeros)
+    return tuple(fields)
+
+
+def _prefix_s_fields_from_obs(
+    flat_pref_obs: dict[str, np.ndarray],
+    eff_pref_map_lens: np.ndarray,
+) -> tuple[list[int], list[int], list[int]] | None:
+    """Extract per-prefix component counts matching encode_prefix's independent batch-max padding."""
+    if not flat_pref_obs or "n_deck" not in flat_pref_obs or "n_relics" not in flat_pref_obs:
+        return None
+    return (
+        np.asarray(flat_pref_obs["n_deck"], dtype=np.int32).tolist(),
+        np.asarray(flat_pref_obs["n_relics"], dtype=np.int32).tolist(),
+        np.asarray(eff_pref_map_lens, dtype=np.int32).tolist(),
+    )
+
+
 def _chunk_combat_indices(
     g_combat: list[int],
     combat_pref_arr: list[int],
@@ -932,48 +983,118 @@ def _chunk_combat_indices(
     combat_micro_batch: int | None = None,
     *,
     respect_32g_caps: bool = True,
+    combat_q_fields: tuple[list[int], ...] | None = None,
+    prefix_s_fields: tuple[list[int], list[int], list[int]] | None = None,
 ) -> list[list[int]]:
     if combat_micro_batch is not None and combat_micro_batch < 1:
         raise ValueError("combat_micro_batch must be positive")
     row_cap = mb_size if combat_micro_batch is None else min(mb_size, combat_micro_batch)
     if not g_combat:
         return []
-    if (not respect_32g_caps) or mb_size <= 768 or row_cap <= 640:
+    if not respect_32g_caps:
         return [g_combat[s0 : s0 + row_cap] for s0 in range(0, len(g_combat), row_cap)]
+    apply_prefix_caps = mb_size > 768 and row_cap > 640
+    if combat_q_fields is None and not apply_prefix_caps:
+        return [g_combat[s0 : s0 + row_cap] for s0 in range(0, len(g_combat), row_cap)]
+    if combat_q_fields is not None:
+        if len(combat_q_fields) != 9:
+            raise ValueError(f"combat_q_fields must have 9 count lists, got {len(combat_q_fields)}")
+        f0, f1, f2, f3, f4, f5, f6, f7, f8 = combat_q_fields
+    if prefix_s_fields is not None:
+        if len(prefix_s_fields) != 3:
+            raise ValueError(f"prefix_s_fields must have 3 count lists, got {len(prefix_s_fields)}")
+        pd_arr, pr_arr, pm_arr = prefix_s_fields
+        n_ps = len(pd_arr)
+    else:
+        n_ps = 0
     chunks: list[list[int]] = []
     cur: list[int] = []
     cur_u = 0
     last_pref = -1
     cur_max_s = 0
+    md = mr = mm = 0
+    m0 = m1 = m2 = m3 = m4 = m5 = m6 = m7 = m8 = 0
     for row_i in g_combat:
         pref = combat_pref_arr[row_i]
-        s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
         next_u = cur_u + (1 if pref != last_pref else 0)
-        next_s = s_len if s_len > cur_max_s else cur_max_s
-        if next_s > 155:
-            eff_cap = 512
-        elif next_s > 125:
-            eff_cap = 640
-        elif next_s > 105:
-            eff_cap = 768
+        if prefix_s_fields is not None:
+            if 0 <= pref < n_ps:
+                vd = pd_arr[pref]; rd = 2 if vd < 2 else vd
+                vr = pr_arr[pref]; rr = 2 if vr < 2 else vr
+                vm = pm_arr[pref]; rm = 1 if vm < 1 else vm
+            else:
+                rd, rr, rm = 2, 2, 1
+            nmd = rd if rd > md else md
+            nmr = rr if rr > mr else mr
+            nmm = rm if rm > mm else mm
+            s_len = 1 + rd + rr + rm
+            next_s = 1 + nmd + nmr + nmm
         else:
-            s_eff = 32 if next_s < 32 else next_s
-            eff_cap = min(mb_size, 1536, max(768, 102400 // s_eff))
-        # Also bound total unique-prefix encode_prefix tokens (next_u * s_eff <= 53,248)
-        # so Act 1/2 batches run 1024-1536 rows for high MFU while Act 2/3/4 long decks
-        # stay comfortably under ~21 GiB on 32 GiB GPUs with DecoupledCritic.
-        uniq_over = (next_u * (32 if next_s < 32 else next_s)) > 53248
-        if cur and (len(cur) >= min(eff_cap, row_cap) or uniq_over):
+            s_len = prefix_s_lens[pref] if 0 <= pref < len(prefix_s_lens) else 0
+            next_s = s_len if s_len > cur_max_s else cur_max_s
+        if apply_prefix_caps:
+            if next_s > 155:
+                eff_cap = 512
+            elif next_s > 125:
+                eff_cap = 640
+            elif next_s > 105:
+                eff_cap = 768
+            else:
+                s_eff = 32 if next_s < 32 else next_s
+                eff_cap = min(mb_size, 1536, max(768, 102400 // s_eff))
+            # Also bound total unique-prefix encode_prefix tokens (next_u * s_eff <= 53,248)
+            # so Act 1/2 batches run 1024-1536 rows for high MFU while Act 2/3/4 long decks
+            # stay comfortably under ~21 GiB on 32 GiB GPUs with DecoupledCritic.
+            uniq_over = (next_u * (32 if next_s < 32 else next_s)) > 53248
+        else:
+            eff_cap = row_cap
+            uniq_over = False
+        if combat_q_fields is not None:
+            v0 = f0[row_i]; r0 = 2 if v0 < 2 else v0
+            v1 = f1[row_i]; r1 = 2 if v1 < 2 else v1
+            v2 = f2[row_i]; r2 = 2 if v2 < 2 else v2
+            v3 = f3[row_i]; r3 = 2 if v3 < 2 else v3
+            v4 = f4[row_i]; r4 = 2 if v4 < 2 else v4
+            v5 = f5[row_i]; r5 = 2 if v5 < 2 else v5
+            v6 = f6[row_i]; r6 = 2 if v6 < 2 else v6
+            v7 = f7[row_i]; r7 = 2 if v7 < 2 else v7
+            v8 = f8[row_i]; r8 = 1 if v8 < 1 else v8
+            nm0 = r0 if r0 > m0 else m0
+            nm1 = r1 if r1 > m1 else m1
+            nm2 = r2 if r2 > m2 else m2
+            nm3 = r3 if r3 > m3 else m3
+            nm4 = r4 if r4 > m4 else m4
+            nm5 = r5 if r5 > m5 else m5
+            nm6 = r6 if r6 > m6 else m6
+            nm7 = r7 if r7 > m7 else m7
+            nm8 = r8 if r8 > m8 else m8
+            next_q = 5 + nm0 + nm1 + nm2 + nm3 + nm4 + nm5 + nm6 + nm7 + nm8
+            next_b = len(cur) + 1
+            q_over = (
+                (next_b * next_q > _COMBAT_32G_Q_TOKEN_CAP)
+                or (next_b * (next_q + next_s) > _COMBAT_32G_TOT_TOKEN_CAP)
+            )
+        else:
+            q_over = False
+        if cur and (len(cur) >= min(eff_cap, row_cap) or uniq_over or q_over):
             chunks.append(cur)
             cur = [row_i]
             cur_u = 1
             last_pref = pref
             cur_max_s = s_len
+            if prefix_s_fields is not None:
+                md, mr, mm = rd, rr, rm
+            if combat_q_fields is not None:
+                m0, m1, m2, m3, m4, m5, m6, m7, m8 = r0, r1, r2, r3, r4, r5, r6, r7, r8
         else:
             cur.append(row_i)
             cur_u = next_u
             last_pref = pref
             cur_max_s = next_s
+            if prefix_s_fields is not None:
+                md, mr, mm = nmd, nmr, nmm
+            if combat_q_fields is not None:
+                m0, m1, m2, m3, m4, m5, m6, m7, m8 = nm0, nm1, nm2, nm3, nm4, nm5, nm6, nm7, nm8
     if cur:
         chunks.append(cur)
     return chunks
@@ -1075,8 +1196,10 @@ def _eval_deferred_exit_records(
             else (flat_pref_obs["map_room"] > 0).sum(axis=1).astype(np.int32)
         )
         pref_s_lens = (1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + flat_pref_map).astype(np.int32).tolist()
+        pref_s_fields = _prefix_s_fields_from_obs(flat_pref_obs, flat_pref_map)
     else:
         pref_s_lens = []
+        pref_s_fields = None
     pref_arr_list = pref_refs.tolist()
     order_e = sorted(
         range(len(pref_arr_list)),
@@ -1085,7 +1208,8 @@ def _eval_deferred_exit_records(
     chunk_sz = max(1, int(micro_batch))
     eff_c_mb = min(chunk_sz, int(combat_micro_batch)) if combat_micro_batch is not None else chunk_sz
     for chunk in _chunk_combat_indices(
-        order_e, pref_arr_list, pref_s_lens, chunk_sz, eff_c_mb, respect_32g_caps=respect_32g_caps
+        order_e, pref_arr_list, pref_s_lens, chunk_sz, eff_c_mb,
+        respect_32g_caps=respect_32g_caps, prefix_s_fields=pref_s_fields,
     ):
         idx = np.asarray(chunk, dtype=np.intp)
         obs_np = _gather_flat_obs_np(flat_obs, idx)
@@ -1176,13 +1300,16 @@ def _eval_deferred_critic_rollout(
             if flat_pref_obs
             else []
         )
+        pref_s_fields = _prefix_s_fields_from_obs(flat_pref_obs, flat_pref_map) if flat_pref_obs else None
         pref_arr_list = pref_refs.tolist()
+        c_q_fields = _combat_q_fields_from_obs(flat_c, len(pref_arr_list))
         order_c = sorted(
             range(len(pref_arr_list)),
             key=lambda i: (min(pref_s_lens[pref_arr_list[i]], 4095) << 20) | pref_arr_list[i],
         )
         for chunk in _chunk_combat_indices(
-            order_c, pref_arr_list, pref_s_lens, chunk_u, eff_combat_mb, respect_32g_caps=respect_32g_caps
+            order_c, pref_arr_list, pref_s_lens, chunk_u, eff_combat_mb,
+            respect_32g_caps=respect_32g_caps, combat_q_fields=c_q_fields, prefix_s_fields=pref_s_fields,
         ):
             idx = np.asarray(chunk, dtype=np.intp)
             obs_np = _gather_flat_obs_np(flat_c, idx)
@@ -2411,9 +2538,11 @@ def ppo_update_teacher_stage2(
         prefix_s_lens = (
             1 + flat_pref_obs["n_deck"] + flat_pref_obs["n_relics"] + eff_pref_map_lens
         ).astype(np.int32).tolist()
+        prefix_s_fields = _prefix_s_fields_from_obs(flat_pref_obs, eff_pref_map_lens)
     else:
         flat_pref_map_lens = np.empty(0, dtype=np.int32)
         prefix_s_lens = []
+        prefix_s_fields = None
 
     if upper_n > 0:
         flat_upper_obs = _flatten_obs_dicts([rec["obs"] for rec in upper_records])
@@ -2525,15 +2654,42 @@ def ppo_update_teacher_stage2(
                     flat_combat_tprobs[off : off + b, :w] = tp
                 off += b
         combat_pref_arr = flat_combat_pref.tolist()
+        combat_q_fields = _combat_q_fields_from_obs(flat_combat_obs, combat_n)
         room_has_sel = np.zeros(max(1, n_prefixes), dtype=np.int32)
         sel_prefs = flat_combat_pref[flat_combat_obs["n_select"] > 0]
         if sel_prefs.size > 0:
             room_has_sel[sel_prefs] = 1
         room_has_sel_list = room_has_sel.tolist()
-        combat_sort_key = [
-            (room_has_sel_list[p] << 40) | (min(prefix_s_lens[p], 4095) << 28) | p
-            for p in combat_pref_arr
-        ]
+        if respect_32g_caps and combat_q_fields is not None:
+            q0, q1, q2, q3, q4, q5, q6, q7, q8 = combat_q_fields
+            combat_sort_key = [
+                (room_has_sel_list[p] << 45)
+                | (
+                    min(
+                        (
+                            5
+                            + (2 if q0[i] < 2 else q0[i])
+                            + (2 if q1[i] < 2 else q1[i])
+                            + (2 if q2[i] < 2 else q2[i])
+                            + (2 if q3[i] < 2 else q3[i])
+                            + (2 if q4[i] < 2 else q4[i])
+                            + (2 if q5[i] < 2 else q5[i])
+                            + (2 if q6[i] < 2 else q6[i])
+                            + (2 if q7[i] < 2 else q7[i])
+                            + (1 if q8[i] < 1 else q8[i])
+                        ) >> 6,
+                        31,
+                    ) << 40
+                )
+                | (min(prefix_s_lens[p], 4095) << 28)
+                | p
+                for i, p in enumerate(combat_pref_arr)
+            ]
+        else:
+            combat_sort_key = [
+                (room_has_sel_list[p] << 40) | (min(prefix_s_lens[p], 4095) << 28) | p
+                for p in combat_pref_arr
+            ]
     else:
         flat_combat_obs = {}
         flat_combat_pref = np.empty(0, dtype=np.int32)
@@ -2552,6 +2708,7 @@ def ppo_update_teacher_stage2(
         flat_combat_aux_hp = np.empty(0, dtype=np.float32)
         flat_combat_aux_valid = np.empty(0, dtype=np.bool_)
         combat_pref_arr = []
+        combat_q_fields = None
         combat_sort_key = []
 
     if exit_n > 0:
@@ -2713,7 +2870,8 @@ def ppo_update_teacher_stage2(
                 c_valid_idx.sort(key=lambda i: combat_sort_key[i])
                 for chunk in _chunk_combat_indices(
                     c_valid_idx, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                    respect_32g_caps=respect_32g_caps,
+                    respect_32g_caps=respect_32g_caps, combat_q_fields=combat_q_fields,
+                    prefix_s_fields=prefix_s_fields,
                 ):
                     idx_arr = np.asarray(chunk, dtype=np.intp)
                     obs_np = _gather_flat_obs_np(flat_combat_obs, idx_arr)
@@ -2984,7 +3142,8 @@ def ppo_update_teacher_stage2(
 
                 c_chunks = _chunk_combat_indices(
                     g_combat_actor, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                    respect_32g_caps=respect_32g_caps,
+                    respect_32g_caps=respect_32g_caps, combat_q_fields=combat_q_fields,
+                    prefix_s_fields=prefix_s_fields,
                 )
                 c_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(c_chunks) > 1) else None
                 c_fut = c_pool.submit(_prep_combat, c_chunks[0]) if c_pool is not None else None
@@ -3180,7 +3339,8 @@ def ppo_update_teacher_stage2(
 
                     c_v_chunks = _chunk_combat_indices(
                         g_combat, combat_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                        respect_32g_caps=respect_32g_caps,
+                        respect_32g_caps=respect_32g_caps, combat_q_fields=combat_q_fields,
+                        prefix_s_fields=prefix_s_fields,
                     )
                     cc_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(c_v_chunks) > 1) else None
                     cc_fut = cc_pool.submit(_prep_c_combat, c_v_chunks[0]) if cc_pool is not None else None
@@ -3232,7 +3392,7 @@ def ppo_update_teacher_stage2(
 
                 exit_chunks = _chunk_combat_indices(
                     g_exit, exit_pref_arr, prefix_s_lens, micro_batch, combat_micro_batch,
-                    respect_32g_caps=respect_32g_caps,
+                    respect_32g_caps=respect_32g_caps, prefix_s_fields=prefix_s_fields,
                 )
                 e_pool = _get_stage2_prefetch_pool() if (device.type == "cuda" and len(exit_chunks) > 1) else None
                 e_fut = e_pool.submit(_prep_exit, exit_chunks[0]) if e_pool is not None else None

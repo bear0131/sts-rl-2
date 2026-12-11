@@ -3323,3 +3323,227 @@ def test_pure_equivalence_speedups_value_probs_and_foreach_grad_norm() -> None:
     )
     assert m_out["epochs_ran"] == 2.0 and m_out["kl_early_stop"] == 0.0
     assert m_out["grad_norm"] > 0.0 and m_out["adam_grad_norm"] > 0.0 and m_out["muon_grad_norm"] > 0.0
+
+
+def test_combat_chunking_caps_dynamic_query_tokens_for_32g_safety() -> None:
+    """Verify _chunk_combat_indices strictly caps B*Q and B*(Q+S) when combat dynamic token counts
+    spike (e.g. R4326 Act 3/4 pile/select/legal outlier on lean deck prefix_s=50) without shrinking
+    normal combat batches or breaking row preservation / extreme single-row handling."""
+    from sts2.v2.wmt_stage2 import (
+        _COMBAT_32G_Q_TOKEN_CAP,
+        _COMBAT_32G_TOT_TOKEN_CAP,
+        _chunk_combat_indices,
+        _combat_q_fields_from_obs,
+    )
+
+    def _chunk_q(chunk: list[int], qf: tuple[list[int], ...]) -> int:
+        floors = (2, 2, 2, 2, 2, 2, 2, 2, 1)
+        return 5 + sum(max(fl, max(qf[k][i] for i in chunk)) for k, fl in enumerate(floors))
+
+    # 1. Exact R4326 OOM reproduction: 1024 lean-prefix rows (S=50) containing an Act 3/4 outlier
+    #    with huge pile/select/legal counts (Q ~ 400). Without Q-cap this packed ~1024 rows -> 400k+ tokens OOM!
+    n = 1024
+    obs_oom = {
+        "n_hand": np.full(n, 7, dtype=np.int32),
+        "n_enemies": np.full(n, 2, dtype=np.int32),
+        "n_known_top": np.zeros(n, dtype=np.int32),
+        "n_stasis": np.zeros(n, dtype=np.int32),
+        "n_pile_entries": np.full(n, 30, dtype=np.int32),
+        "n_select": np.zeros(n, dtype=np.int32),
+        "n_rcounters": np.full(n, 8, dtype=np.int32),
+        "n_potions": np.full(n, 2, dtype=np.int32),
+        "n_legal": np.full(n, 16, dtype=np.int32),
+    }
+    obs_oom["n_pile_entries"][10] = 150
+    obs_oom["n_select"][10] = 120
+    obs_oom["n_legal"][10] = 120
+    qf = _combat_q_fields_from_obs(obs_oom, n)
+    assert qf is not None
+    prefs = list(range(n))
+    s_lens = [50] * n
+    chunks = _chunk_combat_indices(
+        list(range(n)), prefs, s_lens, mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=True, combat_q_fields=qf,
+    )
+    assert [i for ch in chunks for i in ch] == list(range(n))
+    assert len(chunks) >= 2
+    for ch in chunks:
+        q_ch = _chunk_q(ch, qf)
+        s_ch = max(s_lens[prefs[i]] for i in ch)
+        assert len(ch) * q_ch <= _COMBAT_32G_Q_TOKEN_CAP, f"B*Q exceeded cap: {len(ch)}*{q_ch}"
+        assert len(ch) * (q_ch + s_ch) <= _COMBAT_32G_TOT_TOKEN_CAP
+
+    # 2. Normal Act 1/2/3 combat rows (Q ~ 75) still pack large high-MFU chunks (>=850 rows)
+    obs_norm = {k: v.copy() for k, v in obs_oom.items()}
+    obs_norm["n_pile_entries"][10] = 35
+    obs_norm["n_select"][10] = 0
+    obs_norm["n_legal"][10] = 20
+    qf_norm = _combat_q_fields_from_obs(obs_norm, n)
+    ch_norm = _chunk_combat_indices(
+        list(range(n)), prefs, s_lens, mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=True, combat_q_fields=qf_norm,
+    )
+    assert max(map(len, ch_norm)) >= 850 and [i for ch in ch_norm for i in ch] == list(range(n))
+
+    # 3. Even small combat_micro_batch <= 640 stays protected against extreme Q=600 spikes
+    n_sm = 600
+    obs_sm = {k: np.full(n_sm, 2, dtype=np.int32) for k in obs_oom}
+    obs_sm["n_pile_entries"][:] = 300
+    obs_sm["n_select"][:] = 150
+    obs_sm["n_legal"][:] = 150
+    qf_sm = _combat_q_fields_from_obs(obs_sm, n_sm)
+    ch_sm = _chunk_combat_indices(
+        list(range(n_sm)), [0] * n_sm, [40], mb_size=512, combat_micro_batch=512,
+        respect_32g_caps=True, combat_q_fields=qf_sm,
+    )
+    assert len(ch_sm) >= 3 and [i for ch in ch_sm for i in ch] == list(range(n_sm))
+    for ch in ch_sm:
+        assert len(ch) * _chunk_q(ch, qf_sm) <= _COMBAT_32G_Q_TOKEN_CAP
+
+    # 4. Pathological single row with Q > cap never loops or drops; respect_32g_caps=False slices by row_cap
+    obs_huge = {k: np.array([2, 2], dtype=np.int32) for k in obs_oom}
+    obs_huge["n_pile_entries"][0] = _COMBAT_32G_Q_TOKEN_CAP + 10
+    qf_huge = _combat_q_fields_from_obs(obs_huge, 2)
+    ch_huge = _chunk_combat_indices(
+        [0, 1], [0, 0], [40], mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=True, combat_q_fields=qf_huge,
+    )
+    assert ch_huge == [[0], [1]]
+    ch_uncapped = _chunk_combat_indices(
+        list(range(n)), prefs, s_lens, mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=False, combat_q_fields=qf,
+    )
+    assert ch_uncapped == [list(range(n))]
+
+    # 5. Mixed-prefix independent component maxima (deck=70,relics=7) + (deck=45,relics=32) -> S=105 (not 80!)
+    #    Verify BOTH chunker enforcement and actual TeacherV2 encode_prefix + forward_combat_prior tensor shapes!
+    from sts2.v2.config import ModelConfig
+    from sts2.v2.model import TeacherV2
+    from sts2.v2.wmt_stage2 import _prefix_s_fields_from_obs
+
+    mcfg = ModelConfig(d_model=32, n_layers=1, n_heads=2, ffn_dim=64, compact_map_prefix=True)
+    model = TeacherV2(mcfg).eval()
+    # Two mixed prefixes with identical per-row sum (1+70+7+2=80 vs 1+45+32+2=80) but combined S=1+70+32+2=105
+    p_obs_np = {
+        "run_int": np.zeros((2, C.RUN_INT_DIM), dtype=np.int32),
+        "run_flt": np.zeros((2, C.RUN_FLT_DIM), dtype=np.float32),
+        "deck_id": np.zeros((2, 70), dtype=np.int32),
+        "deck_flt": np.zeros((2, 70, C.DECK_FLT_DIM), dtype=np.float32),
+        "n_deck": np.array([70, 45], dtype=np.int32),
+        "relic_id": np.zeros((2, 32), dtype=np.int32),
+        "n_relics": np.array([7, 32], dtype=np.int32),
+        "map_room": np.ones((2, 105), dtype=np.int32),
+        "map_flt": np.zeros((2, 105, C.MAP_FLT_DIM), dtype=np.float32),
+    }
+    p_obs_t = {k: torch.from_numpy(v) for k, v in p_obs_np.items()}
+    with torch.no_grad():
+        pref_cache = model.encode_prefix(p_obs_t, need_hidden=False)
+    actual_s = int(pref_cache.s_valid.shape[1])
+    assert actual_s == 105, f"Expected mixed-prefix S=105, got {actual_s}"
+    ps_fields = _prefix_s_fields_from_obs(p_obs_np, np.array([2, 2], dtype=np.int32))
+    assert ps_fields is not None
+    # 1000 rows grouped by prefix ([0]*500 + [1]*500 -> only 2 unique prefixes, so uniq_over never triggers!)
+    # With Q=145: old S=80 gives 1000*(145+80)=225,000 <= 229,376 (admits 1 chunk!),
+    # while true component-max S=105 gives 1000*(145+105)=250,000 > 229,376 -> MUST split!
+    n_mix = 1000
+    obs_mix = {
+        "n_hand": np.full(n_mix, 10, dtype=np.int32),
+        "n_enemies": np.full(n_mix, 3, dtype=np.int32),
+        "n_known_top": np.full(n_mix, 2, dtype=np.int32),
+        "n_stasis": np.full(n_mix, 2, dtype=np.int32),
+        "n_pile_entries": np.full(n_mix, 80, dtype=np.int32),
+        "n_select": np.full(n_mix, 2, dtype=np.int32),
+        "n_rcounters": np.full(n_mix, 10, dtype=np.int32),
+        "n_potions": np.full(n_mix, 3, dtype=np.int32),
+        "n_legal": np.full(n_mix, 28, dtype=np.int32),
+    }
+    qf_mix = _combat_q_fields_from_obs(obs_mix, n_mix)
+    mix_prefs = [0] * 500 + [1] * 500
+    # Dropping prefix_s_fields underestimates S=80 and fails to split!
+    ch_mix_no_psf = _chunk_combat_indices(
+        list(range(n_mix)), mix_prefs, [80, 80], mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=True, combat_q_fields=qf_mix, prefix_s_fields=None,
+    )
+    assert len(ch_mix_no_psf) == 1
+    ch_mix = _chunk_combat_indices(
+        list(range(n_mix)), mix_prefs, [80, 80], mb_size=2048, combat_micro_batch=2048,
+        respect_32g_caps=True, combat_q_fields=qf_mix, prefix_s_fields=ps_fields,
+    )
+    assert len(ch_mix) >= 2 and [i for ch in ch_mix for i in ch] == list(range(n_mix))
+    for ch in ch_mix:
+        q_ch = _chunk_q(ch, qf_mix)
+        d_ch = max(2, max(ps_fields[0][mix_prefs[i]] for i in ch))
+        r_ch = max(2, max(ps_fields[1][mix_prefs[i]] for i in ch))
+        m_ch = max(1, max(ps_fields[2][mix_prefs[i]] for i in ch))
+        s_ch = 1 + d_ch + r_ch + m_ch
+        assert len(ch) * (q_ch + s_ch) <= _COMBAT_32G_TOT_TOKEN_CAP
+
+    # 6. Verify forward_combat_prior actual Q with K=1, zero/one counts, and maxima split across rows
+    c_obs_np = {
+        "player_flt": np.zeros((2, C.PLAYER_FLT_DIM), dtype=np.float32),
+        "pile_totals": np.zeros((2, 3), dtype=np.float32),
+        "select_task": np.zeros((2,), dtype=np.int32),
+        "select_zone": np.zeros((2,), dtype=np.int32),
+        "hand_id": np.zeros((2, 6), dtype=np.int32),
+        "hand_flt": np.zeros((2, 6, C.HAND_FLT_DIM), dtype=np.float32),
+        "n_hand": np.array([6, 1], dtype=np.int32),
+        "enemy_int": np.zeros((2, 1, 5), dtype=np.int32),
+        "enemy_flt": np.zeros((2, 1, C.ENEMY_FLT_DIM), dtype=np.float32),
+        "n_enemies": np.array([1, 1], dtype=np.int32),
+        "known_top_id": np.zeros((2, 1), dtype=np.int32),
+        "known_top_flt": np.zeros((2, 1, C.KNOWN_TOP_FLT_DIM), dtype=np.float32),
+        "n_known_top": np.array([0, 0], dtype=np.int32),
+        "stasis_id": np.zeros((2, 1), dtype=np.int32),
+        "stasis_flt": np.zeros((2, 1, C.STASIS_FLT_DIM), dtype=np.float32),
+        "n_stasis": np.array([0, 0], dtype=np.int32),
+        "pile_card_id": np.zeros((2, 12), dtype=np.int32),
+        "pile_zone": np.zeros((2, 12), dtype=np.int32),
+        "pile_flt": np.zeros((2, 12, C.PILE_FLT_DIM), dtype=np.float32),
+        "n_pile_entries": np.array([3, 12], dtype=np.int32),
+        "select_id": np.zeros((2, 1), dtype=np.int32),
+        "select_flt": np.zeros((2, 1, C.SELECT_FLT_DIM), dtype=np.float32),
+        "n_select": np.array([0, 1], dtype=np.int32),
+        "hp_cur_flt": np.zeros((2, 3), dtype=np.float32),
+        "hp_max_flt": np.zeros((2, 3), dtype=np.float32),
+        "res_flt": np.zeros((2, C.RES_FLT_DIM), dtype=np.float32),
+        "rcounter_id": np.zeros((2, 4), dtype=np.int32),
+        "rcounter_flt": np.zeros((2, 4, C.RCOUNTER_FLT_DIM), dtype=np.float32),
+        "n_rcounters": np.array([4, 0], dtype=np.int32),
+        "potion_set_id": np.zeros((2, 1), dtype=np.int32),
+        "n_potions": np.array([0, 1], dtype=np.int32),
+        "legal_verb": np.zeros((2, 1), dtype=np.int32),
+        "legal_src": np.zeros((2, 1), dtype=np.int32),
+        "legal_tgt": np.zeros((2, 1), dtype=np.int32),
+        "n_legal": np.array([1, 1], dtype=np.int32),
+        "pot_phys_id": np.zeros((2, 5), dtype=np.int32),
+        "legal_act_flt": np.zeros((2, 1, C.COMBAT_ACT_FLT_DIM), dtype=np.float32),
+    }
+    c_obs_t = {k: torch.from_numpy(v) for k, v in c_obs_np.items()}
+    qf_real = _combat_q_fields_from_obs(c_obs_np, 2)
+    assert qf_real is not None
+    est_q = _chunk_q([0, 1], qf_real)
+
+    # Eager branch: keeps width=1 for 5 zero/one fields -> actual_q = est_q - 5 <= est_q
+    captured_q: list[int] = []
+    hk = model.blocks[0].register_forward_pre_hook(lambda _m, inp: captured_q.append(int(inp[0].shape[1])))
+    try:
+        with torch.no_grad():
+            model.forward_combat_prior(pref_cache, c_obs_t)
+    finally:
+        hk.remove()
+    assert len(captured_q) == 1
+    assert captured_q[0] <= est_q and (est_q - captured_q[0]) == 5
+
+    # Compiled tokenizer branch in forward_combat_prior (exercises _pad_dim1_min2 + orig_k=1 trim) -> exact equality!
+    captured_comp_q: list[int] = []
+    model.__dict__["_compiled_combat_tok"] = model._build_combat_dyn_core
+    hk2 = model.blocks[0].register_forward_pre_hook(lambda _m, inp: captured_comp_q.append(int(inp[0].shape[1])))
+    try:
+        with torch.no_grad():
+            out_comp = model.forward_combat_prior(pref_cache, c_obs_t)
+    finally:
+        hk2.remove()
+        model.__dict__.pop("_compiled_combat_tok", None)
+    assert len(captured_comp_q) == 1
+    assert int(out_comp["prior_logits"].shape[1]) == 1
+    assert captured_comp_q[0] == est_q, f"Compiled Q mismatch: {captured_comp_q[0]} vs {est_q}"
