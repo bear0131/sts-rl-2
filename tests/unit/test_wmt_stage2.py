@@ -3883,6 +3883,7 @@ def test_stage2_fused_rollout_runners_numerical_parity() -> None:
     recorded old_lp (including K==1, n_legal==1 and K==1, n_legal==0 edge cases), and
     singleton (B==1) prefix creation."""
     import torch.nn.functional as F
+    import copy
     from sts2.v2.rollout import _to_device_dict
     from sts2.v2.wmt_stage2 import TeacherPrefixBank, _Stage2FusedRolloutRunners
 
@@ -3991,3 +3992,193 @@ def test_stage2_fused_rollout_runners_numerical_parity() -> None:
         assert pg_ce is not None
         assert int(pg_ce[2, 0].item()) == 0
         assert abs(float(pg_ce[1, 0].item())) < 1e-6
+
+
+def test_varlen_teacher_v2_all_four_paths_fwd_and_bwd_parity() -> None:
+    """Verify 1D ragged unpadded TeacherV2 paths (`encode_prefix_varlen`, `forward_upper_varlen`,
+    `forward_combat_prior_varlen`, `forward_exit_varlen`) match dense padded TeacherV2 on both
+    forward outputs and full autograd parameter gradients (including shared inv_idx and B==1)."""
+    import copy
+    from sts2.v2.rollout import _to_device_dict
+
+    torch.manual_seed(20261213)
+    mcfg = ModelConfig(
+        d_model=64, n_layers=2, n_heads=2, ffn_dim=128,
+        compact_map_prefix=True, value_n_bins=16, combat_aux_head=True,
+    )
+    dev = torch.device("cpu")
+    m_ref = TeacherV2(mcfg).to(dev).train()
+    m_var = copy.deepcopy(m_ref).to(dev).train()
+
+    env = C.VecStsEnv(8, ascension=20, base_seed=67890, num_threads=2)
+    u_obs = c_obs = p_obs = e_obs = None
+    for _ in range(80):
+        phases, _, _, _, _ = env.get_phases_and_versions()
+        us = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        cs = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        es = np.nonzero(phases == C.PHASE_EXIT_ANCHOR)[0].astype(np.int32)
+        if len(us) >= 4 and u_obs is None:
+            u_obs = env.encode_upper_batch(us[:4])
+        if len(cs) >= 3 and c_obs is None:
+            p_obs = env.encode_static_prefixes(cs[:2])
+            c_obs = env.encode_combat_batch(cs[:3])
+        if len(es) >= 2 and e_obs is None:
+            e_obs = env.encode_exit_batch(es[:2])
+        if u_obs is not None and c_obs is not None and e_obs is not None:
+            break
+        acts = np.zeros(8, dtype=np.int32)
+        if len(us):
+            uo_tmp = env.encode_upper_batch(us)
+            acts[us] = uo_tmp["legal_action_id"][:, 0]
+        if len(cs):
+            co_tmp = env.encode_combat_batch(cs)
+            acts[cs] = np.where(co_tmp["n_legal"] > 0, co_tmp["legal_action_id"][:, 0], 0)
+        env.step_all(acts, True)
+    assert u_obs is not None and c_obs is not None and p_obs is not None
+
+    # 1. forward_upper_varlen vs forward_upper (B=4 and B=1)
+    for b_sub in (1, 4):
+        ut = _to_device_dict({k: v[:b_sub] for k, v in u_obs.items()}, dev)
+        m_ref.zero_grad(set_to_none=True)
+        m_var.zero_grad(set_to_none=True)
+        o_ref = m_ref.forward_upper(ut)
+        o_var = m_var.forward_upper_varlen(ut)
+        assert torch.allclose(o_var["logits"], o_ref["logits"], atol=1e-4, rtol=1e-4)
+        assert torch.allclose(o_var["value_logits"], o_ref["value_logits"], atol=1e-4, rtol=1e-4)
+        w_l = torch.randn_like(o_ref["logits"]) * o_ref["legal_mask"].float()
+        w_v = torch.randn_like(o_ref["value_logits"])
+        ((o_ref["logits"] * w_l).sum() + (o_ref["value_logits"] * w_v).sum()).backward()
+        ((o_var["logits"] * w_l).sum() + (o_var["value_logits"] * w_v).sum()).backward()
+        for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_var.named_parameters()):
+            if p1.grad is None and p2.grad is None:
+                continue
+            assert p1.grad is not None and p2.grad is not None, f"grad mismatch on {n1}"
+            assert torch.allclose(p2.grad, p1.grad, atol=1e-4, rtol=1e-4), f"upper grad diff on {n1}"
+
+    # 2. encode_prefix_varlen + forward_combat_prior_varlen (3 prefixes with repeated + unused prefix inv_idx=[0, 2, 0])
+    p_obs3 = env.encode_static_prefixes(cs[:3]) if len(cs) >= 3 else {k: np.concatenate([v, v[:1]], axis=0) for k, v in p_obs.items()}
+    pt = _to_device_dict(p_obs3, dev)
+    ct = _to_device_dict(c_obs, dev)
+    inv_t = torch.tensor([0, 2, 0], dtype=torch.long, device=dev)
+    m_ref.zero_grad(set_to_none=True)
+    m_var.zero_grad(set_to_none=True)
+    pref_ref = m_ref.encode_prefix(pt, need_hidden=False).gather(inv_t)
+    o_ref = m_ref.forward_combat_prior(pref_ref, ct, return_combat_aux=True)
+    pref_var = m_var.encode_prefix_varlen(pt, need_hidden=False)
+    o_var = m_var.forward_combat_prior_varlen(pref_var, inv_t, ct, return_combat_aux=True)
+    assert torch.allclose(o_var["prior_logits"], o_ref["prior_logits"], atol=1e-4, rtol=1e-4)
+    assert torch.allclose(o_var["value_logits"], o_ref["value_logits"], atol=1e-4, rtol=1e-4)
+    assert torch.allclose(o_var["root_summary"], o_ref["root_summary"], atol=1e-4, rtol=1e-4)
+    assert torch.allclose(o_var["combat_aux_out"], o_ref["combat_aux_out"], atol=1e-4, rtol=1e-4)
+    w_p = torch.randn_like(o_ref["prior_logits"]) * o_ref["legal_mask"].float()
+    w_v = torch.randn_like(o_ref["value_logits"])
+    w_a = torch.randn_like(o_ref["combat_aux_out"])
+    ((o_ref["prior_logits"] * w_p).sum() + (o_ref["value_logits"] * w_v).sum() + (o_ref["combat_aux_out"] * w_a).sum()).backward()
+    ((o_var["prior_logits"] * w_p).sum() + (o_var["value_logits"] * w_v).sum() + (o_var["combat_aux_out"] * w_a).sum()).backward()
+    for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_var.named_parameters()):
+        if p1.grad is None and p2.grad is None:
+            continue
+        assert p1.grad is not None and p2.grad is not None, f"grad mismatch on {n1}"
+        assert torch.allclose(p2.grad, p1.grad, atol=1e-4, rtol=1e-4), f"combat grad diff on {n1}"
+
+    # 3. forward_exit_varlen vs forward_exit (deterministic: always exercised via real or resource-sliced exit obs)
+    if e_obs is None:
+        exit_keys = ("hp_cur_flt", "hp_max_flt", "res_flt", "rcounter_id", "rcounter_flt", "n_rcounters", "potion_set_id", "n_potions")
+        e_obs = {k: u_obs[k][:2].copy() for k in exit_keys}
+    et = _to_device_dict(e_obs, dev)
+    inv_e = torch.tensor([0, 2], dtype=torch.long, device=dev)
+    m_ref.zero_grad(set_to_none=True)
+    m_var.zero_grad(set_to_none=True)
+    _, vl_ref = m_ref.forward_exit(m_ref.encode_prefix(pt, need_hidden=False).gather(inv_e), et, return_logits=True)
+    _, vl_var = m_var.forward_exit_varlen(m_var.encode_prefix_varlen(pt, need_hidden=False), inv_e, et, return_logits=True)
+    assert torch.allclose(vl_var, vl_ref, atol=1e-4, rtol=1e-4)
+    w_e = torch.randn_like(vl_ref)
+    (vl_ref * w_e).sum().backward()
+    (vl_var * w_e).sum().backward()
+    for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_var.named_parameters()):
+        if p1.grad is None and p2.grad is None:
+            continue
+        assert p1.grad is not None and p2.grad is not None
+        assert torch.allclose(p2.grad, p1.grad, atol=1e-4, rtol=1e-4), f"exit grad diff on {n1}"
+
+    # 4. Varlen chunkers strictly respect caller's row cap (never exceed micro_batch / combat_micro_batch)
+    from sts2.v2.wmt_stage2 import _chunk_combat_indices, _chunk_upper_indices
+    u_ch = _chunk_upper_indices(list(range(4096)), [32] * 4096, 1024, respect_32g_caps=True, varlen=True)
+    assert [len(c) for c in u_ch] == [1024, 1024, 1024, 1024]
+    c_ch = _chunk_combat_indices(list(range(4096)), [0] * 4096, [32], 8192, 1024, respect_32g_caps=True, varlen=True)
+    assert [len(c) for c in c_ch] == [1024, 1024, 1024, 1024]
+
+    # 5. Empty-input autograd parity on ref path
+    from sts2.v2.varlen_attn import VarlenAttnMeta, build_prefix_csr, varlen_block_attn, varlen_block_attn_ref
+    q_empty = torch.zeros((0, 2, 32), requires_grad=True)
+    k_empty = torch.zeros((0, 2, 32), requires_grad=True)
+    v_empty = torch.zeros((0, 2, 32), requires_grad=True)
+    z_empty = torch.zeros(0, dtype=torch.int32)
+    out_empty = varlen_block_attn_ref(q_empty, k_empty, v_empty, torch.zeros(1, dtype=torch.int32), z_empty, z_empty, z_empty, z_empty)
+    out_empty.sum().backward()
+    assert q_empty.grad is not None and q_empty.grad.shape == (0, 2, 32)
+
+    # 6. CUDA Triton custom-op parity across >64-token tiles (repeated + unused prefix, frozen pk/pv, FP32 & BF16)
+    if torch.cuda.is_available():
+        cdev = torch.device("cuda:0")
+        for dtype, ftol, rtol in ((torch.float32, 3e-4, 1e-3), (torch.bfloat16, 3e-2, 1.5e-2)):
+            torch.manual_seed(991)
+            B_d, B_p, H_h, D_h = 24, 6, 4, 64
+            l0 = torch.randint(4, 24, (B_d,), device=cdev, dtype=torch.int32)
+            l1 = torch.randint(0, 72, (B_d,), device=cdev, dtype=torch.int32)
+            l2 = torch.randint(0, 24, (B_d,), device=cdev, dtype=torch.int32)
+            l3 = torch.randint(1, 20, (B_d,), device=cdev, dtype=torch.int32)
+            ql = l0 + l1 + l2 + l3
+            cu_q = torch.zeros(B_d + 1, device=cdev, dtype=torch.int32)
+            cu_q[1:] = torch.cumsum(ql, 0)
+            b0_c, b1_c, b2_c, b3_c = l0, l0 + l1, l0 + l1 + l2, ql
+            pl = torch.randint(16, 80, (B_p,), device=cdev, dtype=torch.int32)
+            cu_s = torch.zeros(B_p + 1, device=cdev, dtype=torch.int32)
+            cu_s[1:] = torch.cumsum(pl, 0)
+            # Deliberately leave prefix 1 unused (zero-row CSR) while repeating others
+            inv_c = torch.tensor([0, 2, 3, 4, 5, 0] * 4, device=cdev, dtype=torch.int32)
+            u_off, u_ids = build_prefix_csr(inv_c, B_p)
+            tot_q, tot_p = int(cu_q[-1]), int(cu_s[-1])
+            q_c = torch.randn(tot_q, H_h, D_h, device=cdev, dtype=dtype, requires_grad=True)
+            k_c = torch.randn(tot_q, H_h, D_h, device=cdev, dtype=dtype, requires_grad=True)
+            v_c = torch.randn(tot_q, H_h, D_h, device=cdev, dtype=dtype, requires_grad=True)
+            pk_c = torch.randn(tot_p, H_h, D_h, device=cdev, dtype=dtype, requires_grad=True)
+            pv_c = torch.randn(tot_p, H_h, D_h, device=cdev, dtype=dtype, requires_grad=True)
+            go_c = torch.randn(tot_q, H_h, D_h, device=cdev, dtype=dtype)
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0_c, b1=b1_c, b2=b2_c, b3=b3_c, max_q_len=int(ql.max()),
+                has_prefix=True, cu_s=cu_s, inv_idx=inv_c, max_s_len=int(pl.max()),
+                u_row_offsets=u_off, u_row_ids=u_ids,
+            )
+            out_tri = varlen_block_attn(q_c, k_c, v_c, meta, pk=pk_c, pv=pv_c)
+            (out_tri * go_c).sum().backward()
+            # Unused prefix 1 slice must have exact zero gradients
+            ps1, pe1 = int(cu_s[1]), int(cu_s[2])
+            assert torch.all(pk_c.grad[ps1:pe1] == 0) and torch.all(pv_c.grad[ps1:pe1] == 0)
+
+            q_r, k_r, v_r, pk_r, pv_r = [t.detach().float().requires_grad_(True) for t in (q_c, k_c, v_c, pk_c, pv_c)]
+            out_r = varlen_block_attn_ref(q_r, k_r, v_r, cu_q, b0_c, b1_c, b2_c, b3_c, pk=pk_r, pv=pv_r, cu_s=cu_s, inv_idx=inv_c)
+            (out_r * go_c.float()).sum().backward()
+            assert (out_tri.detach().float() - out_r.detach()).abs().max().item() < ftol
+            for g_t, g_ref in zip((q_c.grad, k_c.grad, v_c.grad, pk_c.grad, pv_c.grad), (q_r.grad, k_r.grad, v_r.grad, pk_r.grad, pv_r.grad)):
+                rel = ((g_t.detach().float() - g_ref).norm() / g_ref.norm().clamp_min(1e-8)).item()
+                assert rel < rtol, f"CUDA {dtype} grad rel={rel}"
+
+            # Frozen pk/pv path must succeed with None prefix grads
+            qf = q_c.detach().requires_grad_(True)
+            kf = k_c.detach().requires_grad_(True)
+            vf = v_c.detach().requires_grad_(True)
+            out_f = varlen_block_attn(qf, kf, vf, meta, pk=pk_c.detach(), pv=pv_c.detach())
+            (out_f * go_c).sum().backward()
+            assert qf.grad is not None and kf.grad is not None and vf.grad is not None
+
+            # Missing max_s_len with active prefix must raise ValueError
+            bad_meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0_c, b1=b1_c, b2=b2_c, b3=b3_c, max_q_len=int(ql.max()),
+                has_prefix=True, cu_s=cu_s, inv_idx=inv_c, max_s_len=0,
+            )
+            try:
+                varlen_block_attn(qf, kf, vf, bad_meta, pk=pk_c.detach(), pv=pv_c.detach())
+                raise AssertionError("Expected ValueError on max_s_len=0 with non-empty prefix")
+            except ValueError:
+                pass

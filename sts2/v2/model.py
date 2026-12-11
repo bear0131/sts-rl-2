@@ -11,6 +11,7 @@ import torch.nn.functional as F
 import sts_v2_native as C
 from .config import ModelConfig
 from .prefix_attn import indexed_prefix_sdpa
+from .varlen_attn import VarlenAttnMeta, VarlenPrefixCache, build_prefix_csr, varlen_block_attn
 from .hl_gauss import HLGaussHead
 
 
@@ -132,6 +133,31 @@ class ModernBlock(nn.Module):
         if return_kv:
             return x, k_out, v_out
         return x
+
+    def forward_varlen(
+        self,
+        x_1d: torch.Tensor,
+        meta: VarlenAttnMeta,
+        prefix_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        return_kv: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """1D ragged (unpadded) forward over `[N_tok, D]` active tokens using 5-block varlen attention."""
+        N_tok, D = x_1d.shape
+        q, k, v = self.qkv(self.norm1(x_1d)).chunk(3, dim=-1)
+        q = self.q_norm(q.view(N_tok, self.n_heads, self.head_dim))
+        k = self.k_norm(k.view(N_tok, self.n_heads, self.head_dim))
+        v = v.view(N_tok, self.n_heads, self.head_dim)
+
+        pk = prefix_kv[0].to(dtype=k.dtype) if prefix_kv is not None else None
+        pv = prefix_kv[1].to(dtype=v.dtype) if prefix_kv is not None else None
+        y = varlen_block_attn(q, k, v, meta, pk=pk, pv=pv)
+        x_1d = x_1d + self.proj(y.reshape(N_tok, D))
+
+        u, g = self.w13(self.norm2(x_1d)).chunk(2, dim=-1)
+        x_1d = x_1d + self.w2(F.silu(u) * g)
+        if return_kv:
+            return x_1d, k, v
+        return x_1d
 
 
 class MapDAGEncoderV2(nn.Module):
@@ -747,6 +773,59 @@ class TeacherV2(nn.Module):
         r_tok = torch.cat([hp_cur, hp_max, res_base, rc_tok, pot_tok], dim=1)
         r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
         return r_tok, r_valid
+
+    def _build_resource_tokens_core(
+        self,
+        hp_cur_flt: torch.Tensor,
+        hp_max_flt: torch.Tensor,
+        res_flt: torch.Tensor,
+        rcounter_id: torch.Tensor,
+        rcounter_flt: torch.Tensor,
+        n_rcounters: torch.Tensor,
+        potion_set_id: torch.Tensor,
+        n_potions: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        obs = {
+            "hp_cur_flt": hp_cur_flt,
+            "hp_max_flt": hp_max_flt,
+            "res_flt": res_flt,
+            "rcounter_id": rcounter_id,
+            "rcounter_flt": rcounter_flt,
+            "n_rcounters": n_rcounters,
+            "potion_set_id": potion_set_id,
+            "n_potions": n_potions,
+        }
+        return self._build_resource_tokens(obs)
+
+    def _build_resource_tokens_fast(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        comp_rt = self.__dict__.get("_compiled_train_res_tok" if self.training else "_compiled_res_tok")
+        if (
+            comp_rt is not None
+            and obs["hp_cur_flt"].shape[0] >= 2
+            and obs["rcounter_id"].shape[1] >= 1
+            and obs["potion_set_id"].shape[1] >= 1
+        ):
+            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+            wkey = "_compiled_train_res_tok" if self.training else "_compiled_res_tok"
+            args = (
+                obs["hp_cur_flt"],
+                obs["hp_max_flt"],
+                obs["res_flt"],
+                _pad_dim1_min2(obs["rcounter_id"]),
+                _pad_dim1_min2(obs["rcounter_flt"]),
+                obs["n_rcounters"],
+                _pad_dim1_min2(obs["potion_set_id"]),
+                obs["n_potions"],
+            )
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                for a in args:
+                    _dynamo.mark_dynamic(a, 0)
+                for idx_d1 in (3, 4, 6):
+                    _dynamo.mark_dynamic(args[idx_d1], 1)
+                warmed.add(wkey)
+            return comp_rt(*args)
+        return self._build_resource_tokens(obs)
 
     def _build_static_tokens_compact_core(
         self,
@@ -1505,6 +1584,502 @@ class TeacherV2(nn.Module):
                 out["combat_aux_out"] = self.combat_aux_head(h_val.float())
         return out
 
+    def encode_prefix_varlen(
+        self,
+        prefix_obs: dict[str, torch.Tensor],
+        map_max_len: int | None = None,
+        *,
+        need_hidden: bool = False,
+        s_max_len: int | None = None,
+    ) -> VarlenPrefixCache:
+        """Encode Static Prefix S into 1D ragged (unpadded) K/V across all layers."""
+        s_tok, s_valid = self._build_static_tokens_fast(prefix_obs, map_max_len=map_max_len)
+        U, T_s, D = s_tok.shape
+        dev = s_tok.device
+        s_lens = s_valid.sum(dim=1, dtype=torch.int32)
+        cu_s = torch.zeros(U + 1, dtype=torch.int32, device=dev)
+        if U > 0:
+            cu_s[1:] = torch.cumsum(s_lens, dim=0, dtype=torch.int32)
+        flat_idx = torch.nonzero(s_valid.reshape(-1), as_tuple=False).squeeze(-1)
+        x_1d = _to_autocast_dtype(s_tok.reshape(U * T_s, D).index_select(0, flat_idx))
+        max_s = T_s if s_max_len is None else min(T_s, max(1, int(s_max_len)))
+        max_s_aligned = ((max_s + 31) // 32) * 32 if max_s > 0 else 0
+
+        if self.training:
+            comp_vp = self.__dict__.get("_compiled_train_varlen_prefix_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_varlen_prefix_blocks"
+        else:
+            comp_vp = self.__dict__.get("_compiled_varlen_prefix_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_varlen_prefix_blocks"
+
+        if comp_vp is not None and U >= 2 and x_1d.shape[0] >= 2:
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x_1d, 0)
+                _dynamo.mark_dynamic(cu_s, 0)
+                _dynamo.mark_dynamic(s_lens, 0)
+                warmed.add(wkey)
+            out = comp_vp(x_1d, cu_s, s_lens, s_lens, s_lens, s_lens, max_s_aligned)
+            n = len(self.blocks)
+            return VarlenPrefixCache(
+                s_hidden=out[0] if need_hidden else None,
+                k_layers=list(out[1 : 1 + n]),
+                v_layers=list(out[1 + n :]),
+                cu_s=cu_s,
+                max_s_len=max_s,
+            )
+
+        meta = VarlenAttnMeta(
+            cu_q=cu_s, b0=s_lens, b1=s_lens, b2=s_lens, b3=s_lens,
+            max_q_len=max_s, has_prefix=False,
+        )
+        k_layers: list[torch.Tensor] = []
+        v_layers: list[torch.Tensor] = []
+        for blk in self.blocks:
+            x_1d, k, v = blk.forward_varlen(x_1d, meta, return_kv=True)
+            k_layers.append(k)
+            v_layers.append(v)
+        return VarlenPrefixCache(
+            s_hidden=x_1d if need_hidden else None,
+            k_layers=k_layers,
+            v_layers=v_layers,
+            cu_s=cu_s,
+            max_s_len=max_s,
+        )
+
+    def forward_upper_varlen(
+        self,
+        upper_obs: dict[str, torch.Tensor],
+        map_max_len: int | None = None,
+        *,
+        s_max_len: int | None = None,
+        r_max_len: int | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """1D ragged (unpadded) forward for upper screens; mathematically identical to `forward_upper`."""
+        s_tok, s_valid, map_tok_full = self._build_static_tokens_fast(
+            upper_obs, return_map_grid=True, map_max_len=map_max_len
+        )
+        B, S, D = s_tok.shape
+        dev = s_tok.device
+
+        comp_ut = self.__dict__.get("_compiled_train_upper_tok" if self.training else "_compiled_upper_tok")
+        if (
+            comp_ut is not None
+            and B >= 2
+            and upper_obs["obj_kind"].shape[1] >= 1
+            and upper_obs["legal_action_id"].shape[1] >= 1
+            and upper_obs["rcounter_id"].shape[1] >= 1
+            and upper_obs["potion_set_id"].shape[1] >= 1
+        ):
+            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+            wkey = "_compiled_train_upper_tok" if self.training else "_compiled_upper_tok"
+            u_args = (
+                map_tok_full, upper_obs["run_int"],
+                upper_obs["hp_cur_flt"], upper_obs["hp_max_flt"], upper_obs["res_flt"],
+                _pad_dim1_min2(upper_obs["rcounter_id"]), _pad_dim1_min2(upper_obs["rcounter_flt"]), upper_obs["n_rcounters"],
+                _pad_dim1_min2(upper_obs["potion_set_id"]), upper_obs["n_potions"],
+                _pad_dim1_min2(upper_obs["obj_kind"]), _pad_dim1_min2(upper_obs["obj_ent1"]), _pad_dim1_min2(upper_obs["obj_ent2"]), _pad_dim1_min2(upper_obs["obj_flt"]), upper_obs["n_obj"],
+                _pad_dim1_min2(upper_obs["legal_action_id"]), _pad_dim1_min2(upper_obs["legal_obj_idx"]), upper_obs["n_legal"],
+            )
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                for a in u_args:
+                    _dynamo.mark_dynamic(a, 0)
+                for idx_d1 in (5, 6, 8, 10, 11, 12, 13, 15, 16):
+                    _dynamo.mark_dynamic(u_args[idx_d1], 1)
+                warmed.add(wkey)
+            r_tok, r_valid, o_tok, o_valid, a_tok, a_valid = comp_ut(*u_args)
+            orig_k = upper_obs["legal_action_id"].shape[1]
+            if a_tok.shape[1] != orig_k:
+                a_tok = a_tok[:, :orig_k]
+                a_valid = a_valid[:, :orig_k]
+            R, O, K = r_tok.shape[1], o_tok.shape[1], a_tok.shape[1]
+        else:
+            r_tok, r_valid = self._build_resource_tokens(upper_obs)
+            o_tok, o_valid = self._build_upper_objects(upper_obs)
+            R, O = r_tok.shape[1], o_tok.shape[1]
+            legal_aid = upper_obs["legal_action_id"].long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+            legal_oidx = upper_obs["legal_obj_idx"].long().clamp(0, max(0, O - 1))
+            K = legal_aid.shape[1]
+            a_valid = _idx_valid(upper_obs["n_legal"].long(), K)
+            gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
+            emb_aid = self._upper_canon_aid[legal_aid]
+            a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
+            if O > 0:
+                g_kind = upper_obs["obj_kind"].long().gather(1, legal_oidx)
+                g_ent1 = upper_obs["obj_ent1"].long().gather(1, legal_oidx)
+                g_y_flt = upper_obs["obj_flt"][..., 1].float().gather(1, legal_oidx)
+                is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
+                map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
+                map_idx = map_y * 7 + legal_aid.clamp(0, 6)
+                node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
+                a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
+
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+        x_cat = torch.cat([s_tok, r_tok, o_tok, a_tok, v_tok], dim=1)
+        all_valid = torch.cat([s_valid, r_valid, o_valid, a_valid, v_valid], dim=1)
+        T = S + R + O + K + 1
+
+        s_lens = s_valid.sum(dim=1, dtype=torch.int32)
+        r_lens = r_valid.sum(dim=1, dtype=torch.int32)
+        o_lens = o_valid.sum(dim=1, dtype=torch.int32)
+        a_lens = a_valid.sum(dim=1, dtype=torch.int32)
+        b0 = s_lens
+        b1 = b0 + r_lens
+        b2 = b1 + o_lens
+        b3 = b2 + a_lens
+        q_lens = b3 + 1
+        cu_q = torch.zeros(B + 1, dtype=torch.int32, device=dev)
+        if B > 0:
+            cu_q[1:] = torch.cumsum(q_lens, dim=0, dtype=torch.int32)
+        flat_idx = torch.nonzero(all_valid.reshape(-1), as_tuple=False).squeeze(-1)
+        x_1d = _to_autocast_dtype(x_cat.reshape(B * T, D).index_select(0, flat_idx))
+
+        s_ub = S if s_max_len is None else min(S, max(1, int(s_max_len)))
+        r_ub = R if r_max_len is None else min(R, max(1, int(r_max_len)))
+        max_q = s_ub + r_ub + O + K + 1
+        max_q_aligned = ((max_q + 31) // 32) * 32 if max_q > 0 else 0
+
+        if self.training:
+            comp_vu = self.__dict__.get("_compiled_train_varlen_upper_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_varlen_upper_blocks"
+        else:
+            comp_vu = self.__dict__.get("_compiled_varlen_upper_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_varlen_upper_blocks"
+
+        if comp_vu is not None and B >= 2 and x_1d.shape[0] >= 2:
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x_1d, 0)
+                _dynamo.mark_dynamic(cu_q, 0)
+                for bt in (b0, b1, b2, b3):
+                    _dynamo.mark_dynamic(bt, 0)
+                warmed.add(wkey)
+            x_1d = comp_vu(x_1d, cu_q, b0, b1, b2, b3, max_q_aligned)
+        else:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q, has_prefix=False,
+            )
+            for blk in self.blocks:
+                x_1d = blk.forward_varlen(x_1d, meta)
+            x_1d = self.final_norm(x_1d)
+
+        N_q = x_1d.shape[0]
+        h_val = x_1d[(cu_q[1:] - 1).long()]
+        if K > 0:
+            ar_k = torch.arange(K, dtype=torch.int32, device=dev).unsqueeze(0)
+            a_idx = ((cu_q[:-1] + b2).unsqueeze(1) + ar_k).clamp(0, max(0, N_q - 1)).long()
+            h_act = x_1d[a_idx] * a_valid.to(x_1d.dtype).unsqueeze(-1)
+        else:
+            h_act = x_1d.new_zeros((B, 0, D))
+
+        logits = self.upper_policy_head(h_act).squeeze(-1).float()
+        logits = logits.masked_fill(~a_valid, -1e9)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
+        return {
+            "logits": logits,
+            "legal_mask": a_valid,
+            "value": v_pred,
+            "value_logits": v_logits,
+            "value_probs": v_probs,
+            "value_std": v_std,
+        }
+
+    def forward_combat_prior_varlen(
+        self,
+        prefix: VarlenPrefixCache,
+        inv_idx: torch.Tensor,
+        combat_obs: dict[str, torch.Tensor],
+        *,
+        return_combat_aux: bool = False,
+        br_max_len: int | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """1D ragged (unpadded) + zero-copy prefix-indexed combat forward; identical to `forward_combat_prior`."""
+        comp_ct = self.__dict__.get("_compiled_train_combat_tok" if self.training else "_compiled_combat_tok")
+        if (
+            comp_ct is not None
+            and combat_obs["player_flt"].shape[0] >= 2
+            and combat_obs["hand_id"].shape[1] >= 1
+            and combat_obs["enemy_int"].shape[1] >= 1
+            and combat_obs["known_top_id"].shape[1] >= 1
+            and combat_obs["stasis_id"].shape[1] >= 1
+            and combat_obs["pile_card_id"].shape[1] >= 1
+            and combat_obs["select_id"].shape[1] >= 1
+            and combat_obs["rcounter_id"].shape[1] >= 1
+            and combat_obs["potion_set_id"].shape[1] >= 1
+            and combat_obs["legal_verb"].shape[1] >= 1
+        ):
+            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+            wkey = "_compiled_train_combat_tok" if self.training else "_compiled_combat_tok"
+            B_c = combat_obs["player_flt"].shape[0]
+            dev = combat_obs["player_flt"].device
+            sel_z = combat_obs.get("select_zone")
+            if sel_z is None:
+                sel_z = torch.zeros(B_c, dtype=torch.long, device=dev)
+            c_args = (
+                combat_obs["player_flt"], combat_obs["pile_totals"], combat_obs["select_task"], sel_z,
+                _pad_dim1_min2(combat_obs["hand_id"]), _pad_dim1_min2(combat_obs["hand_flt"]), combat_obs["n_hand"],
+                _pad_dim1_min2(combat_obs["enemy_int"]), _pad_dim1_min2(combat_obs["enemy_flt"]), combat_obs["n_enemies"],
+                _pad_dim1_min2(combat_obs["known_top_id"]), _pad_dim1_min2(combat_obs["known_top_flt"]), combat_obs["n_known_top"],
+                _pad_dim1_min2(combat_obs["stasis_id"]), _pad_dim1_min2(combat_obs["stasis_flt"]), combat_obs["n_stasis"],
+                _pad_dim1_min2(combat_obs["pile_card_id"]), _pad_dim1_min2(combat_obs["pile_zone"]), _pad_dim1_min2(combat_obs["pile_flt"]), combat_obs["n_pile_entries"],
+                _pad_dim1_min2(combat_obs["select_id"]), _pad_dim1_min2(combat_obs["select_flt"]), combat_obs["n_select"],
+                combat_obs["hp_cur_flt"], combat_obs["hp_max_flt"], combat_obs["res_flt"],
+                _pad_dim1_min2(combat_obs["rcounter_id"]), _pad_dim1_min2(combat_obs["rcounter_flt"]), combat_obs["n_rcounters"],
+                _pad_dim1_min2(combat_obs["potion_set_id"]), combat_obs["n_potions"],
+                _pad_dim1_min2(combat_obs["legal_verb"]), _pad_dim1_min2(combat_obs["legal_src"]), _pad_dim1_min2(combat_obs["legal_tgt"]), combat_obs["n_legal"],
+                combat_obs["pot_phys_id"], _pad_dim1_min2(combat_obs["legal_act_flt"]),
+            )
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                for a in c_args:
+                    _dynamo.mark_dynamic(a, 0)
+                for idx_d1 in (4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 18, 20, 21, 26, 27, 29, 31, 32, 33, 36):
+                    _dynamo.mark_dynamic(c_args[idx_d1], 1)
+                warmed.add(wkey)
+            b_tok, b_valid, r_tok, r_valid, a_tok, a_valid = comp_ct(*c_args)
+            orig_k = combat_obs["legal_verb"].shape[1]
+            if a_tok.shape[1] != orig_k:
+                a_tok = a_tok[:, :orig_k]
+                a_valid = a_valid[:, :orig_k]
+            B, NB, D = b_tok.shape
+            NR = r_tok.shape[1]
+            K = a_tok.shape[1]
+        else:
+            b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(combat_obs)
+            r_tok, r_valid = self._build_resource_tokens(combat_obs)
+            B, NB, D = b_tok.shape
+            NR = r_tok.shape[1]
+            dev = b_tok.device
+
+            verb = combat_obs["legal_verb"].long().clamp(0, 7)
+            src = combat_obs["legal_src"].long()
+            tgt = combat_obs["legal_tgt"].long()
+            K = verb.shape[1]
+            a_valid = _idx_valid(combat_obs["n_legal"].long(), K)
+
+            a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
+            is_play = (verb == 1) | (verb == 2)
+            is_pot = (verb == 3) | (verb == 4)
+            is_pick = (verb == 5)
+            has_tgt = (verb == 2) | (verb == 4)
+
+            h_idx = src.clamp(0, max(0, hand_tok.shape[1] - 1))
+            a_tok = a_tok + hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
+            p_slot = src.clamp(0, 4)
+            p_id = combat_obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+            a_tok = a_tok + (self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
+            s_idx = src.clamp(0, max(0, sel_tok.shape[1] - 1))
+            a_tok = a_tok + sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
+            e_idx = tgt.clamp(0, max(0, enemy_tok.shape[1] - 1))
+            a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
+            a_tok = a_tok + self.combat_act_flt_proj(combat_obs["legal_act_flt"].float())
+
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+        x_cat = torch.cat([b_tok, r_tok, a_tok, v_tok], dim=1)
+        all_valid = torch.cat([b_valid, r_valid, a_valid, v_valid], dim=1)
+        T = NB + NR + K + 1
+
+        br_lens = b_valid.sum(dim=1, dtype=torch.int32) + r_valid.sum(dim=1, dtype=torch.int32)
+        a_lens = a_valid.sum(dim=1, dtype=torch.int32)
+        zeros_b = torch.zeros(B, dtype=torch.int32, device=dev)
+        b0 = zeros_b
+        b1 = zeros_b
+        b2 = br_lens
+        b3 = br_lens + a_lens
+        q_lens = b3 + 1
+        cu_q = torch.zeros(B + 1, dtype=torch.int32, device=dev)
+        if B > 0:
+            cu_q[1:] = torch.cumsum(q_lens, dim=0, dtype=torch.int32)
+        flat_idx = torch.nonzero(all_valid.reshape(-1), as_tuple=False).squeeze(-1)
+        x_1d = _to_autocast_dtype(x_cat.reshape(B * T, D).index_select(0, flat_idx))
+
+        inv_i32 = inv_idx.to(dtype=torch.int32).contiguous()
+        U = int(prefix.cu_s.shape[0]) - 1
+        u_off, u_ids = build_prefix_csr(inv_i32, U)
+
+        br_ub = (NB + NR) if br_max_len is None else min(NB + NR, max(4, int(br_max_len)))
+        max_q = br_ub + K + 1
+        max_q_aligned = ((max_q + 31) // 32) * 32 if max_q > 0 else 0
+        max_s_aligned = ((prefix.max_s_len + 31) // 32) * 32 if prefix.max_s_len > 0 else 0
+
+        if self.training:
+            comp_vc = self.__dict__.get("_compiled_train_varlen_combat_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_varlen_combat_blocks"
+        else:
+            comp_vc = self.__dict__.get("_compiled_varlen_combat_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_varlen_combat_blocks"
+
+        n_s_tok = prefix.k_layers[0].shape[0]
+        if comp_vc is not None and B >= 2 and U >= 2 and x_1d.shape[0] >= 2 and n_s_tok >= 2:
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x_1d, 0)
+                _dynamo.mark_dynamic(cu_q, 0)
+                _dynamo.mark_dynamic(zeros_b, 0)
+                _dynamo.mark_dynamic(b2, 0)
+                _dynamo.mark_dynamic(b3, 0)
+                _dynamo.mark_dynamic(prefix.cu_s, 0)
+                _dynamo.mark_dynamic(inv_i32, 0)
+                _dynamo.mark_dynamic(u_off, 0)
+                _dynamo.mark_dynamic(u_ids, 0)
+                for t in prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                for t in prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                warmed.add(wkey)
+            x_1d = comp_vc(
+                x_1d, cu_q, b0, b1, b2, b3,
+                prefix.cu_s, inv_i32, u_off, u_ids,
+                max_q_aligned, max_s_aligned,
+                *prefix.k_layers, *prefix.v_layers,
+            )
+        else:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q, has_prefix=True,
+                cu_s=prefix.cu_s, inv_idx=inv_i32,
+                u_row_offsets=u_off, u_row_ids=u_ids,
+                max_s_len=prefix.max_s_len,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+            x_1d = self.final_norm(x_1d)
+
+        N_q = x_1d.shape[0]
+        root_summary = x_1d[cu_q[:-1].long()]
+        h_val = x_1d[(cu_q[1:] - 1).long()]
+        if K > 0:
+            ar_k = torch.arange(K, dtype=torch.int32, device=dev).unsqueeze(0)
+            a_idx = ((cu_q[:-1] + b2).unsqueeze(1) + ar_k).clamp(0, max(0, N_q - 1)).long()
+            action_hidden = x_1d[a_idx] * a_valid.to(x_1d.dtype).unsqueeze(-1)
+        else:
+            action_hidden = x_1d.new_zeros((B, 0, D))
+
+        prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
+        prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
+        out: dict[str, torch.Tensor] = {
+            "prior_logits": prior_logits,
+            "action_hidden": action_hidden,
+            "root_summary": root_summary,
+            "legal_mask": a_valid,
+            "value": v_pred,
+            "value_logits": v_logits,
+            "value_probs": v_probs,
+            "value_std": v_std,
+        }
+        if return_combat_aux and self.combat_aux_head is not None:
+            with torch.amp.autocast(device_type=h_val.device.type, enabled=False):
+                out["combat_aux_out"] = self.combat_aux_head(h_val.float())
+        return out
+
+    def forward_exit_varlen(
+        self,
+        prefix: VarlenPrefixCache,
+        inv_idx: torch.Tensor,
+        res_obs: dict[str, torch.Tensor],
+        return_hidden: bool = False,
+        return_logits: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, ...]:
+        """1D ragged (unpadded) + zero-copy prefix-indexed post-combat exit anchor evaluation."""
+        r_tok, r_valid = self._build_resource_tokens_fast(res_obs)
+        B, R, D = r_tok.shape
+        dev = r_tok.device
+        v_tok = self.value_token.expand(B, 1, D)
+        v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+        x_cat = torch.cat([r_tok, v_tok], dim=1)
+        all_valid = torch.cat([r_valid, v_valid], dim=1)
+        T = R + 1
+
+        r_lens = r_valid.sum(dim=1, dtype=torch.int32)
+        zeros_b = torch.zeros(B, dtype=torch.int32, device=dev)
+        b0 = zeros_b
+        b1 = zeros_b
+        b2 = r_lens
+        b3 = r_lens
+        q_lens = r_lens + 1
+        cu_q = torch.zeros(B + 1, dtype=torch.int32, device=dev)
+        if B > 0:
+            cu_q[1:] = torch.cumsum(q_lens, dim=0, dtype=torch.int32)
+        flat_idx = torch.nonzero(all_valid.reshape(-1), as_tuple=False).squeeze(-1)
+        x_1d = _to_autocast_dtype(x_cat.reshape(B * T, D).index_select(0, flat_idx))
+
+        inv_i32 = inv_idx.to(dtype=torch.int32).contiguous()
+        U = int(prefix.cu_s.shape[0]) - 1
+        u_off, u_ids = build_prefix_csr(inv_i32, U)
+
+        max_q = R + 1
+        max_q_aligned = ((max_q + 31) // 32) * 32 if max_q > 0 else 0
+        max_s_aligned = ((prefix.max_s_len + 31) // 32) * 32 if prefix.max_s_len > 0 else 0
+
+        if self.training:
+            comp_ve = self.__dict__.get("_compiled_train_varlen_exit_blocks")
+            warmed = self.__dict__.get("_compiled_train_warmed")
+            wkey = "_compiled_train_varlen_exit_blocks"
+        else:
+            comp_ve = self.__dict__.get("_compiled_varlen_exit_blocks")
+            warmed = self.__dict__.get("_compiled_warmed")
+            wkey = "_compiled_varlen_exit_blocks"
+
+        n_s_tok = prefix.k_layers[0].shape[0]
+        if comp_ve is not None and B >= 2 and U >= 2 and x_1d.shape[0] >= 2 and n_s_tok >= 2:
+            if warmed is not None and wkey not in warmed:
+                import torch._dynamo as _dynamo
+                _dynamo.mark_dynamic(x_1d, 0)
+                _dynamo.mark_dynamic(cu_q, 0)
+                _dynamo.mark_dynamic(zeros_b, 0)
+                _dynamo.mark_dynamic(r_lens, 0)
+                _dynamo.mark_dynamic(prefix.cu_s, 0)
+                _dynamo.mark_dynamic(inv_i32, 0)
+                _dynamo.mark_dynamic(u_off, 0)
+                _dynamo.mark_dynamic(u_ids, 0)
+                for t in prefix.k_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                for t in prefix.v_layers:
+                    _dynamo.mark_dynamic(t, 0)
+                warmed.add(wkey)
+            x_1d = comp_ve(
+                x_1d, cu_q, zeros_b, r_lens,
+                prefix.cu_s, inv_i32, u_off, u_ids,
+                max_q_aligned, max_s_aligned,
+                *prefix.k_layers, *prefix.v_layers,
+            )
+        else:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q, has_prefix=True,
+                cu_s=prefix.cu_s, inv_idx=inv_i32,
+                u_row_offsets=u_off, u_row_ids=u_ids,
+                max_s_len=prefix.max_s_len,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
+            x_1d = self.final_norm(x_1d)
+
+        h_val = x_1d[(cu_q[1:] - 1).long()]
+        v_logits = self.value_head.forward_logits(h_val)
+        v_pred, _ = self.value_head.expectation_and_std(v_logits)
+        if return_hidden and return_logits:
+            return v_pred, h_val, v_logits
+        if return_hidden:
+            return v_pred, h_val
+        if return_logits:
+            return v_pred, v_logits
+        return v_pred
+
     def forward_combat_fusion(
         self,
         action_hidden: torch.Tensor,
@@ -1626,12 +2201,105 @@ class TeacherV2(nn.Module):
                 seq = blk(seq, attn_mask=allow)
             return seq
 
+        def _varlen_prefix_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            max_q_aligned: int,
+        ):
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=False,
+            )
+            ks: list[torch.Tensor] = []
+            vs: list[torch.Tensor] = []
+            for blk in self.blocks:
+                x_1d, k, v = blk.forward_varlen(x_1d, meta, return_kv=True)
+                ks.append(k)
+                vs.append(v)
+            return (x_1d, *ks, *vs)
+
+        def _varlen_upper_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            max_q_aligned: int,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=False,
+            )
+            for blk in self.blocks:
+                x_1d = blk.forward_varlen(x_1d, meta)
+            return self.final_norm(x_1d)
+
+        def _varlen_combat_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            cu_s: torch.Tensor,
+            inv_idx: torch.Tensor,
+            u_row_offsets: torch.Tensor,
+            u_row_ids: torch.Tensor,
+            max_q_aligned: int,
+            max_s_aligned: int,
+            *kv_flat: torch.Tensor,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=True,
+                cu_s=cu_s, inv_idx=inv_idx,
+                u_row_offsets=u_row_offsets, u_row_ids=u_row_ids,
+                max_s_len=max_s_aligned,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x_1d)
+
+        def _varlen_exit_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            zeros_b: torch.Tensor,
+            r_lens: torch.Tensor,
+            cu_s: torch.Tensor,
+            inv_idx: torch.Tensor,
+            u_row_offsets: torch.Tensor,
+            u_row_ids: torch.Tensor,
+            max_q_aligned: int,
+            max_s_aligned: int,
+            *kv_flat: torch.Tensor,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=zeros_b, b1=zeros_b, b2=r_lens, b3=r_lens,
+                max_q_len=max_q_aligned, has_prefix=True,
+                cu_s=cu_s, inv_idx=inv_idx,
+                u_row_offsets=u_row_offsets, u_row_ids=u_row_ids,
+                max_s_len=max_s_aligned,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x_1d)
+
         self.__dict__["_compiled_map_dag"] = torch.compile(self.map_dag, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_prefix_blocks"] = torch.compile(_prefix_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_upper_blocks"] = torch.compile(_upper_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_combat_blocks"] = torch.compile(_combat_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_fusion_blocks"] = torch.compile(_fusion_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_varlen_prefix_blocks"] = torch.compile(_varlen_prefix_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_varlen_upper_blocks"] = torch.compile(_varlen_upper_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_varlen_combat_blocks"] = torch.compile(_varlen_combat_blocks, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_varlen_exit_blocks"] = torch.compile(_varlen_exit_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_static_tok"] = torch.compile(self._build_static_tokens_compact_core, dynamic=True, options=comp_opts)
+        self.__dict__["_compiled_res_tok"] = torch.compile(self._build_resource_tokens_core, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_upper_tok"] = torch.compile(self._build_upper_dyn_core, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_combat_tok"] = torch.compile(self._build_combat_dyn_core, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_warmed"] = set()
@@ -1642,7 +2310,12 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_upper_blocks", None)
         self.__dict__.pop("_compiled_combat_blocks", None)
         self.__dict__.pop("_compiled_fusion_blocks", None)
+        self.__dict__.pop("_compiled_varlen_prefix_blocks", None)
+        self.__dict__.pop("_compiled_varlen_upper_blocks", None)
+        self.__dict__.pop("_compiled_varlen_combat_blocks", None)
+        self.__dict__.pop("_compiled_varlen_exit_blocks", None)
         self.__dict__.pop("_compiled_static_tok", None)
+        self.__dict__.pop("_compiled_res_tok", None)
         self.__dict__.pop("_compiled_upper_tok", None)
         self.__dict__.pop("_compiled_combat_tok", None)
         self.__dict__.pop("_compiled_warmed", None)
@@ -1690,6 +2363,94 @@ class TeacherV2(nn.Module):
                 seq = blk(seq, attn_mask=allow)
             return seq
 
+        def _varlen_prefix_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            max_q_aligned: int,
+        ):
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=False,
+            )
+            ks: list[torch.Tensor] = []
+            vs: list[torch.Tensor] = []
+            for blk in self.blocks:
+                x_1d, k, v = blk.forward_varlen(x_1d, meta, return_kv=True)
+                ks.append(k)
+                vs.append(v)
+            return (x_1d, *ks, *vs)
+
+        def _varlen_upper_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            max_q_aligned: int,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=False,
+            )
+            for blk in self.blocks:
+                x_1d = blk.forward_varlen(x_1d, meta)
+            return self.final_norm(x_1d)
+
+        def _varlen_combat_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            b0: torch.Tensor,
+            b1: torch.Tensor,
+            b2: torch.Tensor,
+            b3: torch.Tensor,
+            cu_s: torch.Tensor,
+            inv_idx: torch.Tensor,
+            u_row_offsets: torch.Tensor,
+            u_row_ids: torch.Tensor,
+            max_q_aligned: int,
+            max_s_aligned: int,
+            *kv_flat: torch.Tensor,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=b0, b1=b1, b2=b2, b3=b3,
+                max_q_len=max_q_aligned, has_prefix=True,
+                cu_s=cu_s, inv_idx=inv_idx,
+                u_row_offsets=u_row_offsets, u_row_ids=u_row_ids,
+                max_s_len=max_s_aligned,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x_1d)
+
+        def _varlen_exit_blocks(
+            x_1d: torch.Tensor,
+            cu_q: torch.Tensor,
+            zeros_b: torch.Tensor,
+            r_lens: torch.Tensor,
+            cu_s: torch.Tensor,
+            inv_idx: torch.Tensor,
+            u_row_offsets: torch.Tensor,
+            u_row_ids: torch.Tensor,
+            max_q_aligned: int,
+            max_s_aligned: int,
+            *kv_flat: torch.Tensor,
+        ) -> torch.Tensor:
+            meta = VarlenAttnMeta(
+                cu_q=cu_q, b0=zeros_b, b1=zeros_b, b2=r_lens, b3=r_lens,
+                max_q_len=max_q_aligned, has_prefix=True,
+                cu_s=cu_s, inv_idx=inv_idx,
+                u_row_offsets=u_row_offsets, u_row_ids=u_row_ids,
+                max_s_len=max_s_aligned,
+            )
+            for i, blk in enumerate(self.blocks):
+                x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
+            return self.final_norm(x_1d)
+
         self.__dict__["_compiled_train_map_dag"] = torch.compile(
             self.map_dag, dynamic=True, options=comp_opts,
         )
@@ -1705,8 +2466,28 @@ class TeacherV2(nn.Module):
         self.__dict__["_compiled_train_fusion_blocks"] = torch.compile(
             _fusion_blocks, dynamic=True, options=comp_opts,
         )
+        # Varlen ragged blocks use comp_opts (cpp_wrapper without max_autotune) so cuBLASLt picks
+        # optimal SM120 GEMMs dynamically across variable M instead of baking stale small-M kernels.
+        self.__dict__["_compiled_train_varlen_prefix_blocks"] = torch.compile(
+            _varlen_prefix_blocks, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_varlen_upper_blocks"] = torch.compile(
+            _varlen_upper_blocks, dynamic=True, options=comp_opts,
+        )
+        # Combat varlen blocks always run on large M (~100k-212k tokens) and are isolated from
+        # exit blocks, so max_autotune safely tunes SM120 GEMMs without small-M cache poisoning.
+        comp_opts_combat = {**comp_opts, "max_autotune": True}
+        self.__dict__["_compiled_train_varlen_combat_blocks"] = torch.compile(
+            _varlen_combat_blocks, dynamic=True, options=comp_opts_combat,
+        )
+        self.__dict__["_compiled_train_varlen_exit_blocks"] = torch.compile(
+            _varlen_exit_blocks, dynamic=True, options=comp_opts,
+        )
         self.__dict__["_compiled_train_static_tok"] = torch.compile(
             self._build_static_tokens_compact_core, dynamic=True, options=comp_opts,
+        )
+        self.__dict__["_compiled_train_res_tok"] = torch.compile(
+            self._build_resource_tokens_core, dynamic=True, options=comp_opts,
         )
         self.__dict__["_compiled_train_upper_tok"] = torch.compile(
             self._build_upper_dyn_core, dynamic=True, options=comp_opts,
@@ -1722,7 +2503,12 @@ class TeacherV2(nn.Module):
         self.__dict__.pop("_compiled_train_upper_blocks", None)
         self.__dict__.pop("_compiled_train_combat_blocks", None)
         self.__dict__.pop("_compiled_train_fusion_blocks", None)
+        self.__dict__.pop("_compiled_train_varlen_prefix_blocks", None)
+        self.__dict__.pop("_compiled_train_varlen_upper_blocks", None)
+        self.__dict__.pop("_compiled_train_varlen_combat_blocks", None)
+        self.__dict__.pop("_compiled_train_varlen_exit_blocks", None)
         self.__dict__.pop("_compiled_train_static_tok", None)
+        self.__dict__.pop("_compiled_train_res_tok", None)
         self.__dict__.pop("_compiled_train_upper_tok", None)
         self.__dict__.pop("_compiled_train_combat_tok", None)
         self.__dict__.pop("_compiled_train_warmed", None)
