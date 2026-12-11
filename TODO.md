@@ -2,10 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-2338bea5-6f10-48c8-a5bb-a084402c960a** · [用户留言](worklog/2026-12-11.md#user-2338bea5-6f10-48c8-a5bb-a084402c960a)
-
-> 方案 B。另外我想问一下“未装 flash_attn / xformers / varlen”指的是这些不适配我们当前模型还是只是没有安装而已
-
 （当前无待回复留言）
 
 ## 训练与工程待办
@@ -14,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**前主线 `v43d_qcap` 留档 `R5640 (1.022B)` 全项目最高纪录：`EMA A2=205/256 (80.1%), A3=120 (46.9%), HW=44 (17.19%), fl=47.15, p50=51, rew=3.6495`**；**第二轮纯等价 MFU 攻关已合入主线并实盘生效**：`v43d` 固定 `256e×256h` 4×RTX 5090 实测 **`12.181s = 21,520 env_sps`（峰值 `21,812`、整轮 MFU `~12.9–13.1%`、显存 `12.25 GiB`，`+38.1%～+40.5%`）**；**已完成 `USER-e6837439` `>=20%` MFU 专项 Roofline 评估**〔固定 `6L256 + 256e×256h` 强冲 `20%` 须自研 Blackwell Varlen 块掩码前反向核 + 双缓冲采样，性价比低；推荐先做 `2–4h` Tier 1 纯等价快赢冲 `25k–26k env_sps / ~15.5–16% MFU`，待用户确认〕；**现役主线 `v44`（`caux=0.0` 单变量消融，`128e×128h/8k/2ep`，`PID=633894`，`/` 余 `26 GiB`）稳跑至 `R353+`，新引擎实盘由 `5.593s (11.7k)` 直降至 `4.096s (16.0k env_sps, +36.5%!)`，公开监控站同步刷新中**） | **北极星目标（下轮 50m 巡检验收 `v44 R480 [31.5M]` / `R720 [47.2M]` 冻评，直接对照 `v43 R480 [EMA 32.12/A2=53]` 验证关闭 `combat_aux` 净效应；并按用户对 `USER-e6837439` 评估的拍板决定是否落地 Tier 1 快赢）**：请用户择机确认清理 `/root/autodl-tmp` 旧目录（`sts-rl-2-v22 11G` / `bj4-wave-wmt 8.1G` / 旧 `v41b 9.9G`）。[22:58 BJT 回复 USER-e6837439：整体 MFU 20%+ 可行性 Roofline 评估](worklog/2026-12-11.md#reply-user-e6837439-mfu-20pct-feasibility) · [22:54 BJT v44 实盘提速 +36.4%](worklog/2026-12-11.md#reply-user-c56f7081-v44-speedup-verified) | 参照训练期允许按用户指令对照验证组件（如 `v44` 关闭 `combat_aux` 单变量消融），所有版本均保持独立种子 256 局严格原版规则冻结评测（`eval_seed=900000000001`）。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**前主线 `v43d_qcap` 留档 `R5640 (1.022B)` 全项目最高纪录：`EMA A2=205/256 (80.1%), A3=120 (46.9%), HW=44 (17.19%), fl=47.15, p50=51, rew=3.6495`**；**按 `USER-2338bea5` 正式启动方案 B（Tier 1 + Tier 2）攻坚 `20%+` 整体 MFU**〔基于 `BJ4-5090` 已确认可用的 `triton 3.4.0` + `flex_attention`，先本机实现 1D 无 Padding Ragged `ModernBlock` + Triton Varlen 4 块掩码前缀索引前反向核 + Tier 1 门控 KL / 采样重叠 / 异步梯度同步，待 `v44` 落盘 `R720` 后四卡同轨迹满血验收〕；**现役主线 `v44`（`caux=0.0` 单变量消融，`128e×128h/8k/2ep`，`PID=633894`，`/` 余 `26 GiB`）稳跑至 `R540+`**：已落盘 `R480 (31.5M)` 独立种子冻评 `NS A1=84.8%, A2=40, fl=28.84 \| EMA A1=85.9%, A2=43, fl=29.54, p50=33`〔对比 `v43 R480 EMA 32.12/A2=53` 暂差 `-2.58 fl`，高于 `v42b R480 EMA 28.26/A2=15`〕） | **北极星目标（正在执行方案 B：Tier 2 Varlen Ragged 核 + Tier 1 流水优化，冲固定 `256e×256h` `20%+` MFU；同时 `v44` 不中断稳跑至 `R720` 落盘）**：[23:11 BJT 回复 USER-2338bea5：适配性澄清、方案 B 开工与 v44 R480 冻评](worklog/2026-12-11.md#reply-user-2338bea5-plan-b-start) · [22:58 BJT 20%+ MFU 可行性评估](worklog/2026-12-11.md#reply-user-e6837439-mfu-20pct-feasibility) | 固定 `v43d_qcap R5640 (256e×256h)` 4×RTX 5090 实测验证数值/梯度等价性与 MFU 提升，过 `gpt-6.2-astra` 审查与全量回归测试后上线；所有模型保持独立种子 256 局严格原版规则冻结评测（`eval_seed=900000000001`）。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |
