@@ -32,6 +32,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+
 import numpy as np
 import torch
 import torch.distributed as dist
@@ -48,7 +50,15 @@ from .config import (
     is_static_reward_preset,
 )
 from .evaluate import _make_vec_env
-from .model import FastRMSNorm, PrefixCache, TeacherV2
+from .model import (
+    FastRMSNorm,
+    PrefixCache,
+    TeacherV2,
+    _make_safe_key_mask,
+    _pack_active_tokens,
+    _pad_dim1_min2,
+    _to_autocast_dtype,
+)
 from .ppo import PureFloat32Muon
 from .rollout import _to_device_dict
 from .wmt import (
@@ -747,25 +757,41 @@ def _flatten_obs_dicts(dicts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarr
                 b = src.shape[0]
                 arr[off : off + b] = src
                 off += b
+            if off != total_rows:
+                raise ValueError(f"Row count mismatch while flattening key {k!r}: copied {off} != {total_rows}")
         elif ndim == 2:
-            max_d1 = max(int(d[k].shape[1]) for d in dicts)
-            arr = np.zeros((total_rows, max_d1), dtype=dtype)
+            ws = [int(d[k].shape[1]) for d in dicts]
+            max_d1 = max(ws)
+            arr = (
+                np.empty((total_rows, max_d1), dtype=dtype)
+                if min(ws) == max_d1
+                else np.zeros((total_rows, max_d1), dtype=dtype)
+            )
             off = 0
             for d in dicts:
                 src = d[k]
                 b, w = src.shape
                 arr[off : off + b, :w] = src
                 off += b
+            if off != total_rows:
+                raise ValueError(f"Row count mismatch while flattening key {k!r}: copied {off} != {total_rows}")
         elif ndim == 3:
-            max_d1 = max(int(d[k].shape[1]) for d in dicts)
+            ws = [int(d[k].shape[1]) for d in dicts]
+            max_d1 = max(ws)
             d2 = sample.shape[2]
-            arr = np.zeros((total_rows, max_d1, d2), dtype=dtype)
+            arr = (
+                np.empty((total_rows, max_d1, d2), dtype=dtype)
+                if min(ws) == max_d1
+                else np.zeros((total_rows, max_d1, d2), dtype=dtype)
+            )
             off = 0
             for d in dicts:
                 src = d[k]
                 b, w, _ = src.shape
                 arr[off : off + b, :w, :] = src
                 off += b
+            if off != total_rows:
+                raise ValueError(f"Row count mismatch while flattening key {k!r}: copied {off} != {total_rows}")
         else:
             raise ValueError(f"unexpected ndim {ndim} for {k}")
         out[k] = arr
@@ -1286,11 +1312,12 @@ def _eval_deferred_exit_records(
         uniq_refs, inv_raw = np.unique(sub_refs, return_inverse=True)
         pref_np = _gather_flat_obs_np(flat_pref_obs, uniq_refs)
         p_map_max = None if compact_map else _map_max_len_np(pref_np)
+        p_s_max = _static_s_max_len_np(pref_np, compact_map=compact_map)
         obs_t = _to_device_dict(obs_np, device)
         pref_t = _to_device_dict(pref_np, device)
         inv_t = torch.from_numpy(inv_raw.astype(np.int64, copy=False)).to(device=device)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False)
+            uniq_pref = teacher.encode_prefix(pref_t, map_max_len=p_map_max, need_hidden=False, s_max_len=p_s_max)
             row_pref = uniq_pref.gather(inv_t)
             if val_probs_buf is not None:
                 e_v, e_logits = teacher.forward_exit(row_pref, obs_t, return_logits=True)
@@ -1526,6 +1553,370 @@ class TeacherPrefixBank:
             v_layers=[kv[:, Lt + i] for i in range(Lt)],
             s_valid=sv,
         )
+
+
+class _Stage2FusedRolloutRunners:
+    """Single-graph compiled rollout inference runners (prefix, upper, combat_tok + combat_head)
+    with B==1 pad-2/slice-1 to eliminate eager fallbacks and Python kernel-launch overhead.
+
+    Mathematically identical to TeacherV2.encode_prefix / forward_upper / forward_combat_prior
+    for compact_map_prefix=True models.
+    """
+
+    def __init__(self, teacher: TeacherV2, *, compile_graphs: bool = True):
+        self.teacher = teacher
+        self._warmed: set[str] = set()
+        self._compiled = bool(compile_graphs)
+
+        def _infer_prefix_full(
+            run_int: torch.Tensor, run_flt: torch.Tensor,
+            deck_id: torch.Tensor, deck_flt: torch.Tensor, n_deck: torch.Tensor,
+            relic_id: torch.Tensor, n_relics: torch.Tensor,
+            map_room: torch.Tensor, map_flt: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            s_tok, s_valid, _ = teacher._build_static_tokens_compact_core(
+                run_int, run_flt, deck_id, deck_flt, n_deck, relic_id, n_relics, map_room, map_flt
+            )
+            x = _to_autocast_dtype(s_tok)
+            allow = _make_safe_key_mask(s_valid)
+            ks: list[torch.Tensor] = []
+            vs: list[torch.Tensor] = []
+            for blk in teacher.blocks:
+                x, k, v = blk(x, attn_mask=allow, return_kv=True)
+                ks.append(k)
+                vs.append(v)
+            return torch.stack([*ks, *vs], dim=1), s_valid
+
+        def _infer_upper_full(
+            run_int: torch.Tensor, run_flt: torch.Tensor,
+            deck_id: torch.Tensor, deck_flt: torch.Tensor, n_deck: torch.Tensor,
+            relic_id: torch.Tensor, n_relics: torch.Tensor,
+            map_room: torch.Tensor, map_flt: torch.Tensor,
+            hp_cur_flt: torch.Tensor, hp_max_flt: torch.Tensor, res_flt: torch.Tensor,
+            rcounter_id: torch.Tensor, rcounter_flt: torch.Tensor, n_rcounters: torch.Tensor,
+            potion_set_id: torch.Tensor, n_potions: torch.Tensor,
+            obj_kind: torch.Tensor, obj_ent1: torch.Tensor, obj_ent2: torch.Tensor, obj_flt: torch.Tensor, n_obj: torch.Tensor,
+            legal_action_id: torch.Tensor, legal_obj_idx: torch.Tensor, n_legal: torch.Tensor,
+        ) -> torch.Tensor:
+            s_tok, s_valid, map_tok_full = teacher._build_static_tokens_compact_core(
+                run_int, run_flt, deck_id, deck_flt, n_deck, relic_id, n_relics, map_room, map_flt
+            )
+            r_tok, r_valid, o_tok, o_valid, a_tok, a_valid = teacher._build_upper_dyn_core(
+                map_tok_full, run_int, hp_cur_flt, hp_max_flt, res_flt,
+                rcounter_id, rcounter_flt, n_rcounters, potion_set_id, n_potions,
+                obj_kind, obj_ent1, obj_ent2, obj_flt, n_obj, legal_action_id, legal_obj_idx, n_legal,
+            )
+            B, S, D = s_tok.shape
+            R, O, K = r_tok.shape[1], o_tok.shape[1], a_tok.shape[1]
+            dev = s_tok.device
+            v_tok = teacher.value_token.expand(B, 1, D)
+            v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+            x = _to_autocast_dtype(torch.cat([s_tok, r_tok, o_tok, a_tok, v_tok], dim=1))
+            all_valid = torch.cat([s_valid, r_valid, o_valid, a_valid, v_valid], dim=1)
+            T = S + R + O + K + 1
+            idx_t = torch.arange(T, device=dev)
+            blk_id = (
+                (idx_t >= S).long()
+                + (idx_t >= S + R).long()
+                + (idx_t >= S + R + O).long()
+                + (idx_t >= S + R + O + K).long()
+            )
+            causal = (blk_id.unsqueeze(1) >= blk_id.unsqueeze(0)) & ~(
+                (blk_id.unsqueeze(1) == 4) & (blk_id.unsqueeze(0) == 3)
+            )
+            allow = (causal[None, None, :, :] & all_valid[:, None, None, :]) | (idx_t == 0)[None, None, None, :]
+            for blk in teacher.blocks:
+                x = blk(x, attn_mask=allow)
+            x = teacher.final_norm(x)
+            h_act = x[:, S + R + O : S + R + O + K]
+            h_val = x[:, -1]
+            logits = teacher.upper_policy_head(h_act).squeeze(-1).float().masked_fill(~a_valid, -1e9)
+            v_logits = teacher.value_head.forward_logits(h_val)
+            v_pred, _, v_probs = teacher.value_head.expectation_std_and_probs(v_logits)
+            lp_all = F.log_softmax(logits, dim=-1)
+            u_ch = _sample_categorical_gumbel(lp_all, a_valid)
+            u_lp = torch.where(
+                a_valid.any(dim=-1),
+                lp_all.gather(1, u_ch.unsqueeze(-1)).squeeze(-1),
+                lp_all.new_zeros(B),
+            )
+            return torch.cat([torch.stack([v_pred.float(), u_lp, u_ch.float()], dim=0), v_probs.T], dim=0)
+
+        def _infer_combat_blocks_head(
+            t_kv: torch.Tensor,
+            s_valid: torch.Tensor,
+            br_tok: torch.Tensor,
+            br_valid: torch.Tensor,
+            a_tok: torch.Tensor,
+            a_valid: torch.Tensor,
+        ) -> torch.Tensor:
+            B, NBR, D = br_tok.shape
+            K = a_tok.shape[1]
+            S = s_valid.shape[1]
+            dev = br_tok.device
+            v_tok = teacher.value_token.expand(B, 1, D)
+            v_valid = torch.ones((B, 1), dtype=torch.bool, device=dev)
+            x = _to_autocast_dtype(torch.cat([br_tok, a_tok, v_tok], dim=1))
+            Q = NBR + K + 1
+            key_valid = torch.cat([s_valid, br_valid, a_valid, v_valid], dim=1)
+            q_idx = torch.arange(Q, device=dev)
+            k_idx = torch.arange(S + Q, device=dev)
+            q_blk = 1 + (q_idx >= NBR).long() + (q_idx >= NBR + K).long()
+            k_blk = (k_idx >= S).long() + (k_idx >= S + NBR).long() + (k_idx >= S + NBR + K).long()
+            causal = (q_blk.unsqueeze(1) >= k_blk.unsqueeze(0)) & ~(
+                (q_blk.unsqueeze(1) == 3) & (k_blk.unsqueeze(0) == 2)
+            )
+            allow = (causal[None, None, :, :] & key_valid[:, None, None, :]) | (k_idx == 0)[None, None, None, :]
+            n_layers = len(teacher.blocks)
+            for i, blk in enumerate(teacher.blocks):
+                x = blk(x, attn_mask=allow, prefix_kv=(t_kv[:, i], t_kv[:, n_layers + i]))
+            x = teacher.final_norm(x)
+            h_act = x[:, NBR : NBR + K]
+            h_val = x[:, -1]
+            logits = teacher.combat_prior_head(h_act).squeeze(-1).float().masked_fill(~a_valid, -1e9)
+            v_logits = teacher.value_head.forward_logits(h_val)
+            v_pred, _, v_probs = teacher.value_head.expectation_std_and_probs(v_logits)
+            lp_all = F.log_softmax(logits, dim=-1)
+            c_ch = _sample_categorical_gumbel(lp_all, a_valid)
+            c_lp = torch.where(
+                a_valid.any(dim=-1),
+                lp_all.gather(1, c_ch.unsqueeze(-1)).squeeze(-1),
+                lp_all.new_zeros(B),
+            )
+            return torch.cat([torch.stack([v_pred.float(), c_lp, c_ch.float()], dim=0), v_probs.T], dim=0)
+
+        if compile_graphs:
+            import torch._dynamo as _dynamo
+            import torch._inductor.config as _inductor_cfg
+
+            _dynamo.config.cache_size_limit = max(128, int(_dynamo.config.cache_size_limit))
+            if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
+                _inductor_cfg.triton.coalesce_tiling_analysis = False
+            comp_opts: dict[str, object] = {"shape_padding": False}
+            if any(p.is_cuda for p in teacher.parameters()) and hasattr(_inductor_cfg, "cpp_wrapper"):
+                comp_opts["cpp_wrapper"] = True
+            self._pref_fn = torch.compile(_infer_prefix_full, dynamic=True, options=comp_opts)
+            self._upper_fn = torch.compile(_infer_upper_full, dynamic=True, options=comp_opts)
+            self._ctok_fn = teacher.__dict__.get("_compiled_combat_tok") or torch.compile(
+                teacher._build_combat_dyn_core, dynamic=True, options=comp_opts
+            )
+            self._chead_fn = torch.compile(_infer_combat_blocks_head, dynamic=True, options=comp_opts)
+        else:
+            self._pref_fn = _infer_prefix_full
+            self._upper_fn = _infer_upper_full
+            self._ctok_fn = teacher._build_combat_dyn_core
+            self._chead_fn = _infer_combat_blocks_head
+
+    @torch.no_grad()
+    def sync_prefix(
+        self,
+        pbank: TeacherPrefixBank,
+        env: C.VecStsEnv,
+        slots: np.ndarray,
+        versions: np.ndarray,
+        *,
+        use_bf16: bool,
+        store_cpu: bool = True,
+    ) -> None:
+        if len(slots) == 0:
+            return
+        if pbank.t_kv is None:
+            stale_arr = np.asarray(slots, dtype=np.int32)
+        else:
+            mask = versions[slots] != pbank.versions[slots]
+            if store_cpu:
+                mask = mask | (pbank.prefix_ref[slots] < 0)
+            if not mask.any():
+                return
+            stale_arr = np.asarray(slots[mask], dtype=np.int32)
+        if len(stale_arr) == 0:
+            return
+        pref_np = env.encode_static_prefixes(stale_arr)
+        if pref_np["deck_id"].shape[1] < 1 or pref_np["relic_id"].shape[1] < 1:
+            pbank.sync_slots(env, self.teacher, stale_arr, versions, use_bf16=use_bf16, store_cpu=store_cpu)
+            return
+        pt = _to_device_dict(pref_np, pbank.device)
+        b_st = len(stale_arr)
+        pt_in = {k: torch.cat([v, v], dim=0) for k, v in pt.items()} if b_st == 1 else pt
+        args = (
+            pt_in["run_int"], pt_in["run_flt"],
+            _pad_dim1_min2(pt_in["deck_id"]), _pad_dim1_min2(pt_in["deck_flt"]), pt_in["n_deck"],
+            _pad_dim1_min2(pt_in["relic_id"]), pt_in["n_relics"],
+            pt_in["map_room"], pt_in["map_flt"],
+        )
+        if self._compiled and "p" not in self._warmed:
+            import torch._dynamo as _dynamo
+            for x in args:
+                _dynamo.mark_dynamic(x, 0)
+            _dynamo.mark_dynamic(args[2], 1)
+            _dynamo.mark_dynamic(args[3], 1)
+            _dynamo.mark_dynamic(args[5], 1)
+            self._warmed.add("p")
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16 and pbank.device.type == "cuda"):
+            kv_st, sv_st = self._pref_fn(*args)
+        if b_st == 1:
+            kv_st = kv_st[:1]
+            sv_st = sv_st[:1]
+        new_s = int(sv_st.shape[1])
+        if pbank.t_kv is None or new_s > pbank.s_cap:
+            cap = max(new_s, 192, pbank.s_cap * 2 if pbank.s_cap > 0 else 192)
+            n_layers = len(self.teacher.blocks)
+            pbank.t_layers = n_layers
+            old_kv, old_sv, old_cap = pbank.t_kv, pbank.s_valid, pbank.s_cap
+            pbank.t_kv = torch.zeros(
+                (pbank.num_envs, 2 * n_layers, kv_st.shape[2], cap, kv_st.shape[4]),
+                dtype=kv_st.dtype,
+                device=pbank.device,
+            )
+            pbank.s_valid = torch.zeros((pbank.num_envs, cap), dtype=torch.bool, device=pbank.device)
+            if old_kv is not None and old_sv is not None:
+                pbank.t_kv[:, :, :, :old_cap] = old_kv
+                pbank.s_valid[:, :old_cap] = old_sv
+            pbank.s_cap = cap
+        idx = torch.as_tensor(stale_arr, dtype=torch.long, device=pbank.device)
+        pbank.s_valid[idx, :] = False
+        pbank.s_valid[idx, :new_s] = sv_st
+        pbank.t_kv[idx, :, :, :new_s] = kv_st
+        # Unpacked static tokens keep the 2 compact map tokens at the tail [new_s-2 : new_s].
+        pbank.slot_s_len[stale_arr] = new_s
+        pbank.versions[stale_arr] = versions[stale_arr]
+        if store_cpu:
+            base_ref = pbank._prefix_count
+            pbank.prefix_ref[stale_arr] = np.arange(base_ref, base_ref + b_st, dtype=np.int32)
+            pbank._prefix_count = base_ref + b_st
+            pbank.round_prefixes.append(pref_np)
+
+    @torch.no_grad()
+    def upper_step(
+        self,
+        uo: dict[str, np.ndarray],
+        device: torch.device,
+        *,
+        use_bf16: bool,
+        return_val_probs: bool,
+    ) -> torch.Tensor | None:
+        if (
+            uo["deck_id"].shape[1] < 1
+            or uo["relic_id"].shape[1] < 1
+            or uo["rcounter_id"].shape[1] < 1
+            or uo["potion_set_id"].shape[1] < 1
+            or uo["obj_kind"].shape[1] < 1
+            or uo["legal_action_id"].shape[1] < 1
+        ):
+            return None
+        ut = _to_device_dict(uo, device)
+        bu = int(ut["run_int"].shape[0])
+        ut_in = {k: torch.cat([v, v], dim=0) for k, v in ut.items()} if bu == 1 else ut
+        u_args = (
+            ut_in["run_int"], ut_in["run_flt"],
+            _pad_dim1_min2(ut_in["deck_id"]), _pad_dim1_min2(ut_in["deck_flt"]), ut_in["n_deck"],
+            _pad_dim1_min2(ut_in["relic_id"]), ut_in["n_relics"], ut_in["map_room"], ut_in["map_flt"],
+            ut_in["hp_cur_flt"], ut_in["hp_max_flt"], ut_in["res_flt"],
+            _pad_dim1_min2(ut_in["rcounter_id"]), _pad_dim1_min2(ut_in["rcounter_flt"]), ut_in["n_rcounters"],
+            _pad_dim1_min2(ut_in["potion_set_id"]), ut_in["n_potions"],
+            _pad_dim1_min2(ut_in["obj_kind"]), _pad_dim1_min2(ut_in["obj_ent1"]), _pad_dim1_min2(ut_in["obj_ent2"]), _pad_dim1_min2(ut_in["obj_flt"]), ut_in["n_obj"],
+            _pad_dim1_min2(ut_in["legal_action_id"]), _pad_dim1_min2(ut_in["legal_obj_idx"]), ut_in["n_legal"],
+        )
+        if self._compiled and "u" not in self._warmed:
+            import torch._dynamo as _dynamo
+            for x in u_args:
+                _dynamo.mark_dynamic(x, 0)
+            for ii in (2, 3, 5, 12, 13, 15, 17, 18, 19, 20, 22, 23):
+                _dynamo.mark_dynamic(u_args[ii], 1)
+            self._warmed.add("u")
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16 and device.type == "cuda"):
+            u_pg = self._upper_fn(*u_args)
+        if bu == 1:
+            u_pg = u_pg[:, :1]
+        return u_pg if return_val_probs else u_pg[:3]
+
+    @torch.no_grad()
+    def combat_step(
+        self,
+        pbank: TeacherPrefixBank,
+        c_slots: np.ndarray,
+        co: dict[str, np.ndarray],
+        device: torch.device,
+        *,
+        use_bf16: bool,
+        return_val_probs: bool,
+    ) -> torch.Tensor | None:
+        if (
+            pbank.t_kv is None
+            or pbank.s_valid is None
+            or co["hand_id"].shape[1] < 1
+            or co["enemy_int"].shape[1] < 1
+            or co["known_top_id"].shape[1] < 1
+            or co["stasis_id"].shape[1] < 1
+            or co["pile_card_id"].shape[1] < 1
+            or co["select_id"].shape[1] < 1
+            or co["rcounter_id"].shape[1] < 1
+            or co["potion_set_id"].shape[1] < 1
+            or co["legal_verb"].shape[1] < 1
+        ):
+            return None
+        ct = _to_device_dict(co, device)
+        bc = len(c_slots)
+        idx_c = torch.as_tensor(c_slots, dtype=torch.long, device=device)
+        max_s = max(2, int(pbank.slot_s_len[c_slots].max()))
+        kv_c = pbank.t_kv[idx_c, :, :, :max_s]
+        sv_c = pbank.s_valid[idx_c, :max_s]
+        if bc == 1:
+            ct_in = {k: torch.cat([v, v], dim=0) for k, v in ct.items()}
+            kv_c = torch.cat([kv_c, kv_c], dim=0)
+            sv_c = torch.cat([sv_c, sv_c], dim=0)
+        else:
+            ct_in = ct
+        sel_z = ct_in.get("select_zone")
+        if sel_z is None:
+            sel_z = torch.zeros(ct_in["player_flt"].shape[0], dtype=torch.long, device=device)
+        ct_args = (
+            ct_in["player_flt"], ct_in["pile_totals"], ct_in["select_task"], sel_z,
+            _pad_dim1_min2(ct_in["hand_id"]), _pad_dim1_min2(ct_in["hand_flt"]), ct_in["n_hand"],
+            _pad_dim1_min2(ct_in["enemy_int"]), _pad_dim1_min2(ct_in["enemy_flt"]), ct_in["n_enemies"],
+            _pad_dim1_min2(ct_in["known_top_id"]), _pad_dim1_min2(ct_in["known_top_flt"]), ct_in["n_known_top"],
+            _pad_dim1_min2(ct_in["stasis_id"]), _pad_dim1_min2(ct_in["stasis_flt"]), ct_in["n_stasis"],
+            _pad_dim1_min2(ct_in["pile_card_id"]), _pad_dim1_min2(ct_in["pile_zone"]), _pad_dim1_min2(ct_in["pile_flt"]), ct_in["n_pile_entries"],
+            _pad_dim1_min2(ct_in["select_id"]), _pad_dim1_min2(ct_in["select_flt"]), ct_in["n_select"],
+            ct_in["hp_cur_flt"], ct_in["hp_max_flt"], ct_in["res_flt"],
+            _pad_dim1_min2(ct_in["rcounter_id"]), _pad_dim1_min2(ct_in["rcounter_flt"]), ct_in["n_rcounters"],
+            _pad_dim1_min2(ct_in["potion_set_id"]), ct_in["n_potions"],
+            _pad_dim1_min2(ct_in["legal_verb"]), _pad_dim1_min2(ct_in["legal_src"]), _pad_dim1_min2(ct_in["legal_tgt"]), ct_in["n_legal"],
+            ct_in["pot_phys_id"], _pad_dim1_min2(ct_in["legal_act_flt"]),
+        )
+        if self._compiled and "ct" not in self._warmed:
+            warmed_m = self.teacher.__dict__.get("_compiled_warmed")
+            if warmed_m is None or "_compiled_combat_tok" not in warmed_m:
+                import torch._dynamo as _dynamo
+                for x in ct_args:
+                    _dynamo.mark_dynamic(x, 0)
+                for ii in (4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 18, 20, 21, 26, 27, 29, 31, 32, 33, 36):
+                    _dynamo.mark_dynamic(ct_args[ii], 1)
+                if warmed_m is not None:
+                    warmed_m.add("_compiled_combat_tok")
+            self._warmed.add("ct")
+        c_br_max = _combat_br_max_len_np(co)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16 and device.type == "cuda"):
+            b_tok, b_valid, r_tok, r_valid, a_tok, a_valid = self._ctok_fn(*ct_args)
+            br_tok = torch.cat([b_tok, r_tok], dim=1)
+            br_valid = torch.cat([b_valid, r_valid], dim=1)
+            if c_br_max < br_tok.shape[1]:
+                br_tok, br_valid = _pack_active_tokens(br_tok, br_valid, max_len=c_br_max)
+            if self._compiled and "ch" not in self._warmed:
+                import torch._dynamo as _dynamo
+                for x in (kv_c, sv_c, br_tok, br_valid, a_tok, a_valid):
+                    _dynamo.mark_dynamic(x, 0)
+                _dynamo.mark_dynamic(kv_c, 3)
+                _dynamo.mark_dynamic(sv_c, 1)
+                _dynamo.mark_dynamic(br_tok, 1)
+                _dynamo.mark_dynamic(br_valid, 1)
+                _dynamo.mark_dynamic(a_tok, 1)
+                _dynamo.mark_dynamic(a_valid, 1)
+                self._warmed.add("ch")
+            c_pg = self._chead_fn(kv_c, sv_c, br_tok, br_valid, a_tok, a_valid)
+        if bc == 1:
+            c_pg = c_pg[:, :1]
+        return c_pg if return_val_probs else c_pg[:3]
 
 
 def _universal_log_floor_loss(
@@ -5041,6 +5432,8 @@ def main() -> None:
     device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda"
     torch.backends.cuda.matmul.allow_tf32 = True
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
 
     try:
         if args.eval_only_ckpt:
@@ -5696,6 +6089,11 @@ def main() -> None:
             if decoupled_critic and critic is not None:
                 critic.enable_compiled_inference()
             # Intentionally keep frozen ref_teacher eager (no Dynamo cache/guard pressure on learner).
+        fused_rollout: _Stage2FusedRolloutRunners | None = (
+            _Stage2FusedRolloutRunners(teacher)
+            if (args.compile_infer and device.type == "cuda" and use_bf16 and bool(getattr(teacher, "compact_map_prefix", False)))
+            else None
+        )
 
         nt_p = sum(p.numel() for p in teacher.parameters())
         nt_train_p = sum(p.numel() for p in teacher.parameters() if p.requires_grad)
@@ -5916,7 +6314,10 @@ def main() -> None:
                 if len(c_slots) > 0 or len(e_slots) > 0:
                     t0 = time.perf_counter()
                     ce_slots = c_slots if len(e_slots) == 0 else (e_slots if len(c_slots) == 0 else np.concatenate([e_slots, c_slots]))
-                    pbank.sync_slots(env, teacher, ce_slots, versions, use_bf16, store_cpu=True)
+                    if fused_rollout is not None:
+                        fused_rollout.sync_prefix(pbank, env, ce_slots, versions, use_bf16=use_bf16, store_cpu=True)
+                    else:
+                        pbank.sync_slots(env, teacher, ce_slots, versions, use_bf16, store_cpu=True)
                     c_pref_s += time.perf_counter() - t0
 
                 uo = None
@@ -5924,32 +6325,37 @@ def main() -> None:
                 if len(u_slots) > 0:
                     t0 = time.perf_counter()
                     uo = env.encode_upper_batch(u_slots)
-                    u_map_max = None if compact_map_t else _map_max_len_np(uo)
-                    u_s_max = _static_s_max_len_np(uo, compact_map=compact_map_t)
-                    u_r_max = _resource_r_max_len_np(uo)
                     c_enc_s += time.perf_counter() - t0
                     t0 = time.perf_counter()
-                    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                        u_out = teacher.forward_upper(
-                            _to_device_dict(uo, device),
-                            map_max_len=u_map_max,
-                            s_max_len=u_s_max,
-                            r_max_len=u_r_max,
+                    if fused_rollout is not None:
+                        u_pack_gpu = fused_rollout.upper_step(
+                            uo, device, use_bf16=use_bf16, return_val_probs=not decoupled_critic
                         )
-                    u_logits = u_out["logits"].float()
-                    u_lp_all = F.log_softmax(u_logits, dim=-1)
-                    u_choice = _sample_categorical_gumbel(u_lp_all, u_out["legal_mask"])
-                    u_lp_t = u_lp_all.gather(1, u_choice.unsqueeze(-1)).squeeze(-1)
-                    if not decoupled_critic:
-                        u_pack_gpu = torch.cat(
-                            [
-                                torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0),
-                                u_out["value_probs"].T,
-                            ],
-                            dim=0,
-                        )
-                    else:
-                        u_pack_gpu = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0)
+                    if u_pack_gpu is None:
+                        u_map_max = None if compact_map_t else _map_max_len_np(uo)
+                        u_s_max = _static_s_max_len_np(uo, compact_map=compact_map_t)
+                        u_r_max = _resource_r_max_len_np(uo)
+                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            u_out = teacher.forward_upper(
+                                _to_device_dict(uo, device),
+                                map_max_len=u_map_max,
+                                s_max_len=u_s_max,
+                                r_max_len=u_r_max,
+                            )
+                        u_logits = u_out["logits"].float()
+                        u_lp_all = F.log_softmax(u_logits, dim=-1)
+                        u_choice = _sample_categorical_gumbel(u_lp_all, u_out["legal_mask"])
+                        u_lp_t = u_lp_all.gather(1, u_choice.unsqueeze(-1)).squeeze(-1)
+                        if not decoupled_critic:
+                            u_pack_gpu = torch.cat(
+                                [
+                                    torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0),
+                                    u_out["value_probs"].T,
+                                ],
+                                dim=0,
+                            )
+                        else:
+                            u_pack_gpu = torch.stack([u_out["value"].float(), u_lp_t, u_choice.float()], dim=0)
                     c_u_s += time.perf_counter() - t0
 
                 # Overlap CPU exit + combat encoding while GPU executes encode_prefix + forward_upper!
@@ -5967,29 +6373,34 @@ def main() -> None:
                     if pure_nosearch_step:
                         t0 = time.perf_counter()
                         co = env.encode_combat_batch(c_slots)
-                        c_br_max = _combat_br_max_len_np(co)
                         c_enc_s += time.perf_counter() - t0
                         t0 = time.perf_counter()
-                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                            c_out = teacher.forward_combat_prior(
-                                pbank.gather_teacher(c_slots),
-                                _to_device_dict(co, device),
-                                br_max_len=c_br_max,
+                        if fused_rollout is not None:
+                            c_pack_gpu = fused_rollout.combat_step(
+                                pbank, c_slots, co, device, use_bf16=use_bf16, return_val_probs=not decoupled_critic
                             )
-                        c_logits = c_out["prior_logits"].float()
-                        c_lp_all = F.log_softmax(c_logits, dim=-1)
-                        c_choice = _sample_categorical_gumbel(c_lp_all, c_out["legal_mask"])
-                        c_lp_t = c_lp_all.gather(1, c_choice.unsqueeze(-1)).squeeze(-1)
-                        if not decoupled_critic:
-                            c_pack_gpu = torch.cat(
-                                [
-                                    torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0),
-                                    c_out["value_probs"].T,
-                                ],
-                                dim=0,
-                            )
-                        else:
-                            c_pack_gpu = torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0)
+                        if c_pack_gpu is None:
+                            c_br_max = _combat_br_max_len_np(co)
+                            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                c_out = teacher.forward_combat_prior(
+                                    pbank.gather_teacher(c_slots),
+                                    _to_device_dict(co, device),
+                                    br_max_len=c_br_max,
+                                )
+                            c_logits = c_out["prior_logits"].float()
+                            c_lp_all = F.log_softmax(c_logits, dim=-1)
+                            c_choice = _sample_categorical_gumbel(c_lp_all, c_out["legal_mask"])
+                            c_lp_t = c_lp_all.gather(1, c_choice.unsqueeze(-1)).squeeze(-1)
+                            if not decoupled_critic:
+                                c_pack_gpu = torch.cat(
+                                    [
+                                        torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0),
+                                        c_out["value_probs"].T,
+                                    ],
+                                    dim=0,
+                                )
+                            else:
+                                c_pack_gpu = torch.stack([c_out["value"].float(), c_lp_t, c_choice.float()], dim=0)
                         c_c_s += time.perf_counter() - t0
                     else:
                         t0 = time.perf_counter()

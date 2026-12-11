@@ -3775,3 +3775,219 @@ def test_active_token_packing_exact_equivalence_and_zero_sync_bounds() -> None:
         for u_p in (u_auto, u_cpu):
             assert torch.allclose(u_p["logits"][um], u_ref_logits[um], atol=1e-5, rtol=1e-5)
             assert torch.allclose(u_p["value_logits"], u_ref_vlogits, atol=1e-5, rtol=1e-5)
+
+
+def test_fused_mapdag_fp32_exact_forward_and_backward_parity() -> None:
+    """Verify 14-step parallel FP32 MapDAGEncoderV2 matches reference 28-step sweep bit-tightly
+    in both forward outputs and parameter gradients (including all-zero maps)."""
+    import torch.nn.functional as F
+    from sts2.v2.model import MapDAGEncoderV2
+
+    torch.manual_seed(20261211)
+    room_emb = torch.nn.Embedding(C.ROOM_VOCAB, 32)
+    dag = MapDAGEncoderV2(room_emb, d_model=64, d_hidden=32)
+
+    def _ref_mapdag(mod: MapDAGEncoderV2, map_room: torch.Tensor, map_flt: torch.Tensor) -> torch.Tensor:
+        B = map_room.shape[0]
+        r_emb = mod.room_emb(map_room.long().clamp(0, C.ROOM_VOCAB - 1))
+        node_scalars = torch.cat([map_flt[..., :5], map_flt[..., 12:17]], dim=-1).float()
+        active = (map_room > 0).to(map_flt.dtype).unsqueeze(-1)
+        base = (mod.node_in(torch.cat([r_emb, node_scalars], dim=-1)) * active).view(B, 15, 7, mod.dh)
+        edges = map_flt[..., 5:12].view(B, 15, 7, 7).to(base.dtype)
+        active_grid = active.view(B, 15, 7, 1).to(base.dtype)
+
+        fut_rows = [base[:, 14]]
+        for row in range(13, -1, -1):
+            deg = edges[:, row].sum(dim=-1, keepdim=True).clamp_min(1.0)
+            child = torch.bmm(edges[:, row], fut_rows[-1]) / deg
+            h = mod.up_norm(F.silu(mod.up_upd(torch.cat([base[:, row], mod.up_msg(child)], dim=-1))))
+            fut_rows.append((base[:, row] + h) * active_grid[:, row])
+        fut_rows.reverse()
+        future = torch.stack(fut_rows, dim=1)
+
+        dn_rows = [base[:, 0]]
+        for row in range(14):
+            e_t = edges[:, row].transpose(1, 2)
+            deg_in = e_t.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            parent = torch.bmm(e_t, dn_rows[-1]) / deg_in
+            h = mod.dn_norm(F.silu(mod.dn_upd(torch.cat([base[:, row + 1], mod.dn_msg(parent)], dim=-1))))
+            dn_rows.append((base[:, row + 1] + h) * active_grid[:, row + 1])
+        down = torch.stack(dn_rows, dim=1)
+
+        merged = torch.cat([base, future, down], dim=-1).view(B, 105, mod.dh * 3)
+        return mod.out_proj(merged) * active.to(merged.dtype)
+
+    B = 6
+    map_room = torch.randint(0, C.ROOM_VOCAB, (B, 105), dtype=torch.int16)
+    map_room[0].zero_()  # all-zero Boss/Act-4 masked map edge case
+    map_flt = torch.rand((B, 105, 17), dtype=torch.float32)
+    map_flt[..., 5:12] = (map_flt[..., 5:12] > 0.65).float()
+    map_flt[0].zero_()
+    grad_out = torch.randn((B, 105, 64), dtype=torch.float32)
+
+    dag.zero_grad(set_to_none=True)
+    y_fused = dag(map_room, map_flt)
+    (y_fused * grad_out).sum().backward()
+    grads_fused = {k: p.grad.detach().clone() for k, p in dag.named_parameters() if p.grad is not None}
+
+    dag.zero_grad(set_to_none=True)
+    y_ref = _ref_mapdag(dag, map_room, map_flt)
+    (y_ref * grad_out).sum().backward()
+    grads_ref = {k: p.grad.detach().clone() for k, p in dag.named_parameters() if p.grad is not None}
+
+    assert torch.all(y_fused[0] == 0.0)
+    assert torch.allclose(y_fused, y_ref, atol=2e-5, rtol=1e-5)
+    assert set(grads_fused.keys()) == set(grads_ref.keys())
+    for k in grads_ref:
+        assert torch.allclose(grads_fused[k], grads_ref[k], atol=5e-5, rtol=1e-4), f"grad mismatch on {k}"
+
+
+def test_fast_flatten_obs_dicts_parity_and_row_validation() -> None:
+    """Verify uniform-width empty-alloc _flatten_obs_dicts parity and malformed-row rejection."""
+    from sts2.v2.wmt_stage2 import _flatten_obs_dicts
+
+    d1 = {
+        "a1": np.array([1, 2], dtype=np.int32),
+        "uni2": np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
+        "var2": np.array([[5, 6], [7, 8]], dtype=np.int16),
+        "uni3": np.ones((2, 3, 2), dtype=np.float32),
+        "var3": np.full((2, 1, 2), 9.0, dtype=np.float32),
+    }
+    d2 = {
+        "a1": np.array([3], dtype=np.int32),
+        "uni2": np.array([[5.0, 6.0]], dtype=np.float32),
+        "var2": np.array([[9, 10, 11]], dtype=np.int16),
+        "uni3": np.full((1, 3, 2), 2.0, dtype=np.float32),
+        "var3": np.full((1, 2, 2), 4.0, dtype=np.float32),
+    }
+    flat = _flatten_obs_dicts([d1, d2])
+    assert np.array_equal(flat["a1"], np.array([1, 2, 3], dtype=np.int32))
+    assert np.array_equal(flat["uni2"], np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32))
+    assert np.array_equal(flat["var2"], np.array([[5, 6, 0], [7, 8, 0], [9, 10, 11]], dtype=np.int16))
+    assert np.array_equal(flat["uni3"][:2], d1["uni3"]) and np.array_equal(flat["uni3"][2:], d2["uni3"])
+    assert np.all(flat["var3"][:2, 1, :] == 0.0) and np.array_equal(flat["var3"][2:], d2["var3"])
+
+    # Malformed non-rectangular dict must raise instead of leaving uninitialized memory
+    bad = {"a1": np.array([1, 2], dtype=np.int32), "uni2": np.array([[1.0, 2.0]], dtype=np.float32)}
+    try:
+        _flatten_obs_dicts([bad])
+    except ValueError as exc:
+        assert "Row count mismatch" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError for malformed row count")
+
+
+def test_stage2_fused_rollout_runners_numerical_parity() -> None:
+    """Verify _Stage2FusedRolloutRunners (compile_graphs=False CPU exact check) matches
+    TeacherV2.encode_prefix / forward_upper / forward_combat_prior on values, value_probs,
+    recorded old_lp (including K==1, n_legal==1 and K==1, n_legal==0 edge cases), and
+    singleton (B==1) prefix creation."""
+    import torch.nn.functional as F
+    from sts2.v2.rollout import _to_device_dict
+    from sts2.v2.wmt_stage2 import TeacherPrefixBank, _Stage2FusedRolloutRunners
+
+    torch.manual_seed(20261212)
+    mcfg = ModelConfig(
+        d_model=32, n_layers=2, n_heads=2, ffn_dim=64,
+        compact_map_prefix=True, value_n_bins=16,
+    )
+    model = TeacherV2(mcfg).eval()
+    runners = _Stage2FusedRolloutRunners(model, compile_graphs=False)
+    dev = torch.device("cpu")
+
+    env = C.VecStsEnv(8, ascension=20, base_seed=54321, num_threads=2)
+    u_obs = None
+    c_obs = None
+    c_slots_found = None
+    for _ in range(30):
+        phases, versions, _, _, _ = env.get_phases_and_versions()
+        us = np.nonzero(phases == C.PHASE_UPPER)[0].astype(np.int32)
+        cs = np.nonzero(phases == C.PHASE_COMBAT)[0].astype(np.int32)
+        if len(us) >= 2 and u_obs is None:
+            u_obs = env.encode_upper_batch(us[:3])
+        if len(cs) >= 2 and c_obs is None:
+            c_slots_found = cs[:2]
+            c_obs = env.encode_combat_batch(c_slots_found)
+            break
+        acts = np.zeros(8, dtype=np.int32)
+        if len(us):
+            uo_tmp = env.encode_upper_batch(us)
+            acts[us] = uo_tmp["legal_action_id"][:, 0]
+        if len(cs):
+            co_tmp = env.encode_combat_batch(cs)
+            acts[cs] = np.where(co_tmp["n_legal"] > 0, co_tmp["legal_action_id"][:, 0], 0)
+        env.step_all(acts, True)
+    assert u_obs is not None and c_obs is not None and c_slots_found is not None
+
+    # 1. Upper parity (B>1 and B==1 pad-2/slice-1; values, value_probs, legal choice, and old_lp)
+    for b_sub in (1, len(u_obs["n_legal"])):
+        sub_u = {k: v[:b_sub] for k, v in u_obs.items()}
+        out_ref = model.forward_upper(_to_device_dict(sub_u, dev))
+        ref_lp_all = F.log_softmax(out_ref["logits"].float(), dim=-1)
+        pg = runners.upper_step(sub_u, dev, use_bf16=False, return_val_probs=True)
+        assert pg is not None and pg.shape == (3 + mcfg.value_n_bins, b_sub)
+        assert torch.allclose(pg[0], out_ref["value"].float(), atol=1e-5, rtol=1e-5)
+        assert torch.allclose(pg[3:].T, out_ref["value_probs"].float(), atol=1e-5, rtol=1e-5)
+        ch = pg[2].long()
+        assert torch.all(out_ref["legal_mask"].gather(1, ch.unsqueeze(-1)).squeeze(-1))
+        exp_lp = ref_lp_all.gather(1, ch.unsqueeze(-1)).squeeze(-1)
+        assert torch.allclose(pg[1], exp_lp, atol=1e-5, rtol=1e-5)
+        pg3 = runners.upper_step(sub_u, dev, use_bf16=False, return_val_probs=False)
+        assert pg3 is not None and pg3.shape == (3, b_sub)
+        assert torch.allclose(pg3[0], out_ref["value"].float(), atol=1e-5, rtol=1e-5)
+
+    # 1b. K==1, n_legal==1 and K==1, n_legal==0 edge cases on upper_step (must record exact old_lp==0.0)
+    for n_leg_val in (1, 0):
+        edge_u = {k: v[:1].copy() for k, v in u_obs.items()}
+        edge_u["legal_action_id"] = edge_u["legal_action_id"][:, :1]
+        edge_u["legal_obj_idx"] = edge_u["legal_obj_idx"][:, :1]
+        edge_u["n_legal"] = np.array([n_leg_val], dtype=edge_u["n_legal"].dtype)
+        pg_e = runners.upper_step(edge_u, dev, use_bf16=False, return_val_probs=True)
+        assert pg_e is not None
+        assert int(pg_e[2, 0].item()) == 0
+        assert abs(float(pg_e[1, 0].item())) < 1e-6
+
+    # 2. Prefix sync (explicitly testing BOTH B==1 singleton creation and B>1) + Combat parity
+    _, versions, _, _, _ = env.get_phases_and_versions()
+    pbank_ref_1 = TeacherPrefixBank(8, dev)
+    pbank_fus_1 = TeacherPrefixBank(8, dev)
+    sl1 = c_slots_found[:1]
+    pbank_ref_1.sync_slots(env, model, sl1, versions, use_bf16=False, store_cpu=True)
+    runners.sync_prefix(pbank_fus_1, env, sl1, versions, use_bf16=False, store_cpu=True)
+    assert np.array_equal(pbank_fus_1.prefix_ref[sl1], pbank_ref_1.prefix_ref[sl1])
+    sub_c1 = {k: v[:1] for k, v in c_obs.items()}
+    out_c1_ref = model.forward_combat_prior(pbank_ref_1.gather_teacher(sl1), _to_device_dict(sub_c1, dev))
+    pg_c1 = runners.combat_step(pbank_fus_1, sl1, sub_c1, dev, use_bf16=False, return_val_probs=True)
+    assert pg_c1 is not None and pg_c1.shape == (3 + mcfg.value_n_bins, 1)
+    assert torch.allclose(pg_c1[0], out_c1_ref["value"].float(), atol=1e-5, rtol=1e-5)
+    assert torch.allclose(pg_c1[3:].T, out_c1_ref["value_probs"].float(), atol=1e-5, rtol=1e-5)
+    ch1 = pg_c1[2].long()
+    c1_lp_all = F.log_softmax(out_c1_ref["prior_logits"].float(), dim=-1)
+    assert torch.allclose(pg_c1[1], c1_lp_all.gather(1, ch1.unsqueeze(-1)).squeeze(-1), atol=1e-5, rtol=1e-5)
+
+    pbank_ref = TeacherPrefixBank(8, dev)
+    pbank_fus = TeacherPrefixBank(8, dev)
+    pbank_ref.sync_slots(env, model, c_slots_found, versions, use_bf16=False, store_cpu=True)
+    runners.sync_prefix(pbank_fus, env, c_slots_found, versions, use_bf16=False, store_cpu=True)
+    assert np.array_equal(pbank_fus.prefix_ref[c_slots_found], pbank_ref.prefix_ref[c_slots_found])
+
+    out_c_ref = model.forward_combat_prior(pbank_ref.gather_teacher(c_slots_found), _to_device_dict(c_obs, dev))
+    pg_c = runners.combat_step(pbank_fus, c_slots_found, c_obs, dev, use_bf16=False, return_val_probs=True)
+    assert pg_c is not None and pg_c.shape == (3 + mcfg.value_n_bins, len(c_slots_found))
+    assert torch.allclose(pg_c[0], out_c_ref["value"].float(), atol=1e-5, rtol=1e-5)
+    assert torch.allclose(pg_c[3:].T, out_c_ref["value_probs"].float(), atol=1e-5, rtol=1e-5)
+    ch_c = pg_c[2].long()
+    c_lp_all = F.log_softmax(out_c_ref["prior_logits"].float(), dim=-1)
+    assert torch.allclose(pg_c[1], c_lp_all.gather(1, ch_c.unsqueeze(-1)).squeeze(-1), atol=1e-5, rtol=1e-5)
+
+    # 2b. K==1, n_legal==1 and K==1, n_legal==0 edge cases on combat_step
+    for n_leg_val in (1, 0):
+        edge_c = {k: v[:1].copy() for k, v in c_obs.items()}
+        for lk in ("legal_verb", "legal_src", "legal_tgt", "legal_act_flt", "legal_action_id"):
+            if lk in edge_c:
+                edge_c[lk] = edge_c[lk][:, :1]
+        edge_c["n_legal"] = np.array([n_leg_val], dtype=edge_c["n_legal"].dtype)
+        pg_ce = runners.combat_step(pbank_fus_1, sl1, edge_c, dev, use_bf16=False, return_val_probs=True)
+        assert pg_ce is not None
+        assert int(pg_ce[2, 0].item()) == 0
+        assert abs(float(pg_ce[1, 0].item())) < 1e-6

@@ -27,6 +27,7 @@ SUPPORTED = {
     "616ff8991c8cf906db19107950d231d917105f69d4959d6adeb641b06cbf257b": "Sparse Tsallis q=2 (Gini) entropy bonus & AlphaDefect-style training-only combat outcome (win BCE + raw post-combat HP MSE) auxiliary head",
     "d5868308e902bc54174edc06d7008b148ba1aadb8dff12e124ae35a7a420d46d": "Pure-equivalence speedups (exit compact_map/prefetch, foreach grad norm/copy, value_probs reuse) & lossless env_replay slot expansion",
     "dedb5e1e4931fcd6061931301c42a377af12065aaa7a15fcaecde764f005c33d": "Lossless active token packing (s_tok, [b_tok, r_tok], r_tok) with zero-sync CPU upper bounds & endpoint-KL prefetch",
+    "863fa754bdcdfcc9915b5dfe42546563874f4d8e11ae26d412070c14c0846b1e": "20k+ env_sps pure-equivalence engine: FP32 14-step parallel MapDAG, fused C++-wrapper rollout runners, max-autotune training blocks, zero-skip obs flatten",
 }
 
 

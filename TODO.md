@@ -2,22 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-6fc49810-7b41-47c7-ad0c-17610869cfa7** · [用户留言](worklog/2026-12-11.md#user-6fc49810-7b41-47c7-ad0c-17610869cfa7)
-
-> 目前 mfu 有多少
-
-**USER-fbcb65b1-6e55-4069-a1fe-eab64fc6fb57** · [用户留言](worklog/2026-12-11.md#user-fbcb65b1-6e55-4069-a1fe-eab64fc6fb57)
-
-> 这种地方也没必要使用低精度计算（因为理论上地图所需计算次数比其他地方少很多）。其他地方也是类似的，信息变化频率最高的是战斗内信息 > 资源信息、血量信息 > 地图、boss 信息，应当根据信息变化频率来安排
-
-**USER-cfd1b262-1e7c-49d0-bb97-d8df43547133** · [用户留言](worklog/2026-12-11.md#user-cfd1b262-1e7c-49d0-bb97-d8df43547133)
-
-> map相关的部分在训练推进的时候变化应该很少才对吧，为什么会在地图编码上有大量耗时，这感觉不合理
-
-**USER-45906697-d928-4dee-b555-26214acd45ba** · [用户留言](worklog/2026-12-11.md#user-45906697-d928-4dee-b555-26214acd45ba)
-
-> env 和 horizon 不能随意调整；继续做效率优化，看一看能不能在上次 v43d 基础上做到 20k steps/sec
-
 （当前无待回复留言）
 
 ## 训练与工程待办
@@ -26,7 +10,7 @@
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**前主线 `v43d_qcap` 已于 `R5640 (1.022B)` 四卡留档收官并刷出全项目历史纪录：`EMA A2=205/256 (80.1% 首破 80%), A3=120/256 (46.9%), HW=44/256 (17.19% 历史新高), fl=47.15 (首破 47), p50=51, rew=3.6495`**；**按 `USER-cc5e3bf8` 完成 4 卡同数据战斗分桶 A/B〔B 反慢 `+0.081s (-0.49%)` 且显存 `+0.85G`，淘汰〕与第二顺位独立 MFU 实测〔`SPLIT_LONG +0.948s` 淘汰、`SHORT_ONLY -2.8%/+10.85G` 淘汰、无损 Active Token Packing `PACK_ONLY` 整轮提速 `+11.7% (16.821→15.061s / 17,406 env_sps)` 且显存反降 `-1.59G`、`combat -16.5%`，FP32 `<=5.05e-5`、BF16 梯度 `rel_l2=0.00538`；后期 `262k` 切 `512e×128h` 可达 `20.7k+ env_sps (+35%)`〕**，经 `gpt-6.2-astra` 审查闭环与 `74/74` 单测全绿合入主线；**现役新主线 `v44`（按 `USER-f2d4debc` 关闭 `combat_aux=0.0` 从头重训，100% 对齐 `v43 R1` `128e×128h/8k/2ep/LR1.5e-4/Tsallis q=2/ad_ladder_v1`，`PID=391060`，写 `/root/v43d_runs/stage2_ddp4_v44_ad_tsallis_nocaux_6L256_lr15_128e128h_8k_2ep` [`19 GiB` 可用]，公开监控站已切流 `poll_error=None`）稳跑过 `R039+`**：一幕稳态 `upd=2.7–2.9s`〔较 `v43` 快 ~`12%`〕、显存 `8.3–8.8 GiB`、关 `caux` 后 `gn` 降至 `0.52–0.65 (gc 0–6%)`、`R35–39` `fl=14.8–15.3, a1=35–46`） | **北极星目标（下轮 50m 验收 `v44 R240 [15.7M]` 与 `R480 [31.5M]` 冻评，直接对照 `v43 R240 [EMA 27.64/A2=21]` 与 `R480 [EMA 32.12/A2=53]` 验证关 `combat_aux` 净效应）**：若 `v44` 推进顺利，后期扩容至 `262k` 时直接切 `512e×128h` 释放 `>20.7k env_sps`；请用户择机确认清理 `/root/autodl-tmp` 旧目录（`sts-rl-2-v22 11G` / `bj4-wave-wmt 8.1G` / 旧 `v41b 9.9G`）。[20:33 BJT 回复 USER-cc5e3bf8 & USER-f2d4debc：4 卡分桶 A/B、第二顺位 MFU 实测、无损 Token 打包上线与 v44 开跑](worklog/2026-12-11.md#reply-user-cc5e3bf8-f2d4debc-mfu-ab-packing-v44-launch) · [19:10 BJT v43d_qcap 破 1.0B 步](worklog/2026-12-11.md#patrol-1910-v43d-qcap-1b-steps-r5460-ns-hw41-ema-a3-120-r5580-fl4673-a2-204) | 参照训练期允许按用户指令对照验证组件（如 `v44` 关闭 `combat_aux` 单变量消融），所有版本均保持独立种子 256 局严格原版规则冻结评测（`eval_seed=900000000001`）。 |
+| 零搜索 Pure-RL 高水平 A20H Baseline 自主攻关（**前主线 `v43d_qcap` 留档 `R5640 (1.022B)` 全项目最高纪录：`EMA A2=205/256 (80.1%), A3=120 (46.9%), HW=44 (17.19%), fl=47.15, p50=51, rew=3.6495`**；**按 `USER-45906697 / cfd1b262 / fbcb65b1 / 6fc49810` 完成第二轮纯等价 MFU 攻关并合入主线**：严格不动 `256e×256h = 262,144` 步/轮，经全 `FP32` 14 步并行 `FusedMapDAG14`（较原 28 步快 `3.11×`、较 BF16 快 `1.80×`）+ 单图融合采样 `_Stage2FusedRolloutRunners` + 按图隔离 `cpp_wrapper` / `max_autotune` + 零跳过 `_flatten_obs_dicts`，4×RTX 5090 生产 3 轮实测达 **`12.181s = 21,520 env_sps`（峰值 `21,812 env_sps`、`col=3.119s / upd=9.062s`、整轮 MFU `~12.9–13.1%`〔采样 `~5.3–6.2%` / 更新 `~15.3–16.6%`〕、显存反降 `-2.04G` 至 `12.25 GiB`、零 Dynamo 重编译）**，较原 `v43d` 提速 **`+38.1%～+40.5%`**，过 `gpt-6.2-astra` (`session 01a26574`) 审查与 `77/77` 单测全绿；**现役主线 `v44`（`caux=0.0` 单变量消融，`128e×128h/8k/2ep`）已落盘 `R240`〔`NS A1=69.1%, A2=19, fl=24.90 \| EMA A1=71.9%, A2=12, fl=25.67`，暂落后 `v43 R240 EMA 27.64` `-1.97 fl`〕，并经 `stage2_launch PASS` 用新版 `21.5k` 引擎无损续跑 `R241+`（`PID=633894 / torchrun 633895`，`/` 余 `26 GiB`）**） | **北极星目标（下轮 50m 巡检核查 `v44` 新引擎稳态轮时并验收 `R480 [31.5M]` / `R720 [47.2M]` 冻评，直接对照 `v43 R480 [EMA 32.12/A2=53]` 验证关闭 `combat_aux` 净效应）**：后期 `v44` 扩容至 `262k`（`256e×256h`）即可直接以 **`21.5k+ env_sps`** 推进；请用户择机确认清理 `/root/autodl-tmp` 旧目录（`sts-rl-2-v22 11G` / `bj4-wave-wmt 8.1G` / 旧 `v41b 9.9G`）。[22:40 BJT 回复 USER-45906697/cfd1b262/fbcb65b1/6fc49810：不动 env/horizon 实测破 21,520 env_sps（MFU ~13%）、全 FP32 MapDAG 与 v44 无损续跑](worklog/2026-12-11.md#reply-user-45906697-cfd1b262-fbcb65b1-6fc49810-20k-sps-mfu) · [20:33 BJT 无损 Active Token Packing](worklog/2026-12-11.md#reply-user-cc5e3bf8-f2d4debc-mfu-ab-packing-v44-launch) | 参照训练期允许按用户指令对照验证组件（如 `v44` 关闭 `combat_aux` 单变量消融），所有版本均保持独立种子 256 局严格原版规则冻结评测（`eval_seed=900000000001`）。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |

@@ -170,36 +170,61 @@ class MapDAGEncoderV2(nn.Module):
 
     def forward(self, map_room: torch.Tensor, map_flt: torch.Tensor) -> torch.Tensor:
         # map_room: [B, 105], map_flt: [B, 105, 17]
-        B = map_room.shape[0]
-        r_emb = self.room_emb(map_room.long().clamp(0, C.ROOM_VOCAB - 1))
-        node_scalars = torch.cat([map_flt[..., :5], map_flt[..., 12:17]], dim=-1)
-        active = (map_room > 0).to(map_flt.dtype).unsqueeze(-1)  # [B, 105, 1]
-        base = (self.node_in(torch.cat([r_emb, node_scalars], dim=-1)) * active).view(B, 15, 7, self.dh)
-        edges = map_flt[..., 5:12].view(B, 15, 7, 7).to(base.dtype)
-        active_grid = active.view(B, 15, 7, 1).to(base.dtype)
+        # Keep MapDAGEncoderV2 out of BF16 autocast on both CUDA and CPU (USER-fbcb65b1):
+        # avoids 14-step cast churn while fusing upward (13->0) and downward (0->13) sweeps.
+        dev_type = "cuda" if map_room.is_cuda else "cpu"
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            B = map_room.shape[0]
+            dh = self.dh
+            r_emb = self.room_emb(map_room.long().clamp(0, C.ROOM_VOCAB - 1))
+            node_scalars = torch.cat([map_flt[..., :5], map_flt[..., 12:17]], dim=-1).float()
+            node_out = self.node_in(torch.cat([r_emb, node_scalars], dim=-1))
+            dt = node_out.dtype
+            active = (map_room > 0).to(dt).unsqueeze(-1)  # [B, 105, 1]
+            base = (node_out * active).view(B, 15, 7, dh)
+            edges = map_flt[..., 5:12].view(B, 15, 7, 7).to(dt)
+            active_grid = active.view(B, 15, 7, 1)
 
-        # Reverse topological pass: row 14 -> 0
-        fut_rows: list[torch.Tensor] = [base[:, 14]]
-        for row in range(13, -1, -1):
-            deg = edges[:, row].sum(dim=-1, keepdim=True).clamp_min(1.0)
-            child = torch.bmm(edges[:, row], fut_rows[-1]) / deg
-            h = self.up_norm(F.silu(self.up_upd(torch.cat([base[:, row], self.up_msg(child)], dim=-1))))
-            fut_rows.append((base[:, row] + h) * active_grid[:, row])
-        fut_rows.reverse()
-        future = torch.stack(fut_rows, dim=1)
+            e_up = edges / edges.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            e_t = edges.transpose(2, 3)
+            e_dn = e_t / e_t.sum(dim=-1, keepdim=True).clamp_min(1.0)
 
-        # Forward reachability pass: row 0 -> 14
-        dn_rows: list[torch.Tensor] = [base[:, 0]]
-        for row in range(14):
-            e_t = edges[:, row].transpose(1, 2)
-            deg_in = e_t.sum(dim=-1, keepdim=True).clamp_min(1.0)
-            parent = torch.bmm(e_t, dn_rows[-1]) / deg_in
-            h = self.dn_norm(F.silu(self.dn_upd(torch.cat([base[:, row + 1], self.dn_msg(parent)], dim=-1))))
-            dn_rows.append((base[:, row + 1] + h) * active_grid[:, row + 1])
-        down = torch.stack(dn_rows, dim=1)
+            w_up_base = self.up_upd.weight[:, :dh].to(dt)
+            w_up_msg = self.up_upd.weight[:, dh:].to(dt) @ self.up_msg.weight.to(dt)
+            b_up = self.up_upd.bias.to(dt) if self.up_upd.bias is not None else None
+            base_up = F.linear(base, w_up_base, b_up)
 
-        merged = torch.cat([base, future, down], dim=-1).view(B, 105, self.dh * 3)
-        return self.out_proj(merged) * active.to(merged.dtype)
+            w_dn_base = self.dn_upd.weight[:, :dh].to(dt)
+            w_dn_msg = self.dn_upd.weight[:, dh:].to(dt) @ self.dn_msg.weight.to(dt)
+            b_dn = self.dn_upd.bias.to(dt) if self.dn_upd.bias is not None else None
+            base_dn = F.linear(base, w_dn_base, b_dn)
+
+            w_msg_both = torch.stack([w_up_msg.t(), w_dn_msg.t()], dim=0)  # [2, dh, dh]
+            nw_both = torch.stack([self.up_norm.weight.to(dt), self.dn_norm.weight.to(dt)], dim=0).view(2, 1, 1, dh)
+            eps = self.up_norm.eps
+
+            fut_rows: list[torch.Tensor] = [base[:, 14]] * 15
+            dn_rows: list[torch.Tensor] = [base[:, 0]] * 15
+            cur = torch.stack([base[:, 14], base[:, 0]], dim=0)  # [2, B, 7, dh]
+            for k in range(14):
+                r_up = 13 - k
+                r_dn = k + 1
+                e_step = torch.stack([e_up[:, r_up], e_dn[:, k]], dim=0).reshape(2 * B, 7, 7)
+                agg = torch.bmm(e_step, cur.reshape(2 * B, 7, dh)).view(2, B * 7, dh)
+                msg = torch.bmm(agg, w_msg_both).view(2, B, 7, dh)
+                b_proj = torch.stack([base_up[:, r_up], base_dn[:, r_dn]], dim=0)
+                pre = F.silu(b_proj + msg)
+                h = F.rms_norm(pre, (dh,), None, eps).to(dt) * nw_both
+                b_cur = torch.stack([base[:, r_up], base[:, r_dn]], dim=0)
+                a_cur = torch.stack([active_grid[:, r_up], active_grid[:, r_dn]], dim=0)
+                cur = (b_cur + h) * a_cur
+                fut_rows[r_up] = cur[0]
+                dn_rows[r_dn] = cur[1]
+            future = torch.stack(fut_rows, dim=1)
+            down = torch.stack(dn_rows, dim=1)
+
+            merged = torch.cat([base, future, down], dim=-1).view(B, 105, dh * 3)
+            return self.out_proj(merged) * active
 
 
 def _pack_active_tokens(
@@ -282,10 +307,11 @@ def _apply_clean_embed_and_proj_init(
             nn.init.zeros_(lin.bias)
 
 
-def _make_safe_mask(allow: torch.Tensor) -> torch.Tensor:
+def _make_safe_mask(allow: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     """Guarantee every query row attends to at least key 0 (prevents all-False NaN in SDPA)."""
     # allow: [B, 1, Q, K] bool
-    allow = allow.clone()
+    if not inplace:
+        allow = allow.clone()
     allow[:, :, :, 0] = True
     return allow
 
@@ -859,7 +885,7 @@ class TeacherV2(nn.Module):
         key_valid = torch.cat([prefix.s_valid, r_valid, v_valid], dim=1)  # [B, S+R+1]
         allow = key_valid[:, None, None, :].expand(B, 1, Q, S + Q).clone()
         allow[:, :, :R, S + R] = False  # R does not attend to value_token
-        allow = _make_safe_mask(allow)
+        allow = _make_safe_mask(allow, inplace=True)
 
         if self.training:
             comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
@@ -1113,7 +1139,7 @@ class TeacherV2(nn.Module):
         causal[S + R + O + K :, S + R + O : S + R + O + K] = False
 
         allow = causal[None, None, :, :] & all_valid[:, None, None, :]
-        allow = _make_safe_mask(allow)
+        allow = _make_safe_mask(allow, inplace=True)
 
         if self.training:
             comp_ub = self.__dict__.get("_compiled_train_upper_blocks")
@@ -1423,7 +1449,7 @@ class TeacherV2(nn.Module):
         causal = q_blk.unsqueeze(1) >= k_blk.unsqueeze(0)
         causal[NBR + K :, S + NBR : S + NBR + K] = False  # V never sees A!
         allow = causal[None, None, :, :] & key_valid[:, None, None, :]
-        allow = _make_safe_mask(allow)
+        allow = _make_safe_mask(allow, inplace=True)
 
         if self.training:
             comp_cb = self.__dict__.get("_compiled_train_combat_blocks")
@@ -1570,7 +1596,10 @@ class TeacherV2(nn.Module):
         # Work around PyTorch 2.8 Inductor tiling_utils.analyze_memory_coalescing PowByNatural assertion crash
         if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
             _inductor_cfg.triton.coalesce_tiling_analysis = False
-        comp_opts = {"shape_padding": False}
+        is_cuda = any(p.is_cuda for p in self.parameters())
+        comp_opts: dict[str, object] = {"shape_padding": False}
+        if is_cuda and hasattr(_inductor_cfg, "cpp_wrapper"):
+            comp_opts["cpp_wrapper"] = True
         n = len(self.blocks)
 
         def _prefix_blocks(x: torch.Tensor, allow: torch.Tensor):
@@ -1628,7 +1657,13 @@ class TeacherV2(nn.Module):
         _dynamo.config.cache_size_limit = max(128, int(_dynamo.config.cache_size_limit))
         if hasattr(_inductor_cfg.triton, "coalesce_tiling_analysis"):
             _inductor_cfg.triton.coalesce_tiling_analysis = False
-        comp_opts = {"shape_padding": False}
+        is_cuda = any(p.is_cuda for p in self.parameters())
+        comp_opts: dict[str, object] = {"shape_padding": False}
+        if is_cuda and hasattr(_inductor_cfg, "cpp_wrapper"):
+            comp_opts["cpp_wrapper"] = True
+        block_opts: dict[str, object] = dict(comp_opts)
+        if is_cuda:
+            block_opts["max_autotune"] = True
         n = len(self.blocks)
 
         def _prefix_blocks(x: torch.Tensor, allow: torch.Tensor):
@@ -1659,13 +1694,13 @@ class TeacherV2(nn.Module):
             self.map_dag, dynamic=True, options=comp_opts,
         )
         self.__dict__["_compiled_train_prefix_blocks"] = torch.compile(
-            _prefix_blocks, dynamic=True, options=comp_opts,
+            _prefix_blocks, dynamic=True, options=block_opts,
         )
         self.__dict__["_compiled_train_upper_blocks"] = torch.compile(
-            _upper_blocks, dynamic=True, options=comp_opts,
+            _upper_blocks, dynamic=True, options=block_opts,
         )
         self.__dict__["_compiled_train_combat_blocks"] = torch.compile(
-            _combat_blocks, dynamic=True, options=comp_opts,
+            _combat_blocks, dynamic=True, options=block_opts,
         )
         self.__dict__["_compiled_train_fusion_blocks"] = torch.compile(
             _fusion_blocks, dynamic=True, options=comp_opts,
