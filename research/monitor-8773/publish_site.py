@@ -1,8 +1,11 @@
 """Publish sanitized 8773 metrics from Bigfish to the public training Site."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import gzip
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -19,6 +22,45 @@ ACCESS = Path.home() / ".config/sts-training-metrics/access.json"
 STATE = Path("/var/lib/sts-training-metrics/snapshot")
 HISTORY = STATE.parent / "history-cache"
 HOST = "BJ4-5090"
+
+
+@contextmanager
+def cache_lock(*, exclusive: bool):
+    lock_path = HISTORY.parent / ".history-cache.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def write_live_curves_atomic(out_dir: Path, curves: dict) -> bytes:
+    """Atomically write curves.json + manifest.json without rewriting unchanged trajectories."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(curves, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    tmp = out_dir / "curves.json.tmp"
+    tmp.write_bytes(raw)
+    os.replace(tmp, out_dir / "curves.json")
+    manifest = {
+        "updated_at": curves.get("updated_at"),
+        "default_monitor_run": curves.get("default_monitor_run"),
+        "runs": [
+            {
+                "run_id": r["run_id"],
+                "label": r.get("label"),
+                "state": (r.get("training_activity") or {}).get("state"),
+                "rounds": len(r.get("rows") or []),
+                "inventory_available": bool(r.get("inventory_available")),
+            }
+            for r in [curves, *curves.get("comparisons", [])]
+        ],
+    }
+    mtmp = out_dir / "manifest.json.tmp"
+    mtmp.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+    os.replace(mtmp, out_dir / "manifest.json")
+    return raw
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -68,16 +110,24 @@ def read_previous(root):
 
 def refresh(*, live=False):
     specs = monitor.DEFAULT_BEIJING_RUNS
-    root = HISTORY if (HISTORY / "curves.json").exists() else STATE
-    previous, inventories = read_previous(root)
+    with cache_lock(exclusive=False):
+        root = HISTORY if (HISTORY / "curves.json").exists() else STATE
+        previous, inventories = read_previous(root)
     if live and not previous:
         raise RuntimeError("Run --history first to seed the comparison cache")
     projected = []
     available = {}
     starts = {}
-    if not live and any(not previous.get(s["run_id"], {}).get("training_start_bjt") for s in specs):
-        starts = monitor._detect_start_epoch_remote(HOST, monitor.DEFAULT_BJ4_SSH_CONFIG, specs[0]["python"],
-                                                    [s["directory"] for s in specs])
+    missing_start_dirs = [
+        s["directory"]
+        for idx, s in enumerate(specs)
+        if not previous.get(s["run_id"], {}).get("training_start_bjt")
+        and (not live or idx == 0 or previous.get(s["run_id"], {}).get("training_activity", {}).get("state") == "running")
+    ]
+    if missing_start_dirs:
+        starts = monitor._detect_start_epoch_remote(
+            HOST, monitor.DEFAULT_BJ4_SSH_CONFIG, specs[0]["python"], missing_start_dirs
+        )
     for idx, spec in enumerate(specs):
         rid = spec["run_id"]
         old = previous.get(rid, {})
@@ -156,7 +206,10 @@ def main():
     start = time.monotonic()
     access = json.loads(ACCESS.read_text())
     if args.existing:
-        _, inventories = read_previous(STATE)
+        with cache_lock(exclusive=False):
+            _, state_invs = read_previous(STATE)
+            _, hist_invs = read_previous(HISTORY) if (HISTORY / "curves.json").exists() else ({}, {})
+            inventories = {**state_invs, **hist_invs}
         curves = json.loads((STATE / "curves.json").read_text())
         for rid, inv in inventories.items():
             if (inv.get("catalog") or {}).get("catalog_version") != CATALOG_VERSION:
@@ -166,13 +219,19 @@ def main():
     else:
         curves, inventories = refresh(live=args.live)
     collected = time.monotonic()
-    if not args.live:
-        upload_inventories(inventories, access, force=args.existing)
-    root = HISTORY if args.history else STATE
-    monitor.write_bundle_atomic(root, curves, inventories)
+    raw = None
+    if args.live:
+        raw = write_live_curves_atomic(STATE, curves)
+    else:
+        with cache_lock(exclusive=True):
+            upload_inventories(inventories, access, force=args.existing)
+            root = HISTORY if args.history else STATE
+            monitor.write_bundle_atomic(root, curves, inventories)
+            if not args.history:
+                raw = (root / "curves.json").read_bytes()
     ready = time.monotonic()
     if not args.history:
-        upload("/api/monitor/curves", curves["run_id"], (root / "curves.json").read_bytes(), access)
+        upload("/api/monitor/curves", curves["run_id"], raw, access)
     print("Cached" if args.history else "Published", curves["run_id"], "R" + str(curves["rows"][-1]["rollout_round"]),
           "collected", curves["training_activity"]["checked_at"], "inventories", len(inventories),
           f"collect_s={collected-start:.2f} prepare_s={ready-collected:.2f} publish_s={time.monotonic()-ready:.2f}",

@@ -109,3 +109,26 @@ class SiteTests(unittest.TestCase):
                 site.main()
         upload.assert_not_called()
         self.assertEqual(json.loads((site.STATE / "curves.json").read_bytes()), self.cache)
+
+    def test_live_detects_start_bjt_for_new_primary_run_and_skips_trajectory_rewrite(self):
+        traj_path = site.STATE / "trajectories" / "parent.json"
+        before_stat = traj_path.stat()
+        new_specs = (
+            dict(run_id="brand_new", directory="brand_new", python="python3"),
+            dict(run_id="current", parent_run_id="parent", directory="current", python="python3"),
+            dict(run_id="parent", directory="parent", python="python3"),
+        )
+        new_run = run("brand_new", 1, True)
+        new_run["training_start_bjt"] = "2026-12-12T19:00"
+        with patch.object(monitor, "DEFAULT_BEIJING_RUNS", new_specs), \
+             patch.object(monitor, "_detect_start_epoch_remote", return_value={"brand_new": 1797073200.0}) as detect, \
+             patch.object(monitor, "fetch_beijing_run", return_value=new_run) as fetch, \
+             patch.object(site, "upload") as upload, patch("sys.argv", ["publish", "--live"]):
+            site.main()
+        detect.assert_called_once()
+        self.assertEqual(detect.call_args.args[3], ["brand_new"])
+        self.assertEqual(fetch.call_args.kwargs["start_bjt"], "2026-12-12T19:00")
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.args[1], "brand_new")
+        after_stat = traj_path.stat()
+        self.assertEqual((after_stat.st_ino, after_stat.st_mtime_ns), (before_stat.st_ino, before_stat.st_mtime_ns))
