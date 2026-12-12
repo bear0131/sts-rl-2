@@ -636,6 +636,42 @@ def fetch_beijing_run(
     return projected
 
 
+def _sample_inventory_rows(all_rows: list[dict], max_rows: int) -> list[dict]:
+    """Select up to max_rows with balanced live & completed quotas (wins & high floors first)."""
+    if max_rows <= 0 or not all_rows:
+        return []
+    live = sorted(
+        (r for r in all_rows if not r.get("terminal")),
+        key=lambda r: (-(r.get("floor") or 0), r.get("rank", 0), r.get("slot", 0)),
+    )
+    completed = sorted(
+        (r for r in all_rows if r.get("terminal")),
+        key=lambda r: (
+            r.get("result") != "won",
+            -(r.get("floor") or 0),
+            -(r.get("finished_at") or 0.0),
+            r.get("rank", 0),
+            r.get("slot", 0),
+        ),
+    )
+    if not completed:
+        return live[:max_rows]
+    if not live:
+        return completed[:max_rows]
+    live_quota = max_rows // 2
+    term_quota = max_rows - live_quota
+    take_live = min(len(live), live_quota)
+    take_term = min(len(completed), term_quota)
+    rem = max_rows - take_live - take_term
+    if rem > 0:
+        extra_live = min(len(live) - take_live, rem)
+        take_live += extra_live
+        rem -= extra_live
+    if rem > 0:
+        take_term += min(len(completed) - take_term, rem)
+    return live[:take_live] + completed[:take_term]
+
+
 def fetch_beijing_inventory(
     run_spec: dict,
     projected: dict,
@@ -680,11 +716,10 @@ def fetch_beijing_inventory(
     all_rows = data["rows"]
     means = inventory_means(all_rows)
     saved_row.update({"v2/inventory_" + k: v for k, v in means.items()})
-    # Sort so highest-floor & live runs appear first, then cap row count for fast web loading
-    sampled = sorted(
-        all_rows,
-        key=lambda r: (bool(r.get("terminal")), -(r.get("floor") or 0), r.get("rank", 0), r.get("slot", 0)),
-    )[:max_rows]
+    sampled = _sample_inventory_rows(all_rows, max_rows)
+    total_terminal = sum(1 for r in all_rows if r.get("terminal"))
+    total_live = len(all_rows) - total_terminal
+    sampled_terminal = sum(1 for r in sampled if r.get("terminal"))
     now = time.time()
     return sanitize_public_payload(
         {
@@ -701,8 +736,10 @@ def fetch_beijing_inventory(
             "complete": True,
             "last_complete_round": saved,
             "total_snapshot_slots": len(all_rows),
+            "total_live_slots": total_live,
+            "total_terminal_slots": total_terminal,
             "rows": sampled,
-            "terminal_count": sum(1 for r in all_rows if r.get("terminal")),
+            "terminal_count": sampled_terminal,
             "checkpoint_snapshot": True,
             "stale": not any(bool(r.get("alive")) for r in ranks),
             "catalog": build_inventory_catalog(sampled, data.get("catalog")),

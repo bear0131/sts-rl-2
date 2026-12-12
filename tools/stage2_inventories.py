@@ -15,6 +15,37 @@ else:
     from v2_trajectories import catalog
 
 
+def collect_checkpoint_inventory_rows(env, round_notable=None, *, max_notable=64):
+    """Collect bounded per-rank live + latest-completed + capped notable inventory rows for checkpointing."""
+    base_rows = list(env.inventory_rows())
+    extra_notable = list(round_notable or [])
+    if extra_notable and max_notable > 0:
+        extra_notable.sort(
+            key=lambda r: (
+                r.get("result") != "won",
+                -(int(r.get("floor") or 0)),
+                -(float(r.get("finished_at") or 0.0)),
+                int(r.get("slot") or 0),
+            )
+        )
+        extra_notable = extra_notable[:max_notable]
+    elif max_notable <= 0:
+        extra_notable = []
+    has_slot_info = hasattr(env, "slot_info")
+    unique = {}
+    for row in base_rows + extra_notable:
+        item = dict(row)
+        item.pop("action_history", None)
+        is_term = bool(item.get("terminal"))
+        slot = int(item["slot"])
+        if not is_term and "keys" not in item and has_slot_info:
+            info = env.slot_info(slot)
+            item["keys"] = int(info.get("red_key", 0)) + int(info.get("green_key", 0)) + int(info.get("blue_key", 0))
+        key = (is_term, slot, str(item["seed"]), item.get("finished_at") if is_term else None)
+        unique[key] = item
+    return list(unique.values())
+
+
 def read_checkpoint_inventories(directory, number, world, expected_inode=None):
     from pathlib import Path
     import torch

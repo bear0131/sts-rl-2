@@ -245,8 +245,14 @@ def handle(handler, config, template):
  if(value.checkpoint_snapshot && !value.stale && !value.error){
    const node=$('notice');
    node.className='';
-   node.textContent='第 '+value.rollout_round+' 轮四卡存档 · '+(value.rows.length-value.terminal_count).toLocaleString()+' 个在途局面。'+
-     (value.terminal_count ? '另有 '+value.terminal_count.toLocaleString()+' 条已结束对局快照。' : '本次存档未记录结束局的最终卡组和遗物。');
+   const shownTerm=value.rows.filter(r=>r.terminal).length;
+   const shownLive=Math.max(0,value.rows.length-shownTerm);
+   const totalLive=value.total_live_slots ?? shownLive;
+   const totalTerm=value.total_terminal_slots ?? (value.terminal_count ?? shownTerm);
+   const liveTxt=totalLive>shownLive?(shownLive.toLocaleString()+'/'+totalLive.toLocaleString()):shownLive.toLocaleString();
+   const termTxt=totalTerm>shownTerm?(shownTerm.toLocaleString()+'/'+totalTerm.toLocaleString()):shownTerm.toLocaleString();
+   node.textContent='第 '+value.rollout_round+' 轮四卡存档 · '+liveTxt+' 个在途局面。'+
+     (totalTerm ? '另有 '+termTxt+' 条已结束对局快照（胜局与高楼层优先）。' : '本次存档未记录结束局的最终卡组和遗物。');
    return;
  }
  if(value.complete===false&&!value.error){

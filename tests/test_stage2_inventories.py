@@ -53,3 +53,35 @@ class Stage2InventoriesTest(unittest.TestCase):
         state = dict(run_id="pure", ranks=[dict(saved_round=10)] * 4)
         previous = dict(run_id="pure", rollout_round=10, checkpoints={"10":{"slots":3072}})
         self.assertIs(publish_inventory({"v2_comparison": {}}, state, previous), previous)
+
+    def test_collect_checkpoint_inventory_rows_bounds_notable_strips_history_and_sets_keys(self):
+        from tools.stage2_inventories import collect_checkpoint_inventory_rows
+
+        live = dict(slot=0, seed="101", terminal=False, actions=12, floor=15,
+                    deck=[["Strike_R", 0]], relics=["Burning Blood"], action_history=[1, 2])
+        last_done = dict(slot=0, seed="99", terminal=True, actions=200, floor=32, result="lost",
+                         finished_at=10.0, deck=[["Strike_R", 0]], relics=["Burning Blood"])
+        notable = [
+            dict(slot=0, seed=str(200 + i), terminal=True, actions=300, floor=50 + (i % 6),
+                 result="won" if i == 3 else "lost", finished_at=20.0 + i,
+                 deck=[["Strike_R", 1]], relics=["Burning Blood"], action_history=[3, 4, 5])
+            for i in range(5)
+        ]
+
+        class FakeEnv:
+            def inventory_rows(self):
+                return [live, last_done]
+
+            def slot_info(self, slot):
+                return {"red_key": 1, "green_key": 0, "blue_key": 1}
+
+        rows = collect_checkpoint_inventory_rows(FakeEnv(), notable, max_notable=2)
+        live_rows = [r for r in rows if not r["terminal"]]
+        term_rows = [r for r in rows if r["terminal"]]
+        self.assertEqual(len(live_rows), 1)
+        self.assertEqual(live_rows[0]["keys"], 2)
+        self.assertNotIn("action_history", live_rows[0])
+        # 1 last_completed + capped 2 notable (won must be kept!)
+        self.assertEqual(len(term_rows), 3)
+        self.assertTrue(all("action_history" not in r for r in term_rows))
+        self.assertEqual(sum(1 for r in term_rows if r["result"] == "won"), 1)

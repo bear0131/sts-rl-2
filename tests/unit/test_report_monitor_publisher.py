@@ -474,6 +474,70 @@ class TestReportMonitorPublisher(unittest.TestCase):
         self.assertEqual(projected["rows"][1]["v2/inventory_slots"], 1)
         self.assertEqual(projected["rows"][1]["v2/inventory_floor"], 35.0)
 
+    def test_fetch_beijing_inventory_preserves_completed_rows_and_accurate_counts(self) -> None:
+        from unittest import mock
+        from tools.report_monitor_publisher import fetch_beijing_inventory
+
+        spec = {
+            "run_id": "v22_test",
+            "directory": "/tmp/fake_v22",
+            "python": "/usr/bin/python3",
+            "native_dir": "/tmp/build",
+        }
+        projected = {
+            "run_id": "v22_test",
+            "label": "v22",
+            "ascension": 20,
+            "ranks": [{"rank": i, "alive": False, "saved_round": 1200} for i in range(4)],
+            "rows": [{"rollout_round": 1200, "global_timesteps": 1000000}],
+        }
+        live_rows = [
+            {"rank": 0, "slot": i, "floor": 10 + i, "hp": 50, "max_hp": 80, "gold": 100,
+             "keys": 1, "current_return": 0.0, "actions": 50, "terminal": False,
+             "result": "running", "deck": [["Strike_R", 0]], "relics": ["Burning Blood"]}
+            for i in range(10)
+        ]
+        term_rows = [
+            {"rank": 0, "slot": i, "floor": 20 + i, "hp": 0, "max_hp": 80, "gold": 10,
+             "actions": 100, "terminal": True, "result": "lost", "finished_at": 100.0 + i,
+             "deck": [["Strike_R", 0]], "relics": ["Burning Blood"]}
+            for i in range(8)
+        ] + [
+            {"rank": 1, "slot": 0, "floor": 56, "hp": 42, "max_hp": 80, "gold": 99,
+             "actions": 300, "terminal": True, "result": "won", "finished_at": 200.0,
+             "deck": [["Strike_R", 1]], "relics": ["Burning Blood"]},
+            {"rank": 2, "slot": 0, "floor": 56, "hp": 11, "max_hp": 80, "gold": 88,
+             "actions": 310, "terminal": True, "result": "won", "finished_at": 150.0,
+             "deck": [["Strike_R", 1]], "relics": ["Burning Blood"]},
+        ]
+        fake_inv = {
+            "captured_at": 1796780000.0,
+            "rows": live_rows + term_rows,
+            "catalog": {"cards": {}, "relics": {}},
+        }
+        fake_proc = mock.Mock(
+            returncode=0,
+            stdout=gzip.compress(json.dumps(fake_inv).encode("utf-8")),
+        )
+        with mock.patch("tools.report_monitor_publisher.subprocess.run", return_value=fake_proc):
+            inv = fetch_beijing_inventory(spec, projected, max_rows=8)
+        self.assertIsNotNone(inv)
+        assert inv is not None
+        rows = inv["rows"]
+        live_out = [r for r in rows if not r.get("terminal")]
+        term_out = [r for r in rows if r.get("terminal")]
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(live_out), 4)
+        self.assertEqual(len(term_out), 4)
+        self.assertEqual(inv["terminal_count"], 4)
+        self.assertEqual(inv["total_live_slots"], 10)
+        self.assertEqual(inv["total_terminal_slots"], 10)
+        self.assertEqual(inv["total_snapshot_slots"], 20)
+        # Wins must be ranked ahead of losses in completed rows, then highest floors
+        self.assertEqual([r["result"] for r in term_out[:2]], ["won", "won"])
+        self.assertEqual([r["floor"] for r in term_out[2:]], [27, 26])
+        self.assertEqual([r["floor"] for r in live_out], [19, 18, 17, 16])
+
 
 if __name__ == "__main__":
     unittest.main()

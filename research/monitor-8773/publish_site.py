@@ -155,9 +155,12 @@ def refresh(*, live=False):
         saved = min((r.get("saved_round", 0) for r in run["ranks"]), default=0)
         if inv and inv["rollout_round"] > saved:
             inv = None
-        if not live and saved and (not inv or inv["rollout_round"] != saved):
+        inv_terminal_mismatch = bool(
+            inv and inv.get("terminal_count", 0) != sum(1 for r in (inv.get("rows") or []) if r.get("terminal"))
+        )
+        if not live and saved and (not inv or inv["rollout_round"] != saved or inv_terminal_mismatch):
             try:
-                current = monitor.fetch_beijing_inventory(spec, run, host_alias=HOST, ssh_config=monitor.DEFAULT_BJ4_SSH_CONFIG, max_rows=64)
+                current = monitor.fetch_beijing_inventory(spec, run, host_alias=HOST, ssh_config=monitor.DEFAULT_BJ4_SSH_CONFIG, max_rows=128)
                 inv = current or inv
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
                 print(f"{rid}: inventory unavailable ({type(error).__name__})", flush=True)

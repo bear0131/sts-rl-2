@@ -5580,6 +5580,17 @@ class IntermediateRewardAnnealer:
                     setattr(self, ema_key, float(min(1.0, max(0.0, fval))))
 
 
+def _collect_checkpoint_inventory_rows(
+    env: Any,
+    round_notable: list[dict[str, Any]] | None = None,
+    *,
+    max_notable: int = 64,
+) -> list[dict[str, Any]]:
+    from tools.stage2_inventories import collect_checkpoint_inventory_rows
+
+    return collect_checkpoint_inventory_rows(env, round_notable, max_notable=max_notable)
+
+
 def _expand_env_replay_state(
     loaded_env_replay: dict[str, Any],
     env: Any,
@@ -6704,6 +6715,9 @@ def main() -> None:
             reward_config=rcfg,
             character="ironclad",
         )
+        capture_inventory = args.w_max == 0 and hasattr(env, "enable_inventory")
+        if capture_inventory:
+            env.enable_inventory()
         mid_start_active = float(args.mid_start_frac) > 0.0
         if mid_start_active:
             if not hasattr(env, "configure_mid_start"):
@@ -7854,9 +7868,19 @@ def main() -> None:
                     env.set_reward_config(annealer.build_reward_config(base_reward_settings))
 
             wmt_records.clear()
+            round_notable_inventories = (
+                env.drain_notable_inventories()
+                if (capture_inventory and hasattr(env, "drain_notable_inventories"))
+                else []
+            )
             if do_save:
                 # Lossless per-rank checkpoint (includes optimizer states, RNGs, nonce, + in-flight env_replay)
                 env_replay = env.get_replay_state() if hasattr(env, "get_replay_state") else None
+                inventory_rows = (
+                    _collect_checkpoint_inventory_rows(env, round_notable_inventories, max_notable=64)
+                    if capture_inventory
+                    else None
+                )
                 rank_ckpt_tmp = os.path.join(rank_dir, f"stage2_r{r:03d}.pt.tmp")
                 rank_ckpt = os.path.join(rank_dir, f"stage2_r{r:03d}.pt")
                 torch.save(
@@ -7887,6 +7911,7 @@ def main() -> None:
                         "opt_wmt": opt_wmt.state_dict(),
                         "eta": eta,
                         "env_replay": env_replay,
+                        "inventory_rows": inventory_rows,
                         "torch_rng": torch.get_rng_state().cpu(),
                         "cuda_rng": torch.cuda.get_rng_state(device).cpu() if device.type == "cuda" else None,
                         "np_rng": rng_np.bit_generator.state,
