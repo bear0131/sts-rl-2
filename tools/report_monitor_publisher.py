@@ -52,8 +52,90 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (v44b Plan B 262k/32k nocaux + v44 R1..1920 + v43d_qcap R5640 milestone + historical comparisons)
+# Default Beijing Stage 2 runs (gpt-6.3-astra autoresearch v48b_scale + v48..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v48b_scale",
+        "source_run_id": "v48b_scale",
+        "parent_run_id": "autoresearch_v48_public",
+        "directory": "/root/autoresearch_runs/v48b_scale",
+        "label": "北京 v48b_scale [6.3] 纯合规扩容(无推演·无caux·一步公开转移+32k·接v48 R1920)",
+        "short_name": "北京 v48b [6.3主线]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v48_public",
+        "source_run_id": "v48_public",
+        "directory": "/root/autoresearch_runs/v48_public",
+        "label": "北京 v48_public [6.3] 纯合规父线(无推演·无caux·一步公开转移·留档R1920)",
+        "short_name": "北京 v48 [6.3父线]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v47_transition",
+        "source_run_id": "v47_transition",
+        "parent_run_id": "autoresearch_v45_base",
+        "directory": "/root/autoresearch_runs/v47_transition",
+        "label": "北京 v47_transition [6.3] 一步公开观测增量对照(接v45 R1920→R2520)",
+        "short_name": "北京 v47 [6.3转移]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v47b_batch",
+        "source_run_id": "v47b_batch",
+        "parent_run_id": "autoresearch_v45_base",
+        "directory": "/root/autoresearch_runs/v47b_batch",
+        "label": "北京 v47b_batch [6.3] 32k大批对照(接v45 R1920→R2520)",
+        "short_name": "北京 v47b [6.3大批]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v46_asinh",
+        "source_run_id": "v46_asinh",
+        "parent_run_id": "autoresearch_v45_base",
+        "directory": "/root/autoresearch_runs/v46_asinh",
+        "label": "北京 v46_asinh [6.3] 无状态asinh压尾对照(接v45 R1920→R2520)",
+        "short_name": "北京 v46 [6.3压尾]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v45b_control",
+        "source_run_id": "v45b_control",
+        "parent_run_id": "autoresearch_v45_base",
+        "directory": "/root/autoresearch_runs/v45b_control",
+        "label": "北京 v45b_control [6.3] 纯合规小批对照组(接v45 R1920→R2520)",
+        "short_name": "北京 v45b [6.3对照]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
+        "run_id": "autoresearch_v45_base",
+        "source_run_id": "v45_base",
+        "directory": "/root/autoresearch_runs/v45_base",
+        "label": "北京 v45_base [6.3] 纯合规去推演基座(无caux·统一熵·留档R1920)",
+        "short_name": "北京 v45 [6.3基座]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "stage2_ddp4_v44b_planb_256e256h_mb4k_32k_lr75_mid35_from_r1920",
         "parent_run_id": "stage2_ddp4_v44_ad_tsallis_nocaux_6L256_lr15_128e128h_8k_2ep",
@@ -519,6 +601,8 @@ def fetch_beijing_run(
         "label": run_spec["label"],
         "ascension": int(run_spec.get("ascension", 20)),
     }
+    if "source_run_id" in run_spec:
+        ref["source_run_id"] = run_spec["source_run_id"]
     projected = project(ref, raw)
     alive_flags = [bool(r.get("alive")) for r in projected.get("ranks", [])]
     is_running = bool(alive_flags) and any(alive_flags)
