@@ -52,15 +52,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (gpt-6.3-astra autoresearch v48c_fast + v48b_scale + v48..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (gpt-6.3-astra autoresearch v48d_one + v48c_fast + v48b_scale + v48..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v48d_one",
+        "source_run_id": "v48d_one",
+        "parent_run_id": "autoresearch_v48c_fast",
+        "directory": "/root/autoresearch_runs/v48d_one",
+        "label": "北京 v48d_one [6.3] 纯合规单遍PPO(1ep·16k·LR→6e-5·ragged160·接v48c R6720)",
+        "short_name": "北京 v48d [6.3主线1ep]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v48c_fast",
         "source_run_id": "v48c_fast",
         "parent_run_id": "autoresearch_v48b_scale",
         "directory": "/root/autoresearch_runs/v48c_fast",
-        "label": "北京 v48c_fast [6.3] 纯合规续训(异步观测+ragged160·无推演·无caux·接v48b R5340)",
-        "short_name": "北京 v48c [6.3主线]",
+        "label": "北京 v48c_fast [6.3] 纯合规续训(异步观测+ragged160·接v48b R5340→留档R7200/1.51B)",
+        "short_name": "北京 v48c [6.3留档1.5B]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
