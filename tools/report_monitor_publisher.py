@@ -63,7 +63,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v48b [6.3主线]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -74,7 +74,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v48 [6.3父线]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -86,7 +86,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v47 [6.3转移]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -98,7 +98,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v47b [6.3大批]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -110,7 +110,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v46 [6.3压尾]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -122,7 +122,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v45b [6.3对照]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
@@ -133,7 +133,7 @@ DEFAULT_BEIJING_RUNS = (
         "short_name": "北京 v45 [6.3基座]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
-        "native_dir": "/root/autodl-tmp/sts-rl-2-v23/build",
+        "native_dir": "/root/sts-rl-autoresearch/build",
         "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
     },
     {
