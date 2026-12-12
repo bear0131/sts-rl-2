@@ -3,7 +3,7 @@ Description=Refresh hosted 8773 training metrics after each collection
 
 [Timer]
 OnBootSec=15s
-OnUnitInactiveSec=30s
+OnUnitInactiveSec=20s
 AccuracySec=1s
 
 [Install]

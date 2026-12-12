@@ -6,6 +6,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/root/my/sts-rl-2
-ExecStart=/usr/bin/python3 /root/my/sts-rl-2/research/monitor-8773/publish_site.py
+ExecStart=/usr/bin/python3 /root/my/sts-rl-2/research/monitor-8773/publish_site.py --live
 TimeoutStartSec=6min
 UMask=0077

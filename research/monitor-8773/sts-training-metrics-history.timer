@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh historical 8773 runs outside live polling
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=10min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

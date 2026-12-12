@@ -585,7 +585,11 @@ def fetch_beijing_run(
 ) -> dict:
     """Fetch and project one Beijing Stage 2 run via tools.stage2_monitor."""
     src = inspect.getsource(read_remote)
-    script = f"{src}\nimport json\nprint(json.dumps(read_remote({run_spec['directory']!r})))\n"
+    script = (
+        f"{src}\nimport gzip, json, sys\n"
+        f"data = read_remote({run_spec['directory']!r})\n"
+        "sys.stdout.buffer.write(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), 1))\n"
+    )
     proc = subprocess.run(
         [*_ssh_base(host_alias, ssh_config), run_spec["python"], "-"],
         input=script.encode(),
@@ -594,7 +598,7 @@ def fetch_beijing_run(
     )
     if proc.returncode != 0:
         raise RuntimeError(f"Failed to read {run_spec['run_id']} from {host_alias}")
-    raw = json.loads(proc.stdout)
+    raw = json.loads(gzip.decompress(proc.stdout))
     checked_at = time.time()
     ref = {
         "run_id": run_spec["run_id"],

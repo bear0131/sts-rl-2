@@ -69,6 +69,9 @@ class Stage2MonitorTest(unittest.TestCase):
             inode = run.stat().st_ino
             with patch.object(Path, "glob", return_value=[proc]):
                 early = read_remote(str(run), inode)
+                joined = argv[:3] + ["=".join(argv[i:i+2]) for i in range(3, len(argv), 2)]
+                (proc / "cmdline").write_bytes("\0".join(joined).encode())
+                self.assertEqual(read_remote(str(run), inode)["history"], early["history"])
                 history = dict(early["history"], rounds=[dict(round=1, col_s=34, upd_s=46.7, n_steps=12,
                                ep_n=12, ep_fl=3.1, ep_a1=0, ep_a2=0, ep_a3=0, ep_hw=0, ep_tr=0)])
                 (run / "history.json").write_text(json.dumps(history))
@@ -80,6 +83,7 @@ class Stage2MonitorTest(unittest.TestCase):
                 self.assertEqual((state["iteration_steps"], len(state["rows"])), (1179648, 1))
                 self.assertEqual(state["rows"][0]["training_source"], "fresh")
             self.assertEqual(full["tail"], [])
+            self.assertEqual(full["active"], [0])
 
     def test_archived_line_does_not_hide_missing_current_training_return(self):
         dashboard = (Path(__file__).resolve().parents[1] / "tools/v2_monitor_dashboard.js").read_text(encoding="utf8")

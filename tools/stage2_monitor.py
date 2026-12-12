@@ -33,7 +33,13 @@ def read_remote(directory, expected_inode=None):
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             args = (proc / "cmdline").read_bytes().split(b"\0")
-            if b"sts2.v2.wmt_stage2" not in args or b"--out-dir" not in args:
+            if b"sts2.v2.wmt_stage2" not in args:
+                continue
+            # Launch manifests can spell argparse options as --flag=value.
+            options = (b"--out-dir=", b"--num-envs=", b"--horizon=", b"--w-max=")
+            args = [part for arg in args for part in
+                    (arg.split(b"=", 1) if arg.startswith(options) else [arg])]
+            if b"--out-dir" not in args:
                 continue
             raw_out = args[args.index(b"--out-dir") + 1].decode(errors="replace")
             out_path = Path(raw_out)
