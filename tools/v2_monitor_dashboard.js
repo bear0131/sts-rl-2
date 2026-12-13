@@ -153,7 +153,62 @@ function updateChronology(runs) {
   newestRunId = newest && newest.start !== recentStarts.at(-2)?.start ? newest.run_id : null;
 }
 
+const loadedRunCurves = new Map();
+const pendingRunCurves = new Map();
+
+function runCurveCacheKey(run) {
+  return run.run_id + ':' + (run.rows_rev || '');
+}
+
+function hydrateRunCurves(run) {
+  if (!run?.rows_deferred) return run;
+  const cached = loadedRunCurves.get(runCurveCacheKey(run));
+  if (!cached) return run;
+  return {
+    ...run,
+    rows: cached.rows,
+    rows_deferred: false,
+    _rowsLoaded: true,
+    branch_round: cached.branch_round ?? run.branch_round,
+    branch_step: cached.branch_step ?? run.branch_step,
+    row_count: cached.row_count ?? run.row_count,
+  };
+}
+
+function requestRunCurves(runs) {
+  if (typeof fetch !== 'function') return;
+  const missing = runs.filter(r => {
+    if (!r || !r.rows_deferred) return false;
+    const key = runCurveCacheKey(r);
+    return !loadedRunCurves.has(key) && !pendingRunCurves.has(key);
+  });
+  if (!missing.length) return;
+  const note = typeof $ === 'function' ? $('section-note') : null;
+  if (note && !note.textContent) note.textContent = '正在按需加载对比曲线…';
+  for (const run of missing) {
+    const rid = run.run_id;
+    const key = runCurveCacheKey(run);
+    const revQuery = run.rows_rev ? '&rev=' + encodeURIComponent(run.rows_rev) : '';
+    const req = fetch('/api/run-curves?run=' + encodeURIComponent(rid) + revQuery, {cache: 'no-cache'})
+      .then(res => { if (!res.ok) throw Error(res.status); return res.json(); })
+      .then(data => {
+        if (Array.isArray(data?.rows) && data.rows.length) {
+          loadedRunCurves.set(key, data);
+          if (monitorPayload) focusMonitor(monitorPayload);
+        }
+      })
+      .catch(() => {})
+      .finally(() => { pendingRunCurves.delete(key); });
+    pendingRunCurves.set(key, req);
+  }
+}
+
 function completedV2Games(rows) {
+  if (!rows.length) return 0;
+  const last = rows.at(-1);
+  if (rows[0].rollout_round === 1 && Number.isSafeInteger(last?.['v2/completed_total']) && last['v2/completed_total'] >= 0) {
+    return last['v2/completed_total'];
+  }
   let total = 0;
   for (const [index, row] of rows.entries()) {
     if (row.rollout_round !== index + 1 || !Number.isSafeInteger(row.training_games) || row.training_games < 0)
@@ -166,8 +221,8 @@ function completedV2Games(rows) {
 function focusMonitor(payload) {
   monitorPayload = payload;
   const {comparisons = [], ...base} = payload;
-  const main = trainingIdentity(base);
-  const peers = comparisons.map(trainingIdentity);
+  const main = trainingIdentity(hydrateRunCurves(base));
+  const peers = comparisons.map(run => trainingIdentity(hydrateRunCurves(run)));
   updateChronology([main, ...peers]);
   const live = [main, ...peers.filter(run => run.monitor_kind === 'v2')];
   const picker = document.getElementById('monitor-run');
@@ -204,7 +259,10 @@ function focusMonitor(payload) {
 }
 
 function renderSelectedRuns() {
-  const first = orderedComparisonRuns(displayRuns()).find(isSelected);
+  const ordered = orderedComparisonRuns(displayRuns());
+  const selected = ordered.filter(isSelected);
+  requestRunCurves(selected);
+  const first = selected[0];
   state = first || {run_id:comparisonContext.run_id, label:'请选择要展示的训练', rows:[], ranks:[]};
   for (const id of ['cards','run','connection','machine-panel']) $(id).hidden = !first;
   $('window-trend').hidden = true;

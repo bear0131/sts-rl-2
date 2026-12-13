@@ -87,10 +87,66 @@ class SiteTests(unittest.TestCase):
              patch.object(site, "upload") as upload, patch("sys.argv", ["publish", "--history"]):
             site.main()
             site.main()
-        upload.assert_called_once()
-        self.assertEqual(upload.call_args.args[0], "/api/monitor/trajectories/parent")
+        endpoints = [c.args[0] for c in upload.call_args_list]
+        self.assertNotIn("/api/monitor/curves", endpoints)
+        # First pass uploads trajectory + 3 per-run curves; second pass deduplicates everything (0 uploads).
+        self.assertEqual(
+            set(endpoints),
+            {
+                "/api/monitor/trajectories/parent",
+                "/api/monitor/run-curves/current",
+                "/api/monitor/run-curves/parent",
+                "/api/monitor/run-curves/archived",
+            },
+        )
+        self.assertEqual(len(endpoints), 4)
         self.assertTrue((site.HISTORY / "curves.json").exists())
         self.assertEqual(json.loads((site.STATE / "curves.json").read_bytes()), self.cache)
+
+    def test_history_unstitches_cache_and_live_restitches_cleanly(self):
+        parent_rows = [
+            {"rollout_round": r, "global_timesteps": r * 100, "v2/completed_total": r * 10}
+            for r in range(1, 5)
+        ]
+        child_rows = [
+            {"rollout_round": r, "global_timesteps": r * 100, "v2/completed_total": (r - 4) * 15}
+            for r in range(5, 8)
+        ]
+        parent = dict(run("parent", 4, False), rows=parent_rows)
+        child = dict(run("current", 7, True), branch_round=4, rows=child_rows)
+        stitched = monitor.stitch_branch_lineage([child, parent], monitor.DEFAULT_BEIJING_RUNS)
+        full_bundle = monitor.build_public_bundle(stitched, self.inv)
+        with patch.object(site, "refresh", return_value=(full_bundle, self.inv)), \
+             patch.object(site, "upload"), patch("sys.argv", ["publish", "--history"]):
+            site.main()
+        # History cache stores child un-stitched (only R5..R7) to prevent quadratic disk bloat.
+        cached = json.loads((site.HISTORY / "curves.json").read_text())
+        self.assertEqual([r["rollout_round"] for r in cached["rows"]], [5, 6, 7])
+        self.assertEqual([r["v2/completed_total"] for r in cached["rows"]], [15, 30, 45])
+        # Live refresh re-stitches parent R1..R4 + child R5..R7 with exact cumulative totals.
+        live_child = dict(child, rows=child_rows + [{"rollout_round": 8, "global_timesteps": 800, "v2/completed_total": 60}])
+        with patch.object(monitor, "fetch_beijing_run", return_value=live_child):
+            live_bundle, _ = site.refresh(live=True)
+        self.assertEqual([r["rollout_round"] for r in live_bundle["rows"]], list(range(1, 9)))
+        self.assertEqual([r["v2/completed_total"] for r in live_bundle["rows"]], [10, 20, 30, 40, 55, 70, 85, 100])
+
+    def test_existing_keeps_newer_state_primary_and_hydrates_deferred_comparisons(self):
+        long_rows = [{"rollout_round": r, "global_timesteps": r * 64, "v2/completed_total": r * 10} for r in range(1, 31)]
+        newer_primary = dict(run("current", 12, True), rows=long_rows[:12], updated_at=999.0)
+        older_primary = dict(run("current", 10, True), rows=long_rows[:10], updated_at=500.0)
+        stopped_comp = dict(run("parent", 30, False), rows=long_rows)
+        full_newer = monitor.build_public_bundle([newer_primary, stopped_comp], self.inv)
+        slim_newer, rc_newer = monitor.split_public_curves_bundle(full_newer, defer_threshold=5)
+        self.assertTrue(slim_newer["comparisons"][0]["rows_deferred"])
+        site.write_live_curves_atomic(site.STATE, slim_newer)
+        site.write_run_curves_atomic(site.STATE, rc_newer)
+        monitor.write_bundle_atomic(site.HISTORY, monitor.build_public_bundle([older_primary, stopped_comp], self.inv), self.inv)
+        with patch.object(site, "upload") as upload, patch("sys.argv", ["publish", "--existing"]):
+            site.main()
+        by_ep = {c.args[0]: json.loads(c.args[2]) for c in upload.call_args_list}
+        # Primary stays at newer R12 from STATE (not rolled back to HISTORY R10), and parent keeps all 30 rows!
+        self.assertEqual(by_ep["/api/monitor/curves"]["rows"][-1]["rollout_round"], 12)
+        self.assertEqual(len(by_ep["/api/monitor/run-curves/parent"]["rows"]), 30)
 
     def test_failed_put_is_retried_and_same_round_corrections_are_sent(self):
         with patch.object(site, "upload", side_effect=[OSError(), None, None]) as upload:

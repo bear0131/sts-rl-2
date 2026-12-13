@@ -57,13 +57,88 @@ function formatEnvSteps(value, span = 0) {
   return Number((value / unit).toFixed(digits)) + suffix;
 }
 
+function binaryClosestIndex(arr, target, getX) {
+  let lo = 0, hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (getX(arr[mid]) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(getX(arr[lo - 1]) - target) <= Math.abs(getX(arr[lo]) - target)) return lo - 1;
+  return lo;
+}
+
+function decimatePlotRows(rows, xFn, key, maxPoints) {
+  const n = rows.length;
+  if (n <= maxPoints || maxPoints < 8) return rows;
+  // Split into contiguous finite segments so missing-value gaps are never bridged.
+  const segments = [];
+  let seg = null;
+  for (let i = 0; i < n; i++) {
+    const r = rows[i];
+    if (finite(r[key])) {
+      if (!seg) { seg = []; segments.push(seg); }
+      seg.push(r);
+    } else if (seg) {
+      segments.push([r]); // single non-finite gap sentinel
+      seg = null;
+    }
+  }
+  let validCount = 0;
+  for (const s of segments) if (finite(s[0]?.[key])) validCount += s.length;
+  if (validCount <= maxPoints) return rows;
+  const out = [];
+  for (const s of segments) {
+    if (!finite(s[0]?.[key])) { out.push(s[0]); continue; }
+    const m = s.length;
+    const budget = Math.max(4, Math.round(maxPoints * m / validCount));
+    if (m <= budget) { out.push(...s); continue; }
+    const buckets = Math.max(2, Math.floor((budget - 2) / 2));
+    out.push(s[0]);
+    const inner = m - 2;
+    for (let b = 0; b < buckets; b++) {
+      const start = 1 + Math.floor(b * inner / buckets);
+      const end = 1 + Math.floor((b + 1) * inner / buckets);
+      if (start >= end) continue;
+      let minI = start, maxI = start;
+      let minV = s[start][key], maxV = minV;
+      for (let i = start + 1; i < end; i++) {
+        const v = s[i][key];
+        if (v < minV) { minV = v; minI = i; }
+        if (v > maxV) { maxV = v; maxI = i; }
+      }
+      if (minI === maxI) out.push(s[minI]);
+      else if (minI < maxI) out.push(s[minI], s[maxI]);
+      else out.push(s[maxI], s[minI]);
+    }
+    out.push(s[m - 1]);
+  }
+  return out;
+}
+
 function nearestRowAtX(run, targetX, span, bySteps, keys = null) {
   const rows = run?.rows;
   if (!rows?.length) return undefined;
-  const pool = Array.isArray(keys) && keys.length
+  const hasFilter = Array.isArray(keys) && keys.length > 0;
+  const pool = hasFilter
     ? rows.filter(r => keys.some(k => finite(r[k])))
     : rows;
   if (!pool.length) return undefined;
+  // Check fast monotonic path (O(log N)) for sorted runs.
+  const n = pool.length;
+  const x0 = run.x(pool[0]), xLast = run.x(pool[n - 1]);
+  if (finite(x0) && finite(xLast) && (n <= 2 || (x0 <= xLast && run.x(pool[n >> 1]) >= x0 && run.x(pool[n >> 1]) <= xLast))) {
+    const idx = binaryClosestIndex(pool, targetX, r => run.x(r));
+    const best = pool[idx];
+    const bx = run.x(best);
+    if (!bySteps) {
+      if (bx === targetX) return best;
+      return pool.find(r => run.x(r) === targetX);
+    }
+    const localGap = n > 1 && xLast > x0 ? (xLast - x0) / (n - 1) : 0;
+    const tol = localGap > 0 ? localGap * 0.65 : Math.max(Math.abs(span) * 0.015, 1);
+    return Math.abs(bx - targetX) <= tol && targetX >= x0 - tol && targetX <= xLast + tol ? best : undefined;
+  }
   if (!bySteps) return pool.find(r => run.x(r) === targetX);
   let best = null, bestDist = Infinity;
   let minX = Infinity, maxX = -Infinity, lastX = null, gapSum = 0, gapCount = 0;

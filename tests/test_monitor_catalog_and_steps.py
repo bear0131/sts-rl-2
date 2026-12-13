@@ -201,6 +201,63 @@ assert.deepEqual(painted, ['bot-run', 'mid-run', 'top-run']);
 assert.deepEqual(visible.map(r => r.id), ['top-run', 'mid-run', 'bot-run']);
 """
         subprocess.run(["node"], input=script.encode("utf-8"), check=True)
+        # Verify perf optimizations and Sites build.py anchor compatibility
+        self.assertIn("const _displayRowCache=new WeakMap();", html1)
+        self.assertIn("const _displayRunsCache=new WeakMap();", html1)
+        self.assertIn("decimatePlotRows(", html1)
+        self.assertIn("If-None-Match", html1)
+        self.assertEqual(html1.count("focusMonitor(await r.json())"), 1)
+
+    def test_frontend_decimation_downsampled_completed_games_and_lazy_hydration(self):
+        run_order = (ROOT / "tools/monitor_web/run_order.js").read_text(encoding="utf-8")
+        dashboard = (ROOT / "tools/v2_monitor_dashboard.js").read_text(encoding="utf-8")
+        script = f"""
+const assert = require('node:assert/strict');
+const specs = [];
+const selectionKey = 'test';
+const localStorage = {{ getItem: () => null, setItem() {{}} }};
+const $ = () => null;
+const finite = v => typeof v === 'number' && Number.isFinite(v);
+const chartRound = (run, row, rel) => row.rollout_round - (rel ? (run.branch_round || 0) : 0);
+const isSelected = () => true;
+{run_order}
+{dashboard}
+comparisonContext = {{ run_id: 'v48' }};
+
+// 1. decimatePlotRows preserves peaks/valleys, caps points, and preserves missing-value gaps
+const dense = Array.from({{ length: 2000 }}, (_, i) => ({{
+  rollout_round: i + 1,
+  v: i === 500 ? 999 : i === 501 ? -50 : i === 1000 ? null : Math.sin(i / 50),
+}}));
+const dec = decimatePlotRows(dense, r => r.rollout_round, 'v', 200);
+assert.ok(dec.length <= 220, 'decimated length ' + dec.length);
+assert.ok(dec.some(r => r.v === 999), 'peak preserved');
+assert.ok(dec.some(r => r.v === -50), 'valley preserved');
+assert.ok(dec.some(r => r.v === null), 'gap sentinel preserved');
+
+// 2. completedV2Games uses v2/completed_total on downsampled rows starting from R1
+assert.equal(completedV2Games([
+  {{ rollout_round: 1, training_games: 100, 'v2/completed_total': 100 }},
+  {{ rollout_round: 500, training_games: 120, 'v2/completed_total': 55000 }},
+]), 55000);
+// Still returns null if R1 is missing (partial history)
+assert.equal(completedV2Games([
+  {{ rollout_round: 2, training_games: 100, 'v2/completed_total': 200 }},
+]), null);
+
+// 3. hydrateRunCurves overlays cached lazy-loaded rows cleanly and invalidates on rows_rev change
+const deferred = {{ run_id: 'old_run', rows_rev: 'rev1', rows_deferred: true, row_count: 1000, rows: [{{ rollout_round: 1 }}, {{ rollout_round: 1000 }}] }};
+assert.equal(hydrateRunCurves(deferred).rows_deferred, true);
+loadedRunCurves.set(runCurveCacheKey(deferred), {{ run_id: 'old_run', branch_round: 500, row_count: 1000, rows: [{{ rollout_round: 1 }}, {{ rollout_round: 500 }}, {{ rollout_round: 1000 }}] }});
+const hydrated = hydrateRunCurves(deferred);
+assert.equal(hydrated.rows_deferred, false);
+assert.equal(hydrated.rows.length, 3);
+assert.equal(hydrated.branch_round, 500);
+// New revision must miss cache and re-fetch
+const updatedDeferred = {{ ...deferred, rows_rev: 'rev2' }};
+assert.equal(hydrateRunCurves(updatedDeferred).rows_deferred, true);
+"""
+        subprocess.run(["node"], input=script.encode("utf-8"), check=True)
 
 
 if __name__ == "__main__":

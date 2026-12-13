@@ -538,6 +538,89 @@ class TestReportMonitorPublisher(unittest.TestCase):
         self.assertEqual([r["floor"] for r in term_out[2:]], [27, 26])
         self.assertEqual([r["floor"] for r in live_out], [19, 18, 17, 16])
 
+    def test_compact_and_split_public_curves_bundle_preserves_key_events_and_defers_stopped(self) -> None:
+        from tools.report_monitor_publisher import compact_run_rows, split_public_curves_bundle
+
+        rows = []
+        for r in range(1, 2001):
+            row = {
+                "rollout_round": r,
+                "global_timesteps": r * 262144,
+                "ascension": 0 if r < 10 else 20,
+                "training_win_rate": 0.1234567891234567,
+                "v2/stage2_lr": 0.000075123456,
+                "v2/stage2_sps": 34123.456789,
+                "v2/completed_total": r * 100,
+                "unused_null": None,
+            }
+            if r == 50:
+                row["v2/mean_return"] = 1.23456789
+            if r == 75:
+                row["v2/card_opportunities"] = 42
+            if r in (240, 960):
+                row["v2/eval_games"] = 256
+                row["v2/eval_heart_wins_rate"] = 0.5
+            if r == 500:
+                row["v2/inventory_slots"] = 128
+            rows.append(row)
+
+        compacted = compact_run_rows(rows, branch_round=400, max_dense=200, tail_full=60)
+        self.assertLess(len(compacted), 320)
+        rounds = [r["rollout_round"] for r in compacted]
+        # Must preserve first, last, full tail 1941..2000, evals, inventory, branch, ascension change, first return/card_opp
+        self.assertEqual(rounds[0], 1)
+        self.assertEqual(rounds[-60:], list(range(1941, 2001)))
+        for must_keep in (1, 10, 50, 75, 240, 400, 401, 500, 960, 2000):
+            self.assertIn(must_keep, rounds)
+        # Null stripped & floats rounded
+        sample = next(r for r in compacted if r["rollout_round"] == 2000)
+        self.assertNotIn("unused_null", sample)
+        self.assertEqual(sample["training_win_rate"], 0.12346)
+        self.assertEqual(sample["v2/stage2_sps"], 34123.46)
+        self.assertAlmostEqual(sample["v2/stage2_lr"], 7.512e-5, places=9)
+
+        full_bundle = build_public_bundle(
+            [
+                {
+                    "run_id": "primary_live",
+                    "label": "Live Primary",
+                    "training_start_bjt": "2026-12-13T10:00",
+                    "training_activity": {"state": "running", "source": "ranks", "checked_at": 100.0},
+                    "branch_round": 400,
+                    "rows": rows,
+                },
+                {
+                    "run_id": "stopped_long",
+                    "label": "Stopped Long",
+                    "training_start_bjt": "2026-12-12T10:00",
+                    "training_activity": {"state": "stopped", "source": "archive", "checked_at": 90.0},
+                    "branch_round": 400,
+                    "rows": rows,
+                },
+                {
+                    "run_id": "stopped_tiny",
+                    "label": "Stopped Tiny",
+                    "training_start_bjt": "2026-12-11T10:00",
+                    "training_activity": {"state": "stopped", "source": "archive", "checked_at": 80.0},
+                    "rows": rows[:3],
+                },
+            ]
+        )
+        slim, per_run = split_public_curves_bundle(full_bundle, max_dense=200, tail_full=60)
+        self.assertFalse(slim["rows_deferred"])
+        self.assertEqual(slim["row_count"], 2000)
+        self.assertEqual(len(slim["rows"]), len(compacted))
+        by_id = {c["run_id"]: c for c in slim["comparisons"]}
+        # Long stopped comparison is deferred with tiny preview rows; full compacted curve in per_run
+        self.assertTrue(by_id["stopped_long"]["rows_deferred"])
+        self.assertEqual(by_id["stopped_long"]["row_count"], 2000)
+        self.assertLessEqual(len(by_id["stopped_long"]["rows"]), 6)
+        self.assertEqual(by_id["stopped_long"]["rows"][-1]["rollout_round"], 2000)
+        self.assertEqual(len(per_run["stopped_long"]["rows"]), len(compacted))
+        # Tiny comparison stays inline
+        self.assertFalse(by_id["stopped_tiny"]["rows_deferred"])
+        self.assertEqual(len(by_id["stopped_tiny"]["rows"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

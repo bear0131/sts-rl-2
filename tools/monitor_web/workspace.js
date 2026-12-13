@@ -372,6 +372,7 @@ const workspace = (() => {
     $('kpi-slot').append($('cards'));
     $('machine-panel').append($('run'),$('ranks'),$('window-trend'),$('source-note'));
     $('history-panel').append($('comparison-status'),$('notice'),wrap('ws-history-catalog',document.createElement('div')));
+    $('history-panel').addEventListener('toggle',()=>{if($('history-panel').open&&state)renderComparisons();});
     $('plots-slot').append($('no-curves'),$('charts'));
     $('extra-slot').append(wrap('budget-block',$('search-budget')),wrap('smith-block',$('smith-events')),wrap('raw-block',$('raw-panel')));
     const historyDetails = [...document.querySelectorAll('body > details')].find(d=>d.querySelector('summary')?.textContent==='历史数据说明');

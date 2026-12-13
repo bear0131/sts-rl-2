@@ -6,6 +6,7 @@ independent of 8773, and feed a read-only same-origin report-site monitor UI.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from datetime import datetime, timezone, timedelta
 import gzip
 from html import escape
@@ -1696,6 +1697,180 @@ def stitch_branch_lineage(
     return [_resolve(str(r["run_id"])) if r.get("run_id") else r for r in runs]
 
 
+def _compact_float(val: float) -> int | float:
+    """Round finite floats to compact display precision without visible loss."""
+    if not math.isfinite(val):
+        return 0
+    if val == 0.0:
+        return 0
+    av = abs(val)
+    if av >= 100.0:
+        out = round(val, 2)
+    elif av >= 1.0:
+        out = round(val, 4)
+    elif av >= 1e-3:
+        out = round(val, 5)
+    else:
+        out = float(f"{val:.4g}")
+    return 0 if out == 0.0 else out
+
+
+def compact_row_values(row: dict) -> dict:
+    """Strip None fields and round floats in a monitor row."""
+    out: dict = {}
+    for k, v in row.items():
+        if v is None:
+            continue
+        if isinstance(v, float):
+            if not math.isfinite(v):
+                continue
+            out[k] = _compact_float(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _is_special_eval_or_inv_row(row: dict) -> bool:
+    return bool(
+        (row.get("v2/eval_games") or 0) > 0
+        or (row.get("v2/eval_search_games") or 0) > 0
+        or (row.get("v2/eval_adaptive_games") or 0) > 0
+        or (row.get("v2/inventory_slots") or 0) > 0
+    )
+
+
+def compact_run_rows(
+    rows: list[dict],
+    *,
+    branch_round: int = 0,
+    max_dense: int = 480,
+    tail_full: int = 120,
+) -> list[dict]:
+    """Downsample dense prefix rounds for public charts while keeping full tail and all key events.
+
+    Always preserves:
+    - First and last rows
+    - Last `tail_full` rows at full 1-round resolution (so recent 30/60 windows are exact)
+    - Every frozen evaluation and inventory checkpoint row
+    - Branch boundary rows and ascension transition rows
+    - First rows recording `v2/mean_return` and `v2/card_opportunities`
+    """
+    n = len(rows)
+    if n == 0:
+        return []
+    if n <= max_dense + tail_full:
+        return [compact_row_values(r) for r in rows]
+
+    keep: set[int] = {0, n - 1}
+    tail_start = max(0, n - tail_full)
+    keep.update(range(tail_start, n))
+
+    prev_asc = None
+    seen_return = False
+    seen_card_opp = False
+    for i, r in enumerate(rows):
+        rr = r.get("rollout_round")
+        if branch_round and rr in (branch_round, branch_round + 1):
+            keep.add(i)
+        if _is_special_eval_or_inv_row(r):
+            keep.add(i)
+        asc = r.get("ascension")
+        if asc != prev_asc:
+            keep.add(i)
+            prev_asc = asc
+        if not seen_return and isinstance(r.get("v2/mean_return"), (int, float)) and not isinstance(r.get("v2/mean_return"), bool):
+            keep.add(i)
+            seen_return = True
+        if not seen_card_opp and isinstance(r.get("v2/card_opportunities"), (int, float)) and not isinstance(r.get("v2/card_opportunities"), bool):
+            keep.add(i)
+            seen_card_opp = True
+
+    if tail_start > 0 and max_dense > 0:
+        stride = max(1, tail_start // max_dense)
+        keep.update(range(0, tail_start, stride))
+
+    return [compact_row_values(rows[i]) for i in sorted(keep)]
+
+
+def build_preview_rows(rows: list[dict], *, branch_round: int = 0) -> list[dict]:
+    """Extract minimal summary rows (first, last, latest eval, ascension changes) for deferred comparisons."""
+    n = len(rows)
+    if n == 0:
+        return []
+    keep: set[int] = {0, n - 1}
+    prev_asc = None
+    latest_eval_idx: int | None = None
+    for i, r in enumerate(rows):
+        asc = r.get("ascension")
+        if asc != prev_asc:
+            keep.add(i)
+            prev_asc = asc
+        if (r.get("v2/eval_games") or 0) > 0:
+            latest_eval_idx = i
+        if branch_round and r.get("rollout_round") == branch_round:
+            keep.add(i)
+    if latest_eval_idx is not None:
+        keep.add(latest_eval_idx)
+    return [compact_row_values(rows[i]) for i in sorted(keep)]
+
+
+def split_public_curves_bundle(
+    full_curves: dict,
+    *,
+    max_dense: int = 480,
+    tail_full: int = 120,
+    defer_threshold: int = 8,
+) -> tuple[dict, dict[str, dict]]:
+    """Build a slim primary-first curves index plus per-run compacted curve payloads.
+
+    - Primary run and any currently running comparisons keep compacted rows inline (`rows_deferred=False`).
+    - Stopped/archived comparisons with > `defer_threshold` rows keep only minimal preview rows inline
+      (`rows_deferred=True`) and expose their full compacted series in `run_curves[run_id]`.
+    """
+    updated_at = full_curves.get("updated_at")
+    run_curves: dict[str, dict] = {}
+
+    def _process_run(run: dict, *, keep_inline: bool) -> dict:
+        rid = str(run["run_id"])
+        orig_rows = run.get("rows") or []
+        br = int(run.get("branch_round") or 0)
+        compacted = compact_run_rows(orig_rows, branch_round=br, max_dense=max_dense, tail_full=tail_full)
+        stable_bytes = json.dumps(
+            {"run_id": rid, "branch_round": br, "branch_step": int(run.get("branch_step") or 0), "row_count": len(orig_rows), "rows": compacted},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        rows_rev = hashlib.sha256(stable_bytes).hexdigest()[:12]
+        run_curves[rid] = {
+            "run_id": rid,
+            "updated_at": updated_at,
+            "branch_round": br,
+            "branch_step": int(run.get("branch_step") or 0),
+            "row_count": len(orig_rows),
+            "rows_rev": rows_rev,
+            "rows": compacted,
+        }
+        out = {k: v for k, v in run.items() if k not in ("rows", "comparisons")}
+        out["row_count"] = len(orig_rows)
+        out["rows_rev"] = rows_rev
+        if keep_inline or len(compacted) <= defer_threshold:
+            out["rows"] = compacted
+            out["rows_deferred"] = False
+        else:
+            out["rows"] = build_preview_rows(orig_rows, branch_round=br)
+            out["rows_deferred"] = True
+        return out
+
+    slim = _process_run(full_curves, keep_inline=True)
+    slim_comparisons: list[dict] = []
+    for comp in full_curves.get("comparisons") or ():
+        is_running = (comp.get("training_activity") or {}).get("state") == "running"
+        slim_comparisons.append(_process_run(comp, keep_inline=is_running))
+    slim["comparisons"] = slim_comparisons
+    return slim, run_curves
+
+
 def select_default_run(runs: list[dict]) -> dict:
     """Pick latest-started running training; fall back to latest-started archived training."""
     if not runs:
@@ -1804,7 +1979,7 @@ def write_bundle_atomic(out_dir: Path, curves: dict, inventories: dict[str, dict
                 "run_id": r["run_id"],
                 "label": r.get("label"),
                 "state": (r.get("training_activity") or {}).get("state"),
-                "rounds": len(r.get("rows") or []),
+                "rounds": int(r.get("row_count") or len(r.get("rows") or [])),
                 "inventory_available": bool(r.get("inventory_available")),
             }
             for r in [curves, *curves.get("comparisons", [])]
@@ -1868,6 +2043,17 @@ def _serve_local_preview(bundle_dir: Path, template_root: Path, port: int) -> No
             query = urllib.parse.parse_qs(parsed.query)
             if parsed.path in ("/api/state", "/api/curves", "/api/monitor/curves"):
                 p = bundle_dir / "curves.json"
+                if not p.is_file():
+                    self.send_error(404)
+                    return
+                self._send(200, p.read_bytes(), "application/json")
+                return
+            if parsed.path in ("/api/run-curves", "/api/monitor/run-curves"):
+                run_id = (query.get("run") or [""])[0]
+                if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+                    self.send_error(400)
+                    return
+                p = bundle_dir / "run-curves" / f"{run_id}.json"
                 if not p.is_file():
                     self.send_error(404)
                     return

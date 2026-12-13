@@ -51,7 +51,7 @@ def write_live_curves_atomic(out_dir: Path, curves: dict) -> bytes:
                 "run_id": r["run_id"],
                 "label": r.get("label"),
                 "state": (r.get("training_activity") or {}).get("state"),
-                "rounds": len(r.get("rows") or []),
+                "rounds": int(r.get("row_count") or len(r.get("rows") or [])),
                 "inventory_available": bool(r.get("inventory_available")),
             }
             for r in [curves, *curves.get("comparisons", [])]
@@ -61,6 +61,44 @@ def write_live_curves_atomic(out_dir: Path, curves: dict) -> bytes:
     mtmp.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
     os.replace(mtmp, out_dir / "manifest.json")
     return raw
+
+
+def write_run_curves_atomic(out_dir: Path, run_curves: dict[str, dict]) -> None:
+    """Write per-run compacted curve snapshots under out_dir/run-curves/<run_id>.json."""
+    rc_dir = out_dir / "run-curves"
+    rc_dir.mkdir(parents=True, exist_ok=True)
+    for rid, payload in run_curves.items():
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        path = rc_dir / f"{rid}.json"
+        if path.is_file() and path.read_bytes() == raw:
+            continue
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+
+
+def upload_run_curves(run_curves: dict[str, dict], access: dict, *, force: bool = False) -> int:
+    """Upload changed per-run compacted curve objects with SHA-256 receipt deduplication."""
+    path = HISTORY / "uploaded_run_curves.json"
+    receipts = json.loads(path.read_bytes()) if path.exists() else {}
+    uploaded = 0
+    for rid, payload in run_curves.items():
+        # Hash curve content excluding volatile updated_at so stopped runs upload once.
+        stable = {k: v for k, v in payload.items() if k != "updated_at"}
+        digest = hashlib.sha256(
+            json.dumps(stable, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+        if not force and receipts.get(rid) == digest:
+            continue
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        upload("/api/monitor/run-curves/" + rid, rid, raw, access)
+        receipts[rid] = digest
+        uploaded += 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(receipts))
+        tmp.replace(path)
+    return uploaded
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -107,6 +145,34 @@ def read_previous(root):
         if run.get("inventory_available") and path.is_file():
             inv[run["run_id"]] = json.loads(path.read_text())
     return {run["run_id"]: run for run in runs}, inv
+
+def _strip_stitched_prefixes(runs: list[dict], specs: tuple[dict, ...]) -> list[dict]:
+    """Store un-stitched per-run rows in history-cache to eliminate quadratic multi-hop duplication on disk."""
+    parent_map = {str(s["run_id"]): str(s["parent_run_id"]) for s in specs if s.get("run_id") and s.get("parent_run_id")}
+    present_ids = {str(r.get("run_id") or "") for r in runs}
+    out = []
+    for run in runs:
+        rid = str(run.get("run_id") or "")
+        br = int(run.get("branch_round") or 0)
+        rows = run.get("rows") or []
+        if parent_map.get(rid) in present_ids and br > 0 and rows and int(rows[0].get("rollout_round") or 0) <= br:
+            base_row = next((r for r in rows if int(r.get("rollout_round") or 0) == br), None)
+            own = []
+            for r in rows:
+                if int(r.get("rollout_round") or 0) <= br:
+                    continue
+                nr = monitor.compact_row_values(r)
+                if base_row is not None:
+                    for ck in ("v2/completed_total", "v2/heart_wins_total", "v2/truncated_total"):
+                        if ck in nr and base_row.get(ck) is not None:
+                            nr[ck] = max(0, int(nr[ck]) - int(base_row[ck]))
+                own.append(nr)
+            if own:
+                out.append({**run, "rows": own})
+                continue
+        out.append({**run, "rows": [monitor.compact_row_values(r) for r in rows]})
+    return out
+
 
 def refresh(*, live=False):
     specs = monitor.DEFAULT_BEIJING_RUNS
@@ -213,7 +279,44 @@ def main():
             _, state_invs = read_previous(STATE)
             _, hist_invs = read_previous(HISTORY) if (HISTORY / "curves.json").exists() else ({}, {})
             inventories = {**state_invs, **hist_invs}
-        curves = json.loads((STATE / "curves.json").read_text())
+        state_curves = json.loads((STATE / "curves.json").read_text())
+        hist_by_id: dict[str, dict] = {}
+        if (HISTORY / "curves.json").exists():
+            raw_hist = json.loads((HISTORY / "curves.json").read_text())
+            hist_runs = [
+                {k: v for k, v in raw_hist.items() if k not in ("comparisons", "history_catalog", "default_monitor_run")},
+                *raw_hist.get("comparisons", []),
+            ]
+            for r in monitor.stitch_branch_lineage(hist_runs, monitor.DEFAULT_BEIJING_RUNS):
+                hist_by_id[str(r["run_id"])] = r
+        rc_dir = STATE / "run-curves"
+
+        def _hydrate_existing(run: dict) -> dict:
+            rid = str(run["run_id"])
+            if not run.get("rows_deferred"):
+                return run
+            rc_path = rc_dir / f"{rid}.json"
+            if rc_path.is_file():
+                rc = json.loads(rc_path.read_text())
+                if rc.get("rows"):
+                    return {**run, "rows": rc["rows"], "rows_deferred": False, "row_count": rc.get("row_count", run.get("row_count"))}
+            if rid in hist_by_id and hist_by_id[rid].get("rows"):
+                return {**run, "rows": hist_by_id[rid]["rows"], "rows_deferred": False, "row_count": len(hist_by_id[rid]["rows"])}
+            raise RuntimeError(f"Cannot replay deferred run {rid}: full run-curves snapshot missing")
+
+        # Keep STATE primary (newest live round/timestamp) and hydrate any deferred comparison rows.
+        slim_curves_src = _hydrate_existing(
+            {k: v for k, v in state_curves.items() if k not in ("comparisons", "history_catalog", "default_monitor_run")}
+        )
+        hydrated_comps = [_hydrate_existing(c) for c in state_curves.get("comparisons", [])]
+        curves = {
+            **slim_curves_src,
+            "default_monitor_run": state_curves.get("default_monitor_run", slim_curves_src["run_id"]),
+            "comparisons": hydrated_comps,
+            "updated_at": state_curves.get("updated_at"),
+        }
+        if state_curves.get("history_catalog") is not None:
+            curves["history_catalog"] = state_curves["history_catalog"]
         for rid, inv in inventories.items():
             if (inv.get("catalog") or {}).get("catalog_version") != CATALOG_VERSION:
                 inventories[rid] = monitor.sanitize_public_payload(
@@ -222,22 +325,36 @@ def main():
     else:
         curves, inventories = refresh(live=args.live)
     collected = time.monotonic()
+    slim_curves, run_curves = monitor.split_public_curves_bundle(curves)
     raw = None
+    uploaded_rc = 0
     if args.live:
-        raw = write_live_curves_atomic(STATE, curves)
+        raw = write_live_curves_atomic(STATE, slim_curves)
     else:
         with cache_lock(exclusive=True):
             upload_inventories(inventories, access, force=args.existing)
-            root = HISTORY if args.history else STATE
-            monitor.write_bundle_atomic(root, curves, inventories)
-            if not args.history:
-                raw = (root / "curves.json").read_bytes()
+            uploaded_rc = upload_run_curves(run_curves, access, force=args.existing)
+            if args.history:
+                # Persist compact un-stitched rows in history-cache (eliminates 526MB multi-hop bloat on disk).
+                cache_runs = [
+                    {k: v for k, v in curves.items() if k not in ("comparisons", "history_catalog", "default_monitor_run")},
+                    *curves.get("comparisons", []),
+                ]
+                unstitched = _strip_stitched_prefixes(cache_runs, monitor.DEFAULT_BEIJING_RUNS)
+                cache_bundle = monitor.build_public_bundle(unstitched, inventories, history_catalog=curves.get("history_catalog"))
+                monitor.write_bundle_atomic(HISTORY, cache_bundle, inventories)
+                write_run_curves_atomic(STATE, run_curves)
+            else:
+                monitor.write_bundle_atomic(STATE, slim_curves, inventories)
+                write_run_curves_atomic(STATE, run_curves)
+                raw = (STATE / "curves.json").read_bytes()
     ready = time.monotonic()
     if not args.history:
-        upload("/api/monitor/curves", curves["run_id"], raw, access)
-    print("Cached" if args.history else "Published", curves["run_id"], "R" + str(curves["rows"][-1]["rollout_round"]),
-          "collected", curves["training_activity"]["checked_at"], "inventories", len(inventories),
-          f"collect_s={collected-start:.2f} prepare_s={ready-collected:.2f} publish_s={time.monotonic()-ready:.2f}",
+        upload("/api/monitor/curves", slim_curves["run_id"], raw, access)
+    print("Cached" if args.history else "Published", slim_curves["run_id"], "R" + str(slim_curves["rows"][-1]["rollout_round"]),
+          "collected", slim_curves["training_activity"]["checked_at"], "inventories", len(inventories),
+          "run_curves_put", uploaded_rc,
+          f"bytes={len(raw) if raw else 0} collect_s={collected-start:.2f} prepare_s={ready-collected:.2f} publish_s={time.monotonic()-ready:.2f}",
           flush=True)
 
 if __name__ == "__main__":

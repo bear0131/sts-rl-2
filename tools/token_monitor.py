@@ -181,6 +181,62 @@ def workspace_html(html):
         if html.count(draw_old) != 1:
             raise ValueError("unsupported plot draw-order template fragment")
         html = html.replace(draw_old, draw_new, 1)
+    # Performance optimizations for large multi-run histories (idempotent).
+    if "const _displayRowCache=new WeakMap();" not in html:
+        perf_rewrites = [
+            (
+                "function displayRow(row,run={}){",
+                "const _displayRowCache=new WeakMap();\n"
+                "function displayRow(row,run={}){\n"
+                " if(row&&row['v2/stage2']){let c=_displayRowCache.get(row);if(!c){c={...row,'display/game_win_rate':row.training_win_rate,'display/game_floor_mean':row['game/floor_mean']};_displayRowCache.set(row,c);}return c;}",
+            ),
+            (
+                "function displayRuns(state=comparisonContext){\n const runs=[...(state.comparisons||[]),state], hidden=new Set();",
+                "const _displayRunsCache=new WeakMap();\n"
+                "function displayRuns(state=comparisonContext){\n"
+                " if(state&&_displayRunsCache.has(state))return _displayRunsCache.get(state);\n"
+                " const runs=[...(state.comparisons||[]),state], hidden=new Set();",
+            ),
+            (
+                " return merged.filter((run,i)=>!hidden.has(runs[i])).map((run,j)=>({...run,color:runColors[j%runColors.length]}));\n}",
+                " const out=merged.filter((run,i)=>!hidden.has(runs[i])).map((run,j)=>({...run,color:runColors[j%runColors.length]}));\n"
+                " if(state)_displayRunsCache.set(state,out);\n"
+                " return out;\n}",
+            ),
+            (
+                "let ymin=Math.min(...vals),ymax=Math.max(...vals),pad=(ymax-ymin)*.12||(Math.abs(ymax)*.1||.01);ymin-=pad;ymax+=pad;if(vals.every(v=>v>=0))ymin=Math.max(0,ymin);if(pct){ymin=Math.max(0,ymin);ymax=Math.min(1,ymax)}if(fixedY){[ymin,ymax]=fixedY}const [xmin,xmax]=sets[0]?.roundWindow??[Math.min(...xs),Math.max(...xs)],x=v=>left+(v-xmin)/(xmax-xmin||1)*(w-left-right),y=v=>h-bottom-(v-ymin)/(ymax-ymin)*(h-top-bottom);",
+                "let ymin=Infinity,ymax=-Infinity,allNonNeg=true;for(let vi=0;vi<vals.length;vi++){const v=vals[vi];if(v<ymin)ymin=v;if(v>ymax)ymax=v;if(v<0)allNonNeg=false;}\n"
+                " let pad=(ymax-ymin)*.12||(Math.abs(ymax)*.1||.01);ymin-=pad;ymax+=pad;if(allNonNeg)ymin=Math.max(0,ymin);if(pct){ymin=Math.max(0,ymin);ymax=Math.min(1,ymax)}if(fixedY){[ymin,ymax]=fixedY}\n"
+                " let xMinRaw=Infinity,xMaxRaw=-Infinity;for(let xi=0;xi<xs.length;xi++){const xv=xs[xi];if(xv<xMinRaw)xMinRaw=xv;if(xv>xMaxRaw)xMaxRaw=xv;}\n"
+                " const [xmin,xmax]=sets[0]?.roundWindow??[xMinRaw,xMaxRaw],x=v=>left+(v-xmin)/(xmax-xmin||1)*(w-left-right),y=v=>h-bottom-(v-ymin)/(ymax-ymin)*(h-top-bottom);",
+            ),
+            (
+                "keys.forEach((k,j)=>{let d='',gap=true;run.rows.forEach(r=>{if(!finite(r[k])){gap=true;return}d+=(gap?'M':'L')+x(run.x(r))+','+y(r[k]);gap=false});",
+                "keys.forEach((k,j)=>{const drawRows=typeof decimatePlotRows==='function'?decimatePlotRows(run.rows,run.x,k,Math.max(400,Math.round(w*2))):run.rows;let d='',gap=true;drawRows.forEach(r=>{if(!finite(r[k])){gap=true;return}d+=(gap?'M':'L')+x(run.x(r)).toFixed(1)+','+y(r[k]).toFixed(1);gap=false});",
+            ),
+            (
+                "svg.onpointermove=e=>{let rect=svg.getBoundingClientRect(),target=xmin+(e.clientX-rect.left-left)/(w-left-right)*(xmax-xmin);const closest=entries.reduce((a,b)=>Math.abs(b.x-target)<Math.abs(a.x-target)?b:a);",
+                "const sortedXs=[...new Set(xs)].sort((a,b)=>a-b);let _hoverRaf=0,_hoverEvt=null;\n"
+                " svg.onpointermove=e=>{_hoverEvt=e;if(_hoverRaf)return;_hoverRaf=requestAnimationFrame(()=>{_hoverRaf=0;const ev=_hoverEvt;if(!ev)return;let rect=svg.getBoundingClientRect(),target=xmin+(ev.clientX-rect.left-left)/(w-left-right)*(xmax-xmin);const cx=sortedXs.length?sortedXs[binaryClosestIndex(sortedXs,target,v=>v)]:xmin;const closest={x:cx};",
+            ),
+            (
+                "tip.style.left=Math.max(5,Math.min(e.clientX+14,innerWidth-tip.offsetWidth-12))+'px';tip.style.top=Math.max(5,Math.min(e.clientY+14,innerHeight-tip.offsetHeight-12))+'px'};svg.onpointerleave=()=>{guide.setAttribute('visibility','hidden');$('tooltip').style.display='none'};",
+                "tip.style.left=Math.max(5,Math.min(ev.clientX+14,innerWidth-tip.offsetWidth-12))+'px';tip.style.top=Math.max(5,Math.min(ev.clientY+14,innerHeight-tip.offsetHeight-12))+'px';});};svg.onpointerleave=()=>{_hoverEvt=null;guide.setAttribute('visibility','hidden');$('tooltip').style.display='none'};",
+            ),
+            (
+                "function renderComparisons(){\n const box=$('comparison-status');box.replaceChildren();\n\n for(const run of [...comparisonContext.comparisons,comparisonContext]){\n  const rows=run.rows||[],cohorts=rows.filter(r=>completeCohort(r)),loss=rows.filter(r=>finite(lastEpochMetric(r,'policy_loss')));",
+                "function renderComparisons(){\n const panel=$('history-panel');if(panel&&!panel.open)return;\n const box=$('comparison-status');box.replaceChildren();\n for(const run of [...comparisonContext.comparisons,comparisonContext]){\n  const rows=run.rows||[], totalRows=run.row_count||rows.length;\n  if(run.monitor_kind==='v2'||run.rows_deferred){\n   const line=document.createElement('p');\n   const lastR=rows.at(-1)?.rollout_round;\n   line.textContent=(run.label||run.run_id)+' · V2 / Stage 2 训练 · '+(lastR?'记录至第 '+lastR+' 轮（共 '+totalRows+' 轮）':totalRows+' 轮')+(run.rows_deferred?' · 按需加载':'');\n   box.append(line);continue;\n  }\n  const cohorts=rows.filter(r=>completeCohort(r)),loss=rows.filter(r=>finite(lastEpochMetric(r,'policy_loss')));",
+            ),
+            (
+                "async function refresh(){try{let r=await fetch(location.port==='8773'?'/api/curves':'/api/state',{cache:'no-store'});if(!r.ok)throw Error(r.status);focusMonitor(await r.json())}catch(e){$('connection').textContent='本地连接断开，页面保留已有数据';$('connection').className='bad'}}",
+                "let _curvesEtag='';\n"
+                "async function refresh(){try{let headers=_curvesEtag?{'If-None-Match':_curvesEtag}:{};let r=await fetch(location.port==='8773'?'/api/curves':'/api/state',{cache:'no-store',headers});if(r.status===304){const stamp=monitorPayload?.training_activity?.checked_at;if(stamp&&Date.now()/1000-stamp>180){$('connection').className='bad';$('connection').textContent='采集延迟 · 上次采集 '+new Date(stamp*1000).toLocaleTimeString('zh-CN',{hour12:false});}return;}if(!r.ok)throw Error(r.status);const _nextEtag=r.headers.get('ETag')||'';focusMonitor(await r.json());_curvesEtag=_nextEtag;}catch(e){$('connection').textContent='本地连接断开，页面保留已有数据';$('connection').className='bad'}}",
+            ),
+        ]
+        for before, after in perf_rewrites:
+            if html.count(before) != 1:
+                raise ValueError("unsupported perf template fragment: " + before[:80])
+            html = html.replace(before, after, 1)
     if 'id="monitor-workspace-style"' in html:
         start = html.index('<style id="monitor-workspace-style">')
         end = html.index("</style>", start) + len("</style>")
