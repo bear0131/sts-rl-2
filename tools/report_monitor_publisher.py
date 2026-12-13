@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (neon4 autoresearch v49a_ema_heart + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (neon4 autoresearch v50_rl_31m + v49a_ema_heart + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v50_rl_31m",
+        "source_run_id": "v50_rl_31m",
+        "directory": "/root/autoresearch_runs/v50_rl_31m",
+        "label": "北京 v50_rl_31m [Neon4] 31.3M扩容主线(8L512·MapDAG Mean+Max·蒸馏R240[157胜]热启洁净RL)",
+        "short_name": "北京 v50 [Neon4 31M]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v49a_ema_heart",
         "source_run_id": "v49a_ema_heart",
         "directory": "/root/autoresearch_runs/v49a_ema_heart",
-        "label": "北京 v49a_ema_heart [Neon4] 纯合规碎心对齐+EMA采样PPO(512e·init自v48iw R10800)",
-        "short_name": "北京 v49a [Neon4主线]",
+        "label": "北京 v49a_ema_heart [Neon4] 碎心对齐+EMA采样对照(512e·init自v48iw→留档R123/153胜)",
+        "short_name": "北京 v49a [Neon4留档]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
