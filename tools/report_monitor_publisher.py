@@ -53,15 +53,26 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (gpt-6.3-astra autoresearch v48iw_512 + v48h_lr + v48gw_512 + v48f_512 + v48e_one + v48d_one + v48c_fast + v48b_scale + v48..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (neon4 autoresearch v49a_ema_heart + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v49a_ema_heart",
+        "source_run_id": "v49a_ema_heart",
+        "directory": "/root/autoresearch_runs/v49a_ema_heart",
+        "label": "北京 v49a_ema_heart [Neon4] 纯合规碎心对齐+EMA采样PPO(512e·init自v48iw R10800)",
+        "short_name": "北京 v49a [Neon4主线]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v48iw_512",
         "source_run_id": "v48iw_512",
         "parent_run_id": "autoresearch_v48gw_512",
         "directory": "/root/autoresearch_runs/v48iw_512",
-        "label": "北京 v48iw_512 [6.3] 纯合规原LR长训(512e×256h·1ep·ragged512·接v48gw R10320)",
-        "short_name": "北京 v48iw [6.3主线512e]",
+        "label": "北京 v48iw_512 [6.3] 纯合规原LR长训(512e×256h·1ep·留档R10800/161胜62.89%)",
+        "short_name": "北京 v48iw [6.3留档161胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
