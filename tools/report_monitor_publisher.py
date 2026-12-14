@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v58_outcome_suffix_31m + v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch v59_outcome_temperature_31m + v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v59_outcome_temperature_31m",
+        "source_run_id": "v59_outcome_temperature_31m",
+        "directory": "/root/autoresearch_runs/v59_outcome_temperature_31m",
+        "label": "北京 v59_outcome_temperature_31m [6.3-v2] 31.3M 纯碎心RL+全局降温T=0.7(同种子对照v57·init自SV55)",
+        "short_name": "北京 v59 [6.3-v2 T=0.7]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v58_outcome_suffix_31m",
         "source_run_id": "v58_outcome_suffix_31m",
         "directory": "/root/autoresearch_runs/v58_outcome_suffix_31m",
-        "label": "北京 v58_outcome_suffix_31m [6.3-v2] 31.3M 纯碎心RL+8%随机扰动仅训后缀(同种子对照v57·init自SV55)",
-        "short_name": "北京 v58 [6.3-v2 扰动后缀]",
+        "label": "北京 v58_outcome_suffix_31m [6.3-v2] 31.3M 纯碎心RL+8%随机扰动仅训后缀(收官R360/4GPU EMA 171胜·WMT 169胜)",
+        "short_name": "北京 v58 [6.3-v2 留档171胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
