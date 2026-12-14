@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v60_outcome_memory_31m + v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch v66_outcome_changes_31m + v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v66_outcome_changes_31m",
+        "source_run_id": "v66_outcome_changes_31m",
+        "directory": "/root/autoresearch_runs/v66_outcome_changes_31m",
+        "label": "北京 v66_outcome_changes_31m [6.3-v2] 31.3M 纯碎心RL+新动力学目标events(不变/归零/平滑尾部·同种子对照v60)",
+        "short_name": "北京 v66 [6.3-v2 新动力学]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v60_outcome_memory_31m",
         "source_run_id": "v60_outcome_memory_31m",
         "directory": "/root/autoresearch_runs/v60_outcome_memory_31m",
-        "label": "北京 v60_outcome_memory_31m [6.3-v2] 31.3M 纯碎心RL+公开事件记忆+joint512(动力学新目标V66对照组)",
-        "short_name": "北京 v60 [6.3-v2 记忆+joint]",
+        "label": "北京 v60_outcome_memory_31m [6.3-v2] 31.3M 纯碎心RL+公开事件记忆+joint512(收官R360/WMT raw 172胜·EMA 155胜)",
+        "short_name": "北京 v60 [6.3-v2 留档172胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
