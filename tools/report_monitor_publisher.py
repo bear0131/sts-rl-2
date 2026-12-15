@@ -53,14 +53,14 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_v2_18m / astra_18m_r3600_full / astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_v2_18m_b128 / astra_18m_r3600_full / astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
     {
-        "run_id": "autoresearch_astra_v2_18m",
-        "source_run_id": "astra_v2_18m",
-        "directory": "/root/autoresearch_runs/astra_v2_18m",
-        "label": "北京 astra_v2_18m [6.3-v2] 17.9M 门禁单阶段重训(2遍全量PPO·LR 1.1e-4→7e-5平台·恒定熵0.012·R480切批)",
-        "short_name": "北京 astra_v2 [2ep全量重训]",
+        "run_id": "autoresearch_astra_v2_18m_b128",
+        "source_run_id": "astra_v2_18m_b128",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b128",
+        "label": "北京 astra_v2_18m_b128 [6.3-v2] 17.9M 门禁重训(128e×128h·2遍全量PPO·16更新/轮·LR 1.1e-4→7e-5·恒定熵0.012)",
+        "short_name": "北京 astra_v2 [2ep冷启动]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
