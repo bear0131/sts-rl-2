@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v74_outcome_product_31m + v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch v77_outcome_replay_31m + v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v77_outcome_replay_31m",
+        "source_run_id": "v77_outcome_replay_31m",
+        "directory": "/root/autoresearch_runs/v77_outcome_replay_31m",
+        "label": "北京 v77_outcome_replay_31m [6.3-v2] 31.3M 同构建纯碎心RL基线对照(无乘法分支·同模拟器/批次复现V57以对齐V74)",
+        "short_name": "北京 v77 [6.3-v2 同构基线对照]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v74_outcome_product_31m",
         "source_run_id": "v74_outcome_product_31m",
         "directory": "/root/autoresearch_runs/v74_outcome_product_31m",
-        "label": "北京 v74_outcome_product_31m [6.3-v2] 31.7M 主干新增玩家×动作乘法交互残差(零初始化热启自SV55·纯碎心RL)",
-        "short_name": "北京 v74 [6.3-v2 乘法交互主干]",
+        "label": "北京 v74_outcome_product_31m [6.3-v2] 31.7M 主干玩家×动作乘法交互残差(收官R360/WMT EMA 160胜·搜174·D+E 685)",
+        "short_name": "北京 v74 [6.3-v2 留档160/D+E685]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
