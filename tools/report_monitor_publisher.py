@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v77_outcome_replay_31m + v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch v76_outcome_slots_31m + v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v76_outcome_slots_31m",
+        "source_run_id": "v76_outcome_slots_31m",
+        "directory": "/root/autoresearch_runs/v76_outcome_slots_31m",
+        "label": "北京 v76_outcome_slots_31m [6.3-v2] 31.3M 纯无搜索终局RL+逐敌人槽位共享动力学预测(对照V66·检验多敌高伤与零搜碎心)",
+        "short_name": "北京 v76 [6.3-v2 逐敌槽位动力学]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v77_outcome_replay_31m",
         "source_run_id": "v77_outcome_replay_31m",
         "directory": "/root/autoresearch_runs/v77_outcome_replay_31m",
-        "label": "北京 v77_outcome_replay_31m [6.3-v2] 31.3M 同构建纯碎心RL基线对照(无乘法分支·同模拟器/批次复现V57以对齐V74)",
-        "short_name": "北京 v77 [6.3-v2 同构基线对照]",
+        "label": "北京 v77_outcome_replay_31m [6.3-v2] 31.3M 同构建纯碎心RL基线对照(收官R360/WMT EMA 168胜·4面板1322/2048)",
+        "short_name": "北京 v77 [6.3-v2 留档168胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
