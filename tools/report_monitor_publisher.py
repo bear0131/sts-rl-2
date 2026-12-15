@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v67_outcome_branches_31m + v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch v74_outcome_product_31m + v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_v74_outcome_product_31m",
+        "source_run_id": "v74_outcome_product_31m",
+        "directory": "/root/autoresearch_runs/v74_outcome_product_31m",
+        "label": "北京 v74_outcome_product_31m [6.3-v2] 31.7M 主干新增玩家×动作乘法交互残差(零初始化热启自SV55·纯碎心RL)",
+        "short_name": "北京 v74 [6.3-v2 乘法交互主干]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v67_outcome_branches_31m",
         "source_run_id": "v67_outcome_branches_31m",
         "directory": "/root/autoresearch_runs/v67_outcome_branches_31m",
-        "label": "北京 v67_outcome_branches_31m [6.3-v2] 31.3M 纯碎心RL+events+25%未选动作分支覆盖(同种子对照v66)",
-        "short_name": "北京 v67 [6.3-v2 25%备选分支]",
+        "label": "北京 v67_outcome_branches_31m [6.3-v2] 31.3M 纯碎心RL+events+25%未选动作分支覆盖(收官R360/4GPU NS 164·EMA 162)",
+        "short_name": "北京 v67 [6.3-v2 留档164胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
