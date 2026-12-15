@@ -203,6 +203,8 @@ def project(ref, data):
     rows = []
     completed = heart_wins = truncated = 0
     first_round = None
+    prev_g_steps = None
+    last_row_steps = steps
     for n, point in sorted(samples.items()):
         if first_round is None:
             first_round = n
@@ -213,16 +215,37 @@ def project(ref, data):
         heart_wins += wins
         truncated += int(point["ep_tr"])
         duration = point["col_s"] + point["upd_s"]
-        g_steps = int(point["global_timesteps"]) if point.get("global_timesteps") is not None else n * steps
+        round_horizon = point.get("rollout_horizon")
+        raw_gs = point.get("global_timesteps")
+        if (
+            isinstance(round_horizon, (int, float))
+            and not isinstance(round_horizon, bool)
+            and round_horizon > 0
+        ):
+            row_steps = int(world) * int(args["num_envs"]) * int(round_horizon)
+        elif raw_gs is not None and prev_g_steps is not None and int(raw_gs) > prev_g_steps:
+            row_steps = int(raw_gs) - prev_g_steps
+        elif raw_gs is not None and n == 1 and int(raw_gs) > 0:
+            row_steps = int(raw_gs)
+        else:
+            row_steps = last_row_steps
+        if raw_gs is not None:
+            g_steps = int(raw_gs)
+        elif prev_g_steps is not None:
+            g_steps = prev_g_steps + row_steps
+        else:
+            g_steps = n * row_steps
+        prev_g_steps = g_steps
+        last_row_steps = row_steps
         row = dict(rollout_round=n, global_timesteps=g_steps, ascension=ref["ascension"],
                    training_source=name, training_win_scope="v2_heart_completed", training_games=games,
                    training_wins=wins, training_win_rate=wins / games if games else None,
                    iteration_wall_sec=duration, rollout_sec=point["col_s"], optimizer_steps=int(point["n_steps"]))
         row.update({"game/floor_mean": point["ep_fl"], "v2/stage2": 1, "v2/truncated": int(point["ep_tr"]),
-                    "v2/sampling_rows": steps, "v2/stage2_sps": steps / duration if duration else None,
+                    "v2/sampling_rows": row_steps, "v2/stage2_sps": row_steps / duration if duration else None,
                     "v2/heart_win_rate": row["training_win_rate"], "v2/completed_total": completed,
                     "v2/heart_wins_total": heart_wins, "v2/truncated_total": truncated,
-                    "v2/stage2_collect_sps": steps / point["col_s"] if point["col_s"] else None})
+                    "v2/stage2_collect_sps": row_steps / point["col_s"] if point["col_s"] else None})
         if "ep_reward_sum" in point and games:
             row["v2/mean_return"] = point["ep_reward_sum"] / games
         elif "ep_reward_mean" in point and games:
@@ -295,9 +318,11 @@ def project(ref, data):
                 row["v2/eval_shaping_scale"] = evals[n]["shaping_scale"]
         rows.append(row)
     branch_r = (first_round - 1) if (first_round is not None and first_round > 1) else 0
-    branch_s = max(0, rows[0]["global_timesteps"] - steps) if (rows and branch_r > 0) else 0
+    first_row_steps = rows[0]["v2/sampling_rows"] if rows else steps
+    branch_s = max(0, rows[0]["global_timesteps"] - first_row_steps) if (rows and branch_r > 0) else 0
     last_r = rows[-1]["rollout_round"] if rows else 0
-    return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=steps,
+    current_steps = rows[-1]["v2/sampling_rows"] if rows else steps
+    return dict(run_id=name, label=ref["label"], monitor_kind="v2", iteration_steps=current_steps,
                 rollout_mode="fixed_steps", ascension=ref["ascension"], updated_at=time.time(), poll_error=None,
                 branch_round=branch_r, branch_step=branch_s, rows=rows,
                 training_curve_scopes={"v2_heart_completed": "本轮全部结束局 · 击败心脏"},

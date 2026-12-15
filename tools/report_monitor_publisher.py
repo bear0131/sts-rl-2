@@ -53,14 +53,25 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch v76_outcome_slots_31m + v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_18m",
+        "source_run_id": "astra_18m",
+        "directory": "/root/autoresearch_runs/astra_18m",
+        "label": "北京 astra_18m [6.3-v2] 17.9M 纯无搜索单阶段从头训练(固定规模·动态批量预热1920r·mb=2048·0.625行留存·终局渐进)",
+        "short_name": "北京 astra_18m [6.3-v2 单阶段从头]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_v76_outcome_slots_31m",
         "source_run_id": "v76_outcome_slots_31m",
         "directory": "/root/autoresearch_runs/v76_outcome_slots_31m",
-        "label": "北京 v76_outcome_slots_31m [6.3-v2] 31.3M 纯无搜索终局RL+逐敌人槽位共享动力学预测(对照V66·检验多敌高伤与零搜碎心)",
-        "short_name": "北京 v76 [6.3-v2 逐敌槽位动力学]",
+        "label": "北京 v76_outcome_slots_31m [6.3-v2] 31.3M 纯无搜索终局RL+逐敌人槽位共享动力学(收官R360/WMT EMA 174胜·4GPU 176)",
+        "short_name": "北京 v76 [6.3-v2 留档174胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
@@ -1256,6 +1267,8 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
     rows: list[dict] = []
     completed = 0
     heart_wins_total = 0
+    prev_gs: int | None = None
+    last_row_steps = step_size
     for rd in sorted_rds:
         n = int(rd["round"])
         row: dict = {
@@ -1271,8 +1284,28 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
         gs = rd.get("global_timesteps")
         if type(gs) is int and gs > 0:
             row["global_timesteps"] = gs
-        if step_size is not None:
-            row["v2/sampling_rows"] = step_size
+        round_horizon = rd.get("rollout_horizon")
+        if (
+            isinstance(round_horizon, (int, float))
+            and not isinstance(round_horizon, bool)
+            and round_horizon > 0
+            and isinstance(world, int)
+            and world > 0
+            and isinstance(num_envs, int)
+            and num_envs > 0
+        ):
+            row_steps: int | None = int(world) * int(num_envs) * int(round_horizon)
+        elif type(gs) is int and prev_gs is not None and gs > prev_gs:
+            row_steps = gs - prev_gs
+        elif type(gs) is int and n == 1 and gs > 0:
+            row_steps = gs
+        else:
+            row_steps = last_row_steps
+        if type(gs) is int and gs > 0:
+            prev_gs = gs
+        if row_steps is not None:
+            last_row_steps = row_steps
+            row["v2/sampling_rows"] = row_steps
 
         games = int(rd["ep_n"]) if isinstance(rd.get("ep_n"), (int, float)) and not isinstance(rd.get("ep_n"), bool) else None
         if games is not None:
@@ -1306,15 +1339,15 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
         if isinstance(col_s, (int, float)) and math.isfinite(col_s):
             row["rollout_sec"] = float(col_s)
             row["v2/stage2_col_s" if is_stage2 else "v2/wmt_col_s"] = float(col_s)
-            if is_stage2 and step_size and col_s > 0:
-                row["v2/stage2_collect_sps"] = step_size / float(col_s)
+            if is_stage2 and row_steps and col_s > 0:
+                row["v2/stage2_collect_sps"] = row_steps / float(col_s)
         if isinstance(upd_s, (int, float)) and math.isfinite(upd_s):
             row["v2/stage2_upd_s" if is_stage2 else "v2/wmt_upd_s"] = float(upd_s)
         if isinstance(col_s, (int, float)) and isinstance(upd_s, (int, float)) and math.isfinite(col_s + upd_s):
             dur = float(col_s) + float(upd_s)
             row["iteration_wall_sec"] = dur
-            if is_stage2 and step_size and dur > 0:
-                row["v2/stage2_sps"] = step_size / dur
+            if is_stage2 and row_steps and dur > 0:
+                row["v2/stage2_sps"] = row_steps / dur
         if isinstance(rd.get("n_steps"), (int, float)) and not isinstance(rd.get("n_steps"), bool):
             row["optimizer_steps"] = int(rd["n_steps"])
 

@@ -621,6 +621,40 @@ class TestReportMonitorPublisher(unittest.TestCase):
         self.assertFalse(by_id["stopped_tiny"]["rows_deferred"])
         self.assertEqual(len(by_id["stopped_tiny"]["rows"]), 3)
 
+    def test_stage2_monitor_variable_horizon_uses_per_round_steps_for_sps(self):
+        from tools.stage2_monitor import project
+
+        ref = {"run_id": "autoresearch_astra_18m", "source_run_id": "astra_18m", "label": "Astra 18M", "ascension": 20}
+        base_round = {
+            "ep_n": 100, "ep_fl": 20.0, "ep_a1": 50, "ep_a2": 5, "ep_a3": 0, "ep_hw": 0, "ep_tr": 0,
+            "col_s": 2.0, "upd_s": 3.0, "n_steps": 32,
+        }
+        data = {
+            "history": {
+                "world_size": 4,
+                "args": {"out_dir": "/root/autoresearch_runs/astra_18m", "w_max": 0, "num_envs": 512, "horizon": 256},
+                "rounds": [
+                    {**base_round, "round": 1, "rollout_horizon": 64, "global_timesteps": 131072},
+                    {**base_round, "round": 2, "rollout_horizon": 93, "global_timesteps": 321536},
+                ],
+                "evals": [],
+            },
+            "journal": [],
+            "profiles": [],
+            "tail": [],
+            "active": [0, 1, 2, 3],
+            "saved": 0,
+        }
+        projected = project(ref, data)
+        r1, r2 = projected["rows"]
+        self.assertEqual(r1["v2/sampling_rows"], 131072)
+        self.assertAlmostEqual(r1["v2/stage2_sps"], 131072 / 5.0, places=3)
+        self.assertAlmostEqual(r1["v2/stage2_collect_sps"], 131072 / 2.0, places=3)
+        self.assertEqual(r2["v2/sampling_rows"], 190464)
+        self.assertAlmostEqual(r2["v2/stage2_sps"], 190464 / 5.0, places=3)
+        self.assertAlmostEqual(r2["v2/stage2_collect_sps"], 190464 / 2.0, places=3)
+        self.assertEqual(projected["iteration_steps"], 190464)
+
 
 if __name__ == "__main__":
     unittest.main()
