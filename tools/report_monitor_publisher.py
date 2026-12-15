@@ -53,14 +53,26 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_18m_r3600_full / astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_18m_r3600_full",
+        "source_run_id": "astra_18m_r3600_full",
+        "parent_run_id": "autoresearch_astra_18m",
+        "directory": "/root/autoresearch_runs/astra_18m_r3600_full",
+        "label": "北京 astra_18m_r3600_full [6.3-v2] 17.9M 0.5B对照分支A：全量PPO(接R3600→R4554·ppo_row_rate=1.0·全批16384)",
+        "short_name": "北京 astra_full [0.5B分支A]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_18m",
         "source_run_id": "astra_18m",
         "directory": "/root/autoresearch_runs/astra_18m",
-        "label": "北京 astra_18m [6.3-v2] 17.9M 纯无搜索单阶段从头训练(固定规模·动态批量预热1920r·mb=2048·0.625行留存·终局渐进)",
-        "short_name": "北京 astra_18m [6.3-v2 单阶段从头]",
+        "label": "北京 astra_18m [6.3-v2] 17.9M 纯无搜索单阶段从头训练(暂停R3647·R3600 WMT EMA 50胜分叉点)",
+        "short_name": "北京 astra_18m [分叉R3600/50胜]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
