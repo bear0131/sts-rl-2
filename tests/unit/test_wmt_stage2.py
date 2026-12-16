@@ -4182,3 +4182,84 @@ def test_varlen_teacher_v2_all_four_paths_fwd_and_bwd_parity() -> None:
                 raise AssertionError("Expected ValueError on max_s_len=0 with non-empty prefix")
             except ValueError:
                 pass
+
+
+def test_state_calibrated_dist_metrics_eliminates_act_leakage_and_bin_jumps():
+    from sts2.v2.config import RewardSettings, get_reward_preset
+    from sts2.v2.wmt_stage2 import _compute_dist_target_metrics, _state_calibrated_dist_thresholds
+
+    base = get_reward_preset("ad_ladder_v1")
+    # Simulate terminal_mix = 0.60 (40% shaping remaining, Heart bonus = 4.0)
+    def scaled_rs(tmix: float) -> RewardSettings:
+        s = 1.0 - tmix
+        return RewardSettings(
+            floor_reward=base.floor_reward * s,
+            act1_bonus=base.act1_bonus * s,
+            act2_bonus=base.act2_bonus * s,
+            act3_bonus=base.act3_bonus * s,
+            key_bonus=base.key_bonus * s,
+            act4_entry_bonus=base.act4_entry_bonus * s,
+            heart_bonus=base.heart_bonus,
+        )
+
+    # 128 uniform HL-Gauss bins over [-0.2, 9.4] (step = 0.075, includes center 5.0125)
+    centers = np.linspace(-0.2 + 0.0375, 9.4 - 0.0375, 128, dtype=np.float32)
+
+    # Construct 4 states:
+    # (0) Act 3 floor 45 real Heart win (3 keys already held -> rem return = 11*0.02*0.4 + 2.0*0.4 + 4.0 = 4.888)
+    # (1) Act 4 floor 55 real Heart win (rem return = 1*0.02*0.4 + 4.0 = 4.008)
+    # (2) Act 3 floor 45 non-Heart death at Heart (rem return = 0.888)
+    # (3) Act 1 floor 5 real Heart win (rem return = 51*0.02*0.4 + (0.25+0.75+1.5+0.5)*0.4 + 4.0 = 5.608)
+    acts = np.array([[3, 4, 3, 1]], dtype=np.int8)
+    floors = np.array([[45, 55, 45, 5]], dtype=np.int16)
+    true_ret = np.array([[4.888, 4.008, 0.888, 5.608]], dtype=np.float64)
+    g_dist = np.zeros((1, 4, 128), dtype=np.float32)
+    for j in range(4):
+        idx = int(np.argmin(np.abs(centers - true_ret[0, j])))
+        g_dist[0, j, idx] = 1.0
+    vp = g_dist.copy()
+
+    rs40 = scaled_rs(0.60)
+    hw_thr, mid_lo = _state_calibrated_dist_thresholds(acts, floors, rs40)
+    assert hw_thr[0, 3] > hw_thr[0, 0] > hw_thr[0, 1]
+    assert np.all(mid_lo < hw_thr)
+
+    dm_np = _compute_dist_target_metrics(
+        vp, g_dist, true_ret, centers,
+        acts_buf=acts, floors_buf=floors, reward_settings=rs40,
+    )
+    # All 3 real Heart wins (Act 1, Act 3, Act 4) selected, Act 3 death excluded, zero phantom mid mass!
+    assert dm_np["dist_cal_version"] == 2.0
+    assert dm_np["dist_rows"] == 4.0
+    assert dm_np["hw_row_cnt"] == 3.0
+    assert dm_np["hw_row_tgt_hw_sum"] / dm_np["hw_row_cnt"] > 0.999
+    assert dm_np["hw_row_tgt_mid_sum"] / dm_np["hw_row_cnt"] < 1e-6
+
+    # Torch CPU path must match NumPy path
+    dm_pt = _compute_dist_target_metrics(
+        torch.from_numpy(vp), torch.from_numpy(g_dist), true_ret, torch.from_numpy(centers),
+        acts_buf=acts, floors_buf=floors, reward_settings=rs40,
+    )
+    for k in ("hw_row_cnt", "hw_row_tgt_hw_sum", "hw_row_tgt_mid_sum", "dist_cal_hw_thr_sum", "dist_cal_mid_lo_sum"):
+        assert abs(dm_np[k] - dm_pt[k]) < 1e-5, f"mismatch on {k}: {dm_np[k]} vs {dm_pt[k]}"
+
+    # Continuity check: tiny terminal_mix shift crossing a bin center must NOT cause a discrete mass jump
+    # Put 100% probability mass on the exact bin around 5.0125 for Act 1 floor 0
+    a1 = np.array([[1]], dtype=np.int8)
+    f0 = np.array([[0]], dtype=np.int16)
+    g_bin = np.zeros((1, 1, 128), dtype=np.float32)
+    b_idx = int(np.argmin(np.abs(centers - 5.0125)))
+    g_bin[0, 0, b_idx] = 1.0
+    gr0 = np.array([[float(centers[b_idx])]], dtype=np.float64)
+    # Choose two terminal_mix values straddling centers[b_idx] by 0.002
+    # At Act 1 floor 0: rem_min = (56*0.02 + 0.25 + 0.75 + 1.50 + 0.50)*(1-tmix) = 4.12*(1-tmix)
+    # hw_thr = 4.12*(1-tmix) + 3.20 == centers[b_idx] when 1-tmix = (centers[b_idx]-3.20)/4.12
+    c_val = float(centers[b_idx])
+    tm_hi = 1.0 - (c_val + 0.001 - 3.20) / 4.12
+    tm_lo = 1.0 - (c_val - 0.001 - 3.20) / 4.12
+    m_a = _compute_dist_target_metrics(g_bin, g_bin, gr0, centers, acts_buf=a1, floors_buf=f0, reward_settings=scaled_rs(tm_hi))
+    m_b = _compute_dist_target_metrics(g_bin, g_bin, gr0, centers, acts_buf=a1, floors_buf=f0, reward_settings=scaled_rs(tm_lo))
+    # Continuous bin-edge integration moves mass by 0.002 / 0.075 ~= 0.0267, NOT a 1.0 whole-bin jump!
+    delta_mass = abs(m_b["tgt_hw_mass_sum"] - m_a["tgt_hw_mass_sum"])
+    assert 0.01 < delta_mass < 0.05, f"Expected smooth linear bin-edge delta (~0.027), got {delta_mass}"
+

@@ -23,11 +23,37 @@ def v2_dashboard_html(html):
     """Install the run selector and level labels on the existing training page."""
     if 'id="axis"' not in html:
         return html
+    gmac_detail_snippet = (
+        " if(key.startsWith('v2/stage2_dist_cal_hw_row_')&&finite(row?.[key])){\n"
+        "  const p=[];\n"
+        "  if(finite(row['v2/stage2_dist_cal_hw_row_cnt'])&&finite(row['v2/stage2_dist_cal_rows']))\n"
+        "   p.push('已校准入选 '+fmt(row['v2/stage2_dist_cal_hw_row_cnt'])+'/'+fmt(row['v2/stage2_dist_cal_rows'])+' 行');\n"
+        "  if(finite(row['v2/stage2_dist_cal_hw_thr_mean']))\n"
+        "   p.push('均值阈值高区≥'+Number(row['v2/stage2_dist_cal_hw_thr_mean']).toFixed(3)"
+        "+(finite(row['v2/stage2_dist_cal_mid_lo_mean'])?' / 中间区≥'+Number(row['v2/stage2_dist_cal_mid_lo_mean']).toFixed(3):''));\n"
+        "  return p.length?'（'+p.join(' · ')+'）':'';\n"
+        " }\n"
+        " if(key.startsWith('v2/stage2_hw_row_')&&finite(row?.[key])){\n"
+        "  const p=[];\n"
+        "  if(finite(row['v2/stage2_hw_row_cnt'])&&finite(row['v2/stage2_dist_rows']))\n"
+        "   p.push('旧口径入选 '+fmt(row['v2/stage2_hw_row_cnt'])+'/'+fmt(row['v2/stage2_dist_rows'])+' 行');\n"
+        "  if(finite(row['v2/stage2_legacy_hw_thr']))\n"
+        "   p.push('旧全局阈值高区≥'+Number(row['v2/stage2_legacy_hw_thr']).toFixed(3)"
+        "+(finite(row['v2/stage2_legacy_mid_lo'])?' / 中间区≥'+Number(row['v2/stage2_legacy_mid_lo']).toFixed(3):''));\n"
+        "  return p.length?'（'+p.join(' · ')+'）':'';\n"
+        " }\n"
+    )
     if 'id="monitor-run"' in html:
         start = html.index("// Injected into the 8773 chart template")
         end = html.index("\nlet state=null;", start)
         dashboard = Path(__file__).with_name("v2_monitor_dashboard.js").read_text(encoding="utf8")
         html = html[:start] + dashboard + html[end:]
+        if "旧口径入选 " not in html and "function rewardDetail(key,row){" in html:
+            html = html.replace(
+                "function rewardDetail(key,row){",
+                "function rewardDetail(key,row){\n" + gmac_detail_snippet,
+                1,
+            )
         return workspace_html(html)
     marker = '<label class="label">横轴'
     changes = {
@@ -66,7 +92,25 @@ def v2_dashboard_html(html):
             " if(count&&finite(row?.[count]))return '（'+fmt(row[count])+'/'+fmt(row.training_games)+'）';\n"
             " const action=/^v2\\/(.+)_(taken|skipped|smith)_rate$/.exec(key);\n"
             " if(action&&finite(row?.[key]))return '（'+fmt(row['v2/'+action[1]+'_'+action[2]])+'/ '+"
-            "fmt(row['v2/'+action[1]+'_opportunities'])+'）';",
+            "fmt(row['v2/'+action[1]+'_opportunities'])+'）';\n"
+            " if(key.startsWith('v2/stage2_dist_cal_hw_row_')&&finite(row?.[key])){\n"
+            "  const p=[];\n"
+            "  if(finite(row['v2/stage2_dist_cal_hw_row_cnt'])&&finite(row['v2/stage2_dist_cal_rows']))\n"
+            "   p.push('已校准入选 '+fmt(row['v2/stage2_dist_cal_hw_row_cnt'])+'/'+fmt(row['v2/stage2_dist_cal_rows'])+' 行');\n"
+            "  if(finite(row['v2/stage2_dist_cal_hw_thr_mean']))\n"
+            "   p.push('均值阈值高区≥'+Number(row['v2/stage2_dist_cal_hw_thr_mean']).toFixed(3)"
+            "+(finite(row['v2/stage2_dist_cal_mid_lo_mean'])?' / 中间区≥'+Number(row['v2/stage2_dist_cal_mid_lo_mean']).toFixed(3):''));\n"
+            "  return p.length?'（'+p.join(' · ')+'）':'';\n"
+            " }\n"
+            " if(key.startsWith('v2/stage2_hw_row_')&&finite(row?.[key])){\n"
+            "  const p=[];\n"
+            "  if(finite(row['v2/stage2_hw_row_cnt'])&&finite(row['v2/stage2_dist_rows']))\n"
+            "   p.push('旧口径入选 '+fmt(row['v2/stage2_hw_row_cnt'])+'/'+fmt(row['v2/stage2_dist_rows'])+' 行');\n"
+            "  if(finite(row['v2/stage2_legacy_hw_thr']))\n"
+            "   p.push('旧全局阈值高区≥'+Number(row['v2/stage2_legacy_hw_thr']).toFixed(3)"
+            "+(finite(row['v2/stage2_legacy_mid_lo'])?' / 中间区≥'+Number(row['v2/stage2_legacy_mid_lo']).toFixed(3):''));\n"
+            "  return p.length?'（'+p.join(' · ')+'）':'';\n"
+            " }",
     }
     for before, after in changes.items():
         if html.count(before) != 1:

@@ -26,7 +26,24 @@ specs.splice(2, 0,
   ['在途实战动作数', ['v2/inventory_actions'], ['每局平均'], false],
   ['纯 PPO 策略熵', ['v2/stage2_ent_u', 'v2/stage2_ent_c'], ['上层', '战斗'], false],
   ['纯 PPO 价值解释方差（symlog 空间）', ['v2/stage2_ev_sym_u', 'v2/stage2_ev_sym_c', 'v2/stage2_ev_sym_e'], ['上层', '战斗', '战斗出口'], false],
-  ['GMAC SR(λ) 分布双峰与中间虚峰质量（碎心相关行≥5%）', ['v2/stage2_hw_row_tgt_hw', 'v2/stage2_hw_row_pred_hw', 'v2/stage2_hw_row_tgt_mid', 'v2/stage2_hw_row_pred_mid', 'v2/stage2_hw_row_frac'], ['目标碎心峰', '预测碎心峰', '目标中间虚峰', '预测中间虚峰', '碎心行占比'], true],
+  ['GMAC SR(λ) 双峰与中间区质量（已按幕次/剩余奖励校准 · 仅入选行条件均值）',
+    ['v2/stage2_dist_cal_hw_row_tgt_hw', 'v2/stage2_dist_cal_hw_row_pred_hw', 'v2/stage2_dist_cal_hw_row_tgt_mid', 'v2/stage2_dist_cal_hw_row_pred_mid'],
+    ['目标高区(条件均值)', '预测高区(条件均值)', '目标中间区(条件均值)', '预测中间区(条件均值)'], true],
+  ['GMAC SR(λ) 入选决策行占比 vs 自然开局真实碎心率（已校准分界）',
+    ['v2/stage2_dist_cal_hw_row_frac', 'v2/heart_win_rate'],
+    ['入选决策行占比(目标高区≥5%)', '自然开局真实碎心率(1楼起完局)'], true],
+  ['GMAC SR(λ) 动态校准分界阈值（按幕次与剩余可获奖励）',
+    ['v2/stage2_dist_cal_hw_thr_mean', 'v2/stage2_dist_cal_mid_lo_mean', 'v2/stage2_dist_cal_hw_thr_a1', 'v2/stage2_dist_cal_hw_thr_a3', 'v2/stage2_dist_cal_hw_thr_a4'],
+    ['全局均值高区阈值', '全局均值中间区下界', '一幕高区阈值', '三幕高区阈值', '四幕高区阈值'], false],
+  ['GMAC SR(λ) 分布双峰与中间区质量 [旧口径全局阈值 · 仅入选行条件均值]',
+    ['v2/stage2_hw_row_tgt_hw', 'v2/stage2_hw_row_pred_hw', 'v2/stage2_hw_row_tgt_mid', 'v2/stage2_hw_row_pred_mid'],
+    ['目标高区[旧口径条件均值]', '预测高区[旧口径条件均值]', '目标中间区[旧口径条件均值]', '预测中间区[旧口径条件均值]'], true],
+  ['GMAC SR(λ) 入选决策行占比 [旧口径全局阈值·非碎心率] vs 自然开局真实碎心率',
+    ['v2/stage2_hw_row_frac', 'v2/heart_win_rate'],
+    ['入选决策行占比[旧全局阈值·含跨档阶跃]', '自然开局真实碎心率(1楼起完局)'], true],
+  ['GMAC SR(λ) 旧口径全局分界阈值（退火跨档参考 · 不与校准版拼接）',
+    ['v2/stage2_legacy_hw_thr', 'v2/stage2_legacy_mid_lo'],
+    ['旧全局高区阈值(整档截断)', '旧全局中间区下界'], false],
   ['GMAC SR(λ) 分布均值与标量 GAE 误差', ['v2/stage2_dist_mean_mae'], ['|E[p_SR] - G_GAE|'], false],
   ['纯 PPO 价值解释方差（原始线性空间）', ['v2/stage2_ev_u', 'v2/stage2_ev_c', 'v2/stage2_ev_e'], ['上层', '战斗', '战斗出口'], false],
   ['纯 PPO 优势归一化尺度（L1 EMA vs L2）', ['v2/stage2_u_adv_scale', 'v2/stage2_c_adv_scale', 'v2/stage2_u_adv_std', 'v2/stage2_c_adv_std'], ['上层 L1 EMA', '战斗 L1 EMA', '上层 L2 std', '战斗 L2 std'], false],
@@ -83,6 +100,9 @@ if (typeof plot === 'function') {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_adaptive_games'] > 0)}));
     } else if (spec[1][0].startsWith('v2/eval_')) {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_games'] > 0)}));
+    } else if (spec[1][0] === 'v2/stage2_dist_cal_hw_row_frac' || spec[1][0] === 'v2/stage2_hw_row_frac') {
+      const gateKey = spec[1][0];
+      sets = sets.map(run => ({...run, rows: run.rows.filter(row => Number.isFinite(row[gateKey]))}));
     }
     if (spec[1][0] === 'v2/mean_return' && i >= 0) {
       const svg = document.getElementById('chart' + i);

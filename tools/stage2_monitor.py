@@ -113,6 +113,30 @@ def read_remote(directory, expected_inode=None):
                 devices=gpu, active=sorted(active), saved=saved)
 
 
+_LEGACY_REWARD_PRESETS = {
+    "legacy_annealed": (0.002, 0.10, 0.20, 0.30, 0.02, 0.0, 1.00),
+    "static_heart25": (0.0001, 0.0045, 0.0100, 0.0150, 0.0010, 0.0020, 1.00),
+    "ad_ladder_v1": (0.02, 0.25, 0.75, 1.50, 0.10, 0.50, 4.00),
+}
+
+
+def _legacy_dist_thresholds(point, args):
+    """Reconstruct the legacy global `(hw_thr, mid_lo)` used when per-row calibration was absent."""
+    preset = point.get("reward_preset") or args.get("reward_preset") or "legacy_annealed"
+    params = _LEGACY_REWARD_PRESETS.get(str(preset))
+    if params is None:
+        return None, None
+    fl, a1, a2, a3, key, a4, hb = params
+    non_heart_cap = 57.0 * fl + a1 + a2 + a3 + 3.0 * key + a4
+    tm = point.get("terminal_mix")
+    if isinstance(tm, (int, float)) and not isinstance(tm, bool) and math.isfinite(tm):
+        scale = max(0.0, min(1.0, 1.0 - float(tm)))
+    else:
+        scale = 1.0
+    cap = non_heart_cap * scale
+    return cap + 0.80 * hb, cap + 0.11 * hb
+
+
 def console_round(line):
     summary = line.partition("| prof:")[0].partition("| mid(")[0]
     fields = dict(re.findall(r"([^\s=]+)=(\S+)", summary))
@@ -140,6 +164,9 @@ def console_round(line):
         ("ev_s(u/c/e)", ("ev_sym_u","ev_sym_c","ev_sym_e")),
         ("hwm", ("hw_row_tgt_hw", "hw_row_pred_hw")),
         ("midm", ("hw_row_tgt_mid", "hw_row_pred_mid")),
+        ("hwm_cal", ("dist_cal_hw_row_tgt_hw", "dist_cal_hw_row_pred_hw")),
+        ("midm_cal", ("dist_cal_hw_row_tgt_mid", "dist_cal_hw_row_pred_mid")),
+        ("cal_thr", ("dist_cal_hw_thr_mean", "dist_cal_mid_lo_mean")),
         ("ent(u/c)", ("ent_u","ent_c")),
         ("ascale", ("u_adv_scale","c_adv_scale")),
         ("astd", ("u_adv_std","c_adv_std")),
@@ -147,6 +174,15 @@ def console_round(line):
     ):
         if key in fields:
             point.update(zip(names, map(float, fields[key].split("/")), strict=True))
+    if "cal_sel" in fields and "/" in fields["cal_sel"]:
+        sel_s, tot_s = fields["cal_sel"].split("/", 1)
+        sel_n, tot_n = int(sel_s), int(tot_s)
+        point["dist_cal_version"] = 2
+        point["dist_cal_hw_row_cnt"] = sel_n
+        point["dist_cal_rows"] = tot_n
+        point["dist_cal_hw_row_frac"] = (sel_n / tot_n) if tot_n > 0 else 0.0
+    if "hwm_cal" in fields or "midm_cal" in fields:
+        point["dist_cal_version"] = 2
     if "| mid(" in line:
         mid_body = line.partition("| mid(")[2].partition(")")[0]
         if m_mhw := re.search(r"\bhw=(\d+)\b", mid_body):
@@ -280,11 +316,15 @@ def project(ref, data):
             count = int(point[f"ep_a{act}"])
             row[f"v2/act{act}_clears"] = count
             row[f"game/act_{act}_won_mean"] = row[f"v2/act{act}_clear_rate"] = count / games if games else None
+        has_dist_cal = (
+            (point.get("dist_cal_version") is not None and int(point["dist_cal_version"]) >= 2)
+            or "dist_cal_hw_row_frac" in point
+            or "dist_cal_hw_row_tgt_hw" in point
+        )
         for key in ("col_s", "upd_s", "sync_s", "c_enc_s", "c_gpu_s", "c_step_s",
                     "flat_s", "upper_s", "combat_s", "exit_s", "opt_s", "ev_u", "ev_c", "ev_e",
                     "ev_sym_u", "ev_sym_c", "ev_sym_e", "u_adv_scale", "c_adv_scale", "u_adv_std", "c_adv_std",
-                    "dist_mean_mae", "tgt_hw_mass", "pred_hw_mass", "tgt_mid_mass", "pred_mid_mass",
-                    "hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid",
+                    "dist_mean_mae",
                     "mid_ep_hw", "total_ep_hw", "mid_row_frac", "pool_a2", "pool_a3", "pool_a4",
                     "max_grad_norm_step", "max_adam_grad_norm_step", "max_muon_grad_norm_step",
                     "max_u_adv_norm", "max_c_adv_norm",
@@ -294,6 +334,34 @@ def project(ref, data):
                     "c_pref_s", "c_u_s", "c_c_s", "c_e_s", "eta", "nodes", "pct_zero", "w_qft", "s_adv", "c_dist"):
             if key in point:
                 row["v2/stage2_" + key] = point[key]
+        if has_dist_cal:
+            for key in ("dist_cal_version", "dist_cal_rows", "dist_cal_hw_row_cnt", "dist_cal_hw_row_frac",
+                        "dist_cal_tgt_hw_mass", "dist_cal_pred_hw_mass", "dist_cal_tgt_mid_mass", "dist_cal_pred_mid_mass",
+                        "dist_cal_hw_row_tgt_hw", "dist_cal_hw_row_pred_hw",
+                        "dist_cal_hw_row_tgt_mid", "dist_cal_hw_row_pred_mid",
+                        "dist_cal_hw_thr_mean", "dist_cal_mid_lo_mean",
+                        "dist_cal_hw_thr_a1", "dist_cal_hw_thr_a2", "dist_cal_hw_thr_a3", "dist_cal_hw_thr_a4"):
+                if key in point and point[key] is not None:
+                    row["v2/stage2_" + key] = point[key]
+        else:
+            has_legacy_dist = any(
+                k in point for k in ("hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid")
+            )
+            for key in ("tgt_hw_mass", "pred_hw_mass", "tgt_mid_mass", "pred_mid_mass",
+                        "hw_row_frac", "hw_row_tgt_hw", "hw_row_pred_hw", "hw_row_tgt_mid", "hw_row_pred_mid"):
+                if key in point:
+                    row["v2/stage2_" + key] = point[key]
+            if has_legacy_dist:
+                denom_rows = int(point["dist_rows"]) if "dist_rows" in point else int(row_steps)
+                row["v2/stage2_dist_rows"] = denom_rows
+                if "hw_row_cnt" in point and point["hw_row_cnt"] is not None:
+                    row["v2/stage2_hw_row_cnt"] = int(round(float(point["hw_row_cnt"])))
+                elif "hw_row_frac" in point and point["hw_row_frac"] is not None:
+                    row["v2/stage2_hw_row_cnt"] = int(round(float(point["hw_row_frac"]) * denom_rows))
+                l_hw_thr, l_mid_lo = _legacy_dist_thresholds(point, args)
+                if l_hw_thr is not None and l_mid_lo is not None:
+                    row["v2/stage2_legacy_hw_thr"] = l_hw_thr
+                    row["v2/stage2_legacy_mid_lo"] = l_mid_lo
         if "muon_lr" in point and point["muon_lr"] is not None:
             raw_muon_lr = point["muon_lr"]
             if (isinstance(raw_muon_lr, (int, float)) and not isinstance(raw_muon_lr, bool)

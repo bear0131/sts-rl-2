@@ -294,3 +294,92 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
             raw = read_remote(str(run))
             projected = project({"run_id": "gap_run", "label": "Gap", "ascension": 20}, raw)
             self.assertEqual([r["rollout_round"] for r in projected["rows"]], [1, 2, 3, 4])
+
+    def test_gmac_legacy_vs_calibrated_separation_and_thresholds(self):
+        from tools.stage2_monitor import console_round, project
+        from tools.token_monitor import dashboard_html
+
+        steps = 4 * 256 * 256
+        base_r = {
+            "col_s": 1.8, "upd_s": 5.8, "n_steps": 16,
+            "ep_n": 200, "ep_fl": 46.0, "ep_a1": 190, "ep_a2": 150, "ep_a3": 100, "ep_hw": 57, "ep_tr": 0,
+            "ev_u": 0.85, "ev_c": 0.97, "ev_e": 0.85, "ent_u": 0.10, "ent_c": 0.60,
+            "approx_kl": 0.005, "clip_frac": 0.03, "grad_norm": 0.30, "lr": 7e-5, "val_bias": 0.0,
+            "reward_preset": "ad_ladder_v1",
+        }
+        # Legacy run: reproduces exact R5683/R5684 global threshold shift without splicing into dist_cal_*
+        legacy_raw = {
+            "active": [0, 1, 2, 3], "saved": 2, "devices": {},
+            "history": {
+                "world_size": 4,
+                "args": {"out_dir": "/tmp/legacy_run", "w_max": 0, "num_envs": 256, "horizon": 256, "reward_preset": "ad_ladder_v1"},
+                "rounds": [
+                    {**base_r, "round": 1, "global_timesteps": steps, "terminal_mix": 0.591556,
+                     "hw_row_cnt": 157178, "hw_row_frac": 0.5996,
+                     "hw_row_tgt_hw": 0.42, "hw_row_pred_hw": 0.41, "hw_row_tgt_mid": 0.05, "hw_row_pred_mid": 0.06},
+                    {**base_r, "round": 2, "global_timesteps": 2 * steps, "terminal_mix": 0.591973,
+                     "hw_row_cnt": 185920, "hw_row_frac": 0.7092,
+                     "hw_row_tgt_hw": 0.39, "hw_row_pred_hw": 0.38, "hw_row_tgt_mid": 0.04, "hw_row_pred_mid": 0.05},
+                ],
+                "evals": [],
+            },
+            "tail": [],
+        }
+        leg_proj = project({"run_id": "legacy_run", "label": "Legacy", "ascension": 20}, legacy_raw)
+        r1, r2 = leg_proj["rows"]
+        self.assertAlmostEqual(r1["v2/stage2_legacy_hw_thr"], 5.01349136, places=5)
+        self.assertAlmostEqual(r2["v2/stage2_legacy_hw_thr"], 5.01163988, places=5)
+        self.assertEqual(r1["v2/stage2_hw_row_cnt"], 157178)
+        self.assertEqual(r1["v2/stage2_dist_rows"], steps)
+        self.assertNotIn("v2/stage2_dist_cal_hw_row_frac", r1)
+
+        # Calibrated run: emits dist_cal_* only and NEVER writes legacy hw_row_* keys
+        cal_raw = {
+            "active": [0, 1, 2, 3], "saved": 1, "devices": {},
+            "history": {
+                "world_size": 4,
+                "args": {"out_dir": "/tmp/cal_run", "w_max": 0, "num_envs": 256, "horizon": 256, "reward_preset": "ad_ladder_v1"},
+                "rounds": [
+                    {**base_r, "round": 1, "global_timesteps": steps,
+                     "dist_cal_version": 2, "dist_cal_rows": steps, "dist_cal_hw_row_cnt": 80000,
+                     "dist_cal_hw_row_frac": 80000 / steps,
+                     "dist_cal_hw_row_tgt_hw": 0.52, "dist_cal_hw_row_pred_hw": 0.50,
+                     "dist_cal_hw_row_tgt_mid": 0.01, "dist_cal_hw_row_pred_mid": 0.02,
+                     "dist_cal_hw_thr_mean": 4.21, "dist_cal_mid_lo_mean": 1.65,
+                     "dist_cal_hw_thr_a1": 6.10, "dist_cal_hw_thr_a3": 3.95, "dist_cal_hw_thr_a4": 3.22},
+                ],
+                "evals": [],
+            },
+            "tail": [],
+        }
+        cal_proj = project({"run_id": "cal_run", "label": "Cal", "ascension": 20}, cal_raw)
+        c1 = cal_proj["rows"][0]
+        self.assertEqual(c1["v2/stage2_dist_cal_hw_row_cnt"], 80000)
+        self.assertEqual(c1["v2/stage2_dist_cal_rows"], steps)
+        self.assertAlmostEqual(c1["v2/stage2_dist_cal_hw_thr_mean"], 4.21)
+        self.assertAlmostEqual(c1["v2/stage2_dist_cal_hw_thr_a4"], 3.22)
+        self.assertNotIn("v2/stage2_hw_row_frac", c1)
+        self.assertNotIn("v2/stage2_legacy_hw_thr", c1)
+
+        # Console parser supports calibrated tags cleanly
+        pt_cal = console_round(
+            "[R015] col=1.7s upd=5.7s (16st) | ep=200 fl=46.0 rew=4.1000 a1=190 a2=150 a3=100 hw=55 tr=0 | "
+            "ev(u/c/e)=0.85/0.97/0.85 ev_s(u/c/e)=0.85/0.97/0.85 dm=0.0003 "
+            "hwm_cal=0.52/0.50 midm_cal=0.01/0.02 cal_sel=80000/262144 cal_thr=4.21/1.65 "
+            "ent(u/c)=0.10/0.60 kl=0.0050 clp=0.03 gn=0.30 lr=7.0e-05 shp=1.00"
+        )
+        self.assertEqual(pt_cal["dist_cal_version"], 2)
+        self.assertEqual(pt_cal["dist_cal_hw_row_cnt"], 80000)
+        self.assertEqual(pt_cal["dist_cal_rows"], 262144)
+        self.assertAlmostEqual(pt_cal["dist_cal_hw_thr_mean"], 4.21)
+        self.assertAlmostEqual(pt_cal["dist_cal_mid_lo_mean"], 1.65)
+        self.assertNotIn("hw_row_tgt_hw", pt_cal)
+
+        # Dashboard HTML compiles with separated calibrated & legacy specs and hover details
+        tpl = Path(__file__).resolve().parents[1] / "runs/local/training-metrics-site/.sites-checkout/templates/training.html"
+        if tpl.is_file():
+            rendered = dashboard_html(tpl.read_text())
+            self.assertIn("旧口径全局阈值 · 仅入选行条件均值", rendered)
+            self.assertIn("已按幕次/剩余奖励校准 · 仅入选行条件均值", rendered)
+            self.assertIn("旧口径入选 ", rendered)
+            self.assertIn("已校准入选 ", rendered)

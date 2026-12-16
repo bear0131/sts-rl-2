@@ -5201,7 +5201,7 @@ def compute_dual_clock_gmac_sr_targets(
 
 
 def _dist_mass_thresholds(rs: RewardSettings) -> tuple[float, float]:
-    """Return `(hw_threshold, mid_lo)` scaled cleanly to the active reward preset."""
+    """Legacy global Act-1 floor-0 `(hw_threshold, mid_lo)` (kept for legacy reference/tests)."""
     non_heart_cap = (
         57.0 * float(rs.floor_reward)
         + float(rs.act1_bonus)
@@ -5214,6 +5214,45 @@ def _dist_mass_thresholds(rs: RewardSettings) -> tuple[float, float]:
     return non_heart_cap + 0.80 * hb, non_heart_cap + 0.11 * hb
 
 
+def _dist_bin_edges(centers: np.ndarray) -> np.ndarray:
+    """Return length-(K+1) continuous bin edges for sorted HL-Gauss bin centers."""
+    c = np.asarray(centers, dtype=np.float64).reshape(-1)
+    if c.size < 2:
+        half = 0.5
+        return np.array([c[0] - half, c[0] + half], dtype=np.float64)
+    mids = 0.5 * (c[:-1] + c[1:])
+    first_edge = c[0] - 0.5 * (c[1] - c[0])
+    last_edge = c[-1] + 0.5 * (c[-1] - c[-2])
+    return np.concatenate(([first_edge], mids, [last_edge]))
+
+
+def _state_calibrated_dist_thresholds(
+    acts: np.ndarray,
+    floors: np.ndarray,
+    rs: RewardSettings,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-state `(hw_threshold, mid_lo)` calibrated to act & remaining non-Heart reward.
+
+    From `(act, floor)` under active annealed `RewardSettings`:
+    - Any non-Heart death earns at most `rem_cap(act, floor)`.
+    - Any Heart win earns at least `rem_min(act, floor) + heart_bonus` (even if all 3 keys are already held).
+    Placing `hw_thr = rem_min + 0.80 * heart_bonus` and `mid_lo = min(rem_cap + 0.15 * heart_bonus, hw_thr)`
+    prevents Act 3/4 Heart wins from leaking into the middle zone while keeping non-Heart losses below `mid_lo`.
+    """
+    a = np.asarray(acts, dtype=np.int32)
+    fl = np.asarray(floors, dtype=np.int32)
+    rem_floors = np.maximum(0, 56 - fl).astype(np.float64)
+    rem_min = rem_floors * float(rs.floor_reward)
+    rem_min = rem_min + (a <= 1).astype(np.float64) * float(rs.act1_bonus)
+    rem_min = rem_min + (a <= 2).astype(np.float64) * float(rs.act2_bonus)
+    rem_min = rem_min + (a <= 3).astype(np.float64) * (float(rs.act3_bonus) + float(rs.act4_entry_bonus))
+    rem_cap = rem_min + (a <= 3).astype(np.float64) * (3.0 * float(rs.key_bonus))
+    hb = float(rs.heart_bonus)
+    hw_thr = rem_min + 0.80 * hb
+    mid_lo = np.minimum(rem_cap + 0.15 * hb, hw_thr)
+    return hw_thr, mid_lo
+
+
 def _compute_dist_target_metrics(
     val_probs_buf: np.ndarray | torch.Tensor,
     g_dist_buf: np.ndarray | torch.Tensor,
@@ -5222,8 +5261,127 @@ def _compute_dist_target_metrics(
     *,
     hw_threshold: float = 0.85,
     mid_lo: float = 0.15,
+    acts_buf: np.ndarray | None = None,
+    floors_buf: np.ndarray | None = None,
+    reward_settings: RewardSettings | None = None,
 ) -> dict[str, float]:
-    """Compute exact additive distributional health accumulators for DDP SUM reduction."""
+    """Compute exact additive distributional health accumulators for DDP SUM reduction.
+
+    When `acts_buf`, `floors_buf`, and active `reward_settings` are provided, computes
+    per-state calibrated thresholds with continuous bin-edge linear integration (zero
+    whole-bin step jumps) and populates `dist_cal_*` accumulators (schema v2).
+    """
+    if acts_buf is not None and floors_buf is not None and reward_settings is not None:
+        c64 = np.asarray(
+            centers.detach().cpu().numpy() if isinstance(centers, torch.Tensor) else centers,
+            dtype=np.float64,
+        ).reshape(-1)
+        edges_np = _dist_bin_edges(c64)
+        e_lo_np = edges_np[:-1]
+        e_hi_np = edges_np[1:]
+        width_np = np.maximum(e_hi_np - e_lo_np, 1e-12)
+        hw_thr_np, mid_lo_np = _state_calibrated_dist_thresholds(acts_buf, floors_buf, reward_settings)
+        acts_np = np.asarray(acts_buf, dtype=np.int32)
+        dist_rows = float(g_real_buf.size)
+
+        if isinstance(val_probs_buf, torch.Tensor) or isinstance(g_dist_buf, torch.Tensor):
+            dev = g_dist_buf.device if isinstance(g_dist_buf, torch.Tensor) else val_probs_buf.device
+            with torch.no_grad():
+                vp_t = val_probs_buf.to(device=dev, dtype=torch.float32) if isinstance(val_probs_buf, torch.Tensor) else torch.as_tensor(val_probs_buf, device=dev, dtype=torch.float32)
+                gd_t = g_dist_buf.to(device=dev, dtype=torch.float32) if isinstance(g_dist_buf, torch.Tensor) else torch.as_tensor(g_dist_buf, device=dev, dtype=torch.float32)
+                gr_t = torch.as_tensor(g_real_buf, device=dev, dtype=torch.float64)
+                c32_t = torch.as_tensor(c64, device=dev, dtype=torch.float32)
+                dist_mean = torch.matmul(gd_t, c32_t).to(dtype=torch.float64)
+                dist_mean_mae_sum = (dist_mean - gr_t).abs().sum()
+
+                e_lo_t = torch.as_tensor(e_lo_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
+                e_hi_t = torch.as_tensor(e_hi_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
+                w_inv_t = torch.as_tensor(1.0 / width_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
+                hw_t = torch.as_tensor(hw_thr_np, device=dev, dtype=torch.float32).unsqueeze(-1)
+                ml_t = torch.as_tensor(mid_lo_np, device=dev, dtype=torch.float32).unsqueeze(-1)
+
+                w_hw = ((e_hi_t - hw_t) * w_inv_t).clamp_(0.0, 1.0)
+                mid_hi = torch.minimum(e_hi_t, hw_t)
+                mid_lo_cl = torch.maximum(e_lo_t, ml_t)
+                w_mid = ((mid_hi - mid_lo_cl) * w_inv_t).clamp_(0.0, 1.0)
+
+                tgt_hw_row = (gd_t * w_hw).sum(dim=-1, dtype=torch.float64)
+                pred_hw_row = (vp_t * w_hw).sum(dim=-1, dtype=torch.float64)
+                tgt_mid_row = (gd_t * w_mid).sum(dim=-1, dtype=torch.float64)
+                pred_mid_row = (vp_t * w_mid).sum(dim=-1, dtype=torch.float64)
+
+                hw_row_mask = tgt_hw_row >= 0.05
+                hw_row_mask_f = hw_row_mask.to(dtype=torch.float64)
+                stats_vec = torch.stack([
+                    dist_mean_mae_sum,
+                    tgt_hw_row.sum(),
+                    pred_hw_row.sum(),
+                    tgt_mid_row.sum(),
+                    pred_mid_row.sum(),
+                    hw_row_mask_f.sum(),
+                    (tgt_hw_row * hw_row_mask_f).sum(),
+                    (pred_hw_row * hw_row_mask_f).sum(),
+                    (tgt_mid_row * hw_row_mask_f).sum(),
+                    (pred_mid_row * hw_row_mask_f).sum(),
+                ]).cpu().tolist()
+        else:
+            gd_np = np.asarray(g_dist_buf, dtype=np.float64)
+            vp_np = np.asarray(val_probs_buf, dtype=np.float64)
+            dist_mean = np.tensordot(gd_np, c64, axes=([-1], [0]))
+            dist_mean_mae_sum = float(np.abs(dist_mean - np.asarray(g_real_buf, dtype=np.float64)).sum())
+
+            hw_3 = hw_thr_np[..., None]
+            ml_3 = mid_lo_np[..., None]
+            e_lo_3 = e_lo_np.reshape((1,) * hw_thr_np.ndim + (-1,))
+            e_hi_3 = e_hi_np.reshape((1,) * hw_thr_np.ndim + (-1,))
+            w_inv_3 = (1.0 / width_np).reshape((1,) * hw_thr_np.ndim + (-1,))
+
+            w_hw = np.clip((e_hi_3 - hw_3) * w_inv_3, 0.0, 1.0)
+            w_mid = np.clip((np.minimum(e_hi_3, hw_3) - np.maximum(e_lo_3, ml_3)) * w_inv_3, 0.0, 1.0)
+
+            tgt_hw_row = (gd_np * w_hw).sum(axis=-1)
+            pred_hw_row = (vp_np * w_hw).sum(axis=-1)
+            tgt_mid_row = (gd_np * w_mid).sum(axis=-1)
+            pred_mid_row = (vp_np * w_mid).sum(axis=-1)
+
+            hw_row_mask = tgt_hw_row >= 0.05
+            hw_row_cnt = float(np.sum(hw_row_mask))
+            stats_vec = [
+                dist_mean_mae_sum,
+                float(tgt_hw_row.sum()),
+                float(pred_hw_row.sum()),
+                float(tgt_mid_row.sum()),
+                float(pred_mid_row.sum()),
+                hw_row_cnt,
+                float(tgt_hw_row[hw_row_mask].sum()) if hw_row_cnt > 0.0 else 0.0,
+                float(pred_hw_row[hw_row_mask].sum()) if hw_row_cnt > 0.0 else 0.0,
+                float(tgt_mid_row[hw_row_mask].sum()) if hw_row_cnt > 0.0 else 0.0,
+                float(pred_mid_row[hw_row_mask].sum()) if hw_row_cnt > 0.0 else 0.0,
+            ]
+
+        out = {
+            "dist_cal_version": 2.0,
+            "dist_mean_mae_sum": float(stats_vec[0]),
+            "dist_rows": dist_rows,
+            "tgt_hw_mass_sum": float(stats_vec[1]),
+            "pred_hw_mass_sum": float(stats_vec[2]),
+            "tgt_mid_mass_sum": float(stats_vec[3]),
+            "pred_mid_mass_sum": float(stats_vec[4]),
+            "hw_row_cnt": float(stats_vec[5]),
+            "hw_row_tgt_hw_sum": float(stats_vec[6]),
+            "hw_row_pred_hw_sum": float(stats_vec[7]),
+            "hw_row_tgt_mid_sum": float(stats_vec[8]),
+            "hw_row_pred_mid_sum": float(stats_vec[9]),
+            "dist_cal_hw_thr_sum": float(hw_thr_np.sum()),
+            "dist_cal_mid_lo_sum": float(mid_lo_np.sum()),
+        }
+        for act_i in (1, 2, 3, 4):
+            am = acts_np == act_i
+            cnt_i = float(np.sum(am))
+            out[f"dist_cal_a{act_i}_rows"] = cnt_i
+            out[f"dist_cal_a{act_i}_hw_thr_sum"] = float(hw_thr_np[am].sum()) if cnt_i > 0.0 else 0.0
+        return out
+
     if isinstance(val_probs_buf, torch.Tensor) or isinstance(g_dist_buf, torch.Tensor):
         dev = g_dist_buf.device if isinstance(g_dist_buf, torch.Tensor) else val_probs_buf.device
         with torch.no_grad():
@@ -6828,6 +6986,8 @@ def main() -> None:
                 torch.cuda.reset_peak_memory_stats(device)
             B, H = args.num_envs, args.horizon
             phases_buf = np.zeros((H, B), dtype=np.int8)
+            acts_buf = np.ones((H, B), dtype=np.int8)
+            floors_buf = np.zeros((H, B), dtype=np.int16)
             start_act_buf = np.ones((H, B), dtype=np.int8)
             upper_multi_buf = np.zeros((H, B), dtype=bool)
             combat_multi_buf = np.zeros((H, B), dtype=bool)
@@ -6868,8 +7028,10 @@ def main() -> None:
             compact_map_t = bool(getattr(teacher, "compact_map_prefix", False))
             pure_nosearch_step = (args.w_max <= 0) or (not use_search_now)
             for t in range(H):
-                phases, versions, _, _, _ = env.get_phases_and_versions()
+                phases, versions, _, acts_now, floors_now = env.get_phases_and_versions()
                 phases_buf[t] = phases
+                acts_buf[t] = acts_now
+                floors_buf[t] = floors_now
                 if mid_start_active:
                     start_act_buf[t] = env.get_slot_start_acts()
                 actions = np.zeros(B, dtype=np.int32)
@@ -7206,14 +7368,15 @@ def main() -> None:
                     return_tensor=use_gpu_val_probs,
                 )
 
-            hw_thr, mid_lo_thr = _dist_mass_thresholds(base_reward_settings)
+            active_rs = annealer.build_reward_config(base_reward_settings)
             dist_m = _compute_dist_target_metrics(
                 val_probs_buf,
                 g_dist_buf,
                 g_real_buf,
                 val_owner.value_head.centers,
-                hw_threshold=hw_thr,
-                mid_lo=mid_lo_thr,
+                acts_buf=acts_buf,
+                floors_buf=floors_buf,
+                reward_settings=active_rs,
             )
 
             for rec in wmt_records:
@@ -7516,6 +7679,16 @@ def main() -> None:
                 dist_m["hw_row_pred_hw_sum"],
                 dist_m["hw_row_tgt_mid_sum"],
                 dist_m["hw_row_pred_mid_sum"],
+                dist_m["dist_cal_hw_thr_sum"],
+                dist_m["dist_cal_mid_lo_sum"],
+                dist_m["dist_cal_a1_rows"],
+                dist_m["dist_cal_a1_hw_thr_sum"],
+                dist_m["dist_cal_a2_rows"],
+                dist_m["dist_cal_a2_hw_thr_sum"],
+                dist_m["dist_cal_a3_rows"],
+                dist_m["dist_cal_a3_hw_thr_sum"],
+                dist_m["dist_cal_a4_rows"],
+                dist_m["dist_cal_a4_hw_thr_sum"],
                 float(caux_counts["victories"]),
                 float(caux_counts["escapes"]),
                 float(caux_counts["deaths"]),
@@ -7607,9 +7780,16 @@ def main() -> None:
             g_hw_row_pred_hw = float(agg_vec[_dm + 8].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
             g_hw_row_tgt_mid = float(agg_vec[_dm + 9].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
             g_hw_row_pred_mid = float(agg_vec[_dm + 10].item()) / g_hw_row_cnt if g_hw_row_cnt > 0.0 else 0.0
-            g_caux_vic = int(agg_vec[_dm + 11].item())
-            g_caux_esc = int(agg_vec[_dm + 12].item())
-            g_caux_death = int(agg_vec[_dm + 13].item())
+            g_dist_cal_hw_thr_mean = float(agg_vec[_dm + 11].item()) / g_dist_rows
+            g_dist_cal_mid_lo_mean = float(agg_vec[_dm + 12].item()) / g_dist_rows
+            g_dist_cal_act_thrs: dict[str, float | None] = {}
+            for _ai, _act_idx in enumerate((1, 2, 3, 4)):
+                _a_rows = float(agg_vec[_dm + 13 + 2 * _ai].item())
+                _a_sum = float(agg_vec[_dm + 14 + 2 * _ai].item())
+                g_dist_cal_act_thrs[f"dist_cal_hw_thr_a{_act_idx}"] = (_a_sum / _a_rows) if _a_rows > 0.0 else None
+            g_caux_vic = int(agg_vec[_dm + 21].item())
+            g_caux_esc = int(agg_vec[_dm + 22].item())
+            g_caux_death = int(agg_vec[_dm + 23].item())
             g_total_rows = max(1, g_full_rows + g_mid_rows)
             g_total_pg_rows = max(1, g_full_pg_rows + g_mid_pg_rows)
             mid_row_frac = float(g_mid_rows) / float(g_total_rows)
@@ -7669,11 +7849,17 @@ def main() -> None:
                     "u_vstd_mig_ratio": t_upd["u_vstd_mig_ratio"],
                     "c_vstd_mig_ratio": t_upd["c_vstd_mig_ratio"],
                     "dist_mean_mae": g_dist_mean_mae,
-                    "tgt_hw_mass": g_tgt_hw_mass, "pred_hw_mass": g_pred_hw_mass,
-                    "tgt_mid_mass": g_tgt_mid_mass, "pred_mid_mass": g_pred_mid_mass,
-                    "hw_row_cnt": int(round(g_hw_row_cnt)), "hw_row_frac": g_hw_row_frac,
-                    "hw_row_tgt_hw": g_hw_row_tgt_hw, "hw_row_pred_hw": g_hw_row_pred_hw,
-                    "hw_row_tgt_mid": g_hw_row_tgt_mid, "hw_row_pred_mid": g_hw_row_pred_mid,
+                    "dist_cal_version": 2,
+                    "dist_cal_rows": int(round(g_dist_rows)),
+                    "dist_cal_tgt_hw_mass": g_tgt_hw_mass, "dist_cal_pred_hw_mass": g_pred_hw_mass,
+                    "dist_cal_tgt_mid_mass": g_tgt_mid_mass, "dist_cal_pred_mid_mass": g_pred_mid_mass,
+                    "dist_cal_hw_row_cnt": int(round(g_hw_row_cnt)),
+                    "dist_cal_hw_row_frac": g_hw_row_frac,
+                    "dist_cal_hw_row_tgt_hw": g_hw_row_tgt_hw, "dist_cal_hw_row_pred_hw": g_hw_row_pred_hw,
+                    "dist_cal_hw_row_tgt_mid": g_hw_row_tgt_mid, "dist_cal_hw_row_pred_mid": g_hw_row_pred_mid,
+                    "dist_cal_hw_thr_mean": g_dist_cal_hw_thr_mean,
+                    "dist_cal_mid_lo_mean": g_dist_cal_mid_lo_mean,
+                    **g_dist_cal_act_thrs,
                     "val_mae": g_val_mae, "val_bias": g_val_bias,
                     "exit_bias": g_exit_bias, "upper_bias": g_upper_bias,
                     **t_upd, "w_qft": w_upd["qf_tree_loss"], "s_adv": w_upd["s_adv"],
@@ -7692,7 +7878,10 @@ def main() -> None:
                     f"ep={g_ep_n} fl={ep_fl:.1f} rew={ep_rew_mean:.4f} a1={g_ep_a1} a2={g_ep_a2} a3={g_ep_a3} hw={g_ep_hw} tr={g_ep_tr} | "
                     f"ev(u/c/e)={g_ev_u:.2f}/{g_ev_c:.2f}/{g_ev_e:.2f} "
                     f"ev_s(u/c/e)={g_ev_sym_u:.2f}/{g_ev_sym_c:.2f}/{g_ev_sym_e:.2f} "
-                    f"dm={g_dist_mean_mae:.4f} hwm={g_hw_row_tgt_hw:.2f}/{g_hw_row_pred_hw:.2f} midm={g_hw_row_tgt_mid:.2f}/{g_hw_row_pred_mid:.2f} "
+                    f"dm={g_dist_mean_mae:.4f} hwm_cal={g_hw_row_tgt_hw:.2f}/{g_hw_row_pred_hw:.2f} "
+                    f"midm_cal={g_hw_row_tgt_mid:.2f}/{g_hw_row_pred_mid:.2f} "
+                    f"cal_sel={int(round(g_hw_row_cnt))}/{int(round(g_dist_rows))} "
+                    f"cal_thr={g_dist_cal_hw_thr_mean:.2f}/{g_dist_cal_mid_lo_mean:.2f} "
                     f"ent(u/c)={t_upd['ent_u']:.2f}/{t_upd['ent_c']:.2f} "
                     f"gini(u/c)={t_upd['gini_u']:.2f}/{t_upd['gini_c']:.2f} "
                     f"kl={t_upd['approx_kl']:.4f} clp={t_upd['clip_frac']:.2f} "
