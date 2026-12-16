@@ -2,10 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-a5d2210d-8e10-4a7c-8667-622495c4d113** · [用户留言](worklog/2026-12-17.md#user-a5d2210d-8e10-4a7c-8667-622495c4d113)
-
-> 你让 agy 结束加速任务，将剩下的训练 autoresearch 交回 astra
-
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
