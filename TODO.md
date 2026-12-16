@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-a2c289d2-4d0d-45ac-9abb-0b2a47d5747f** · [用户留言](worklog/2026-12-16.md#user-a2c289d2-4d0d-45ac-9abb-0b2a47d5747f)
+
+> 监控坏了
+
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
