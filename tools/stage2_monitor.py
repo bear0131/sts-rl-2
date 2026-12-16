@@ -80,6 +80,7 @@ def read_remote(directory, expected_inode=None):
     tail = [line for n, line in console.items() if n > last]
     profiles = [line for n, line in console.items() if n <= last and "| prof:" in line]
     journal = {}
+    hist_rounds = {r["round"] for r in history.get("rounds", ())}
     journal_file = run / "rounds.jsonl"
     if journal_file.is_file():
         with journal_file.open("rb") as stream:
@@ -88,7 +89,9 @@ def read_remote(directory, expected_inode=None):
                     break  # Writer is still appending the last record.
                 row = json.loads(record)
                 n = row["round"]
-                if n > last and (resumed_at is None or n < resumed_at or n in console):
+                if (n > last and (resumed_at is None or n < resumed_at or n in console)) or (
+                    n <= last and n not in hist_rounds
+                ):
                     journal[n] = row
     gpu = {}
     if devices:

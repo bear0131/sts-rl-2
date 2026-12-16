@@ -265,3 +265,32 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
         self.assertEqual(pt_hw["mid_ep_hw"], 2)
         self.assertEqual(pt_hw["total_ep_hw"], 3)
         self.assertAlmostEqual(pt_hw["max_muon_grad_norm_step"], 2.41)
+
+    def test_read_remote_backfills_history_gap_from_rounds_jsonl(self):
+        import json, tempfile
+        from pathlib import Path
+        from tools.stage2_monitor import read_remote
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "gap_run"
+            run.mkdir()
+            steps = 4 * 256 * 256
+            def mk(rn):
+                return {
+                    "round": rn, "global_timesteps": rn * steps, "col_s": 2.0, "upd_s": 6.0, "n_steps": 16,
+                    "ep_n": 200, "ep_fl": 44.0, "ep_a1": 180, "ep_a2": 140, "ep_a3": 80, "ep_hw": 20, "ep_tr": 0,
+                    "ev_u": 0.85, "ev_c": 0.97, "ev_e": 0.85, "ent_u": 0.11, "ent_c": 0.62,
+                    "approx_kl": 0.005, "clip_frac": 0.03, "grad_norm": 0.30, "lr": 7e-5, "val_bias": 0.0,
+                }
+            # history.json has a gap at round 2 (e.g., resumed from external checkpoint dir)
+            (run / "history.json").write_text(json.dumps({
+                "world_size": 4,
+                "args": {"out_dir": str(run), "w_max": 0, "num_envs": 256, "horizon": 256},
+                "rounds": [mk(1), mk(3)],
+                "evals": [],
+            }))
+            (run / "rounds.jsonl").write_text("\n".join(json.dumps(mk(r)) for r in (1, 2, 3, 4)) + "\n")
+            (run / "train.log").write_text("")
+            raw = read_remote(str(run))
+            projected = project({"run_id": "gap_run", "label": "Gap", "ascension": 20}, raw)
+            self.assertEqual([r["rollout_round"] for r in projected["rows"]], [1, 2, 3, 4])
