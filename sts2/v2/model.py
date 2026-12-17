@@ -642,7 +642,30 @@ class TeacherV2(nn.Module):
     def _role(self, idx: int, device: torch.device) -> torch.Tensor:
         return self.role_emb.weight[idx].to(device=device)
 
+    def _run_fp32_head(self, head: nn.Module, x: torch.Tensor) -> torch.Tensor:
+        """Run a non-bottleneck output/projection head in full FP32 (forward and backward)."""
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            return head(x.float())
+
+    def _final_norm_fp32(self, x: torch.Tensor) -> torch.Tensor:
+        """Run final readout normalization in full FP32 before entering output heads."""
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            return self.final_norm(x.float())
+
     def _build_static_tokens(
+        self,
+        obs: dict[str, torch.Tensor],
+        return_map_grid: bool = False,
+        map_max_len: int | None = None,
+        *,
+        _inline_map_dag: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        with torch.amp.autocast(device_type=obs["run_int"].device.type, enabled=False):
+            return self._build_static_tokens_fp32(
+                obs, return_map_grid=return_map_grid, map_max_len=map_max_len, _inline_map_dag=_inline_map_dag
+            )
+
+    def _build_static_tokens_fp32(
         self,
         obs: dict[str, torch.Tensor],
         return_map_grid: bool = False,
@@ -749,30 +772,31 @@ class TeacherV2(nn.Module):
         return s_tok, s_valid
 
     def _build_resource_tokens(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        B = obs["hp_cur_flt"].shape[0]
-        dev = obs["hp_cur_flt"].device
+        with torch.amp.autocast(device_type=obs["hp_cur_flt"].device.type, enabled=False):
+            B = obs["hp_cur_flt"].shape[0]
+            dev = obs["hp_cur_flt"].device
 
-        # OBS-1015.1: independent cur_hp and max_hp tokens!
-        hp_cur = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self._role(self.ROLE_HP_CUR, dev)).unsqueeze(1)
-        hp_max = (self.hp_max_proj(obs["hp_max_flt"].float()) + self._role(self.ROLE_HP_MAX, dev)).unsqueeze(1)
-        res_base = (self.res_proj(obs["res_flt"].float()) + self._role(self.ROLE_RES, dev)).unsqueeze(1)
-        base_valid = torch.ones((B, 3), dtype=torch.bool, device=dev)
+            # OBS-1015.1: independent cur_hp and max_hp tokens!
+            hp_cur = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self._role(self.ROLE_HP_CUR, dev)).unsqueeze(1)
+            hp_max = (self.hp_max_proj(obs["hp_max_flt"].float()) + self._role(self.ROLE_HP_MAX, dev)).unsqueeze(1)
+            res_base = (self.res_proj(obs["res_flt"].float()) + self._role(self.ROLE_RES, dev)).unsqueeze(1)
+            base_valid = torch.ones((B, 3), dtype=torch.bool, device=dev)
 
-        # OBS-1015.2: persistent relic counters (including 0-stack tokens!)
-        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
-        rc_flt = obs["rcounter_flt"].float()
-        rc_re = self.relic_emb(rc_id)
-        rc_tok = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
-        rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1])
+            # OBS-1015.2: persistent relic counters (including 0-stack tokens!)
+            rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+            rc_flt = obs["rcounter_flt"].float()
+            rc_re = self.relic_emb(rc_id)
+            rc_tok = self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)) + self._role(self.ROLE_RCOUNTER, dev)
+            rc_valid = _idx_valid(obs["n_rcounters"].long(), rc_id.shape[1])
 
-        # OBS-1015.6: slot-invariant sorted potion set!
-        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
-        pot_tok = self.potion_res_proj(self.potion_emb(pot_id)) + self._role(self.ROLE_POTION, dev)
-        pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1])
+            # OBS-1015.6: slot-invariant sorted potion set!
+            pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+            pot_tok = self.potion_res_proj(self.potion_emb(pot_id)) + self._role(self.ROLE_POTION, dev)
+            pot_valid = _idx_valid(obs["n_potions"].long(), pot_id.shape[1])
 
-        r_tok = torch.cat([hp_cur, hp_max, res_base, rc_tok, pot_tok], dim=1)
-        r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
-        return r_tok, r_valid
+            r_tok = torch.cat([hp_cur, hp_max, res_base, rc_tok, pot_tok], dim=1)
+            r_valid = torch.cat([base_valid, rc_valid, pot_valid], dim=1)
+            return r_tok, r_valid
 
     def _build_resource_tokens_core(
         self,
@@ -798,34 +822,35 @@ class TeacherV2(nn.Module):
         return self._build_resource_tokens(obs)
 
     def _build_resource_tokens_fast(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        comp_rt = self.__dict__.get("_compiled_train_res_tok" if self.training else "_compiled_res_tok")
-        if (
-            comp_rt is not None
-            and obs["hp_cur_flt"].shape[0] >= 2
-            and obs["rcounter_id"].shape[1] >= 1
-            and obs["potion_set_id"].shape[1] >= 1
-        ):
-            warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
-            wkey = "_compiled_train_res_tok" if self.training else "_compiled_res_tok"
-            args = (
-                obs["hp_cur_flt"],
-                obs["hp_max_flt"],
-                obs["res_flt"],
-                _pad_dim1_min2(obs["rcounter_id"]),
-                _pad_dim1_min2(obs["rcounter_flt"]),
-                obs["n_rcounters"],
-                _pad_dim1_min2(obs["potion_set_id"]),
-                obs["n_potions"],
-            )
-            if warmed is not None and wkey not in warmed:
-                import torch._dynamo as _dynamo
-                for a in args:
-                    _dynamo.mark_dynamic(a, 0)
-                for idx_d1 in (3, 4, 6):
-                    _dynamo.mark_dynamic(args[idx_d1], 1)
-                warmed.add(wkey)
-            return comp_rt(*args)
-        return self._build_resource_tokens(obs)
+        with torch.amp.autocast(device_type=obs["hp_cur_flt"].device.type, enabled=False):
+            comp_rt = self.__dict__.get("_compiled_train_res_tok" if self.training else "_compiled_res_tok")
+            if (
+                comp_rt is not None
+                and obs["hp_cur_flt"].shape[0] >= 2
+                and obs["rcounter_id"].shape[1] >= 1
+                and obs["potion_set_id"].shape[1] >= 1
+            ):
+                warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+                wkey = "_compiled_train_res_tok" if self.training else "_compiled_res_tok"
+                args = (
+                    obs["hp_cur_flt"],
+                    obs["hp_max_flt"],
+                    obs["res_flt"],
+                    _pad_dim1_min2(obs["rcounter_id"]),
+                    _pad_dim1_min2(obs["rcounter_flt"]),
+                    obs["n_rcounters"],
+                    _pad_dim1_min2(obs["potion_set_id"]),
+                    obs["n_potions"],
+                )
+                if warmed is not None and wkey not in warmed:
+                    import torch._dynamo as _dynamo
+                    for a in args:
+                        _dynamo.mark_dynamic(a, 0)
+                    for idx_d1 in (3, 4, 6):
+                        _dynamo.mark_dynamic(args[idx_d1], 1)
+                    warmed.add(wkey)
+                return comp_rt(*args)
+            return self._build_resource_tokens(obs)
 
     def _build_static_tokens_compact_core(
         self,
@@ -854,35 +879,36 @@ class TeacherV2(nn.Module):
         return_map_grid: bool = False,
         map_max_len: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        if self.compact_map_prefix:
-            comp_st = self.__dict__.get("_compiled_train_static_tok" if self.training else "_compiled_static_tok")
-            if (
-                comp_st is not None
-                and obs["run_int"].shape[0] >= 2
-                and obs["deck_id"].shape[1] >= 1
-                and obs["relic_id"].shape[1] >= 1
-            ):
-                warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
-                wkey = "_compiled_train_static_tok" if self.training else "_compiled_static_tok"
-                args = (
-                    obs["run_int"], obs["run_flt"],
-                    _pad_dim1_min2(obs["deck_id"]), _pad_dim1_min2(obs["deck_flt"]), obs["n_deck"],
-                    _pad_dim1_min2(obs["relic_id"]), obs["n_relics"],
-                    obs["map_room"], obs["map_flt"],
-                )
-                if warmed is not None and wkey not in warmed:
-                    import torch._dynamo as _dynamo
-                    for a in args:
-                        _dynamo.mark_dynamic(a, 0)
-                    _dynamo.mark_dynamic(args[2], 1)
-                    _dynamo.mark_dynamic(args[3], 1)
-                    _dynamo.mark_dynamic(args[5], 1)
-                    warmed.add(wkey)
-                s_tok, s_valid, map_tok_full = comp_st(*args)
-                if return_map_grid:
-                    return s_tok, s_valid, map_tok_full
-                return s_tok, s_valid
-        return self._build_static_tokens(obs, return_map_grid=return_map_grid, map_max_len=map_max_len)
+        with torch.amp.autocast(device_type=obs["run_int"].device.type, enabled=False):
+            if self.compact_map_prefix:
+                comp_st = self.__dict__.get("_compiled_train_static_tok" if self.training else "_compiled_static_tok")
+                if (
+                    comp_st is not None
+                    and obs["run_int"].shape[0] >= 2
+                    and obs["deck_id"].shape[1] >= 1
+                    and obs["relic_id"].shape[1] >= 1
+                ):
+                    warmed = self.__dict__.get("_compiled_train_warmed" if self.training else "_compiled_warmed")
+                    wkey = "_compiled_train_static_tok" if self.training else "_compiled_static_tok"
+                    args = (
+                        obs["run_int"], obs["run_flt"],
+                        _pad_dim1_min2(obs["deck_id"]), _pad_dim1_min2(obs["deck_flt"]), obs["n_deck"],
+                        _pad_dim1_min2(obs["relic_id"]), obs["n_relics"],
+                        obs["map_room"], obs["map_flt"],
+                    )
+                    if warmed is not None and wkey not in warmed:
+                        import torch._dynamo as _dynamo
+                        for a in args:
+                            _dynamo.mark_dynamic(a, 0)
+                        _dynamo.mark_dynamic(args[2], 1)
+                        _dynamo.mark_dynamic(args[3], 1)
+                        _dynamo.mark_dynamic(args[5], 1)
+                        warmed.add(wkey)
+                    s_tok, s_valid, map_tok_full = comp_st(*args)
+                    if return_map_grid:
+                        return s_tok, s_valid, map_tok_full
+                    return s_tok, s_valid
+            return self._build_static_tokens(obs, return_map_grid=return_map_grid, map_max_len=map_max_len)
 
     def encode_prefix(
         self,
@@ -1008,6 +1034,10 @@ class TeacherV2(nn.Module):
         return v_pred
 
     def _build_upper_objects(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.amp.autocast(device_type=obs["obj_kind"].device.type, enabled=False):
+            return self._build_upper_objects_fp32(obs)
+
+    def _build_upper_objects_fp32(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         kind = obs["obj_kind"].long().clamp(0, 23)
         ent1 = obs["obj_ent1"].long()
         ent2 = obs["obj_ent2"].long()
@@ -1082,33 +1112,34 @@ class TeacherV2(nn.Module):
         obj_kind: torch.Tensor, obj_ent1: torch.Tensor, obj_ent2: torch.Tensor, obj_flt: torch.Tensor, n_obj: torch.Tensor,
         legal_action_id: torch.Tensor, legal_obj_idx: torch.Tensor, n_legal: torch.Tensor,
     ):
-        obs = {
-            "run_int": run_int,
-            "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
-            "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
-            "potion_set_id": potion_set_id, "n_potions": n_potions,
-            "obj_kind": obj_kind, "obj_ent1": obj_ent1, "obj_ent2": obj_ent2, "obj_flt": obj_flt, "n_obj": n_obj,
-        }
-        r_tok, r_valid = self._build_resource_tokens(obs)
-        o_tok, o_valid = self._build_upper_objects(obs)
-        B, O, D = o_tok.shape
-        dev = o_tok.device
-        legal_aid = legal_action_id.long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
-        legal_oidx = legal_obj_idx.long().clamp(0, O - 1)
-        K = legal_aid.shape[1]
-        a_valid = _idx_valid(n_legal.long(), K)
-        gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
-        emb_aid = self._upper_canon_aid[legal_aid]
-        a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
-        g_kind = obj_kind.long().gather(1, legal_oidx)
-        g_ent1 = obj_ent1.long().gather(1, legal_oidx)
-        g_y_flt = obj_flt[..., 1].float().gather(1, legal_oidx)
-        is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
-        map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
-        map_idx = map_y * 7 + legal_aid.clamp(0, 6)
-        node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
-        a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h)) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
-        return r_tok, r_valid, o_tok, o_valid, a_tok, a_valid
+        with torch.amp.autocast(device_type=run_int.device.type, enabled=False):
+            obs = {
+                "run_int": run_int,
+                "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
+                "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
+                "potion_set_id": potion_set_id, "n_potions": n_potions,
+                "obj_kind": obj_kind, "obj_ent1": obj_ent1, "obj_ent2": obj_ent2, "obj_flt": obj_flt, "n_obj": n_obj,
+            }
+            r_tok, r_valid = self._build_resource_tokens(obs)
+            o_tok, o_valid = self._build_upper_objects(obs)
+            B, O, D = o_tok.shape
+            dev = o_tok.device
+            legal_aid = legal_action_id.long().clamp(0, C.NUM_UPPER_ACTIONS - 1)
+            legal_oidx = legal_obj_idx.long().clamp(0, O - 1)
+            K = legal_aid.shape[1]
+            a_valid = _idx_valid(n_legal.long(), K)
+            gathered_obj = o_tok.gather(1, legal_oidx.unsqueeze(-1).expand(B, K, D))
+            emb_aid = self._upper_canon_aid[legal_aid]
+            a_tok = gathered_obj + self.upper_act_id_emb(emb_aid) + self._role(self.ROLE_ACTION, dev)
+            g_kind = obj_kind.long().gather(1, legal_oidx)
+            g_ent1 = obj_ent1.long().gather(1, legal_oidx)
+            g_y_flt = obj_flt[..., 1].float().gather(1, legal_oidx)
+            is_map_node = (g_kind == 1) & (legal_aid < 7) & (g_ent1 != 7) & a_valid
+            map_y = torch.round(g_y_flt * 14.0).long().clamp(0, 14)
+            map_idx = map_y * 7 + legal_aid.clamp(0, 6)
+            node_h = map_tok_full.gather(1, map_idx.unsqueeze(-1).expand(B, K, D))
+            a_tok = a_tok + self.map_act_proj(self.map_act_norm(node_h.float())) * is_map_node.to(a_tok.dtype).unsqueeze(-1)
+            return r_tok, r_valid, o_tok, o_valid, a_tok, a_valid
 
     def forward_upper(
         self,
@@ -1248,7 +1279,7 @@ class TeacherV2(nn.Module):
         h_act = x[:, S + R + O : S + R + O + K]
         h_val = x[:, -1]
 
-        logits = self.upper_policy_head(h_act).squeeze(-1).float()
+        logits = self._run_fp32_head(self.upper_policy_head, h_act).squeeze(-1)
         logits = logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
@@ -1262,6 +1293,13 @@ class TeacherV2(nn.Module):
         }
 
     def _build_combat_board_tokens(
+        self,
+        obs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        with torch.amp.autocast(device_type=obs["player_flt"].device.type, enabled=False):
+            return self._build_combat_board_tokens_fp32(obs)
+
+    def _build_combat_board_tokens_fp32(
         self,
         obs: dict[str, torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -1358,46 +1396,47 @@ class TeacherV2(nn.Module):
         legal_verb: torch.Tensor, legal_src: torch.Tensor, legal_tgt: torch.Tensor, n_legal: torch.Tensor,
         pot_phys_id: torch.Tensor, legal_act_flt: torch.Tensor,
     ):
-        obs = {
-            "player_flt": player_flt, "pile_totals": pile_totals, "select_task": select_task, "select_zone": select_zone,
-            "hand_id": hand_id, "hand_flt": hand_flt, "n_hand": n_hand,
-            "enemy_int": enemy_int, "enemy_flt": enemy_flt, "n_enemies": n_enemies,
-            "known_top_id": known_top_id, "known_top_flt": known_top_flt, "n_known_top": n_known_top,
-            "stasis_id": stasis_id, "stasis_flt": stasis_flt, "n_stasis": n_stasis,
-            "pile_card_id": pile_card_id, "pile_zone": pile_zone, "pile_flt": pile_flt, "n_pile_entries": n_pile_entries,
-            "select_id": select_id, "select_flt": select_flt, "n_select": n_select,
-            "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
-            "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
-            "potion_set_id": potion_set_id, "n_potions": n_potions,
-        }
-        b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(obs)
-        r_tok, r_valid = self._build_resource_tokens(obs)
-        B, _, D = b_tok.shape
-        dev = b_tok.device
+        with torch.amp.autocast(device_type=player_flt.device.type, enabled=False):
+            obs = {
+                "player_flt": player_flt, "pile_totals": pile_totals, "select_task": select_task, "select_zone": select_zone,
+                "hand_id": hand_id, "hand_flt": hand_flt, "n_hand": n_hand,
+                "enemy_int": enemy_int, "enemy_flt": enemy_flt, "n_enemies": n_enemies,
+                "known_top_id": known_top_id, "known_top_flt": known_top_flt, "n_known_top": n_known_top,
+                "stasis_id": stasis_id, "stasis_flt": stasis_flt, "n_stasis": n_stasis,
+                "pile_card_id": pile_card_id, "pile_zone": pile_zone, "pile_flt": pile_flt, "n_pile_entries": n_pile_entries,
+                "select_id": select_id, "select_flt": select_flt, "n_select": n_select,
+                "hp_cur_flt": hp_cur_flt, "hp_max_flt": hp_max_flt, "res_flt": res_flt,
+                "rcounter_id": rcounter_id, "rcounter_flt": rcounter_flt, "n_rcounters": n_rcounters,
+                "potion_set_id": potion_set_id, "n_potions": n_potions,
+            }
+            b_tok, b_valid, hand_tok, enemy_tok, sel_tok = self._build_combat_board_tokens(obs)
+            r_tok, r_valid = self._build_resource_tokens(obs)
+            B, _, D = b_tok.shape
+            dev = b_tok.device
 
-        verb = legal_verb.long().clamp(0, 7)
-        src = legal_src.long()
-        tgt = legal_tgt.long()
-        K = verb.shape[1]
-        a_valid = _idx_valid(n_legal.long(), K)
+            verb = legal_verb.long().clamp(0, 7)
+            src = legal_src.long()
+            tgt = legal_tgt.long()
+            K = verb.shape[1]
+            a_valid = _idx_valid(n_legal.long(), K)
 
-        a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
-        is_play = (verb == 1) | (verb == 2)
-        is_pot = (verb == 3) | (verb == 4)
-        is_pick = (verb == 5)
-        has_tgt = (verb == 2) | (verb == 4)
+            a_tok = self.combat_verb_emb(verb) + self._role(self.ROLE_ACTION, dev)
+            is_play = (verb == 1) | (verb == 2)
+            is_pot = (verb == 3) | (verb == 4)
+            is_pick = (verb == 5)
+            has_tgt = (verb == 2) | (verb == 4)
 
-        h_idx = src.clamp(0, hand_tok.shape[1] - 1)
-        a_tok = a_tok + hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
-        p_slot = src.clamp(0, 4)
-        p_id = pot_phys_id.long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
-        a_tok = a_tok + (self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
-        s_idx = src.clamp(0, sel_tok.shape[1] - 1)
-        a_tok = a_tok + sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
-        e_idx = tgt.clamp(0, enemy_tok.shape[1] - 1)
-        a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
-        a_tok = a_tok + self.combat_act_flt_proj(legal_act_flt.float())
-        return b_tok, b_valid, r_tok, r_valid, a_tok, a_valid
+            h_idx = src.clamp(0, hand_tok.shape[1] - 1)
+            a_tok = a_tok + hand_tok.gather(1, h_idx.unsqueeze(-1).expand(B, K, D)) * is_play.unsqueeze(-1)
+            p_slot = src.clamp(0, 4)
+            p_id = pot_phys_id.long().clamp(0, C.POTION_VOCAB - 1).gather(1, p_slot)
+            a_tok = a_tok + (self.pot_act_proj(self.potion_emb(p_id)) + self.pot_slot_act_emb(p_slot)) * is_pot.unsqueeze(-1)
+            s_idx = src.clamp(0, sel_tok.shape[1] - 1)
+            a_tok = a_tok + sel_tok.gather(1, s_idx.unsqueeze(-1).expand(B, K, D)) * is_pick.unsqueeze(-1)
+            e_idx = tgt.clamp(0, enemy_tok.shape[1] - 1)
+            a_tok = a_tok + enemy_tok.gather(1, e_idx.unsqueeze(-1).expand(B, K, D)) * has_tgt.unsqueeze(-1)
+            a_tok = a_tok + self.combat_act_flt_proj(legal_act_flt.float())
+            return b_tok, b_valid, r_tok, r_valid, a_tok, a_valid
 
     def forward_combat_prior(
         self,
@@ -1565,7 +1604,7 @@ class TeacherV2(nn.Module):
         action_hidden = x[:, NBR : NBR + K]
         h_val = x[:, -1]
 
-        prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
+        prior_logits = self._run_fp32_head(self.combat_prior_head, action_hidden).squeeze(-1)
         prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
@@ -1768,7 +1807,7 @@ class TeacherV2(nn.Module):
             )
             for blk in self.blocks:
                 x_1d = blk.forward_varlen(x_1d, meta)
-            x_1d = self.final_norm(x_1d)
+            x_1d = self._final_norm_fp32(x_1d)
 
         N_q = x_1d.shape[0]
         h_val = x_1d[(cu_q[1:] - 1).long()]
@@ -1779,7 +1818,7 @@ class TeacherV2(nn.Module):
         else:
             h_act = x_1d.new_zeros((B, 0, D))
 
-        logits = self.upper_policy_head(h_act).squeeze(-1).float()
+        logits = self._run_fp32_head(self.upper_policy_head, h_act).squeeze(-1)
         logits = logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
@@ -1954,7 +1993,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
-            x_1d = self.final_norm(x_1d)
+            x_1d = self._final_norm_fp32(x_1d)
 
         N_q = x_1d.shape[0]
         root_summary = x_1d[cu_q[:-1].long()]
@@ -1966,7 +2005,7 @@ class TeacherV2(nn.Module):
         else:
             action_hidden = x_1d.new_zeros((B, 0, D))
 
-        prior_logits = self.combat_prior_head(action_hidden).squeeze(-1).float()
+        prior_logits = self._run_fp32_head(self.combat_prior_head, action_hidden).squeeze(-1)
         prior_logits = prior_logits.masked_fill(~a_valid, -1e9)
         v_logits = self.value_head.forward_logits(h_val)
         v_pred, v_std, v_probs = self.value_head.expectation_std_and_probs(v_logits)
@@ -2067,7 +2106,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(prefix.k_layers[i], prefix.v_layers[i]))
-            x_1d = self.final_norm(x_1d)
+            x_1d = self._final_norm_fp32(x_1d)
 
         h_val = x_1d[(cu_q[1:] - 1).long()]
         v_logits = self.value_head.forward_logits(h_val)
@@ -2096,8 +2135,10 @@ class TeacherV2(nn.Module):
         dev = action_hidden.device
         any_seen = (search_feats[..., 7].amax(dim=-1, keepdim=True) > 0.5).float()  # [B, 1]
 
-        s_emb = self.search_feat_proj(search_feats.to(dtype=action_hidden.dtype))
-        seq = _to_autocast_dtype(torch.cat([root_summary.unsqueeze(1), action_hidden + s_emb], dim=1))  # [B, 1+K, D]
+        with torch.amp.autocast(device_type=dev.type, enabled=False):
+            s_emb = self.search_feat_proj(search_feats.float())
+            seq_fp32 = torch.cat([root_summary.float().unsqueeze(1), action_hidden.float() + s_emb], dim=1)
+        seq = _to_autocast_dtype(seq_fp32)  # [B, 1+K, D]
         valid = torch.cat([torch.ones((B, 1), dtype=torch.bool, device=dev), legal_mask], dim=1)
         allow = _make_safe_key_mask(valid)
 
@@ -2126,7 +2167,7 @@ class TeacherV2(nn.Module):
         else:
             for blk in self.fusion_blocks:
                 seq = blk(seq, attn_mask=allow)
-        delta = self.fusion_head(seq[:, 1:]).squeeze(-1).float()
+        delta = self._run_fp32_head(self.fusion_head, seq[:, 1:]).squeeze(-1)
         post_logits = prior_logits + any_seen * delta
         return post_logits.masked_fill(~legal_mask, -1e9)
 
@@ -2189,12 +2230,12 @@ class TeacherV2(nn.Module):
         def _upper_blocks(x: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
             for blk in self.blocks:
                 x = blk(x, attn_mask=allow)
-            return self.final_norm(x)
+            return self._final_norm_fp32(x)
 
         def _combat_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
             for i, blk in enumerate(self.blocks):
                 x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x)
+            return self._final_norm_fp32(x)
 
         def _fusion_blocks(seq: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
             for blk in self.fusion_blocks:
@@ -2237,7 +2278,7 @@ class TeacherV2(nn.Module):
             )
             for blk in self.blocks:
                 x_1d = blk.forward_varlen(x_1d, meta)
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         def _varlen_combat_blocks(
             x_1d: torch.Tensor,
@@ -2263,7 +2304,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         def _varlen_exit_blocks(
             x_1d: torch.Tensor,
@@ -2287,7 +2328,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         self.__dict__["_compiled_map_dag"] = torch.compile(self.map_dag, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_prefix_blocks"] = torch.compile(_prefix_blocks, dynamic=True, options=comp_opts)
@@ -2351,12 +2392,12 @@ class TeacherV2(nn.Module):
         def _upper_blocks(x: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
             for blk in self.blocks:
                 x = blk(x, attn_mask=allow)
-            return self.final_norm(x)
+            return self._final_norm_fp32(x)
 
         def _combat_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
             for i, blk in enumerate(self.blocks):
                 x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x)
+            return self._final_norm_fp32(x)
 
         def _fusion_blocks(seq: torch.Tensor, allow: torch.Tensor) -> torch.Tensor:
             for blk in self.fusion_blocks:
@@ -2399,7 +2440,7 @@ class TeacherV2(nn.Module):
             )
             for blk in self.blocks:
                 x_1d = blk.forward_varlen(x_1d, meta)
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         def _varlen_combat_blocks(
             x_1d: torch.Tensor,
@@ -2425,7 +2466,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         def _varlen_exit_blocks(
             x_1d: torch.Tensor,
@@ -2449,7 +2490,7 @@ class TeacherV2(nn.Module):
             )
             for i, blk in enumerate(self.blocks):
                 x_1d = blk.forward_varlen(x_1d, meta, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x_1d)
+            return self._final_norm_fp32(x_1d)
 
         self.__dict__["_compiled_train_map_dag"] = torch.compile(
             self.map_dag, dynamic=True, options=comp_opts,
@@ -2673,6 +2714,10 @@ class SearchNetV2(nn.Module):
         # Non-persistent arange cache (zero state_dict footprint!)
         self.register_buffer("_arange", torch.arange(512, dtype=torch.long), persistent=False)
 
+    def _final_norm_fp32(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            return self.final_norm(x.float())
+
     def _fast_idx_valid(self, counts: torch.Tensor, max_len: int) -> torch.Tensor:
         if max_len <= self._arange.shape[0]:
             ar = self._arange[:max_len].unsqueeze(0)
@@ -2776,7 +2821,7 @@ class SearchNetV2(nn.Module):
         def _train_blocks(x: torch.Tensor, allow: torch.Tensor, *kv_flat: torch.Tensor) -> torch.Tensor:
             for i, blk in enumerate(self.blocks):
                 x = blk(x, attn_mask=allow, prefix_kv=(kv_flat[i], kv_flat[n + i]))
-            return self.final_norm(x)
+            return self._final_norm_fp32(x)
 
         self.__dict__["_compiled_train_blocks"] = torch.compile(_train_blocks, dynamic=True, options=comp_opts)
         self.__dict__["_compiled_train_warmed"] = set()
@@ -2932,21 +2977,22 @@ class SearchNetV2(nn.Module):
         B = obs["hp_cur_flt"].shape[0]
         dev = obs["hp_cur_flt"].device
 
-        hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
-        hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
-        res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
+        with torch.amp.autocast(device_type=dev.type, enabled=False):
+            hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
+            hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
+            res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
 
-        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
-        rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
-        rc_re = self.relic_emb(rc_id)
-        rc_flt = obs["rcounter_flt"].float()
-        rc_e = self.rcounter_act(self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)))
-        rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
+            rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+            rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+            rc_re = self.relic_emb(rc_id)
+            rc_flt = obs["rcounter_flt"].float()
+            rc_e = self.rcounter_act(self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)))
+            rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
-        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
-        pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
-        pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
-        pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
+            pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+            pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+            pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
+            pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
 
         x = _to_autocast_dtype(torch.cat([hc_tok, hm_tok, res_tok, rc_sum, pot_sum], dim=1))  # [B, 5, ds]
         Q = 5
@@ -2967,7 +3013,7 @@ class SearchNetV2(nn.Module):
                         None,
                     ),
                 )
-            x = self.final_norm(x)
+            x = self._final_norm_fp32(x)
         else:
             key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
             allow = _make_safe_key_mask(key_valid)
@@ -2992,7 +3038,7 @@ class SearchNetV2(nn.Module):
             else:
                 for i, blk in enumerate(self.blocks):
                     x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
-                x = self.final_norm(x)
+                x = self._final_norm_fp32(x)
 
         ex_logits = self.exit_value_head.forward_logits(torch.cat([x[:, 0], x[:, 2]], dim=-1))
         ex_mean, _ = self.exit_value_head.expectation_and_std(ex_logits)
@@ -3010,95 +3056,102 @@ class SearchNetV2(nn.Module):
         dev = obs["player_flt"].device
         ds = self.cfg.student_d
 
-        # Fixed 9 summary/global tokens: player, hp_cur, hp_max, res, rc_sum, pot_sum, 3 pile_sums
-        task_e = self.select_task_emb(obs["select_task"].long().clamp(0, self.select_task_vocab - 1))
-        pf_t = obs["player_flt"][..., :self.player_flt_dim].float()
-        zone_t = obs.get("select_zone")
-        zone_idx = torch.zeros(B, dtype=torch.long, device=dev) if zone_t is None else zone_t.long().clamp(0, 7)
-        zone_e = self.select_zone_emb(zone_idx)
-        p_in = torch.cat([task_e, zone_e, pf_t, obs["pile_totals"].float()], dim=-1)
-        p_tok = (self.player_proj(p_in) + self.role_emb.weight[0]).unsqueeze(1)
-        hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
-        hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
-        res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
+        with torch.amp.autocast(device_type=dev.type, enabled=False):
+            # Fixed 9 summary/global tokens: player, hp_cur, hp_max, res, rc_sum, pot_sum, 3 pile_sums
+            task_e = self.select_task_emb(obs["select_task"].long().clamp(0, self.select_task_vocab - 1))
+            pf_t = obs["player_flt"][..., :self.player_flt_dim].float()
+            zone_t = obs.get("select_zone")
+            zone_idx = torch.zeros(B, dtype=torch.long, device=dev) if zone_t is None else zone_t.long().clamp(0, 7)
+            zone_e = self.select_zone_emb(zone_idx)
+            p_in = torch.cat([task_e, zone_e, pf_t, obs["pile_totals"].float()], dim=-1)
+            p_tok = (self.player_proj(p_in) + self.role_emb.weight[0]).unsqueeze(1)
+            hc_tok = (self.hp_cur_proj(obs["hp_cur_flt"].float()) + self.role_emb.weight[1]).unsqueeze(1)
+            hm_tok = (self.hp_max_proj(obs["hp_max_flt"].float()) + self.role_emb.weight[2]).unsqueeze(1)
+            res_tok = (self.res_proj(obs["res_flt"].float()) + self.role_emb.weight[3]).unsqueeze(1)
 
-        # Additive summary over relic counters (permutation-invariant, includes 0-stack!)
-        rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
-        rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
-        rc_re = self.relic_emb(rc_id)
-        rc_flt = obs["rcounter_flt"].float()
-        rc_e = self.rcounter_act(self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)))
-        rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
+            # Additive summary over relic counters (permutation-invariant, includes 0-stack!)
+            rc_id = obs["rcounter_id"].long().clamp(0, C.RELIC_VOCAB - 1)
+            rc_valid = self._fast_idx_valid(obs["n_rcounters"].long(), rc_id.shape[1]).unsqueeze(-1)
+            rc_re = self.relic_emb(rc_id)
+            rc_flt = obs["rcounter_flt"].float()
+            rc_e = self.rcounter_act(self.rcounter_proj(torch.cat([rc_re, rc_flt], dim=-1)))
+            rc_sum = ((rc_e * rc_valid).sum(dim=1) + self.role_emb.weight[4]).unsqueeze(1)
 
-        # Additive summary over sorted held potions (OBS-1015.6 invariant!)
-        pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
-        pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
-        pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
-        pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
+            # Additive summary over sorted held potions (OBS-1015.6 invariant!)
+            pot_id = obs["potion_set_id"].long().clamp(0, C.POTION_VOCAB - 1)
+            pot_valid = self._fast_idx_valid(obs["n_potions"].long(), pot_id.shape[1]).unsqueeze(-1)
+            pot_e = self.potion_sum_proj(self.potion_emb(pot_id))
+            pot_sum = ((pot_e * pot_valid).sum(dim=1) + self.role_emb.weight[5]).unsqueeze(1)
 
-        # Vectorized additive 3-zone pile summaries (hidden draw, discard, exhaust) via single bmm
-        pe_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        pe_z = obs["pile_zone"].long().clamp(0, 2)
-        pe_valid = self._fast_idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
-        pe_emb = self.pile_entry_act(self.pile_entry_proj(torch.cat([self.card_emb(pe_id), obs["pile_flt"].float()], dim=-1)))
-        z_oh = F.one_hot(pe_z, 3).to(dtype=pe_emb.dtype) * pe_valid.unsqueeze(-1).to(dtype=pe_emb.dtype)
-        pile_sum3 = torch.bmm(z_oh.transpose(1, 2), pe_emb) + self.role_emb.weight[6:9].unsqueeze(0)
+            # Vectorized additive 3-zone pile summaries (hidden draw, discard, exhaust) via single bmm
+            pe_id = obs["pile_card_id"].long().clamp(0, C.CARD_VOCAB - 1)
+            pe_z = obs["pile_zone"].long().clamp(0, 2)
+            pe_valid = self._fast_idx_valid(obs["n_pile_entries"].long(), pe_id.shape[1])
+            pe_emb = self.pile_entry_act(self.pile_entry_proj(torch.cat([self.card_emb(pe_id), obs["pile_flt"].float()], dim=-1)))
+            z_oh = F.one_hot(pe_z, 3).to(dtype=pe_emb.dtype) * pe_valid.unsqueeze(-1).to(dtype=pe_emb.dtype)
+            pile_sum3 = torch.bmm(z_oh.transpose(1, 2), pe_emb) + self.role_emb.weight[6:9].unsqueeze(0)
 
-        fixed_tok = torch.cat([p_tok, hc_tok, hm_tok, res_tok, rc_sum, pot_sum, pile_sum3], dim=1)  # [B, 9, ds]
-        fixed_valid = torch.ones((B, 9), dtype=torch.bool, device=dev)
+            fixed_tok = torch.cat([p_tok, hc_tok, hm_tok, res_tok, rc_sum, pot_sum, pile_sum3], dim=1)  # [B, 9, ds]
+            fixed_valid = torch.ones((B, 9), dtype=torch.bool, device=dev)
 
-        # Dynamic entity tokens: hand, enemies, known_top, stasis, select
-        hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        H = hand_id.shape[1]
-        hand_ce = self.card_emb(hand_id)
-        hand_flt = obs["hand_flt"].float()
-        hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self.role_emb.weight[9]
-        hand_valid = self._fast_idx_valid(obs["n_hand"].long(), H)
+            # Dynamic entity tokens: hand, enemies, known_top, stasis, select
+            hand_id = obs["hand_id"].long().clamp(0, C.CARD_VOCAB - 1)
+            H = hand_id.shape[1]
+            hand_ce = self.card_emb(hand_id)
+            hand_flt = obs["hand_flt"].float()
+            hand_tok = self.hand_proj(torch.cat([hand_ce, hand_flt], dim=-1)) + self.role_emb.weight[9]
+            hand_valid = self._fast_idx_valid(obs["n_hand"].long(), H)
 
-        en_int = obs["enemy_int"].long()
-        E = en_int.shape[1]
-        en_me = self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1))
-        en_ie = self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1))
-        en_flt = obs["enemy_flt"].float()
-        en_vec = torch.cat([
-            en_me,
-            self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
-            self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
-            self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
-            en_ie,
-            en_flt,
-        ], dim=-1)
-        en_slots = self._arange[:E].clamp(0, 4)
-        en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self.role_emb.weight[10]
-        en_valid = self._fast_idx_valid(obs["n_enemies"].long(), E)
+            en_int = obs["enemy_int"].long()
+            E = en_int.shape[1]
+            en_me = self.monster_emb(en_int[..., 0].clamp(0, C.MONSTER_VOCAB - 1))
+            en_ie = self.intent_emb(en_int[..., 4].clamp(0, C.INTENT_VOCAB - 1))
+            en_flt = obs["enemy_flt"].float()
+            en_vec = torch.cat([
+                en_me,
+                self.move_emb(en_int[..., 1].clamp(0, C.MOVE_VOCAB - 1)),
+                self.move_emb(en_int[..., 2].clamp(0, C.MOVE_VOCAB - 1)),
+                self.move_emb(en_int[..., 3].clamp(0, C.MOVE_VOCAB - 1)),
+                en_ie,
+                en_flt,
+            ], dim=-1)
+            en_slots = self._arange[:E].clamp(0, 4)
+            en_tok = self.enemy_proj(en_vec) + self.enemy_slot_emb(en_slots).unsqueeze(0) + self.role_emb.weight[10]
+            en_valid = self._fast_idx_valid(obs["n_enemies"].long(), E)
 
-        top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        KT = top_id.shape[1]
-        top_pos = self._arange[:KT].clamp(0, C.MAX_KNOWN_TOP - 1)
-        top_tok = (
-            self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
-            + self.known_top_pos_emb(top_pos).unsqueeze(0)
-            + self.role_emb.weight[11]
-        )
-        top_valid = self._fast_idx_valid(obs["n_known_top"].long(), KT)
+            top_id = obs["known_top_id"].long().clamp(0, C.CARD_VOCAB - 1)
+            KT = top_id.shape[1]
+            top_pos = self._arange[:KT].clamp(0, C.MAX_KNOWN_TOP - 1)
+            top_tok = (
+                self.known_top_proj(torch.cat([self.card_emb(top_id), obs["known_top_flt"].float()], dim=-1))
+                + self.known_top_pos_emb(top_pos).unsqueeze(0)
+                + self.role_emb.weight[11]
+            )
+            top_valid = self._fast_idx_valid(obs["n_known_top"].long(), KT)
 
-        st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
-        ST = st_id.shape[1]
-        st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self.role_emb.weight[12]
-        st_valid = self._fast_idx_valid(obs["n_stasis"].long(), ST)
+            st_id = obs["stasis_id"].long().clamp(0, C.CARD_VOCAB - 1)
+            ST = st_id.shape[1]
+            st_tok = self.stasis_proj(torch.cat([self.card_emb(st_id), obs["stasis_flt"].float()], dim=-1)) + self.role_emb.weight[12]
+            st_valid = self._fast_idx_valid(obs["n_stasis"].long(), ST)
 
-        # Only append select tokens if any row in the batch is in CARD_SELECT!
-        if has_sel is None:
-            has_sel = bool((obs["n_select"] > 0).any().item())
+            # Only append select tokens if any row in the batch is in CARD_SELECT!
+            if has_sel is None:
+                has_sel = bool((obs["n_select"] > 0).any().item())
+            if has_sel:
+                sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
+                SL = sel_id.shape[1]
+                sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self.role_emb.weight[13]
+                sel_valid = self._fast_idx_valid(obs["n_select"].long(), SL)
+            else:
+                SL = 0
+                sel_tok = None
+                sel_valid = None
+
         if has_sel:
-            sel_id = obs["select_id"].long().clamp(0, C.CARD_VOCAB - 1)
-            SL = sel_id.shape[1]
-            sel_tok = self.select_proj(torch.cat([self.card_emb(sel_id), obs["select_flt"].float()], dim=-1)) + self.role_emb.weight[13]
-            sel_valid = self._fast_idx_valid(obs["n_select"].long(), SL)
+            assert sel_tok is not None and sel_valid is not None
             x = _to_autocast_dtype(torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok, sel_tok], dim=1))
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid, sel_valid], dim=1)
         else:
-            SL = 0
             x = _to_autocast_dtype(torch.cat([fixed_tok, hand_tok, en_tok, top_tok, st_tok], dim=1))
             dyn_valid = torch.cat([fixed_valid, hand_valid, en_valid, top_valid, st_valid], dim=1)
 
@@ -3118,7 +3171,7 @@ class SearchNetV2(nn.Module):
                         row_q_len,
                     ),
                 )
-            x = self.final_norm(x)
+            x = self._final_norm_fp32(x)
         else:
             key_valid = torch.cat([student_prefix.s_valid, dyn_valid], dim=1)
             allow = _make_safe_key_mask(key_valid)
@@ -3143,7 +3196,7 @@ class SearchNetV2(nn.Module):
             else:
                 for i, blk in enumerate(self.blocks):
                     x = blk(x, attn_mask=allow, prefix_kv=(student_prefix.k_layers[i], student_prefix.v_layers[i]))
-                x = self.final_norm(x)
+                x = self._final_norm_fp32(x)
 
         p_out = x[:, 0]
         res_out = x[:, 3]
@@ -3162,57 +3215,63 @@ class SearchNetV2(nn.Module):
         K = verb.shape[1]
         a_valid = self._fast_idx_valid(obs["n_legal"].long(), K)
 
-        end_sc = self.end_head(p_out).float()          # [B, 1]
-        conf_sc = self.confirm_head(p_out).float()     # [B, 1]
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            p_out_f = p_out.float()
+            h_out_f = h_out.float()
+            e_out_f = e_out.float()
+            sel_out_f = sel_out.float() if sel_out is not None else None
 
-        h_idx = src.clamp(0, max(0, H - 1))
-        e_idx = tgt.clamp(0, max(0, E - 1))
+            end_sc = self.end_head(p_out_f)          # [B, 1]
+            conf_sc = self.confirm_head(p_out_f)     # [B, 1]
 
-        play_u_h = self.play_untargeted_head(h_out).squeeze(-1).float()   # [B, H]
-        play_src_h = self.play_src_head(h_out).squeeze(-1).float()        # [B, H]
-        play_tgt_e = self.play_tgt_head(e_out).squeeze(-1).float()        # [B, E]
-        play_bilin = torch.bmm(self.play_q(h_out).float(), self.play_k(e_out).float().transpose(1, 2)) * self.inv_sqrt_d  # [B, H, E]
-        act_flt_sc = self.combat_act_flt_head(obs["legal_act_flt"].float()).squeeze(-1).float()
-        play_u = play_u_h.gather(1, h_idx) + act_flt_sc
-        play_t = (
-            play_src_h.gather(1, h_idx)
-            + play_tgt_e.gather(1, e_idx)
-            + play_bilin.reshape(B, H * E).gather(1, h_idx * E + e_idx)
-            + act_flt_sc
-        )
+            h_idx = src.clamp(0, max(0, H - 1))
+            e_idx = tgt.clamp(0, max(0, E - 1))
 
-        pot_ids = obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1)  # [B, P_slots]
-        P_slots = pot_ids.shape[1]
-        p_slot = src.clamp(0, max(0, P_slots - 1))
-        p_feat_s = self.pot_act_mlp(
-            self.pot_act_enc(torch.cat([self.potion_emb(pot_ids), p_out.unsqueeze(1).expand(B, P_slots, ds)], dim=-1))
-        )
-        pot_u_s = self.pot_untargeted_head(p_feat_s).squeeze(-1).float()  # [B, P_slots]
-        pot_src_s = self.pot_src_head(p_feat_s).squeeze(-1).float()       # [B, P_slots]
-        pot_tgt_e = self.pot_tgt_head(e_out).squeeze(-1).float()          # [B, E]
-        pot_bilin = torch.bmm(self.pot_q(p_feat_s).float(), self.pot_k(e_out).float().transpose(1, 2)) * self.inv_sqrt_d  # [B, P_slots, E]
-        pot_u = pot_u_s.gather(1, p_slot)
-        pot_t = (
-            pot_src_s.gather(1, p_slot)
-            + pot_tgt_e.gather(1, e_idx)
-            + pot_bilin.reshape(B, P_slots * E).gather(1, p_slot * E + e_idx)
-        )
+            play_u_h = self.play_untargeted_head(h_out_f).squeeze(-1)   # [B, H]
+            play_src_h = self.play_src_head(h_out_f).squeeze(-1)        # [B, H]
+            play_tgt_e = self.play_tgt_head(e_out_f).squeeze(-1)        # [B, E]
+            play_bilin = torch.bmm(self.play_q(h_out_f), self.play_k(e_out_f).transpose(1, 2)) * self.inv_sqrt_d  # [B, H, E]
+            act_flt_sc = self.combat_act_flt_head(obs["legal_act_flt"].float()).squeeze(-1)
+            play_u = play_u_h.gather(1, h_idx) + act_flt_sc
+            play_t = (
+                play_src_h.gather(1, h_idx)
+                + play_tgt_e.gather(1, e_idx)
+                + play_bilin.reshape(B, H * E).gather(1, h_idx * E + e_idx)
+                + act_flt_sc
+            )
 
-        if has_sel and sel_out is not None and SL > 0:
-            s_idx = src.clamp(0, SL - 1)
-            sel_sc = self.select_head(sel_out).squeeze(-1).float().gather(1, s_idx)
-        else:
-            sel_sc = torch.zeros((B, K), dtype=torch.float32, device=dev)
+            pot_ids = obs["pot_phys_id"].long().clamp(0, C.POTION_VOCAB - 1)  # [B, P_slots]
+            P_slots = pot_ids.shape[1]
+            p_slot = src.clamp(0, max(0, P_slots - 1))
+            p_feat_s = self.pot_act_mlp(
+                self.pot_act_enc(torch.cat([self.potion_emb(pot_ids), p_out_f.unsqueeze(1).expand(B, P_slots, ds)], dim=-1))
+            )
+            pot_u_s = self.pot_untargeted_head(p_feat_s).squeeze(-1)  # [B, P_slots]
+            pot_src_s = self.pot_src_head(p_feat_s).squeeze(-1)       # [B, P_slots]
+            pot_tgt_e = self.pot_tgt_head(e_out_f).squeeze(-1)        # [B, E]
+            pot_bilin = torch.bmm(self.pot_q(p_feat_s), self.pot_k(e_out_f).transpose(1, 2)) * self.inv_sqrt_d  # [B, P_slots, E]
+            pot_u = pot_u_s.gather(1, p_slot)
+            pot_t = (
+                pot_src_s.gather(1, p_slot)
+                + pot_tgt_e.gather(1, e_idx)
+                + pot_bilin.reshape(B, P_slots * E).gather(1, p_slot * E + e_idx)
+            )
 
-        logits = torch.zeros((B, K), dtype=torch.float32, device=dev)
-        logits = torch.where(verb == 0, end_sc.expand(B, K), logits)
-        logits = torch.where(verb == 1, play_u, logits)
-        logits = torch.where(verb == 2, play_t, logits)
-        logits = torch.where(verb == 3, pot_u, logits)
-        logits = torch.where(verb == 4, pot_t, logits)
-        logits = torch.where(verb == 5, sel_sc, logits)
-        logits = torch.where(verb == 6, conf_sc.expand(B, K), logits)
-        logits = logits.masked_fill(~a_valid, -1e9)
+            if has_sel and sel_out_f is not None and SL > 0:
+                s_idx = src.clamp(0, SL - 1)
+                sel_sc = self.select_head(sel_out_f).squeeze(-1).gather(1, s_idx)
+            else:
+                sel_sc = torch.zeros((B, K), dtype=torch.float32, device=dev)
+
+            logits = torch.zeros((B, K), dtype=torch.float32, device=dev)
+            logits = torch.where(verb == 0, end_sc.expand(B, K), logits)
+            logits = torch.where(verb == 1, play_u, logits)
+            logits = torch.where(verb == 2, play_t, logits)
+            logits = torch.where(verb == 3, pot_u, logits)
+            logits = torch.where(verb == 4, pot_t, logits)
+            logits = torch.where(verb == 5, sel_sc, logits)
+            logits = torch.where(verb == 6, conf_sc.expand(B, K), logits)
+            logits = logits.masked_fill(~a_valid, -1e9)
 
         return {
             "logits": logits,

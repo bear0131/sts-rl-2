@@ -219,7 +219,7 @@ def _compute_val_probs_std(
                 ok = torch.isfinite(p).all(dim=1) & (p >= 0.0).all(dim=1) & torch.isfinite(s) & (s > 0.0)
                 s_safe = torch.where(ok, s, torch.ones_like(s))
                 pn = p / s_safe.unsqueeze(1)
-                m = pn @ c64_t
+                m = (pn * c64_t.unsqueeze(0)).sum(dim=1)
                 var = (pn * (c64_t.unsqueeze(0) - m.unsqueeze(1)).square()).sum(dim=1).clamp_min(0.0)
                 std_sub = torch.sqrt(var).to(dtype=torch.float32)
                 out_t[i : i + step] = torch.where(ok, std_sub, out_t[i : i + step])
@@ -1789,14 +1789,15 @@ class _Stage2FusedRolloutRunners:
             obj_kind: torch.Tensor, obj_ent1: torch.Tensor, obj_ent2: torch.Tensor, obj_flt: torch.Tensor, n_obj: torch.Tensor,
             legal_action_id: torch.Tensor, legal_obj_idx: torch.Tensor, n_legal: torch.Tensor,
         ) -> torch.Tensor:
-            s_tok, s_valid, map_tok_full = teacher._build_static_tokens_compact_core(
-                run_int, run_flt, deck_id, deck_flt, n_deck, relic_id, n_relics, map_room, map_flt
-            )
-            r_tok, r_valid, o_tok, o_valid, a_tok, a_valid = teacher._build_upper_dyn_core(
-                map_tok_full, run_int, hp_cur_flt, hp_max_flt, res_flt,
-                rcounter_id, rcounter_flt, n_rcounters, potion_set_id, n_potions,
-                obj_kind, obj_ent1, obj_ent2, obj_flt, n_obj, legal_action_id, legal_obj_idx, n_legal,
-            )
+            with torch.amp.autocast(device_type=run_int.device.type, enabled=False):
+                s_tok, s_valid, map_tok_full = teacher._build_static_tokens_compact_core(
+                    run_int, run_flt, deck_id, deck_flt, n_deck, relic_id, n_relics, map_room, map_flt
+                )
+                r_tok, r_valid, o_tok, o_valid, a_tok, a_valid = teacher._build_upper_dyn_core(
+                    map_tok_full, run_int, hp_cur_flt, hp_max_flt, res_flt,
+                    rcounter_id, rcounter_flt, n_rcounters, potion_set_id, n_potions,
+                    obj_kind, obj_ent1, obj_ent2, obj_flt, n_obj, legal_action_id, legal_obj_idx, n_legal,
+                )
             B, S, D = s_tok.shape
             R, O, K = r_tok.shape[1], o_tok.shape[1], a_tok.shape[1]
             dev = s_tok.device
@@ -1818,10 +1819,10 @@ class _Stage2FusedRolloutRunners:
             allow = (causal[None, None, :, :] & all_valid[:, None, None, :]) | (idx_t == 0)[None, None, None, :]
             for blk in teacher.blocks:
                 x = blk(x, attn_mask=allow)
-            x = teacher.final_norm(x)
+            x = teacher._final_norm_fp32(x)
             h_act = x[:, S + R + O : S + R + O + K]
             h_val = x[:, -1]
-            logits = teacher.upper_policy_head(h_act).squeeze(-1).float().masked_fill(~a_valid, -1e9)
+            logits = teacher._run_fp32_head(teacher.upper_policy_head, h_act).squeeze(-1).masked_fill(~a_valid, -1e9)
             v_logits = teacher.value_head.forward_logits(h_val)
             v_pred, _, v_probs = teacher.value_head.expectation_std_and_probs(v_logits)
             lp_all = F.log_softmax(logits, dim=-1)
@@ -1861,10 +1862,10 @@ class _Stage2FusedRolloutRunners:
             n_layers = len(teacher.blocks)
             for i, blk in enumerate(teacher.blocks):
                 x = blk(x, attn_mask=allow, prefix_kv=(t_kv[:, i], t_kv[:, n_layers + i]))
-            x = teacher.final_norm(x)
+            x = teacher._final_norm_fp32(x)
             h_act = x[:, NBR : NBR + K]
             h_val = x[:, -1]
-            logits = teacher.combat_prior_head(h_act).squeeze(-1).float().masked_fill(~a_valid, -1e9)
+            logits = teacher._run_fp32_head(teacher.combat_prior_head, h_act).squeeze(-1).masked_fill(~a_valid, -1e9)
             v_logits = teacher.value_head.forward_logits(h_val)
             v_pred, _, v_probs = teacher.value_head.expectation_std_and_probs(v_logits)
             lp_all = F.log_softmax(logits, dim=-1)
@@ -5287,43 +5288,49 @@ def _compute_dist_target_metrics(
         if isinstance(val_probs_buf, torch.Tensor) or isinstance(g_dist_buf, torch.Tensor):
             dev = g_dist_buf.device if isinstance(g_dist_buf, torch.Tensor) else val_probs_buf.device
             with torch.no_grad():
-                vp_t = val_probs_buf.to(device=dev, dtype=torch.float32) if isinstance(val_probs_buf, torch.Tensor) else torch.as_tensor(val_probs_buf, device=dev, dtype=torch.float32)
-                gd_t = g_dist_buf.to(device=dev, dtype=torch.float32) if isinstance(g_dist_buf, torch.Tensor) else torch.as_tensor(g_dist_buf, device=dev, dtype=torch.float32)
-                gr_t = torch.as_tensor(g_real_buf, device=dev, dtype=torch.float64)
-                c32_t = torch.as_tensor(c64, device=dev, dtype=torch.float32)
-                dist_mean = torch.matmul(gd_t, c32_t).to(dtype=torch.float64)
-                dist_mean_mae_sum = (dist_mean - gr_t).abs().sum()
+                vp_src = val_probs_buf.to(device=dev) if isinstance(val_probs_buf, torch.Tensor) else torch.as_tensor(val_probs_buf, device=dev, dtype=torch.float32)
+                gd_src = g_dist_buf.to(device=dev) if isinstance(g_dist_buf, torch.Tensor) else torch.as_tensor(g_dist_buf, device=dev, dtype=torch.float32)
+                gr_flat = torch.as_tensor(g_real_buf, device=dev, dtype=torch.float64).reshape(-1)
+                c64_t = torch.as_tensor(c64, device=dev, dtype=torch.float64)
+                n_bins = int(c64_t.numel())
+                vp_flat = vp_src.reshape(-1, n_bins)
+                gd_flat = gd_src.reshape(-1, n_bins)
+                n_rows = int(gr_flat.numel())
 
-                e_lo_t = torch.as_tensor(e_lo_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
-                e_hi_t = torch.as_tensor(e_hi_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
-                w_inv_t = torch.as_tensor(1.0 / width_np, device=dev, dtype=torch.float32).reshape(1, 1, -1)
-                hw_t = torch.as_tensor(hw_thr_np, device=dev, dtype=torch.float32).unsqueeze(-1)
-                ml_t = torch.as_tensor(mid_lo_np, device=dev, dtype=torch.float32).unsqueeze(-1)
+                e_lo_t = torch.as_tensor(e_lo_np, device=dev, dtype=torch.float64).reshape(1, -1)
+                e_hi_t = torch.as_tensor(e_hi_np, device=dev, dtype=torch.float64).reshape(1, -1)
+                w_inv_t = torch.as_tensor(1.0 / width_np, device=dev, dtype=torch.float64).reshape(1, -1)
+                hw_flat = torch.as_tensor(hw_thr_np, device=dev, dtype=torch.float64).reshape(-1, 1)
+                ml_flat = torch.as_tensor(mid_lo_np, device=dev, dtype=torch.float64).reshape(-1, 1)
 
-                w_hw = ((e_hi_t - hw_t) * w_inv_t).clamp_(0.0, 1.0)
-                mid_hi = torch.minimum(e_hi_t, hw_t)
-                mid_lo_cl = torch.maximum(e_lo_t, ml_t)
-                w_mid = ((mid_hi - mid_lo_cl) * w_inv_t).clamp_(0.0, 1.0)
-
-                tgt_hw_row = (gd_t * w_hw).sum(dim=-1, dtype=torch.float64)
-                pred_hw_row = (vp_t * w_hw).sum(dim=-1, dtype=torch.float64)
-                tgt_mid_row = (gd_t * w_mid).sum(dim=-1, dtype=torch.float64)
-                pred_mid_row = (vp_t * w_mid).sum(dim=-1, dtype=torch.float64)
-
-                hw_row_mask = tgt_hw_row >= 0.05
-                hw_row_mask_f = hw_row_mask.to(dtype=torch.float64)
-                stats_vec = torch.stack([
-                    dist_mean_mae_sum,
-                    tgt_hw_row.sum(),
-                    pred_hw_row.sum(),
-                    tgt_mid_row.sum(),
-                    pred_mid_row.sum(),
-                    hw_row_mask_f.sum(),
-                    (tgt_hw_row * hw_row_mask_f).sum(),
-                    (pred_hw_row * hw_row_mask_f).sum(),
-                    (tgt_mid_row * hw_row_mask_f).sum(),
-                    (pred_mid_row * hw_row_mask_f).sum(),
-                ]).cpu().tolist()
+                accum = torch.zeros(10, device=dev, dtype=torch.float64)
+                chunk = 8192
+                for start in range(0, n_rows, chunk):
+                    stop = min(n_rows, start + chunk)
+                    gd_64 = gd_flat[start:stop].to(dtype=torch.float64)
+                    vp_64 = vp_flat[start:stop].to(dtype=torch.float64)
+                    gr_64 = gr_flat[start:stop]
+                    hw_c = hw_flat[start:stop]
+                    ml_c = ml_flat[start:stop]
+                    dist_mean = (gd_64 * c64_t).sum(dim=-1)
+                    w_hw = ((e_hi_t - hw_c) * w_inv_t).clamp_(0.0, 1.0)
+                    w_mid = ((torch.minimum(e_hi_t, hw_c) - torch.maximum(e_lo_t, ml_c)) * w_inv_t).clamp_(0.0, 1.0)
+                    tgt_hw_row = (gd_64 * w_hw).sum(dim=-1)
+                    pred_hw_row = (vp_64 * w_hw).sum(dim=-1)
+                    tgt_mid_row = (gd_64 * w_mid).sum(dim=-1)
+                    pred_mid_row = (vp_64 * w_mid).sum(dim=-1)
+                    hw_row_mask_f = (tgt_hw_row >= 0.05).to(dtype=torch.float64)
+                    accum[0] += (dist_mean - gr_64).abs().sum()
+                    accum[1] += tgt_hw_row.sum()
+                    accum[2] += pred_hw_row.sum()
+                    accum[3] += tgt_mid_row.sum()
+                    accum[4] += pred_mid_row.sum()
+                    accum[5] += hw_row_mask_f.sum()
+                    accum[6] += (tgt_hw_row * hw_row_mask_f).sum()
+                    accum[7] += (pred_hw_row * hw_row_mask_f).sum()
+                    accum[8] += (tgt_mid_row * hw_row_mask_f).sum()
+                    accum[9] += (pred_mid_row * hw_row_mask_f).sum()
+                stats_vec = accum.cpu().tolist()
         else:
             gd_np = np.asarray(g_dist_buf, dtype=np.float64)
             vp_np = np.asarray(val_probs_buf, dtype=np.float64)
@@ -5385,38 +5392,42 @@ def _compute_dist_target_metrics(
     if isinstance(val_probs_buf, torch.Tensor) or isinstance(g_dist_buf, torch.Tensor):
         dev = g_dist_buf.device if isinstance(g_dist_buf, torch.Tensor) else val_probs_buf.device
         with torch.no_grad():
-            vp_t = val_probs_buf.to(device=dev, dtype=torch.float32) if isinstance(val_probs_buf, torch.Tensor) else torch.as_tensor(val_probs_buf, device=dev, dtype=torch.float32)
-            gd_t = g_dist_buf.to(device=dev, dtype=torch.float32) if isinstance(g_dist_buf, torch.Tensor) else torch.as_tensor(g_dist_buf, device=dev, dtype=torch.float32)
-            gr_t = torch.as_tensor(g_real_buf, device=dev, dtype=torch.float64)
-            c32_t = centers.detach().to(device=dev, dtype=torch.float32).reshape(-1) if isinstance(centers, torch.Tensor) else torch.as_tensor(centers, device=dev, dtype=torch.float32).reshape(-1)
-            dist_mean = torch.matmul(gd_t, c32_t).to(dtype=torch.float64)
-            dist_mean_mae_sum = (dist_mean - gr_t).abs().sum()
+            vp_src = val_probs_buf.to(device=dev) if isinstance(val_probs_buf, torch.Tensor) else torch.as_tensor(val_probs_buf, device=dev, dtype=torch.float32)
+            gd_src = g_dist_buf.to(device=dev) if isinstance(g_dist_buf, torch.Tensor) else torch.as_tensor(g_dist_buf, device=dev, dtype=torch.float32)
+            gr_flat = torch.as_tensor(g_real_buf, device=dev, dtype=torch.float64).reshape(-1)
+            c64_t = centers.detach().to(device=dev, dtype=torch.float64).reshape(-1) if isinstance(centers, torch.Tensor) else torch.as_tensor(centers, device=dev, dtype=torch.float64).reshape(-1)
+            n_bins = int(c64_t.numel())
+            vp_flat = vp_src.reshape(-1, n_bins)
+            gd_flat = gd_src.reshape(-1, n_bins)
+            n_rows = int(gr_flat.numel())
+            c32_t = c64_t.to(dtype=torch.float32)
+            hw_mask_f64 = (c32_t >= float(hw_threshold)).to(dtype=torch.float64)
+            mid_mask_f64 = ((c32_t >= float(mid_lo)) & (c32_t < float(hw_threshold))).to(dtype=torch.float64)
+            accum = torch.zeros(10, device=dev, dtype=torch.float64)
+            chunk = 8192
+            for start in range(0, n_rows, chunk):
+                stop = min(n_rows, start + chunk)
+                gd_64 = gd_flat[start:stop].to(dtype=torch.float64)
+                vp_64 = vp_flat[start:stop].to(dtype=torch.float64)
+                gr_64 = gr_flat[start:stop]
+                dist_mean = (gd_64 * c64_t).sum(dim=-1)
+                tgt_hw_row = (gd_64 * hw_mask_f64).sum(dim=-1)
+                tgt_mid_row = (gd_64 * mid_mask_f64).sum(dim=-1)
+                pred_hw_row = (vp_64 * hw_mask_f64).sum(dim=-1)
+                pred_mid_row = (vp_64 * mid_mask_f64).sum(dim=-1)
+                hw_row_mask_f = (tgt_hw_row >= 0.05).to(dtype=torch.float64)
+                accum[0] += (dist_mean - gr_64).abs().sum()
+                accum[1] += tgt_hw_row.sum()
+                accum[2] += pred_hw_row.sum()
+                accum[3] += tgt_mid_row.sum()
+                accum[4] += pred_mid_row.sum()
+                accum[5] += hw_row_mask_f.sum()
+                accum[6] += (tgt_hw_row * hw_row_mask_f).sum()
+                accum[7] += (pred_hw_row * hw_row_mask_f).sum()
+                accum[8] += (tgt_mid_row * hw_row_mask_f).sum()
+                accum[9] += (pred_mid_row * hw_row_mask_f).sum()
             dist_rows = float(g_real_buf.size)
-
-            hw_bins = c32_t >= float(hw_threshold)
-            mid_bins = (c32_t >= float(mid_lo)) & (c32_t < float(hw_threshold))
-            has_hw = bool(hw_bins.any().item())
-            has_mid = bool(mid_bins.any().item())
-            tgt_hw_row = gd_t[..., hw_bins].sum(dim=-1, dtype=torch.float64) if has_hw else torch.zeros(g_real_buf.shape, dtype=torch.float64, device=dev)
-            pred_hw_row = vp_t[..., hw_bins].sum(dim=-1, dtype=torch.float64) if has_hw else torch.zeros(g_real_buf.shape, dtype=torch.float64, device=dev)
-            tgt_mid_row = gd_t[..., mid_bins].sum(dim=-1, dtype=torch.float64) if has_mid else torch.zeros(g_real_buf.shape, dtype=torch.float64, device=dev)
-            pred_mid_row = vp_t[..., mid_bins].sum(dim=-1, dtype=torch.float64) if has_mid else torch.zeros(g_real_buf.shape, dtype=torch.float64, device=dev)
-
-            hw_row_mask = tgt_hw_row >= 0.05
-            hw_row_cnt_t = hw_row_mask.sum().to(dtype=torch.float64)
-            has_hw_rows = bool(hw_row_mask.any().item())
-            stats_vec = torch.stack([
-                dist_mean_mae_sum,
-                tgt_hw_row.sum(),
-                pred_hw_row.sum(),
-                tgt_mid_row.sum(),
-                pred_mid_row.sum(),
-                hw_row_cnt_t,
-                tgt_hw_row[hw_row_mask].sum() if has_hw_rows else torch.zeros((), dtype=torch.float64, device=dev),
-                pred_hw_row[hw_row_mask].sum() if has_hw_rows else torch.zeros((), dtype=torch.float64, device=dev),
-                tgt_mid_row[hw_row_mask].sum() if has_hw_rows else torch.zeros((), dtype=torch.float64, device=dev),
-                pred_mid_row[hw_row_mask].sum() if has_hw_rows else torch.zeros((), dtype=torch.float64, device=dev),
-            ]).cpu().tolist()
+            stats_vec = accum.cpu().tolist()
         return {
             "dist_mean_mae_sum": float(stats_vec[0]),
             "dist_rows": dist_rows,
@@ -5430,8 +5441,9 @@ def _compute_dist_target_metrics(
             "hw_row_tgt_mid_sum": float(stats_vec[8]),
             "hw_row_pred_mid_sum": float(stats_vec[9]),
         }
-    c32 = np.asarray(centers.detach().cpu().numpy() if isinstance(centers, torch.Tensor) else centers, dtype=np.float32)
-    dist_mean = np.tensordot(g_dist_buf, c32, axes=([-1], [0])).astype(np.float64, copy=False)
+    c64 = np.asarray(centers.detach().cpu().numpy() if isinstance(centers, torch.Tensor) else centers, dtype=np.float64).reshape(-1)
+    c32 = c64.astype(np.float32)
+    dist_mean = (np.asarray(g_dist_buf, dtype=np.float64) * c64).sum(axis=-1)
     dist_mean_mae_sum = float(np.abs(dist_mean - g_real_buf.astype(np.float64, copy=False)).sum())
     dist_rows = float(g_real_buf.size)
 
@@ -6150,9 +6162,10 @@ def main() -> None:
     np.random.seed(args.seed + rank * 1009)
     device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda"
-    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     if device.type == "cuda":
-        torch.set_float32_matmul_precision("high")
+        torch.set_float32_matmul_precision("highest")
 
     try:
         if args.eval_only_ckpt:

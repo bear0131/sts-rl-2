@@ -1572,7 +1572,10 @@ def main() -> None:
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda"
-    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("highest")
 
     agent, ckpt_meta, _, _ = load_v2_checkpoint_agent(Path(args.checkpoint), device)
     agent.eval()
