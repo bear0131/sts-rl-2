@@ -77,6 +77,16 @@ def write_run_curves_atomic(out_dir: Path, run_curves: dict[str, dict]) -> None:
         os.replace(tmp, path)
 
 
+def write_trajectory_atomic(root: Path, rid: str, inv: dict) -> None:
+    """Atomically write a single run's trajectory inventory JSON without touching other runs."""
+    traj_dir = root / "trajectories"
+    traj_dir.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(inv, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    tmp = traj_dir / f".{rid}.json.{os.getpid()}.tmp"
+    tmp.write_bytes(raw)
+    os.replace(tmp, traj_dir / f"{rid}.json")
+
+
 def upload_run_curves(run_curves: dict[str, dict], access: dict, *, force: bool = False) -> int:
     """Upload changed per-run compacted curve objects with SHA-256 receipt deduplication."""
     path = HISTORY / "uploaded_run_curves.json"
@@ -174,11 +184,19 @@ def _strip_stitched_prefixes(runs: list[dict], specs: tuple[dict, ...]) -> list[
     return out
 
 
-def refresh(*, live=False):
+def refresh(*, live=False, changed_inventories=None):
     specs = monitor.DEFAULT_BEIJING_RUNS
     with cache_lock(exclusive=False):
         root = HISTORY if (HISTORY / "curves.json").exists() else STATE
         previous, inventories = read_previous(root)
+        if live and specs:
+            primary_rid = specs[0]["run_id"]
+            if primary_rid not in inventories:
+                for cand_root in (root, STATE):
+                    cand_path = cand_root / "trajectories" / f"{primary_rid}.json"
+                    if cand_path.is_file():
+                        inventories[primary_rid] = json.loads(cand_path.read_text())
+                        break
     if live and not previous:
         raise RuntimeError("Run --history first to seed the comparison cache")
     projected = []
@@ -219,15 +237,33 @@ def refresh(*, live=False):
             continue
         inv = inventories.get(rid)
         saved = min((r.get("saved_round", 0) for r in run["ranks"]), default=0)
-        if inv and inv["rollout_round"] > saved:
+        if inv and saved > 0 and inv["rollout_round"] > saved:
             inv = None
         inv_terminal_mismatch = bool(
             inv and inv.get("terminal_count", 0) != sum(1 for r in (inv.get("rows") or []) if r.get("terminal"))
         )
-        if not live and saved and (not inv or inv["rollout_round"] != saved or inv_terminal_mismatch):
+        need_primary_live_inv = live and idx == 0 and (
+            (not inv)
+            or (saved > 0 and (inv["rollout_round"] < saved or inv_terminal_mismatch))
+        )
+        need_history_inv = (not live) and (
+            (saved > 0 and (not inv or inv["rollout_round"] != saved or inv_terminal_mismatch))
+            or (idx == 0 and not inv)
+        )
+        if need_primary_live_inv or need_history_inv:
             try:
-                current = monitor.fetch_beijing_inventory(spec, run, host_alias=HOST, ssh_config=monitor.DEFAULT_BJ4_SSH_CONFIG, max_rows=128)
-                inv = current or inv
+                current = monitor.fetch_beijing_inventory(
+                    spec,
+                    run,
+                    host_alias=HOST,
+                    ssh_config=monitor.DEFAULT_BJ4_SSH_CONFIG,
+                    max_rows=128,
+                    allow_latest_rolling=(idx == 0 and saved <= 0),
+                )
+                if current is not None:
+                    inv = current
+                    if changed_inventories is not None:
+                        changed_inventories[rid] = inv
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
                 print(f"{rid}: inventory unavailable ({type(error).__name__})", flush=True)
         if inv:
@@ -323,12 +359,20 @@ def main():
                     {**inv, "catalog": build_inventory_catalog(inv.get("rows") or [], inv.get("catalog"))}
                 )
     else:
-        curves, inventories = refresh(live=args.live)
+        live_changed_invs = {} if args.live else None
+        curves, inventories = refresh(live=args.live, changed_inventories=live_changed_invs)
     collected = time.monotonic()
     slim_curves, run_curves = monitor.split_public_curves_bundle(curves)
     raw = None
     uploaded_rc = 0
     if args.live:
+        if live_changed_invs:
+            with cache_lock(exclusive=True):
+                upload_inventories(live_changed_invs, access)
+                for rid, inv in live_changed_invs.items():
+                    write_trajectory_atomic(STATE, rid, inv)
+                    if HISTORY.exists():
+                        write_trajectory_atomic(HISTORY, rid, inv)
         raw = write_live_curves_atomic(STATE, slim_curves)
     else:
         with cache_lock(exclusive=True):

@@ -45,6 +45,12 @@ class SiteTests(unittest.TestCase):
         monitor.write_bundle_atomic(site.STATE, self.cache, self.inv)
 
     def test_live_only_polls_primary_and_preserves_cached_lineage(self):
+        # When primary inventory already matches saved_round, live poll skips inventory SSH.
+        inv_both = {**self.inv, "current": dict(run_id="current", rollout_round=2, rows=[])}
+        cache = monitor.build_public_bundle(
+            [run("current", 2), run("parent", 1), run("archived", 3)], inv_both)
+        cache["rows"][0]["v2/eval_games"] = 256
+        monitor.write_bundle_atomic(site.STATE, cache, inv_both)
         current = run("current", 2, True)
         current["directory"] = "private"
         with patch.object(monitor, "fetch_beijing_run", return_value=current) as fetch, \
@@ -58,6 +64,7 @@ class SiteTests(unittest.TestCase):
         self.assertEqual((endpoint, rid), ("/api/monitor/curves", "current"))
         data = json.loads(raw)
         self.assertNotIn("directory", data)
+        self.assertTrue(data["inventory_available"])
         self.assertEqual([r["v2/completed_total"] for r in data["rows"]], [5, 10])
         self.assertEqual({r["run_id"] for r in data["comparisons"]}, {"archived", "parent"})
         self.assertEqual(data["training_activity"]["state"], "running")
@@ -67,7 +74,8 @@ class SiteTests(unittest.TestCase):
         cache = monitor.build_public_bundle(
             [run("current", 2), run("parent", 1), run("extra", 3)], self.inv)
         monitor.write_bundle_atomic(site.HISTORY, cache, self.inv)
-        with patch.object(monitor, "fetch_beijing_run", return_value=run("current", 2, True)):
+        with patch.object(monitor, "fetch_beijing_run", return_value=run("current", 2, True)), \
+             patch.object(monitor, "fetch_beijing_inventory", return_value=None):
             data, _ = site.refresh(live=True)
         self.assertEqual({r["run_id"] for r in data["comparisons"]}, {"parent", "extra"})
 
@@ -76,7 +84,8 @@ class SiteTests(unittest.TestCase):
         parent["training_activity"]["checked_at"] = 4
         monitor.write_bundle_atomic(site.HISTORY, monitor.build_public_bundle(
             [run("current", 2, True), parent], self.inv), self.inv)
-        with patch.object(monitor, "fetch_beijing_run", side_effect=[run("current", 2, True), OSError()]):
+        with patch.object(monitor, "fetch_beijing_run", side_effect=[run("current", 2, True), OSError()]), \
+             patch.object(monitor, "fetch_beijing_inventory", return_value=None):
             data, _ = site.refresh(live=True)
         self.assertEqual(data["run_id"], "current")
         activity = data["comparisons"][0]["training_activity"]
@@ -125,7 +134,8 @@ class SiteTests(unittest.TestCase):
         self.assertEqual([r["v2/completed_total"] for r in cached["rows"]], [15, 30, 45])
         # Live refresh re-stitches parent R1..R4 + child R5..R7 with exact cumulative totals.
         live_child = dict(child, rows=child_rows + [{"rollout_round": 8, "global_timesteps": 800, "v2/completed_total": 60}])
-        with patch.object(monitor, "fetch_beijing_run", return_value=live_child):
+        with patch.object(monitor, "fetch_beijing_run", return_value=live_child), \
+             patch.object(monitor, "fetch_beijing_inventory", return_value=None):
             live_bundle, _ = site.refresh(live=True)
         self.assertEqual([r["rollout_round"] for r in live_bundle["rows"]], list(range(1, 9)))
         self.assertEqual([r["v2/completed_total"] for r in live_bundle["rows"]], [10, 20, 30, 40, 55, 70, 85, 100])
@@ -179,6 +189,7 @@ class SiteTests(unittest.TestCase):
         with patch.object(monitor, "DEFAULT_BEIJING_RUNS", new_specs), \
              patch.object(monitor, "_detect_start_epoch_remote", return_value={"brand_new": 1797073200.0}) as detect, \
              patch.object(monitor, "fetch_beijing_run", return_value=new_run) as fetch, \
+             patch.object(monitor, "fetch_beijing_inventory", return_value=None), \
              patch.object(site, "upload") as upload, patch("sys.argv", ["publish", "--live"]):
             site.main()
         detect.assert_called_once()
@@ -188,3 +199,39 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(upload.call_args.args[1], "brand_new")
         after_stat = traj_path.stat()
         self.assertEqual((after_stat.st_ino, after_stat.st_mtime_ns), (before_stat.st_ino, before_stat.st_mtime_ns))
+
+    def test_live_fetches_and_uploads_missing_primary_inventory_with_rolling_fallback_and_caches_it(self):
+        parent_traj = site.STATE / "trajectories" / "parent.json"
+        before_stat = parent_traj.stat()
+        new_specs = (
+            dict(run_id="brand_new", directory="brand_new", python="python3"),
+            dict(run_id="current", parent_run_id="parent", directory="current", python="python3"),
+            dict(run_id="parent", directory="parent", python="python3"),
+        )
+        # saved_round=0 simulates a brand-new branch before its first save_every=120 checkpoint.
+        fresh_run = dict(run("brand_new", 3, True), ranks=[dict(alive=True, saved_round=0)])
+        rolling_inv = dict(run_id="brand_new", rollout_round=3, rows=[{"floor": 12, "terminal": False}], terminal_count=0)
+        with patch.object(monitor, "DEFAULT_BEIJING_RUNS", new_specs), \
+             patch.object(monitor, "_detect_start_epoch_remote", return_value={"brand_new": 1797073200.0}), \
+             patch.object(monitor, "fetch_beijing_run", return_value=fresh_run), \
+             patch.object(monitor, "fetch_beijing_inventory", return_value=rolling_inv) as fetch_inv, \
+             patch.object(site, "upload") as upload, patch("sys.argv", ["publish", "--live"]):
+            site.main()
+        fetch_inv.assert_called_once()
+        self.assertTrue(fetch_inv.call_args.kwargs["allow_latest_rolling"])
+        endpoints = [c.args[0] for c in upload.call_args_list]
+        self.assertEqual(endpoints, ["/api/monitor/trajectories/brand_new", "/api/monitor/curves"])
+        curves_payload = json.loads(upload.call_args_list[1].args[2])
+        self.assertTrue(curves_payload["inventory_available"])
+        self.assertTrue((site.STATE / "trajectories" / "brand_new.json").is_file())
+        # Unchanged parent trajectory must remain untouched on disk.
+        after_stat = parent_traj.stat()
+        self.assertEqual((after_stat.st_ino, after_stat.st_mtime_ns), (before_stat.st_ino, before_stat.st_mtime_ns))
+        # Second live tick reuses cached rolling inventory without hitting SSH again.
+        with patch.object(monitor, "DEFAULT_BEIJING_RUNS", new_specs), \
+             patch.object(monitor, "fetch_beijing_run", return_value=fresh_run), \
+             patch.object(monitor, "fetch_beijing_inventory", side_effect=AssertionError), \
+             patch.object(site, "upload") as upload2, patch("sys.argv", ["publish", "--live"]):
+            site.main()
+        self.assertEqual([c.args[0] for c in upload2.call_args_list], ["/api/monitor/curves"])
+        self.assertTrue(json.loads(upload2.call_args_list[0].args[2])["inventory_available"])

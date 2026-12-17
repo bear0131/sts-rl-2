@@ -999,20 +999,41 @@ def fetch_beijing_inventory(
     host_alias: str = "BJ4-5090",
     ssh_config: Path = DEFAULT_BJ4_SSH_CONFIG,
     max_rows: int = 128,
+    allow_latest_rolling: bool = False,
 ) -> dict | None:
     """Extract sanitized on-demand deck/relic inventory snapshot for the latest committed checkpoint."""
     ranks = projected.get("ranks") or []
     saved = min((int(r.get("saved_round") or 0) for r in ranks), default=0)
+    rows_list = projected.get("rows") or []
     saved_row = next(
-        (r for r in (projected.get("rows") or []) if int(r.get("rollout_round") or 0) == saved),
+        (r for r in rows_list if int(r.get("rollout_round") or 0) == saved),
         None,
     )
+    use_rolling = False
     if saved <= 0 or saved_row is None:
-        return None
+        if not allow_latest_rolling or not ranks or not rows_list:
+            return None
+        use_rolling = True
     world = len(ranks)
     preload = f"export LD_PRELOAD={shlex.quote(run_spec['native_preload'])}\n" if run_spec.get("native_preload") else ""
     native_dir = shlex.quote(run_spec["native_dir"])
     src = inspect.getsource(read_checkpoint_inventories)
+    if use_rolling:
+        read_expr = (
+            "from pathlib import Path as _P\n"
+            "import re as _re\n"
+            f"_latest = (_P({run_spec['directory']!r}) / 'latest').resolve()\n"
+            "if not _latest.is_dir(): raise FileNotFoundError('latest rolling dir missing')\n"
+            "_common = None\n"
+            f"for _rk in range({world}):\n"
+            "    _rs = {int(_m.group(1)) for _f in (_latest / f'rank{_rk}').glob('stage2_r*.pt') "
+            "if (_m := _re.fullmatch(r'stage2_r(\\d+)\\.pt', _f.name))}\n"
+            "    _common = _rs if _common is None else (_common & _rs)\n"
+            "if not _common: raise FileNotFoundError('no common rolling round')\n"
+            f"data = read_checkpoint_inventories(str(_latest), max(_common), {world})\n"
+        )
+    else:
+        read_expr = f"data = read_checkpoint_inventories({run_spec['directory']!r}, {saved}, {world})\n"
     script = (
         f"{preload}"
         "export CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1\n"
@@ -1020,7 +1041,7 @@ def fetch_beijing_inventory(
         f"nice -n 15 {shlex.quote(run_spec['python'])} - <<'PY_INV'\n"
         f"{src}\n"
         "import gzip, json, sys\n"
-        f"data = read_checkpoint_inventories({run_spec['directory']!r}, {saved}, {world})\n"
+        f"{read_expr}"
         "sys.stdout.buffer.write(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), compresslevel=1))\n"
         "PY_INV\n"
     )
@@ -1033,6 +1054,12 @@ def fetch_beijing_inventory(
     if proc.returncode != 0:
         return None
     data = json.loads(gzip.decompress(proc.stdout))
+    snap_round = int(data.get("round") or saved)
+    if saved_row is None or int(saved_row.get("rollout_round") or 0) != snap_round:
+        saved_row = next(
+            (r for r in rows_list if int(r.get("rollout_round") or 0) == snap_round),
+            rows_list[-1],
+        )
     all_rows = data["rows"]
     means = inventory_means(all_rows)
     saved_row.update({"v2/inventory_" + k: v for k, v in means.items()})
@@ -1047,14 +1074,14 @@ def fetch_beijing_inventory(
             "kind": "v2_training_inventories",
             "run_id": projected["run_id"],
             "label": f"A{projected['ascension']} · {projected['label']}",
-            "rollout_round": saved,
+            "rollout_round": snap_round,
             "global_step": saved_row["global_timesteps"],
             "captured_at": data["captured_at"],
             "updated_at": now,
             "present_ranks": list(range(world)),
             "total_ranks": world,
             "complete": True,
-            "last_complete_round": saved,
+            "last_complete_round": snap_round,
             "total_snapshot_slots": len(all_rows),
             "total_live_slots": total_live,
             "total_terminal_slots": total_terminal,
