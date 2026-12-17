@@ -53,15 +53,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512_ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512_ent004_lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_v2_18m_b512_ent004_lr25",
+        "source_run_id": "astra_v2_18m_b512_ent004_lr25",
+        "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b512_ent004_lr25",
+        "label": "北京 astra_v2_18m_b512_ent004_lr25 [agy自主实验·Stage2余弦降LR] 17.9M (接R11291/3.05B·ent=0.004·LR 7e-5→2.5e-5/480r·FP32)",
+        "short_name": "北京 astra_v2 [512e降LR]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_18m_b512_ent004",
         "source_run_id": "astra_v2_18m_b512_ent004",
         "parent_run_id": "autoresearch_astra_v2_18m_b512",
         "directory": "/root/autoresearch_runs/astra_v2_18m_b512_ent004",
-        "label": "北京 astra_v2_18m_b512_ent004 [agy自主实验·均匀熵退火] 17.9M (接R10248/2.50B·512e/64k·ent 0.012→0.004/360r·FP32)",
-        "short_name": "北京 astra_v2 [512e熵退火]",
+        "label": "北京 astra_v2_18m_b512_ent004 [留档R11291/71.1%·未见64.8%] 17.9M 均匀熵退火(R10249–R11291·natHW57.6%/R10800 EMA182胜)",
+        "short_name": "北京 astra_v2 [留档R11291/71.1%]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
