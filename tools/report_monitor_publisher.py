@@ -53,15 +53,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (6.3-v2 autoresearch astra_v2_18m_b256 / b128 / astra_18m_r3600_full / astra_18m + v76/v77/v74/v67/v66/v60/v59/v58/v57/v56 + neon4 v55/v53/v50b/v50/v49a + 6.3 v48iw_512..v45 + v44b/v44 + v43d_qcap milestone + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512 / b256 / b128 / astra_18m_r3600_full / astra_18m + v76..v43d historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_v2_18m_b512",
+        "source_run_id": "astra_v2_18m_b512",
+        "parent_run_id": "autoresearch_astra_v2_18m_b256",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b512",
+        "label": "北京 astra_v2_18m_b512 [agy主线] 17.9M 扩槽扩批(接R9515/2.12B·512e×256h·mb16384全局64k·2遍PPO·FP32非瓶颈)",
+        "short_name": "北京 astra_v2 [512e/64k主线]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_18m_b256",
         "source_run_id": "astra_v2_18m_b256",
         "parent_run_id": "autoresearch_astra_v2_18m_b128",
         "directory": "/root/autoresearch_runs/astra_v2_18m_b256",
-        "label": "北京 astra_v2_18m_b256 [6.3-v2] 17.9M 中段主线(接R1920·256e×256h·2遍全量PPO·mb8192·mid35%·LR→7e-5平台)",
-        "short_name": "北京 astra_v2 [中段256e]",
+        "label": "北京 astra_v2_18m_b256 [留档R9515/60.2%] 17.9M 中段主线(R1921–R9515·EMA154胜60.16%/raw137胜53.52%)",
+        "short_name": "北京 astra_v2 [留档R9515/60.2%]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
