@@ -665,7 +665,11 @@ Action Actions::GainBlockRandomEnemy(int sourceMonster, int amount) {
 
         for (int i = 0; i < bc.monsters.monsterCount; ++i) {
             const auto &m = bc.monsters.arr[i];
-            if (i != sourceMonster && !m.isDying()) {
+            const bool isEscapeIntent =
+                m.moveHistory[0] == MonsterMoveId::GENERIC_ESCAPE_MOVE ||
+                m.moveHistory[0] == MonsterMoveId::LOOTER_ESCAPE ||
+                m.moveHistory[0] == MonsterMoveId::MUGGER_ESCAPE;
+            if (i != sourceMonster && !m.isDying() && !m.isEscaping() && !isEscapeIntent) {
                 validIdxs[validCount++] = i;
             }
         }
@@ -716,6 +720,8 @@ Action Actions::SummonGremlins() {
         }
         gremlin0.buff<MS::MINION>();
         gremlin1.buff<MS::MINION>();
+        gremlin0.preBattleAction(bc);
+        gremlin1.preBattleAction(bc);
 
         gremlin0.rollMove(bc);
         gremlin1.rollMove(bc);

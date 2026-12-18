@@ -301,7 +301,7 @@ void Monster::addBlock(int amount) {
 void Monster::triggerDeathEffects(BattleContext &bc) {
     const bool battleEnding = bc.monsters.areMonstersBasicallyDead();
     if (curHp <= 0 && hasStatus<MS::SPORE_CLOUD>() && !battleEnding) {
-        bc.addToTop(Actions::DebuffPlayer<PS::VULNERABLE>(getStatus<MS::SPORE_CLOUD>(), true));
+        bc.addToTop(Actions::DebuffPlayer<PS::VULNERABLE>(getStatus<MS::SPORE_CLOUD>(), bc.turnHasEnded));
     }
 
     if (curHp <= 0 && hasStatus<MS::STASIS>()) {
@@ -332,6 +332,16 @@ void Monster::finishDeath(BattleContext &bc, bool triggerRelics, bool removeFrom
     inactiveIntentDamage = getIntentDamage(bc, getMoveBaseDamage(bc).damage);
     isDyingB = true;
     if (removeFromLivingCount && !isEscaping()) --bc.monsters.monstersAlive;
+    if (bc.encounter == MonsterEncounter::SHIELD_AND_SPEAR &&
+            (id == MonsterId::SPIRE_SHIELD || id == MonsterId::SPIRE_SPEAR)) {
+        bc.player.removeStatus<PS::SURROUNDED>();
+        for (int i = 0; i < bc.monsters.monsterCount; ++i) {
+            if (i != idx && !bc.monsters.arr[i].isDeadOrEscaped()) {
+                bc.player.lastTargetedMonster = static_cast<std::int8_t>(i);
+                break;
+            }
+        }
+    }
     if (triggerRelics) triggerDeathEffects(bc);
     if (bc.monsters.areMonstersBasicallyDead() && bc.outcome == Outcome::UNDECIDED) {
         bc.outcome = Outcome::PLAYER_VICTORY;

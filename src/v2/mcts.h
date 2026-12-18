@@ -109,8 +109,10 @@ inline MonsterMoveId sampleRunicDomeIntent(BattleContext &bc, const Monster &m) 
         case MMID::BEAR_BEAR_HUG: return MMID::BEAR_LUNGE;
         case MMID::BEAR_LUNGE: return MMID::BEAR_MAUL;
         case MMID::BEAR_MAUL: return MMID::BEAR_LUNGE;
-        case MMID::ROMEO_MOCK:
-        case MMID::ROMEO_CROSS_SLASH: return MMID::ROMEO_AGONIZING_SLASH;
+        case MMID::ROMEO_MOCK: return MMID::ROMEO_AGONIZING_SLASH;
+        case MMID::ROMEO_CROSS_SLASH:
+            return (bc.ascension >= 17 && prev2 != MMID::ROMEO_CROSS_SLASH)
+                ? MMID::ROMEO_CROSS_SLASH : MMID::ROMEO_AGONIZING_SLASH;
         case MMID::ROMEO_AGONIZING_SLASH: return MMID::ROMEO_CROSS_SLASH;
         case MMID::CULTIST_INCANTATION: return MMID::CULTIST_DARK_STRIKE;
         case MMID::HEXAGHOST_ACTIVATE: return MMID::HEXAGHOST_DIVIDER;

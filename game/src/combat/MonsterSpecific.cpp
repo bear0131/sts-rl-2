@@ -435,7 +435,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
 
         case MMID::ROMEO_CROSS_SLASH:
             attackPlayerHelper(bc, asc2 ? 17 : 15);
-            setMove(MMID::ROMEO_AGONIZING_SLASH);
+            setMove((asc17 && !lastTwoMoves(MMID::ROMEO_CROSS_SLASH))
+                ? MMID::ROMEO_CROSS_SLASH : MMID::ROMEO_AGONIZING_SLASH);
             break;
 
         case MMID::ROMEO_MOCK: // 2
@@ -548,11 +549,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::CENTURION_DEFEND: {
-            if (bc.monsters.getAliveCount() > 1) {
-                auto &mystic = bc.monsters.arr[1];
-                mystic.addBlock(asc17 ? 20 : 15);
-            }
-            rollMove(bc);
+            bc.addToBot( Actions::GainBlockRandomEnemy(idx, asc17 ? 20 : 15) );
+            bc.addToBot( Actions::RollMove(idx) );
             break;
         }
 
@@ -704,7 +702,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
                 auto &minion = bc.monsters.arr[i];
                 if (!minion.isDying()) {
                     minion.buff<MS::STRENGTH>(strGain);
-                    minion.addBlock(asc3 ? 10 : 6);
+                    minion.addBlock(asc18 ? 10 : 6);
                 }
             }
             buff<MS::STRENGTH>(strGain);
@@ -1126,10 +1124,10 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
 
         case MMID::SNECKO_TAIL_WHIP: // 3
             attackPlayerHelper(bc, asc2 ? 10 : 8);
-            bc.addToBot( Actions::DebuffPlayer<PS::VULNERABLE>(2, true) );
             if (asc17) {
                 bc.addToBot( Actions::DebuffPlayer<PS::WEAK>(2, true) );
             }
+            bc.addToBot( Actions::DebuffPlayer<PS::VULNERABLE>(2, true) );
             bc.addToBot( Actions::RollMove(idx) );
             break;
 
@@ -1342,8 +1340,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::THE_GUARDIAN_VENT_STEAM:
-            bc.addToBot( Actions::DebuffPlayer<PS::VULNERABLE>(2, true) );
             bc.addToBot( Actions::DebuffPlayer<PS::WEAK>(2, true) );
+            bc.addToBot( Actions::DebuffPlayer<PS::VULNERABLE>(2, true) );
             setMove(MMID::THE_GUARDIAN_WHIRLWIND);
             break;
 
@@ -1363,8 +1361,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         // ************ SHAPES ************
 
         case MMID::EXPLODER_EXPLODE:
-            bc.addToBot( Actions::DamagePlayer(30) );
             bc.addToBot( Actions::SuicideAction(idx, true) );
+            bc.addToBot( Actions::DamagePlayer(30) );
             bc.noOpRollMove();
             break;
 
@@ -2371,7 +2369,10 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                     }
 
                 } else if (lastMove(MMID::GREMLIN_LEADER_STAB)) {
-                    const auto roll2 = bc.aiRng.random(0, 80);
+                    int roll2 = bc.aiRng.random(0, 80);
+                    while (roll2 >= 80) {
+                        roll2 = bc.aiRng.random(0, 80);
+                    }
                     if (roll2 < 50) {
                         return (MMID::GREMLIN_LEADER_RALLY);
                     } else {
@@ -2413,18 +2414,10 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
             }
 
             if (asc18) {
-                if (!lastTwoMoves(MMID::GREMLIN_NOB_SKULL_BASH)) {
-                    return (MMID::GREMLIN_NOB_RUSH);
-                    break;
-                }
-
-                if (lastTwoMoves(MMID(MMID::GREMLIN_NOB_RUSH))) {
+                if (!eitherLastTwo(MMID::GREMLIN_NOB_SKULL_BASH)) {
                     return (MMID::GREMLIN_NOB_SKULL_BASH);
-
-                } else {
-                    return (MMID::GREMLIN_NOB_RUSH);
                 }
-                break;
+                return (MMID::GREMLIN_NOB_RUSH);
             }
 
             if (roll < 33 || lastTwoMoves(MMID::GREMLIN_NOB_RUSH)) {
@@ -2460,7 +2453,7 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
         }
 
         case MonsterId::JAW_WORM: {
-            if (firstTurn()) {
+            if (firstTurn() && bc.encounter != MonsterEncounter::JAW_WORM_HORDE) {
                 return (MMID::JAW_WORM_CHOMP);
                 break;
             }
@@ -3120,6 +3113,7 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                         return (MMID::WRITHING_MASS_STRONG_STRIKE);
                     }
                     myRoll = bc.aiRng.random(10, 99);
+                    continue;
                 }
 
                 if (myRoll < 20) {
@@ -3130,6 +3124,7 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                         return (MMID::WRITHING_MASS_STRONG_STRIKE);
                     }
                     myRoll = bc.aiRng.random(20, 99);
+                    continue;
                 }
 
                 if (myRoll < 40) {
@@ -3140,23 +3135,10 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                     // last move was wither
                     if (bc.aiRng.randomBoolean(0.4f)) {
                         myRoll = bc.aiRng.random(0, 19);
-                        if (myRoll < 10) {
-                            return (MMID::WRITHING_MASS_STRONG_STRIKE);
-
-                        } else {
-                            if (!haveUsedImplant) {
-                                return (MMID::WRITHING_MASS_IMPLANT);
-
-                            } else if (bc.aiRng.randomBoolean(0.1f)) {
-                                return (MMID::WRITHING_MASS_STRONG_STRIKE);
-
-                            } else {
-                                myRoll= bc.aiRng.random(20, 99);
-                                continue;
-                            }
-                        }
+                    } else {
+                        myRoll = bc.aiRng.random(40, 99);
                     }
-                    myRoll = bc.aiRng.random(40, 99);
+                    continue;
                 }
 
                 if (myRoll < 70) {
@@ -3167,7 +3149,7 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                         return MMID::WRITHING_MASS_FLAIL;
 
                     } else {
-                        myRoll= bc.aiRng.random(0, 39);
+                        myRoll = bc.aiRng.random(0, 39);
                         continue;
                     }
                 }
@@ -3176,7 +3158,8 @@ MMID Monster::getMoveForRoll(BattleContext &bc, int &monsterData, const int roll
                     return MMID::WRITHING_MASS_FLAIL;
 
                 } else {
-                    return (MMID::WRITHING_MASS_WITHER);
+                    myRoll = bc.aiRng.random(0, 69);
+                    continue;
                 }
             }
         }

@@ -424,7 +424,9 @@ void BattleContext::playCardQueueItem(CardQueueItem playItem) {
                 (item.target >= 0 && item.target < monsters.monsterCount &&
                  monsters.arr[item.target].isTargetable());
         if (canUseTarget) {
-            if (c.requiresTarget()) player.lastTargetedMonster = item.target;
+            if (c.requiresTarget() && !item.autoplay && !item.randomTarget) {
+                player.lastTargetedMonster = static_cast<std::int8_t>(item.target);
+            }
             useCard();
         } else if (item.autoplay && !item.purgeOnUse) {
             // PlayTop already removed this physical card from draw. Java drops
@@ -3690,6 +3692,9 @@ void BattleContext::drinkPotion(int idx, int target) {
     }
     const bool hasBark = player.hasRelic<R::SACRED_BARK>();
     const Potion p = potions[idx];
+    if (potionRequiresTarget(p)) {
+        player.lastTargetedMonster = static_cast<std::int8_t>(target);
+    }
     discardPotion(idx);
 
     // todo - dont need to add to bot because always will have nothing in actionQueue?

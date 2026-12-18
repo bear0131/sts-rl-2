@@ -937,6 +937,25 @@ void GameContext::setupEvent() { // todo necronomicon event
     screenState = ScreenState::EVENT_SCREEN;
     const bool unfavorable = ascension >= 15;
 
+    // Reset per-event fields so a previous event never leaks into the next.
+    info.eventData = 0;
+    info.hpAmount0 = 0;
+    info.hpAmount1 = 0;
+    info.hpAmount2 = 0;
+    info.phase = 0;
+    info.rewards = {0, 0, 0};
+    info.upgradeOne = false;
+    info.cleanUpIsRemoveCard = false;
+    info.goldLoss = 0;
+    info.potionIdx = -1;
+    info.gold = 0;
+    info.cardIdx = -1;
+    info.relicIdx0 = -1;
+    info.relicIdx1 = -1;
+    info.skillCardDeckIdx = -1;
+    info.powerCardDeckIdx = -1;
+    info.attackCardDeckIdx = -1;
+
     switch (curEvent) {
         case Event::BIG_FISH:
             info.hpAmount0 = fractionMaxHp(1/3.0f, FLOOR);
@@ -2583,11 +2602,6 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
         case Neow::Bonus::TRANSFORM_TWO_CARDS:
             info.transformRng = NEOW_RNG;
             openCardSelectScreen(CardSelectScreenType::TRANSFORM, 2);
-            {
-                int roll = cardRng.random(static_cast<int>(9));
-                deck.obtain(*this, curseCardPool[roll]);
-            }
-            regainControlAction = returnToMapAction;
             break;
 
         case Neow::Bonus::TWENTY_PERCENT_HP_BONUS:
@@ -3932,7 +3946,7 @@ void GameContext::chooseSelectCardScreenOption(int idx) {
                     break;
 
                 case CardRarity::UNCOMMON:
-                    playerHeal(10);
+                    playerHeal(maxHp);
                     break;
 
                 case CardRarity::RARE:

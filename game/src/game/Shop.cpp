@@ -114,6 +114,7 @@ void Shop::buyCard(GameContext &gc, int idx) {
         }
 
     } else {
+        cards[idx] = Card(CardId::INVALID);
         cardPrice(idx) = -1;
     }
 }
@@ -143,12 +144,15 @@ void Shop::buyRelic(GameContext &gc, int idx) {
         relics[idx] = gc.returnRandomRelic(rollRelicTier(gc.merchantRng), true, false);
         relicPrice(idx) = getNewPrice(gc, getRelicBasePrice(relics[idx]));
     } else {
+        relics[idx] = RelicId::INVALID;
         relicPrice(idx) = -1;
     }
 
     if (isEggRelic(r)) {
         for (auto &c : cards) {
-            c = gc.previewObtainCard(c);
+            if (c.id != CardId::INVALID) {
+                c = gc.previewObtainCard(c);
+            }
         }
     }
 }
@@ -166,6 +170,7 @@ void Shop::buyPotion(GameContext &gc, int idx) {
         potions[idx] = returnRandomPotion(gc.potionRng, gc.cc);
         potionPrice(idx) = getNewPrice(gc, getPotionBaseCost(potions[idx]));
     } else {
+        potions[idx] = Potion::EMPTY_POTION_SLOT;
         potionPrice(idx) = -1;
     }
 }
