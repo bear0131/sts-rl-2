@@ -8,6 +8,7 @@ import numpy as np
 from sts2.v2.warm_expand import (
     build_burnin_init_replay,
     merge_warm_env_replay,
+    stagger_warm_env_replay,
     summarize_slot_infos,
 )
 
@@ -131,6 +132,21 @@ class WarmExpandTests(unittest.TestCase):
         self.assertEqual(s["start_source_pct"]["natural_act1"], 50.0)
         self.assertEqual(s["start_source_pct"]["mid_total"], 50.0)
         self.assertEqual(s["state_diversity_pct"], 100.0)
+
+    def test_stagger_warm_env_replay_refresh_all(self):
+        snaps = [
+            _make_fake_replay(8, 3, seed_base=500000 + k * 100, action_len=4 + k)
+            for k in range(3)
+        ]
+        snaps[-1]["mid_start_rng_state"] = 999999
+        choices = [0, 2, 1, 0, 2, 1, 2, 0]
+        refreshed = stagger_warm_env_replay(snaps, choices)
+        self.assertEqual(int(refreshed["num_envs"]), 8)
+        self.assertEqual(int(refreshed["mid_start_rng_state"]), 999999)
+        for i, c in enumerate(choices):
+            self.assertEqual(int(refreshed["episode_seeds"][i]), int(snaps[c]["episode_seeds"][i]))
+            a0, a1 = int(refreshed["action_offsets"][i]), int(refreshed["action_offsets"][i + 1])
+            self.assertEqual(a1 - a0, 4 + c)
 
 
 if __name__ == "__main__":

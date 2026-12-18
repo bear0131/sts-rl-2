@@ -264,6 +264,74 @@ def merge_warm_env_replay(
     return out, old_dsts, new_dsts
 
 
+def stagger_warm_env_replay(
+    burned_snapshots: list[dict[str, Any]],
+    slot_snapshot_indices: list[int] | np.ndarray,
+) -> dict[str, Any]:
+    """Assemble a fresh full-batch ``env_replay`` by staggering all slots across snapshots.
+
+    Used when upgrading simulator rules (``--refresh-all``) so every in-flight
+    episode and every entry in ``mid_start_pool`` is generated purely under the
+    new simulator with zero legacy action-history replay drift or cold-start
+    phase lock-step.
+    """
+    if not burned_snapshots:
+        raise ValueError("burned_snapshots must be non-empty")
+    base = burned_snapshots[-1]
+    n = int(base["num_envs"])
+    snap_idx = np.asarray(slot_snapshot_indices, dtype=np.int64)
+    if snap_idx.shape != (n,):
+        raise ValueError(f"slot_snapshot_indices shape {snap_idx.shape} != ({n},)")
+    if int(snap_idx.min()) < 0 or int(snap_idx.max()) >= len(burned_snapshots):
+        raise ValueError(f"slot_snapshot_indices out of range [0, {len(burned_snapshots)})")
+    for k, sn in enumerate(burned_snapshots):
+        if int(sn["num_envs"]) != n:
+            raise ValueError(f"burned_snapshots[{k}].num_envs={sn['num_envs']} != {n}")
+
+    out: dict[str, Any] = {}
+    for k, v in base.items():
+        out[k] = v.copy() if isinstance(v, np.ndarray) else v
+
+    for key in SLOT_KEYS:
+        if key not in base:
+            continue
+        b_arr = np.asarray(base[key])
+        merged = np.empty_like(b_arr)
+        for i in range(n):
+            sn = burned_snapshots[int(snap_idx[i])]
+            merged[i] = np.asarray(sn[key], dtype=b_arr.dtype)[i]
+        out[key] = merged
+
+    new_offs = np.zeros(n + 1, dtype=np.int32)
+    act_chunks: list[np.ndarray] = []
+    pos = 0
+    for i in range(n):
+        sn = burned_snapshots[int(snap_idx[i])]
+        b_offs = np.asarray(sn["action_offsets"], dtype=np.int32)
+        b_acts = np.asarray(sn["action_history"], dtype=np.int32)
+        a0, a1 = int(b_offs[i]), int(b_offs[i + 1])
+        seg = b_acts[a0:a1]
+        if seg.size > 0:
+            act_chunks.append(seg)
+            pos += int(seg.size)
+        new_offs[i + 1] = pos
+    out["action_offsets"] = new_offs
+    out["action_history"] = np.concatenate(act_chunks) if act_chunks else np.empty((0,), dtype=np.int32)
+
+    ep_all = np.asarray(out["episode_seeds"], dtype=np.uint64)
+    nx_all = np.asarray(out["next_seeds"], dtype=np.uint64)
+    if np.unique(ep_all).size != n:
+        start_acts = np.asarray(out["start_acts"], dtype=np.int32)
+        nat_ep = ep_all[start_acts == 1]
+        if np.unique(nat_ep).size != nat_ep.size:
+            raise ValueError(
+                f"Duplicate natural episode_seeds in refreshed replay: unique={np.unique(nat_ep).size}/{nat_ep.size}"
+            )
+    if np.unique(nx_all).size != n:
+        raise ValueError(f"Duplicate next_seeds in refreshed replay: unique={np.unique(nx_all).size}/{n}")
+    return out
+
+
 def summarize_slot_infos(infos: list[dict[str, Any]], action_lens: list[int]) -> dict[str, Any]:
     """Summarize act, floor, phase, start source, and diversity over a set of slots."""
     n = len(infos)
@@ -342,6 +410,11 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
     parser.add_argument("--stagger-steps", type=int, default=1024, help="Uniform phase-stagger window steps")
     parser.add_argument("--snapshot-every", type=int, default=32, help="Snapshot stride inside stagger window")
     parser.add_argument("--policy-temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--refresh-all",
+        action="store_true",
+        help="Refresh all target_envs slots & mid_start_pool from scratch under the current simulator (e.g. after rule fixes)",
+    )
     args = parser.parse_args(argv)
 
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -362,9 +435,10 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
     loaded_er = ck["env_replay"]
     old_n = int(loaded_er["num_envs"])
     new_n = int(args.target_envs)
-    n_add = new_n - old_n
+    refresh_all = bool(args.refresh_all)
+    n_add = new_n if refresh_all else (new_n - old_n)
     if n_add <= 0:
-        raise ValueError(f"target_envs ({new_n}) must exceed saved num_envs ({old_n})")
+        raise ValueError(f"target_envs ({new_n}) must exceed saved num_envs ({old_n}) unless --refresh-all")
 
     # Build frozen teacher model from exact checkpoint config/weights (NO PPO, NO weight mutation).
     mcfg_dict = ck.get("mcfg") or ck.get("model_cfg") or ck["teacher_cfg"]
@@ -403,40 +477,61 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
         )
     target_fresh = target_env.get_replay_state()
 
-    # 2. Construct standalone n_add burn-in env with exact disjoint seeds & copy of fork pool.
-    old_full, old_mid = _split_mid_mask(loaded_er, old_n)
-    new_full, new_mid = _split_mid_mask(target_fresh, new_n)
-    add_full = len(new_full) - len(old_full)
-    burn_mid_rng = (int(loaded_er.get("mid_start_rng_state", args.seed)) ^ (0x9E3779B97F4A7C15 + rank * 1009)) & ((1 << 64) - 1)
-    burn_env = ws._make_vec_env(
-        n_add,
-        ascension=int(loaded_er["ascension"]),
-        base_seed=rank_base_seed + 55555555,  # overwritten by load_replay_state(burn_init)
-        num_threads=args.num_threads,
-        reward_config=rcfg,
-        character=str(loaded_er.get("character", "ironclad")),
-    )
-    if args.mid_start_frac > 0:
-        burn_env.configure_mid_start(
-            add_full,
-            max_per_bucket=args.mid_start_pool_size,
-            min_bucket_size=args.mid_start_min_bucket,
-            max_uses=args.mid_start_max_uses,
-            rng_seed=burn_mid_rng,
+    # 2. Construct standalone burn-in env:
+    # - expansion mode: n_add slots with disjoint [old_n:new_n] seeds & copy of fork pool;
+    # - refresh_all mode: all new_n slots fresh under the new simulator so mid_start_pool is 100% regenerated.
+    if refresh_all:
+        burn_mid_rng = (int(args.seed) + 77773 + rank * 100003) & ((1 << 64) - 1)
+        burn_env = ws._make_vec_env(
+            new_n,
+            ascension=int(loaded_er["ascension"]),
+            base_seed=rank_base_seed,
+            num_threads=args.num_threads,
+            reward_config=rcfg,
+            character=str(loaded_er.get("character", "ironclad")),
         )
-    burn_fresh = burn_env.get_replay_state()
-    burn_init, _, _ = build_burnin_init_replay(
-        loaded_er, target_fresh, burn_fresh, burn_mid_rng_seed=burn_mid_rng
-    )
-    burn_env.load_replay_state(burn_init)
-    if args.mid_start_frac > 0:
-        burn_env.configure_mid_start(
-            add_full,
-            max_per_bucket=args.mid_start_pool_size,
-            min_bucket_size=args.mid_start_min_bucket,
-            max_uses=args.mid_start_max_uses,
-            rng_seed=burn_mid_rng,
+        if args.mid_start_frac > 0:
+            burn_env.configure_mid_start(
+                n_full_target,
+                max_per_bucket=args.mid_start_pool_size,
+                min_bucket_size=args.mid_start_min_bucket,
+                max_uses=args.mid_start_max_uses,
+                rng_seed=burn_mid_rng,
+            )
+    else:
+        old_full, old_mid = _split_mid_mask(loaded_er, old_n)
+        new_full, new_mid = _split_mid_mask(target_fresh, new_n)
+        add_full = len(new_full) - len(old_full)
+        burn_mid_rng = (int(loaded_er.get("mid_start_rng_state", args.seed)) ^ (0x9E3779B97F4A7C15 + rank * 1009)) & ((1 << 64) - 1)
+        burn_env = ws._make_vec_env(
+            n_add,
+            ascension=int(loaded_er["ascension"]),
+            base_seed=rank_base_seed + 55555555,  # overwritten by load_replay_state(burn_init)
+            num_threads=args.num_threads,
+            reward_config=rcfg,
+            character=str(loaded_er.get("character", "ironclad")),
         )
+        if args.mid_start_frac > 0:
+            burn_env.configure_mid_start(
+                add_full,
+                max_per_bucket=args.mid_start_pool_size,
+                min_bucket_size=args.mid_start_min_bucket,
+                max_uses=args.mid_start_max_uses,
+                rng_seed=burn_mid_rng,
+            )
+        burn_fresh = burn_env.get_replay_state()
+        burn_init, _, _ = build_burnin_init_replay(
+            loaded_er, target_fresh, burn_fresh, burn_mid_rng_seed=burn_mid_rng
+        )
+        burn_env.load_replay_state(burn_init)
+        if args.mid_start_frac > 0:
+            burn_env.configure_mid_start(
+                add_full,
+                max_per_bucket=args.mid_start_pool_size,
+                min_bucket_size=args.mid_start_min_bucket,
+                max_uses=args.mid_start_max_uses,
+                rng_seed=burn_mid_rng,
+            )
 
     # 3. Run frozen-policy stochastic rollout (temperature=args.policy_temperature, NO PPO).
     torch.manual_seed(int(args.seed) + 99991 + rank * 7919)
@@ -491,12 +586,18 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
 
     burn_s = time.perf_counter() - t_burn0
 
-    # 4. Uniform random phase selection per added slot & lossless merge with bit-exact old_n slots.
+    # 4. Uniform random phase selection per slot & lossless merge/stagger.
     rng_np = np.random.default_rng(int(args.seed) + 31337 + rank * 1009)
     slot_snap_idx = rng_np.integers(0, len(snapshots), size=n_add)
-    merged_er, old_dsts, new_dsts = merge_warm_env_replay(loaded_er, target_fresh, snapshots, slot_snap_idx)
+    if refresh_all:
+        merged_er = stagger_warm_env_replay(snapshots, slot_snap_idx)
+        old_dsts, new_dsts = [], list(range(new_n))
+        final_mid_rng = int(merged_er.get("mid_start_rng_state", burn_mid_rng))
+    else:
+        merged_er, old_dsts, new_dsts = merge_warm_env_replay(loaded_er, target_fresh, snapshots, slot_snap_idx)
+        final_mid_rng = int(loaded_er["mid_start_rng_state"])
 
-    # 5. Replay roundtrip verification into target_env(new_n) + Old vs New distribution audit!
+    # 5. Replay roundtrip verification into target_env(new_n) + distribution audit!
     target_env.load_replay_state(merged_er)
     if args.mid_start_frac > 0:
         target_env.configure_mid_start(
@@ -504,15 +605,16 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
             max_per_bucket=args.mid_start_pool_size,
             min_bucket_size=args.mid_start_min_bucket,
             max_uses=args.mid_start_max_uses,
-            rng_seed=int(loaded_er["mid_start_rng_state"]),
+            rng_seed=final_mid_rng,
         )
     merged_offs = np.asarray(merged_er["action_offsets"], dtype=np.int32)
     old_infos = [target_env.slot_info(i) for i in old_dsts]
     new_infos = [target_env.slot_info(i) for i in new_dsts]
     old_alens = [int(merged_offs[i + 1] - merged_offs[i]) for i in old_dsts]
     new_alens = [int(merged_offs[i + 1] - merged_offs[i]) for i in new_dsts]
+    pool_sizes = list(target_env.get_mid_start_pool_sizes()) if args.mid_start_frac > 0 else []
 
-    # Verify old_n slots match original source replay bit-for-bit on live state!
+    # Verify old_n slots vs new slots natural seed disjointness!
     old_ep_set = {int(x["seed"]) for x in old_infos if int(x["start_act"]) == 1}
     new_ep_set = {int(x["seed"]) for x in new_infos if int(x["start_act"]) == 1}
     nat_overlap = len(old_ep_set & new_ep_set)
@@ -520,6 +622,7 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
 
     rank_audit = {
         "rank": rank,
+        "refresh_all": refresh_all,
         "old_n": old_n,
         "new_n": new_n,
         "burn_steps": int(args.burn_steps),
@@ -528,6 +631,7 @@ def run_warm_expand_cli(argv: list[str] | None = None) -> None:
         "burn_env_steps_per_rank": int(n_add * total_steps),
         "burn_wall_s": round(burn_s, 2),
         "nat_seed_overlap_old_vs_new": nat_overlap,
+        "pool_sizes": pool_sizes,
         "old": summarize_slot_infos(old_infos, old_alens),
         "new": summarize_slot_infos(new_infos, new_alens),
     }
