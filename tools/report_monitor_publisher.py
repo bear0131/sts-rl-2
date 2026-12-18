@@ -53,15 +53,15 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_lr35 / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_lr35_warm / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
     {
-        "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_lr35",
-        "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_lr35",
+        "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_lr35_warm",
+        "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_lr35_warm",
         "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004_lr25",
-        "directory": "/root/autoresearch_runs/astra_v2_18m_b1024_ent004_mb128k_lr35",
-        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_lr35 [4B扩批2×对照·1024e/128k] 17.9M (回退R13481/4.20B·1024e×256h·global_mb=128k·16upd/r·LR √2× 3.54e-5/7.07e-5·ema=0.9994·FP32)",
-        "short_name": "北京 astra_v2 [4B扩批2×/128k]",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b1024_ent004_mb128k_lr35_warm",
+        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_lr35_warm [4B扩批2×无冷启动·1024e/128k] 17.9M (接无偏预热R13481/4.20B·1024e×256h·128k·16upd/r·LR √2× 3.54e-5/7.07e-5·ema=0.9994·FP32)",
+        "short_name": "北京 astra_v2 [4B扩批2×无冷启动]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
