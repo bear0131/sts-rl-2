@@ -53,15 +53,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512_ent004_lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512_ent004_lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_v2_18m_b512_ent004_lr10_mid15",
+        "source_run_id": "astra_v2_18m_b512_ent004_lr10_mid15",
+        "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004_lr10",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b512_ent004_lr10_mid15",
+        "label": "北京 astra_v2_18m_b512_ent004_lr10_mid15 [agy自主实验·Stage4a渐撤中途开局] 17.9M (接R14807/4.89B·mid 35%→15%·LR 1.0e-5·ent=0.004·FP32)",
+        "short_name": "北京 astra_v2 [Stage4a mid15]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_18m_b512_ent004_lr10",
         "source_run_id": "astra_v2_18m_b512_ent004_lr10",
         "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004_lr25",
         "directory": "/root/autoresearch_runs/astra_v2_18m_b512_ent004_lr10",
-        "label": "北京 astra_v2_18m_b512_ent004_lr10 [agy自主实验·Stage3二次降LR] 17.9M (接R13481/4.20B·ent=0.004·LR 2.5e-5→1.0e-5/480r·FP32)",
-        "short_name": "北京 astra_v2 [512e二次降LR]",
+        "label": "北京 astra_v2_18m_b512_ent004_lr10 [留档R14807/78.5%·未见75.0%] 17.9M Stage3二次降LR(R13482–R14807·natHW75.1%/R14760 EMA201胜)",
+        "short_name": "北京 astra_v2 [留档R14807/78.5%]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
