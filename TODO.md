@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-d2d798b5-7c68-48ae-9b05-38ef15948f1f** · [回到 4B 分支优先扩大 batch size，配套调整学习率、保持学习速度再续训对照](worklog/2026-12-18.md#user-d2d798b5-7c68-48ae-9b05-38ef15948f1f)
+
+> 让 agy 回退到 4B 分支优先扩大 batchsize 然后根据调整的 batchsize 相应调整学习率、保持学习速度不变然后从 4B 分支往后训练，这样可以看扩大 batchsize 有没有更大收益
+
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
