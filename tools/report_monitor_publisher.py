@@ -53,15 +53,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b512_ent004_lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_lr35 / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_lr35",
+        "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_lr35",
+        "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004_lr25",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b1024_ent004_mb128k_lr35",
+        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_lr35 [4B扩批2×对照·1024e/128k] 17.9M (回退R13481/4.20B·1024e×256h·global_mb=128k·16upd/r·LR √2× 3.54e-5/7.07e-5·ema=0.9994·FP32)",
+        "short_name": "北京 astra_v2 [4B扩批2×/128k]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/sts-rl-autoresearch/build",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_18m_b512_ent004_lr10_mid15",
         "source_run_id": "astra_v2_18m_b512_ent004_lr10_mid15",
         "parent_run_id": "autoresearch_astra_v2_18m_b512_ent004_lr10",
         "directory": "/root/autoresearch_runs/astra_v2_18m_b512_ent004_lr10_mid15",
-        "label": "北京 astra_v2_18m_b512_ent004_lr10_mid15 [agy自主实验·Stage4a渐撤中途开局] 17.9M (接R14807/4.89B·mid 35%→15%·LR 1.0e-5·ent=0.004·FP32)",
-        "short_name": "北京 astra_v2 [Stage4a mid15]",
+        "label": "北京 astra_v2_18m_b512_ent004_lr10_mid15 [留档R15508/82.4%·RAW202] 17.9M Stage4a渐撤中途(R14808–R15508·R15000 EMA211/R15360 EMA206 RAW202)",
+        "short_name": "北京 astra_v2 [留档Stage4a/82.4%]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/sts-rl-autoresearch/build",
