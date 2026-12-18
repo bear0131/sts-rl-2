@@ -2,14 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-cb4da2c9-8fcd-4a8a-b479-48afb77aa167** · [结合三倍 GPU 驻留实测，重新评估如何客观选择 batch 扩大倍率](worklog/2026-12-18.md#user-cb4da2c9-8fcd-4a8a-b479-48afb77aa167)
-
-> 你让 agy 重新评估怎么客观选择扩大倍率
-
-**USER-f709418c-5be9-448a-b172-33aa3b3fac48** · [重测三倍扩批，观测表驻留 GPU，调 microbatch 并量化显存与整轮吞吐](worklog/2026-12-18.md#user-f709418c-5be9-448a-b172-33aa3b3fac48)
-
-> 你把这个建议发给 agy，让它试一下三倍扩批的时候把观测表留在 GPU 上，通过调整 microbatch 控制显存，看看吞吐能提高多少；主要就是不能直接因为方案爆显存之类的就直接否决，要先看看是不是现在设计还有很大改进空间
-
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
