@@ -2,10 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-9ea98e31-b235-49de-a8cb-1fb12d62d4ba** · [这次训练差不多到头，可以收割这次训练了](worklog/2026-12-19.md#user-9ea98e31-b235-49de-a8cb-1fb12d62d4ba)
-
-> 和 agy 说一下，这次训练差不多到头，可以收割这次训练了
-
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
