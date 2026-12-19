@@ -512,13 +512,17 @@ class TeacherEnsemble:
 
 @dataclass
 class SearchPolicyConfig:
-    # Search engine selection: "mcts" (BatchedMctsEngine PUCT) | "crn_rollout" (CombatSearchPool CRN Equal-World Rollout/Beam)
+    # Search engine selection:
+    #   "mcts"        (BatchedMctsEngine PUCT everywhere)
+    #   "crn_rollout" (CombatSearchPool CRN Equal-World Rollout/Beam everywhere)
+    #   "hybrid"      (CRN Equal-World Rollout on Non-Boss + Deep PUCT MCTS on Boss/Heart!)
     search_engine: str = "mcts"
     # CRN Rollout/Beam specific args
     rollout_top_k: int = 6          # Max candidate root actions expanded per root (by prior)
     rollout_depth: int = 6          # Total lookahead steps (depth 6 ~ full turn + enemy attack + next turn)
     rollout_beam_width: int = 1     # Ply-2 branching factor (1 = pure teacher rollout, 2 = 2-ply beam + rollout)
     rollout_min_prior: float = 0.005  # Always include top-2; also include up to top_k if prior >= min_prior
+    mcts_lcb_z: float | None = None  # Optional separate lcb_z for MCTS in hybrid mode (default: 0.0 in hybrid)
 
     # Combat MCTS / CRN world counts (4-tier surgical allocation: normal / hard / boss / heart!)
     normal_worlds: int = 0
@@ -1272,7 +1276,7 @@ def evaluate_search_whole_game(
     }
 
     use_mcts = (
-        scfg.search_engine == "mcts"
+        scfg.search_engine in ("mcts", "hybrid")
         and (
             (scfg.normal_worlds > 0 and scfg.normal_sims > 0)
             or (scfg.hard_worlds > 0 and scfg.hard_sims > 0)
@@ -1281,7 +1285,7 @@ def evaluate_search_whole_game(
         )
     )
     use_crn = (
-        scfg.search_engine == "crn_rollout"
+        scfg.search_engine in ("crn_rollout", "hybrid")
         and (scfg.normal_worlds > 0 or scfg.hard_worlds > 0 or scfg.boss_worlds > 0 or scfg.heart_worlds > 0)
     )
     upper_screen_set = set(scfg.upper_screens)
@@ -1331,7 +1335,7 @@ def evaluate_search_whole_game(
             mc.max_forced_chain = int(scfg.max_forced_chain)
             mc.robust_q_norm = bool(scfg.robust_q_norm)
             mcts = C.BatchedMctsEngine(mc)
-        elif use_crn:
+        if use_crn:
             max_w = max(1, int(scfg.normal_worlds), int(scfg.hard_worlds), int(scfg.boss_worlds), int(scfg.heart_worlds))
             top_k = max(2, int(scfg.rollout_top_k))
             d_max = max(1, int(scfg.rollout_depth))
@@ -1473,15 +1477,25 @@ def evaluate_search_whole_game(
                     search_idx = np.nonzero(worlds > 0)[0]
                     if len(search_idx) > 0:
                         stats["combat_searched_roots"] += len(search_idx)
-                        sub_slots = c_slots[search_idx]
-                        if use_mcts and mcts is not None:
+                        if scfg.search_engine == "hybrid":
+                            mcts_idx = np.array([k for k in search_idx if is_boss[k] and sims[k] > 0], dtype=np.int64)
+                            crn_idx = np.array([k for k in search_idx if not (is_boss[k] and sims[k] > 0)], dtype=np.int64)
+                        elif use_mcts:
+                            mcts_idx = search_idx
+                            crn_idx = np.empty(0, dtype=np.int64)
+                        else:
+                            mcts_idx = np.empty(0, dtype=np.int64)
+                            crn_idx = search_idx
+
+                        if len(mcts_idx) > 0 and mcts is not None:
+                            sub_slots = c_slots[mcts_idx]
                             sub_prior = {
-                                "probs": prior_out["probs"][search_idx],
-                                "value": prior_out["value"][search_idx],
+                                "probs": prior_out["probs"][mcts_idx],
+                                "value": prior_out["value"][mcts_idx],
                             }
                             sf_np, q_np, n_np, mstats = run_teacher_mcts(
                                 env, mcts, ensemble, sub_slots, sub_prior,
-                                worlds[search_idx], sims[search_idx],
+                                worlds[mcts_idx], sims[mcts_idx],
                                 int(rng.integers(1, 2**62)), use_bf16,
                                 overlap=scfg.mcts_overlap,
                                 exact_heart_exit_val=scfg.exact_heart_exit_val,
@@ -1490,7 +1504,12 @@ def evaluate_search_whole_game(
                             stats["mcts_mid_evals"] += mstats["mid_evals"]
                             stats["mcts_exit_evals"] += mstats["exit_evals"]
 
-                            for si, k in enumerate(search_idx):
+                            mcts_cfg = scfg
+                            if scfg.search_engine == "hybrid" and scfg.lcb_z != (scfg.mcts_lcb_z if scfg.mcts_lcb_z is not None else 0.0):
+                                from dataclasses import replace
+                                mcts_cfg = replace(scfg, lcb_z=0.0 if scfg.mcts_lcb_z is None else float(scfg.mcts_lcb_z))
+
+                            for si, k in enumerate(mcts_idx):
                                 nl = int(n_legal_np[k])
                                 chosen_slot = select_mcts_action(
                                     n_legal=nl,
@@ -1499,24 +1518,26 @@ def evaluate_search_whole_game(
                                     q_mean=q_np[si],
                                     visits=n_np[si],
                                     feats=sf_np[si],
-                                    cfg=scfg,
+                                    cfg=mcts_cfg,
                                 )
                                 if chosen_slot != int(prior_choice[k]):
                                     stats["combat_flips"] += 1
                                 actions[c_slots[k]] = int(legal_ids_np[k, chosen_slot])
-                        elif use_crn and crn_pool is not None:
+
+                        if len(crn_idx) > 0 and crn_pool is not None:
+                            sub_slots = c_slots[crn_idx]
                             sub_prior = {
-                                "log_probs": prior_out["log_probs"][search_idx],
-                                "probs": prior_out["probs"][search_idx],
-                                "value": prior_out["value"][search_idx],
+                                "log_probs": prior_out["log_probs"][crn_idx],
+                                "probs": prior_out["probs"][crn_idx],
+                                "value": prior_out["value"][crn_idx],
                             }
                             chosen_crn, mstats = run_crn_beam_rollout(
-                                env, crn_pool, ensemble, sub_slots, n_legal_np[search_idx],
-                                sub_prior, worlds[search_idx], rng, use_bf16, scfg,
+                                env, crn_pool, ensemble, sub_slots, n_legal_np[crn_idx],
+                                sub_prior, worlds[crn_idx], rng, use_bf16, scfg,
                             )
                             stats["mcts_mid_evals"] += mstats["mid_evals"]
                             stats["mcts_exit_evals"] += mstats["exit_evals"]
-                            for si, k in enumerate(search_idx):
+                            for si, k in enumerate(crn_idx):
                                 cs = int(chosen_crn[si])
                                 if cs != int(prior_choice[k]):
                                     stats["combat_flips"] += 1
@@ -1706,7 +1727,7 @@ def main() -> None:
     p.add_argument("--no-bf16", action="store_true")
 
     # Combat search args
-    p.add_argument("--search-engine", default="mcts", choices=["mcts", "crn_rollout"])
+    p.add_argument("--search-engine", default="mcts", choices=["mcts", "crn_rollout", "hybrid"])
     p.add_argument("--rollout-top-k", type=int, default=6)
     p.add_argument("--rollout-depth", type=int, default=6)
     p.add_argument("--rollout-beam-width", type=int, default=1)
