@@ -322,22 +322,25 @@ class TeacherEnsemble:
             v = self.calibrator.apply_tensor(values_list[0].float())
             return lp, pr, v, torch.zeros_like(v)
 
+        k_m = len(logits_list)
+        w_sub = self.weights[:k_m]
+        w_norm = [w / sum(w_sub) for w in w_sub]
         if self.fusion == "log_prob":
             lp = torch.zeros_like(logits_list[0], dtype=torch.float32)
-            for w, lg in zip(self.weights, logits_list):
+            for w, lg in zip(w_norm, logits_list):
                 lp = lp + w * F.log_softmax(lg.float(), dim=-1)
             lp = lp.masked_fill(~legal_mask, -1e9)
             lp = F.log_softmax(lp, dim=-1).masked_fill(~legal_mask, -1e9)
             pr = lp.exp() * legal_mask.float()
         else:
             pr = torch.zeros_like(logits_list[0], dtype=torch.float32)
-            for w, lg in zip(self.weights, logits_list):
+            for w, lg in zip(w_norm, logits_list):
                 pr = pr + w * (F.softmax(lg.float(), dim=-1) * legal_mask.float())
             pr = pr / pr.sum(dim=-1, keepdim=True).clamp(min=1e-12)
             lp = torch.log(pr.clamp(min=1e-12)).masked_fill(~legal_mask, -1e9)
 
         vs = torch.stack([self.calibrator.apply_tensor(v.float()) for v in values_list], dim=0)
-        w_t = torch.tensor(self.weights, dtype=torch.float32, device=vs.device).view(-1, 1)
+        w_t = torch.tensor(w_norm, dtype=torch.float32, device=vs.device).view(-1, 1)
         v_mean = (vs * w_t).sum(dim=0)
         v_var = ((vs - v_mean.unsqueeze(0)).pow(2) * w_t).sum(dim=0)
         v_std = v_var.clamp(min=0.0).sqrt()
@@ -378,13 +381,15 @@ class TeacherEnsemble:
         slot_ids: np.ndarray,
         combat_obs_np: dict[str, np.ndarray],
         use_bf16: bool,
+        max_models: int | None = None,
     ) -> dict[str, torch.Tensor]:
         cb_t = _to_device_dict(combat_obs_np, self.device)
         logits_list: list[torch.Tensor] = []
         values_list: list[torch.Tensor] = []
         legal_mask: torch.Tensor | None = None
+        k_m = len(self.models) if (max_models is None or max_models <= 0) else min(len(self.models), int(max_models))
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            for m, bank in zip(self.models, self.banks):
+            for m, bank in zip(self.models[:k_m], self.banks[:k_m]):
                 pref = bank.gather_teacher(slot_ids)
                 out = m.forward_combat_prior(pref, cb_t)
                 logits_list.append(out["prior_logits"])
@@ -407,18 +412,22 @@ class TeacherEnsemble:
         slot_ids: np.ndarray,
         exit_obs_np: dict[str, np.ndarray],
         use_bf16: bool,
+        max_models: int | None = None,
     ) -> torch.Tensor:
         ex_t = _to_device_dict(exit_obs_np, self.device)
         vals: list[torch.Tensor] = []
+        k_m = len(self.models) if (max_models is None or max_models <= 0) else min(len(self.models), int(max_models))
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            for m, bank in zip(self.models, self.banks):
+            for m, bank in zip(self.models[:k_m], self.banks[:k_m]):
                 pref = bank.gather_teacher(slot_ids)
                 v = m.forward_exit(pref, ex_t)
                 vals.append(v)
         if len(vals) == 1:
             return self.calibrator.apply_tensor(vals[0].float())
         vs = torch.stack([self.calibrator.apply_tensor(v.float()) for v in vals], dim=0)
-        w_t = torch.tensor(self.weights, dtype=torch.float32, device=vs.device).view(-1, 1)
+        w_sub = self.weights[:k_m]
+        w_sum = sum(w_sub)
+        w_t = torch.tensor([w / w_sum for w in w_sub], dtype=torch.float32, device=vs.device).view(-1, 1)
         v_mean = (vs * w_t).sum(dim=0)
         if self.value_lcb_z != 0.0:
             v_std = ((vs - v_mean.unsqueeze(0)).pow(2) * w_t).sum(dim=0).clamp(min=0.0).sqrt()
@@ -511,11 +520,16 @@ class SearchPolicyConfig:
     rollout_beam_width: int = 1     # Ply-2 branching factor (1 = pure teacher rollout, 2 = 2-ply beam + rollout)
     rollout_min_prior: float = 0.005  # Always include top-2; also include up to top_k if prior >= min_prior
 
-    # Combat MCTS / CRN world counts
+    # Combat MCTS / CRN world counts (4-tier surgical allocation: normal / hard / boss / heart!)
     normal_worlds: int = 0
     normal_sims: int = 0
     hard_worlds: int = 0
     hard_sims: int = 0
+    boss_worlds: int = 0            # Optional dedicated Act 1-3 Boss budget (0 = inherit hard)
+    boss_sims: int = 0
+    heart_worlds: int = 0           # Optional dedicated Corrupt Heart budget (0 = inherit boss/hard)
+    heart_sims: int = 0
+    leaf_models: int = 0            # 0 = all ensemble models on search leaves; >0 = use first N models on leaves!
     skip_prob: float = 1.0          # Skip MCTS if top-1 prior prob >= skip_prob (1.0 = never skip)
     hard_prob: float = 0.75         # Escalate to hard budget if top-1 prior prob < hard_prob
     low_v_thresh: float = 2.4       # Escalate to hard budget if root V <= low_v_thresh (60% WR)
@@ -628,6 +642,7 @@ def run_teacher_mcts(
     *,
     overlap: bool = True,
     exact_heart_exit_val: float = 4.0,
+    leaf_models: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
     """Run multi-world virtual-loss wave PUCT MCTS evaluated by `TeacherEnsemble`."""
     B_c = len(combat_ids)
@@ -655,14 +670,14 @@ def run_teacher_mcts(
         if n_mid == 0 and n_ex == 0:
             return _empty_v, _empty_p, _empty_v
         if n_mid > 0:
-            m_out = ensemble.forward_combat_prior(mid_slots, mid_obs, use_bf16)
+            m_out = ensemble.forward_combat_prior(mid_slots, mid_obs, use_bf16, max_models=leaf_models)
             mid_vals = m_out["value"].cpu().numpy().astype(np.float32, copy=False)
             mid_probs = m_out["probs"].cpu().numpy().astype(np.float32, copy=False)
         else:
             mid_vals = _empty_v
             mid_probs = _empty_p
         if n_ex > 0:
-            ex_vals = ensemble.forward_exit(ex_slots, ex_obs, use_bf16).cpu().numpy().astype(np.float32, copy=True)
+            ex_vals = ensemble.forward_exit(ex_slots, ex_obs, use_bf16, max_models=leaf_models).cpu().numpy().astype(np.float32, copy=True)
             if exact_heart_exit_val > 0.0:
                 heart_mask = ensemble.slot_is_heart_fight[ex_slots]
                 if heart_mask.any():
@@ -821,7 +836,7 @@ def run_crn_beam_rollout(
         if len(ex_q) > 0:
             total_exit += len(ex_q)
             ex_s = ex_res["exit_slots"]
-            ev = ensemble.forward_exit(ex_s, ex_res["exit_obs"], use_bf16).cpu().numpy().astype(np.float32, copy=True)
+            ev = ensemble.forward_exit(ex_s, ex_res["exit_obs"], use_bf16, max_models=scfg.leaf_models).cpu().numpy().astype(np.float32, copy=True)
             if heart_val > 0.0:
                 hm = ensemble.slot_is_heart_fight[ex_s]
                 if hm.any():
@@ -845,7 +860,7 @@ def run_crn_beam_rollout(
                 else:
                     sub_obs = {k: v[c0:c1] for k, v in mid_obs.items()}
                     sub_s = mid_s[c0:c1]
-                mout = ensemble.forward_combat_prior(sub_s, sub_obs, use_bf16)
+                mout = ensemble.forward_combat_prior(sub_s, sub_obs, use_bf16, max_models=scfg.leaf_models)
                 mv = mout["value"].cpu().numpy()
                 mp = mout["probs"].cpu().numpy()
                 nl_m = sub_obs["n_legal"]
@@ -1258,11 +1273,16 @@ def evaluate_search_whole_game(
 
     use_mcts = (
         scfg.search_engine == "mcts"
-        and ((scfg.normal_worlds > 0 and scfg.normal_sims > 0) or (scfg.hard_worlds > 0 and scfg.hard_sims > 0))
+        and (
+            (scfg.normal_worlds > 0 and scfg.normal_sims > 0)
+            or (scfg.hard_worlds > 0 and scfg.hard_sims > 0)
+            or (scfg.boss_worlds > 0 and scfg.boss_sims > 0)
+            or (scfg.heart_worlds > 0 and scfg.heart_sims > 0)
+        )
     )
     use_crn = (
         scfg.search_engine == "crn_rollout"
-        and (scfg.normal_worlds > 0 or scfg.hard_worlds > 0)
+        and (scfg.normal_worlds > 0 or scfg.hard_worlds > 0 or scfg.boss_worlds > 0 or scfg.heart_worlds > 0)
     )
     upper_screen_set = set(scfg.upper_screens)
 
@@ -1312,7 +1332,7 @@ def evaluate_search_whole_game(
             mc.robust_q_norm = bool(scfg.robust_q_norm)
             mcts = C.BatchedMctsEngine(mc)
         elif use_crn:
-            max_w = max(1, int(scfg.normal_worlds), int(scfg.hard_worlds))
+            max_w = max(1, int(scfg.normal_worlds), int(scfg.hard_worlds), int(scfg.boss_worlds), int(scfg.heart_worlds))
             top_k = max(2, int(scfg.rollout_top_k))
             d_max = max(1, int(scfg.rollout_depth))
             bw = max(1, int(scfg.rollout_beam_width))
@@ -1327,6 +1347,7 @@ def evaluate_search_whole_game(
         rng = np.random.default_rng(local_seed + 99991 + rank * 100003)
         next_seed = local_seed + local_slots
         active_mask = np.ones(local_slots, dtype=bool)
+        last_prog_t = time.perf_counter()
 
         while len(done_records) < local_games:
             phases, versions, _, _, _ = env.get_phases_and_versions()
@@ -1420,7 +1441,19 @@ def evaluate_search_whole_game(
                     for k in range(B_c):
                         if not multi[k]:
                             continue
-                        if scfg.exclude_dome_mcts and ensemble.slot_has_dome[c_slots[k]]:
+                        sid_k = int(c_slots[k])
+                        if scfg.exclude_dome_mcts and ensemble.slot_has_dome[sid_k]:
+                            continue
+                        is_heart_k = bool(ensemble.slot_is_heart_fight[sid_k])
+                        if is_heart_k and scfg.heart_worlds > 0 and (use_crn or scfg.heart_sims > 0):
+                            worlds[k] = scfg.heart_worlds
+                            sims[k] = scfg.heart_sims
+                            stats["combat_hard_roots"] += 1
+                            continue
+                        if is_boss[k] and scfg.boss_worlds > 0 and (use_crn or scfg.boss_sims > 0):
+                            worlds[k] = scfg.boss_worlds
+                            sims[k] = scfg.boss_sims
+                            stats["combat_hard_roots"] += 1
                             continue
                         critical = bool(
                             (scfg.force_boss_elite and (is_boss[k] or is_elite[k]))
@@ -1452,6 +1485,7 @@ def evaluate_search_whole_game(
                                 int(rng.integers(1, 2**62)), use_bf16,
                                 overlap=scfg.mcts_overlap,
                                 exact_heart_exit_val=scfg.exact_heart_exit_val,
+                                leaf_models=scfg.leaf_models,
                             )
                             stats["mcts_mid_evals"] += mstats["mid_evals"]
                             stats["mcts_exit_evals"] += mstats["exit_evals"]
@@ -1498,6 +1532,18 @@ def evaluate_search_whole_game(
                         next_seed += 1
                     else:
                         active_mask[sid] = False
+
+            if rank == 0 and (time.perf_counter() - last_prog_t) >= 30.0:
+                last_prog_t = time.perf_counter()
+                n_done_l = len(done_records)
+                hw_l = sum(e["heart_win"] for e in done_records)
+                wr_l = (100.0 * hw_l / n_done_l) if n_done_l > 0 else 0.0
+                print(
+                    f"[PROG r0] done={n_done_l}/{local_games} hw={hw_l} ({wr_l:.1f}%) "
+                    f"c_srch={stats['combat_searched_roots']}/{max(1, stats['combat_multi_roots'])} "
+                    f"flips={stats['combat_flips']} wall={last_prog_t - t0:.0f}s",
+                    flush=True,
+                )
 
         done_records = done_records[:local_games]
 
@@ -1669,6 +1715,11 @@ def main() -> None:
     p.add_argument("--normal-sims", type=int, default=0)
     p.add_argument("--hard-worlds", type=int, default=0)
     p.add_argument("--hard-sims", type=int, default=0)
+    p.add_argument("--boss-worlds", type=int, default=0)
+    p.add_argument("--boss-sims", type=int, default=0)
+    p.add_argument("--heart-worlds", type=int, default=0)
+    p.add_argument("--heart-sims", type=int, default=0)
+    p.add_argument("--leaf-models", type=int, default=0)
     p.add_argument("--skip-prob", type=float, default=1.0)
     p.add_argument("--hard-prob", type=float, default=0.75)
     p.add_argument("--low-v-thresh", type=float, default=2.4)
@@ -1731,6 +1782,11 @@ def main() -> None:
             normal_sims=args.normal_sims,
             hard_worlds=args.hard_worlds,
             hard_sims=args.hard_sims,
+            boss_worlds=args.boss_worlds,
+            boss_sims=args.boss_sims,
+            heart_worlds=args.heart_worlds,
+            heart_sims=args.heart_sims,
+            leaf_models=args.leaf_models,
             skip_prob=args.skip_prob,
             hard_prob=args.hard_prob,
             low_v_thresh=args.low_v_thresh,
