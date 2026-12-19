@@ -520,7 +520,8 @@ class SearchPolicyConfig:
     # CRN Rollout/Beam specific args
     rollout_top_k: int = 6          # Max candidate root actions expanded per root (by prior)
     rollout_depth: int = 6          # Total lookahead steps (depth 6 ~ full turn + enemy attack + next turn)
-    rollout_beam_width: int = 1     # Ply-2 branching factor (1 = pure teacher rollout, 2 = 2-ply beam + rollout)
+    rollout_beam_width: int = 1     # Ply-2 branching factor for non-boss (1 = pure teacher rollout)
+    boss_beam_width: int = 0        # Optional Ply-2 beam width ONLY on Boss/Heart (0 = inherit rollout_beam_width)
     rollout_min_prior: float = 0.005  # Always include top-2; also include up to top_k if prior >= min_prior
     mcts_lcb_z: float | None = None  # Optional separate lcb_z for MCTS in hybrid mode (default: 0.0 in hybrid)
 
@@ -771,6 +772,40 @@ def run_teacher_mcts(
     }
 
 
+def _concat_obs_dicts(obs_list: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """Concatenate a list of packed C++ obs dicts along axis 0, zero-padding ragged axis-1 dims."""
+    if len(obs_list) == 1:
+        return obs_list[0]
+    out: dict[str, np.ndarray] = {}
+    keys = obs_list[0].keys()
+    for k in keys:
+        arrs = [d[k] for d in obs_list]
+        if arrs[0].ndim == 1:
+            out[k] = np.concatenate(arrs, axis=0)
+            continue
+        max_shape = list(arrs[0].shape[1:])
+        same = True
+        for a in arrs[1:]:
+            for ax in range(1, a.ndim):
+                if a.shape[ax] != max_shape[ax - 1]:
+                    same = False
+                    if a.shape[ax] > max_shape[ax - 1]:
+                        max_shape[ax - 1] = a.shape[ax]
+        if same:
+            out[k] = np.concatenate(arrs, axis=0)
+        else:
+            tot_b = sum(a.shape[0] for a in arrs)
+            buf = np.zeros((tot_b, *max_shape), dtype=arrs[0].dtype)
+            pos = 0
+            for a in arrs:
+                b = a.shape[0]
+                slc = (slice(pos, pos + b),) + tuple(slice(0, s) for s in a.shape[1:])
+                buf[slc] = a
+                pos += b
+            out[k] = buf
+    return out
+
+
 @torch.no_grad()
 def run_crn_beam_rollout(
     env: C.VecStsEnv,
@@ -826,60 +861,111 @@ def run_crn_beam_rollout(
 
     W_max = int(worlds_per_root.max())
     depth_max = max(1, int(scfg.rollout_depth))
-    beam_w = max(1, int(scfg.rollout_beam_width))
+    beam_norm = max(1, int(scfg.rollout_beam_width))
+    beam_boss = max(1, int(scfg.boss_beam_width)) if scfg.boss_beam_width > 0 else beam_norm
+    beam_w_max = max(beam_norm, beam_boss)
     heart_val = float(scfg.exact_heart_exit_val)
+    # Determine per-root ply-2 beam width (boss_beam_width on boss/heart fights, beam_norm otherwise)
+    root_is_boss = np.zeros(R, dtype=bool)
+    if beam_boss != beam_norm:
+        cb_check = env.encode_combat_batch(combat_ids)
+        root_is_boss = (cb_check["player_flt"][:, 18] > 0.5) | ensemble.slot_is_heart_fight[combat_ids]
+    root_beam_w = np.where(root_is_boss, beam_boss, beam_norm).astype(np.int32)
 
-    # Helper to evaluate mid & exit observations from one expand_batch result (chunked for VRAM safety)
-    def _eval_expand_res(ex_res: dict[str, Any]):
+    # Helper to evaluate mid & exit observations from one or more expand_batch results (GPU-batched!)
+    def _eval_batches(
+        ex_list: list[dict[str, Any]],
+        *,
+        need_actions: bool,
+    ) -> tuple[list[np.ndarray], list[dict[int, list[int]]]]:
         nonlocal total_mid, total_exit
-        Q = len(ex_res["new_node_ids"])
-        vals = np.zeros(Q, dtype=np.float32)
-        mid_top_actions: dict[int, list[int]] = {}
+        vals_list = [np.zeros(len(er["new_node_ids"]), dtype=np.float32) for er in ex_list]
+        acts_list: list[dict[int, list[int]]] = [{} for _ in ex_list]
 
-        ex_q = ex_res["exit_query_idx"]
-        if len(ex_q) > 0:
-            total_exit += len(ex_q)
-            ex_s = ex_res["exit_slots"]
-            ev = ensemble.forward_exit(ex_s, ex_res["exit_obs"], use_bf16, max_models=scfg.leaf_models).cpu().numpy().astype(np.float32, copy=True)
+        # Merge all exit observations across waves into ONE GPU call
+        ex_obs_parts: list[dict[str, np.ndarray]] = []
+        ex_slot_parts: list[np.ndarray] = []
+        ex_map: list[tuple[int, np.ndarray]] = []
+        for bi, er in enumerate(ex_list):
+            eq = er["exit_query_idx"]
+            if len(eq) > 0:
+                ex_obs_parts.append(er["exit_obs"])
+                ex_slot_parts.append(er["exit_slots"])
+                ex_map.append((bi, eq))
+        if ex_obs_parts:
+            all_ex_slots = np.concatenate(ex_slot_parts, axis=0)
+            all_ex_obs = _concat_obs_dicts(ex_obs_parts)
+            total_exit += len(all_ex_slots)
+            ev = ensemble.forward_exit(all_ex_slots, all_ex_obs, use_bf16, max_models=scfg.leaf_models).cpu().numpy().astype(np.float32, copy=True)
             if heart_val > 0.0:
-                hm = ensemble.slot_is_heart_fight[ex_s]
+                hm = ensemble.slot_is_heart_fight[all_ex_slots]
                 if hm.any():
                     ev[hm] = heart_val
-            for idx_i, qi in enumerate(ex_q):
-                vals[int(qi)] = float(ev[idx_i])
+            off = 0
+            for bi, eq in ex_map:
+                n_e = len(eq)
+                vals_list[bi][eq] = ev[off : off + n_e]
+                off += n_e
 
-        mid_q = ex_res["mid_query_idx"]
-        if len(mid_q) > 0:
-            total_mid += len(mid_q)
-            mid_s = ex_res["mid_slots"]
-            mid_obs = ex_res["mid_obs"]
-            n_m = len(mid_q)
-            # Chunk large mid batches to keep VRAM modest even at high W * K * beam
-            chunk_sz = 2048
+        # Merge all mid observations across waves into ONE GPU call (chunked at 4096)
+        mid_obs_parts: list[dict[str, np.ndarray]] = []
+        mid_slot_parts: list[np.ndarray] = []
+        mid_map: list[tuple[int, np.ndarray]] = []
+        for bi, er in enumerate(ex_list):
+            mq = er["mid_query_idx"]
+            if len(mq) > 0:
+                mid_obs_parts.append(er["mid_obs"])
+                mid_slot_parts.append(er["mid_slots"])
+                mid_map.append((bi, mq))
+        if mid_obs_parts:
+            all_mid_slots = np.concatenate(mid_slot_parts, axis=0)
+            all_mid_obs = _concat_obs_dicts(mid_obs_parts)
+            n_m = len(all_mid_slots)
+            total_mid += n_m
+            all_mv = np.empty(n_m, dtype=np.float32)
+            all_top: np.ndarray | None = None
+            k_top = beam_w_max if need_actions else 0
+            if k_top > 0:
+                all_top = np.empty((n_m, k_top), dtype=np.int32)
+            chunk_sz = 4096
             for c0 in range(0, n_m, chunk_sz):
                 c1 = min(n_m, c0 + chunk_sz)
                 if c0 == 0 and c1 == n_m:
-                    sub_obs = mid_obs
-                    sub_s = mid_s
+                    sub_obs = all_mid_obs
+                    sub_s = all_mid_slots
                 else:
-                    sub_obs = {k: v[c0:c1] for k, v in mid_obs.items()}
-                    sub_s = mid_s[c0:c1]
+                    sub_obs = {k: v[c0:c1] for k, v in all_mid_obs.items()}
+                    sub_s = all_mid_slots[c0:c1]
                 mout = ensemble.forward_combat_prior(sub_s, sub_obs, use_bf16, max_models=scfg.leaf_models)
-                mv = mout["value"].cpu().numpy()
-                mp = mout["probs"].cpu().numpy()
-                nl_m = sub_obs["n_legal"]
-                for loc_i in range(c1 - c0):
-                    qi = int(mid_q[c0 + loc_i])
-                    vals[qi] = float(mv[loc_i])
-                    nl_i = int(nl_m[loc_i])
-                    if nl_i > 0:
-                        k_take = min(nl_i, beam_w)
-                        if k_take == 1:
-                            mid_top_actions[qi] = [int(np.argmax(mp[loc_i, :nl_i]))]
-                        else:
-                            ord_i = np.argsort(-mp[loc_i, :nl_i])[:k_take]
-                            mid_top_actions[qi] = [int(x) for x in ord_i]
-        return vals, mid_top_actions
+                all_mv[c0:c1] = mout["value"].cpu().numpy()
+                if k_top == 1:
+                    assert all_top is not None
+                    all_top[c0:c1, 0] = mout["log_probs"].argmax(dim=-1).cpu().numpy()
+                elif k_top > 1:
+                    assert all_top is not None
+                    lp_t = mout["log_probs"]
+                    k_eff = min(k_top, lp_t.shape[1])
+                    idx_t = torch.topk(lp_t, k=k_eff, dim=-1).indices.cpu().numpy()
+                    all_top[c0:c1, :k_eff] = idx_t
+                    if k_eff < k_top:
+                        all_top[c0:c1, k_eff:] = 0
+
+            nl_all = all_mid_obs["n_legal"]
+            off = 0
+            for bi, mq in mid_map:
+                n_b = len(mq)
+                vals_list[bi][mq] = all_mv[off : off + n_b]
+                if k_top > 0 and all_top is not None:
+                    ad = acts_list[bi]
+                    for loc_i in range(n_b):
+                        gi = off + loc_i
+                        nl_i = int(nl_all[gi])
+                        if nl_i > 0:
+                            kt = min(nl_i, k_top)
+                            ad[int(mq[loc_i])] = all_top[gi, :kt].tolist()
+                off += n_b
+
+        return vals_list, acts_list
 
     # Track per-(r, k_pos, w) value (each leaf rolls into its root-action slot & world)
     # q_world[r] has shape [len(cand_lists[r]), worlds_per_root[r]]
@@ -892,7 +978,9 @@ def run_crn_beam_rollout(
     # Each entry: (r_idx, k_pos, w_idx, slot_id, node_id, top_actions_list)
     frontier: list[tuple[int, int, int, int, int, list[int]]] = []
 
-    # Step 1: Open W CRN-paired worlds and expand all K candidate root actions at depth 1
+    # Step 1: Open W CRN-paired worlds in C++, then evaluate ALL worlds in ONE merged GPU pass!
+    step1_ex: list[dict[str, Any]] = []
+    step1_meta: list[list[tuple[int, int, int]]] = []
     for w in range(W_max):
         q_sids: list[int] = []
         q_pnodes: list[int] = []
@@ -926,21 +1014,26 @@ def run_crn_beam_rollout(
             np.asarray(q_nonces, dtype=np.uint64),
             w,
         )
-        vals, mid_top = _eval_expand_res(ex_res)
-        ntypes = ex_res["node_types"]
-        nids = ex_res["new_node_ids"]
-        for qi, (r_idx, k_pos, w_idx) in enumerate(q_meta):
-            nt = int(ntypes[qi])
-            nid = int(nids[qi])
-            if nt == 3:  # LOSS -> exact 0.0
-                q_world[r_idx][k_pos, w_idx] = 0.0
-            elif nt == 2:  # WIN_EXIT (or Heart exact 4.0)
-                q_world[r_idx][k_pos, w_idx] = float(vals[qi])
-            elif nt == 1:  # MID_COMBAT
-                q_world[r_idx][k_pos, w_idx] = float(vals[qi])
-                acts = mid_top.get(qi)
-                if depth_max >= 2 and nid > 0 and acts:
-                    frontier.append((r_idx, k_pos, w_idx, int(combat_ids[r_idx]), nid, acts))
+        step1_ex.append(ex_res)
+        step1_meta.append(q_meta)
+
+    if step1_ex:
+        vals_l, acts_l = _eval_batches(step1_ex, need_actions=(depth_max >= 2))
+        for ex_res, q_meta, vals, mid_top in zip(step1_ex, step1_meta, vals_l, acts_l):
+            ntypes = ex_res["node_types"]
+            nids = ex_res["new_node_ids"]
+            for qi, (r_idx, k_pos, w_idx) in enumerate(q_meta):
+                nt = int(ntypes[qi])
+                nid = int(nids[qi])
+                if nt == 3:  # LOSS -> exact 0.0
+                    q_world[r_idx][k_pos, w_idx] = 0.0
+                elif nt == 2:  # WIN_EXIT (or Heart exact 4.0)
+                    q_world[r_idx][k_pos, w_idx] = float(vals[qi])
+                elif nt == 1:  # MID_COMBAT
+                    q_world[r_idx][k_pos, w_idx] = float(vals[qi])
+                    acts = mid_top.get(qi)
+                    if depth_max >= 2 and nid > 0 and acts:
+                        frontier.append((r_idx, k_pos, w_idx, int(combat_ids[r_idx]), nid, acts))
 
     # Step 2: Multi-step teacher rollout (with optional ply-2 beam_width branching)
     # Note: for beam_width > 1 at depth 2, multiple branches share (r_idx, k_pos, w_idx)
@@ -956,8 +1049,8 @@ def run_crn_beam_rollout(
         q_open = []
         q_nonces = []
         q_meta2: list[tuple[int, int, int, int]] = []  # (r_idx, k_pos, w_idx, sid)
-        branch_k = beam_w if d == 2 else 1
         for r_idx, k_pos, w_idx, sid, nid, acts in frontier:
+            branch_k = int(root_beam_w[r_idx]) if d == 2 else 1
             for a_idx in acts[:branch_k]:
                 q_sids.append(sid)
                 q_pnodes.append(nid)
@@ -978,7 +1071,8 @@ def run_crn_beam_rollout(
             np.asarray(q_nonces, dtype=np.uint64),
             W_max + d,
         )
-        vals, mid_top = _eval_expand_res(ex_res)
+        vals_l2, acts_l2 = _eval_batches([ex_res], need_actions=(d < depth_max))
+        vals, mid_top = vals_l2[0], acts_l2[0]
         ntypes = ex_res["node_types"]
         nids = ex_res["new_node_ids"]
         next_frontier: list[tuple[int, int, int, int, int, list[int]]] = []
@@ -1339,7 +1433,7 @@ def evaluate_search_whole_game(
             max_w = max(1, int(scfg.normal_worlds), int(scfg.hard_worlds), int(scfg.boss_worlds), int(scfg.heart_worlds))
             top_k = max(2, int(scfg.rollout_top_k))
             d_max = max(1, int(scfg.rollout_depth))
-            bw = max(1, int(scfg.rollout_beam_width))
+            bw = max(1, int(scfg.rollout_beam_width), int(scfg.boss_beam_width))
             max_nodes = 1 + top_k * max_w * (1 + bw * max(0, d_max - 1)) + 8
             crn_pool = C.CombatSearchPool(
                 local_slots,
@@ -1731,6 +1825,7 @@ def main() -> None:
     p.add_argument("--rollout-top-k", type=int, default=6)
     p.add_argument("--rollout-depth", type=int, default=6)
     p.add_argument("--rollout-beam-width", type=int, default=1)
+    p.add_argument("--boss-beam-width", type=int, default=0)
     p.add_argument("--rollout-min-prior", type=float, default=0.005)
     p.add_argument("--normal-worlds", type=int, default=0)
     p.add_argument("--normal-sims", type=int, default=0)
@@ -1798,6 +1893,7 @@ def main() -> None:
             rollout_top_k=args.rollout_top_k,
             rollout_depth=args.rollout_depth,
             rollout_beam_width=args.rollout_beam_width,
+            boss_beam_width=args.boss_beam_width,
             rollout_min_prior=args.rollout_min_prior,
             normal_worlds=args.normal_worlds,
             normal_sims=args.normal_sims,
