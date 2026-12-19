@@ -53,15 +53,27 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_simfix_lr14 / lr35_warm / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15 / simfix_lr14 / lr35_warm / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15",
+        "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15",
+        "parent_run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_simfix_lr14",
+        "directory": "/root/autoresearch_runs/astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15",
+        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15 [5.6B新规则渐撤中途35%→15%·1024e/128k] 17.9M (接R14851/5.63B·sim_audit_20261219·1024e×256h·128k·16upd/r·LR 1.41e-5/2.83e-5·mid=15%·ema=0.9994·FP32)",
+        "short_name": "北京 astra_v2 [5.6B新规则渐撤中途15%]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_simfix_lr14",
         "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_simfix_lr14",
         "parent_run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_lr35_warm",
         "directory": "/root/autoresearch_runs/astra_v2_18m_b1024_ent004_mb128k_simfix_lr14",
-        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_simfix_lr14 [5B新模拟器11修+余弦降LR·1024e/128k] 17.9M (接全槽预热R14268/5.02B·sim_audit_20261219·1024e×256h·128k·16upd/r·LR 3.54e-5→1.41e-5/300r·ema=0.9994·FP32)",
-        "short_name": "北京 astra_v2 [5B新模拟器+余弦降LR]",
+        "label": "北京 astra_v2_18m_b1024_ent004_mb128k_simfix_lr14 [留档R14851/5.63B·新规则未见76.8%·RAW210] 17.9M 新模拟器11修+余弦降LR(R14269–R14851·natHW76.0%·vmae0.0620·R14580 EMA393/512·R14760 RAW210/256)",
+        "short_name": "北京 astra_v2 [留档5.6B新规则/未见76.8%]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
