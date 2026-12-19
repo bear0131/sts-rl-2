@@ -267,6 +267,18 @@ class TeacherEnsemble:
         self.weights = [w / w_sum for w in raw_weights]
         self.banks = [TeacherPrefixBank(num_envs, device) for _ in self.models]
         self.reward_preset = str(self.metas[0].get("reward_preset", "ad_ladder_v1"))
+        self._meta_versions = np.zeros(num_envs, dtype=np.int64)
+        self.slot_has_dome = np.zeros(num_envs, dtype=bool)
+        self.slot_is_heart_fight = np.zeros(num_envs, dtype=bool)
+        # obs_v21.h encodes relic_id as (static_cast<int>(id) + 1) because 0 is PAD.
+        self._dome_relic_id = int(C.relic_id_by_name("RUNIC_DOME")) + 1
+
+    def reset_caches(self) -> None:
+        for bank in self.banks:
+            bank.release_gpu_cache()
+        self._meta_versions.fill(0)
+        self.slot_has_dome.fill(False)
+        self.slot_is_heart_fight.fill(False)
 
     @property
     def size(self) -> int:
@@ -280,6 +292,20 @@ class TeacherEnsemble:
         versions: np.ndarray,
         use_bf16: bool,
     ) -> None:
+        if len(slots) > 0:
+            stale_mask = versions[slots] != self._meta_versions[slots]
+            if stale_mask.any():
+                stale_s = np.asarray(slots[stale_mask], dtype=np.int32)
+                pref_np = env.encode_static_prefixes(stale_s)
+                n_rel = pref_np["n_relics"]
+                rel_ids = pref_np["relic_id"]
+                run_int = pref_np["run_int"]
+                run_flt = pref_np["run_flt"]
+                for i, sid in enumerate(stale_s):
+                    nr = int(n_rel[i])
+                    self.slot_has_dome[sid] = bool(nr > 0 and (rel_ids[i, :nr] == self._dome_relic_id).any())
+                    self.slot_is_heart_fight[sid] = bool(int(run_int[i, 7]) == 1 and float(run_flt[i, 11]) > 0.5)
+                self._meta_versions[stale_s] = versions[stale_s]
         for m, bank in zip(self.models, self.banks):
             bank.sync_slots(env, m, slots, versions, use_bf16, store_cpu=False)
 
@@ -477,7 +503,15 @@ class TeacherEnsemble:
 
 @dataclass
 class SearchPolicyConfig:
-    # Combat MCTS
+    # Search engine selection: "mcts" (BatchedMctsEngine PUCT) | "crn_rollout" (CombatSearchPool CRN Equal-World Rollout/Beam)
+    search_engine: str = "mcts"
+    # CRN Rollout/Beam specific args
+    rollout_top_k: int = 6          # Max candidate root actions expanded per root (by prior)
+    rollout_depth: int = 6          # Total lookahead steps (depth 6 ~ full turn + enemy attack + next turn)
+    rollout_beam_width: int = 1     # Ply-2 branching factor (1 = pure teacher rollout, 2 = 2-ply beam + rollout)
+    rollout_min_prior: float = 0.005  # Always include top-2; also include up to top_k if prior >= min_prior
+
+    # Combat MCTS / CRN world counts
     normal_worlds: int = 0
     normal_sims: int = 0
     hard_worlds: int = 0
@@ -501,9 +535,10 @@ class SearchPolicyConfig:
     min_visits_q: int = 2           # Min visits guard for pure `q` / `q_lcb`
     mcts_overlap: bool = True
 
-    # Upper-layer lookahead
+    # Upper-layer lookahead (strictly deterministic/non-encounter screens by default to
+    # guarantee zero mid-act encounter multiset leakage)
     upper_lookahead: bool = False
-    upper_worlds: int = 4           # Multi-world averaging for stochastic upper screens
+    upper_worlds: int = 4           # Multi-world averaging for stochastic actions
     upper_det_worlds: int = 1       # Worlds for deterministic screens (1 = exact)
     upper_beta: float = 25.0        # log_prior + upper_beta * (Q - Q_mean); >=1e4 = pure argmax Q
     upper_screens: tuple[int, ...] = (
@@ -512,14 +547,13 @@ class SearchPolicyConfig:
         SCREEN_CARD_SELECT,
         SCREEN_REST,
         SCREEN_SHOP,
-        SCREEN_EVENT,
-        SCREEN_MAP,
-        SCREEN_TREASURE,
     )
     upper_max_legal: int = 24
     upper_resolve_card_select: bool = True
     upper_max_cs_cards: int = 24
     upper_min_gap_skip: float = 0.995  # Skip upper LA if top-1 prior >= thresh
+    exclude_dome_mcts: bool = True     # Skip MCTS on Runic Dome roots (zero miscInfo leak)
+    exact_heart_exit_val: float = 4.0  # Exact terminal backup on confirmed Corrupt Heart kill
 
 
 def select_mcts_action(
@@ -593,6 +627,7 @@ def run_teacher_mcts(
     use_bf16: bool,
     *,
     overlap: bool = True,
+    exact_heart_exit_val: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
     """Run multi-world virtual-loss wave PUCT MCTS evaluated by `TeacherEnsemble`."""
     B_c = len(combat_ids)
@@ -627,7 +662,11 @@ def run_teacher_mcts(
             mid_vals = _empty_v
             mid_probs = _empty_p
         if n_ex > 0:
-            ex_vals = ensemble.forward_exit(ex_slots, ex_obs, use_bf16).cpu().numpy().astype(np.float32, copy=False)
+            ex_vals = ensemble.forward_exit(ex_slots, ex_obs, use_bf16).cpu().numpy().astype(np.float32, copy=True)
+            if exact_heart_exit_val > 0.0:
+                heart_mask = ensemble.slot_is_heart_fight[ex_slots]
+                if heart_mask.any():
+                    ex_vals[heart_mask] = float(exact_heart_exit_val)
         else:
             ex_vals = _empty_v
         return mid_vals, mid_probs, ex_vals
@@ -666,7 +705,7 @@ def run_teacher_mcts(
             if not done0 and (l0[0] > 0 or l0[3] > 0):
                 fut0 = bg_pool.submit(
                     mcts.backup_and_select_leaves_range,
-                    env, 0, mid_t, r0[0], r0[1], r0[2],
+                    env, 0, mid_t, r0[0], r0[1], r0[2], 0, mid_t,
                 )
             else:
                 fut0 = None
@@ -683,7 +722,7 @@ def run_teacher_mcts(
             if not done1 and (l1[0] > 0 or l1[3] > 0):
                 fut1 = bg_pool.submit(
                     mcts.backup_and_select_leaves_range,
-                    env, mid_t, T, r1[0], r1[1], r1[2],
+                    env, mid_t, T, r1[0], r1[1], r1[2], mid_t, T,
                 )
             else:
                 fut1 = None
@@ -711,6 +750,275 @@ def run_teacher_mcts(
         "mid_evals": total_mid,
         "exit_evals": total_exit,
     }
+
+
+@torch.no_grad()
+def run_crn_beam_rollout(
+    env: C.VecStsEnv,
+    pool: C.CombatSearchPool,
+    ensemble: TeacherEnsemble,
+    combat_ids: np.ndarray,
+    n_legal_arr: np.ndarray,
+    prior_out: dict[str, torch.Tensor],
+    worlds_per_root: np.ndarray,
+    rng: np.random.Generator,
+    use_bf16: bool,
+    scfg: SearchPolicyConfig,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """CRN Equal-World-Weighted Multi-Step Rollout / Beam Expectimax via `CombatSearchPool`.
+
+    For each searched root `r`:
+      1. Selects up to `top_k` candidate root actions (top-2 always + any with prior >= min_prior).
+      2. Opens `W = worlds_per_root[r]` CRN-paired redeterminized worlds via `CombatSearchPool`
+         so EVERY candidate root action is evaluated in the EXACT SAME `W` worlds (zero PUCT
+         visit-weighting bias!).
+      3. Rolls each `(r, k, w)` trajectory forward to `rollout_depth` steps using `TeacherEnsemble`
+         (optionally branching top-`beam_width` at ply 2 with exact max-backup inside world `w`),
+         with exact `0.0` on death, exact `exact_heart_exit_val` (`4.0`) on Heart kill, and
+         `forward_exit` on non-Heart combat victory.
+      4. Aggregates exact equal-world mean `Q_bar(k)` and exact paired-world contrast SE in
+         physical `V in [0, 4]` units, then commits via `prior_q` / `q` / `q_lcb`.
+    """
+    R = len(combat_ids)
+    lp_all = prior_out["log_probs"].cpu().numpy()
+    pr_all = prior_out["probs"].cpu().numpy()
+    rv_all = prior_out["value"].cpu().numpy()
+    chosen_slots = np.argmax(lp_all, axis=-1).astype(np.int32)
+    total_mid = 0
+    total_exit = 0
+    if R == 0:
+        return chosen_slots, {"mid_evals": 0, "exit_evals": 0}
+
+    # Pick candidate root action slots per root
+    cand_lists: list[list[int]] = []
+    for r in range(R):
+        nl = int(n_legal_arr[r])
+        order = np.argsort(-pr_all[r, :nl])
+        k_lim = min(nl, max(2, int(scfg.rollout_top_k)))
+        cands: list[int] = []
+        for idx in order[:k_lim]:
+            if len(cands) < 2 or float(pr_all[r, idx]) >= scfg.rollout_min_prior:
+                cands.append(int(idx))
+        cand_lists.append(cands)
+
+    # Reset leak-free World 0 roots
+    w0_nonces = rng.integers(1, 2**62, size=R, dtype=np.uint64)
+    pool.reset_roots(env, combat_ids, w0_nonces)
+
+    W_max = int(worlds_per_root.max())
+    depth_max = max(1, int(scfg.rollout_depth))
+    beam_w = max(1, int(scfg.rollout_beam_width))
+    heart_val = float(scfg.exact_heart_exit_val)
+
+    # Helper to evaluate mid & exit observations from one expand_batch result (chunked for VRAM safety)
+    def _eval_expand_res(ex_res: dict[str, Any]):
+        nonlocal total_mid, total_exit
+        Q = len(ex_res["new_node_ids"])
+        vals = np.zeros(Q, dtype=np.float32)
+        mid_top_actions: dict[int, list[int]] = {}
+
+        ex_q = ex_res["exit_query_idx"]
+        if len(ex_q) > 0:
+            total_exit += len(ex_q)
+            ex_s = ex_res["exit_slots"]
+            ev = ensemble.forward_exit(ex_s, ex_res["exit_obs"], use_bf16).cpu().numpy().astype(np.float32, copy=True)
+            if heart_val > 0.0:
+                hm = ensemble.slot_is_heart_fight[ex_s]
+                if hm.any():
+                    ev[hm] = heart_val
+            for idx_i, qi in enumerate(ex_q):
+                vals[int(qi)] = float(ev[idx_i])
+
+        mid_q = ex_res["mid_query_idx"]
+        if len(mid_q) > 0:
+            total_mid += len(mid_q)
+            mid_s = ex_res["mid_slots"]
+            mid_obs = ex_res["mid_obs"]
+            n_m = len(mid_q)
+            # Chunk large mid batches to keep VRAM modest even at high W * K * beam
+            chunk_sz = 2048
+            for c0 in range(0, n_m, chunk_sz):
+                c1 = min(n_m, c0 + chunk_sz)
+                if c0 == 0 and c1 == n_m:
+                    sub_obs = mid_obs
+                    sub_s = mid_s
+                else:
+                    sub_obs = {k: v[c0:c1] for k, v in mid_obs.items()}
+                    sub_s = mid_s[c0:c1]
+                mout = ensemble.forward_combat_prior(sub_s, sub_obs, use_bf16)
+                mv = mout["value"].cpu().numpy()
+                mp = mout["probs"].cpu().numpy()
+                nl_m = sub_obs["n_legal"]
+                for loc_i in range(c1 - c0):
+                    qi = int(mid_q[c0 + loc_i])
+                    vals[qi] = float(mv[loc_i])
+                    nl_i = int(nl_m[loc_i])
+                    if nl_i > 0:
+                        k_take = min(nl_i, beam_w)
+                        if k_take == 1:
+                            mid_top_actions[qi] = [int(np.argmax(mp[loc_i, :nl_i]))]
+                        else:
+                            ord_i = np.argsort(-mp[loc_i, :nl_i])[:k_take]
+                            mid_top_actions[qi] = [int(x) for x in ord_i]
+        return vals, mid_top_actions
+
+    # Track per-(r, k_pos, w) value (each leaf rolls into its root-action slot & world)
+    # q_world[r] has shape [len(cand_lists[r]), worlds_per_root[r]]
+    q_world: list[np.ndarray] = [
+        np.full((len(cand_lists[r]), int(worlds_per_root[r])), -1e9, dtype=np.float32)
+        for r in range(R)
+    ]
+
+    # Frontier records for depth 1 -> depth_max:
+    # Each entry: (r_idx, k_pos, w_idx, slot_id, node_id, top_actions_list)
+    frontier: list[tuple[int, int, int, int, int, list[int]]] = []
+
+    # Step 1: Open W CRN-paired worlds and expand all K candidate root actions at depth 1
+    for w in range(W_max):
+        q_sids: list[int] = []
+        q_pnodes: list[int] = []
+        q_lidxs: list[int] = []
+        q_wids: list[int] = []
+        q_open: list[int] = []
+        q_nonces: list[int] = []
+        q_meta: list[tuple[int, int, int]] = []  # (r_idx, k_pos, w)
+        for r in range(R):
+            if w >= int(worlds_per_root[r]):
+                continue
+            sid = int(combat_ids[r])
+            w_nonce = int(rng.integers(1, 2**62)) if w > 0 else 0
+            for k_pos, a_slot in enumerate(cand_lists[r]):
+                q_sids.append(sid)
+                q_pnodes.append(0)
+                q_lidxs.append(a_slot)
+                q_wids.append(0 if w == 0 else -1)
+                q_open.append(0 if w == 0 else 1)
+                q_nonces.append(w_nonce)
+                q_meta.append((r, k_pos, w))
+        if not q_sids:
+            continue
+        ex_res = pool.expand_batch(
+            env,
+            np.asarray(q_sids, dtype=np.int32),
+            np.asarray(q_pnodes, dtype=np.int32),
+            np.asarray(q_lidxs, dtype=np.int32),
+            np.asarray(q_wids, dtype=np.int32),
+            np.asarray(q_open, dtype=np.int8),
+            np.asarray(q_nonces, dtype=np.uint64),
+            w,
+        )
+        vals, mid_top = _eval_expand_res(ex_res)
+        ntypes = ex_res["node_types"]
+        nids = ex_res["new_node_ids"]
+        for qi, (r_idx, k_pos, w_idx) in enumerate(q_meta):
+            nt = int(ntypes[qi])
+            nid = int(nids[qi])
+            if nt == 3:  # LOSS -> exact 0.0
+                q_world[r_idx][k_pos, w_idx] = 0.0
+            elif nt == 2:  # WIN_EXIT (or Heart exact 4.0)
+                q_world[r_idx][k_pos, w_idx] = float(vals[qi])
+            elif nt == 1:  # MID_COMBAT
+                q_world[r_idx][k_pos, w_idx] = float(vals[qi])
+                acts = mid_top.get(qi)
+                if depth_max >= 2 and nid > 0 and acts:
+                    frontier.append((r_idx, k_pos, w_idx, int(combat_ids[r_idx]), nid, acts))
+
+    # Step 2: Multi-step teacher rollout (with optional ply-2 beam_width branching)
+    # Note: for beam_width > 1 at depth 2, multiple branches share (r_idx, k_pos, w_idx)
+    # and we take exact max over branches for that (r_idx, k_pos, w_idx)!
+    branch_best: dict[tuple[int, int, int], float] = {}
+    for d in range(2, depth_max + 1):
+        if not frontier:
+            break
+        q_sids = []
+        q_pnodes = []
+        q_lidxs = []
+        q_wids = []
+        q_open = []
+        q_nonces = []
+        q_meta2: list[tuple[int, int, int, int]] = []  # (r_idx, k_pos, w_idx, sid)
+        branch_k = beam_w if d == 2 else 1
+        for r_idx, k_pos, w_idx, sid, nid, acts in frontier:
+            for a_idx in acts[:branch_k]:
+                q_sids.append(sid)
+                q_pnodes.append(nid)
+                q_lidxs.append(a_idx)
+                q_wids.append(w_idx)
+                q_open.append(0)
+                q_nonces.append(0)
+                q_meta2.append((r_idx, k_pos, w_idx, sid))
+        if not q_sids:
+            break
+        ex_res = pool.expand_batch(
+            env,
+            np.asarray(q_sids, dtype=np.int32),
+            np.asarray(q_pnodes, dtype=np.int32),
+            np.asarray(q_lidxs, dtype=np.int32),
+            np.asarray(q_wids, dtype=np.int32),
+            np.asarray(q_open, dtype=np.int8),
+            np.asarray(q_nonces, dtype=np.uint64),
+            W_max + d,
+        )
+        vals, mid_top = _eval_expand_res(ex_res)
+        ntypes = ex_res["node_types"]
+        nids = ex_res["new_node_ids"]
+        next_frontier: list[tuple[int, int, int, int, int, list[int]]] = []
+        for qi, (r_idx, k_pos, w_idx, sid) in enumerate(q_meta2):
+            nt = int(ntypes[qi])
+            nid = int(nids[qi])
+            key = (r_idx, k_pos, w_idx)
+            if nt == 3:
+                v_leaf = 0.0
+                if key not in branch_best or v_leaf > branch_best[key]:
+                    branch_best[key] = v_leaf
+            elif nt == 2:
+                v_leaf = float(vals[qi])
+                if key not in branch_best or v_leaf > branch_best[key]:
+                    branch_best[key] = v_leaf
+            elif nt == 1:
+                v_leaf = float(vals[qi])
+                acts = mid_top.get(qi)
+                if d < depth_max and nid > 0 and acts:
+                    next_frontier.append((r_idx, k_pos, w_idx, sid, nid, acts))
+                else:
+                    if key not in branch_best or v_leaf > branch_best[key]:
+                        branch_best[key] = v_leaf
+        frontier = next_frontier
+
+    # Commit final multi-step values back into q_world
+    for (r_idx, k_pos, w_idx), v_fin in branch_best.items():
+        q_world[r_idx][k_pos, w_idx] = v_fin
+
+    # Step 3: Exact Equal-World-Weighted Aggregation & Paired-World Contrast SE Commit
+    for r in range(R):
+        cands = cand_lists[r]
+        K_c = len(cands)
+        qw = q_world[r]  # [K_c, W_r]
+        W_r = qw.shape[1]
+        q_mean = qw.mean(axis=1)  # exact equal-world mean in physical V in [0, 4]!
+        # Paired contrast vs prior leader (k_pos = 0 is always highest-prior candidate!)
+        if W_r >= 2:
+            diff_vs_0 = qw - qw[0:1, :]  # [K_c, W_r]
+            se_paired = diff_vs_0.std(axis=1, ddof=1) / math.sqrt(float(W_r))
+        else:
+            se_paired = np.zeros(K_c, dtype=np.float32)
+
+        rule = scfg.commit_rule
+        if rule == "q":
+            best_k = int(np.argmax(q_mean))
+        elif rule == "q_lcb":
+            # LCB on paired improvement over prior leader: prior leader has se=0
+            best_k = int(np.argmax(q_mean - scfg.lcb_z * se_paired))
+        elif rule == "prior_q":
+            lp_c = np.array([float(lp_all[r, a_slot]) for a_slot in cands], dtype=np.float32)
+            q_eff = q_mean - scfg.lcb_z * se_paired
+            scores = lp_c + scfg.prior_q_beta * (q_eff - float(q_eff[0]))
+            best_k = int(np.argmax(scores))
+        else:
+            best_k = int(np.argmax(q_mean))
+        chosen_slots[r] = int(cands[best_k])
+
+    return chosen_slots, {"mid_evals": total_mid, "exit_evals": total_exit}
 
 
 @torch.no_grad()
@@ -754,7 +1062,10 @@ def score_upper_lookahead_multiworld(
     T_tasks = len(flat_roots)
     cap = int(scratch_env.num_envs)
     q_sums: list[np.ndarray] = [np.zeros(len(la), dtype=np.float64) for la in legal_lists]
-    q_cnts = [0] * R
+    q_cnts: list[np.ndarray] = [np.zeros(len(la), dtype=np.int32) for la in legal_lists]
+    # For multi-world CARD_SELECT actions, accumulate E_w[r1 + r2(c) + V(s''(c))] per candidate
+    # action_id `c` FIRST across worlds, then take max_c (eliminates E[max] optimism!).
+    cs_action_sums: dict[tuple[int, int], dict[int, list[float]]] = {}
 
     t_start = 0
     while t_start < T_tasks:
@@ -773,6 +1084,8 @@ def score_upper_lookahead_multiworld(
         flat_aid = np.empty(total_m, dtype=np.int32)
         flat_nonce = np.empty(total_m, dtype=np.uint64)
         flat_dst = np.arange(total_m, dtype=np.int32)
+        flat_root_of = np.empty(total_m, dtype=np.int32)
+        flat_aidx_of = np.empty(total_m, dtype=np.int32)
         offsets: list[tuple[int, int, int]] = []
         pos = 0
         for ti in range(t_start, t_end):
@@ -781,6 +1094,8 @@ def score_upper_lookahead_multiworld(
             flat_src[pos : pos + k_r] = flat_sids[ti]
             flat_aid[pos : pos + k_r] = la
             flat_nonce[pos : pos + k_r] = np.uint64(flat_nonces[ti])
+            flat_root_of[pos : pos + k_r] = flat_roots[ti]
+            flat_aidx_of[pos : pos + k_r] = np.arange(k_r, dtype=np.int32)
             offsets.append((flat_roots[ti], pos, k_r))
             pos += k_r
 
@@ -852,7 +1167,19 @@ def score_upper_lookahead_multiworld(
                     q2 = r2 + np.where(d2_mask, 0.0, v2)
                     for parent_j, c0, kc in c_offs:
                         cs_resolved[parent_j] = True
-                        cs_best_val[parent_j] = float(q2[c0 : c0 + kc].max()) if kc > 0 else 0.0
+                        r_id = int(flat_root_of[parent_j])
+                        a_id = int(flat_aidx_of[parent_j])
+                        r1_val = float(rews[parent_j])
+                        bucket = cs_action_sums.setdefault((r_id, a_id), {})
+                        for off_i in range(kc):
+                            cand_aid = int(c_aid[c0 + off_i])
+                            tot_q = r1_val + float(q2[c0 + off_i])
+                            rec = bucket.get(cand_aid)
+                            if rec is None:
+                                bucket[cand_aid] = [tot_q, 1.0]
+                            else:
+                                rec[0] += tot_q
+                                rec[1] += 1.0
                     p_start = p_end
 
         rem_idx = [j for j in range(total_m) if (not done_mask[j]) and (not cs_resolved[j])]
@@ -868,14 +1195,28 @@ def score_upper_lookahead_multiworld(
             for k, j in enumerate(rem_idx):
                 v1[j] = float(rem_vals[k])
 
-        q_flat = rews + np.where(cs_resolved, cs_best_val, np.where(done_mask, 0.0, v1))
+        q_flat = rews + np.where(done_mask, 0.0, v1)
         for r_idx, p0, k_r in offsets:
-            q_sums[r_idx] += q_flat[p0 : p0 + k_r]
-            q_cnts[r_idx] += 1
+            for a_i in range(k_r):
+                j = p0 + a_i
+                if not cs_resolved[j]:
+                    q_sums[r_idx][a_i] += float(q_flat[j])
+                    q_cnts[r_idx][a_i] += 1
 
         t_start = t_end
 
-    return [(q_sums[r] / max(1, q_cnts[r])).astype(np.float32) for r in range(R)]
+    out_qs: list[np.ndarray] = []
+    for r in range(R):
+        arr = np.zeros(len(legal_lists[r]), dtype=np.float32)
+        for a_i in range(len(legal_lists[r])):
+            cs_bucket = cs_action_sums.get((r, a_i))
+            if cs_bucket:
+                # max_c E_w[Q_w(c)] across worlds — no E[max] optimism!
+                arr[a_i] = max(s / max(1.0, c) for s, c in cs_bucket.values())
+            else:
+                arr[a_i] = float(q_sums[r][a_i] / max(1, int(q_cnts[r][a_i])))
+        out_qs.append(arr)
+    return out_qs
 
 
 @torch.no_grad()
@@ -915,10 +1256,18 @@ def evaluate_search_whole_game(
         "upper_la_flips": 0,
     }
 
-    use_mcts = (scfg.normal_worlds > 0 and scfg.normal_sims > 0) or (scfg.hard_worlds > 0 and scfg.hard_sims > 0)
+    use_mcts = (
+        scfg.search_engine == "mcts"
+        and ((scfg.normal_worlds > 0 and scfg.normal_sims > 0) or (scfg.hard_worlds > 0 and scfg.hard_sims > 0))
+    )
+    use_crn = (
+        scfg.search_engine == "crn_rollout"
+        and (scfg.normal_worlds > 0 or scfg.hard_worlds > 0)
+    )
     upper_screen_set = set(scfg.upper_screens)
 
     if local_games > 0:
+        ensemble.reset_caches()
         eval_rs = reward_settings if reward_settings is not None else get_reward_preset(ensemble.reward_preset)
         rcfg = build_native_reward_config(eval_rs, heavenly_punishment=False)
         local_slots = min(int(slots), local_games)
@@ -949,6 +1298,7 @@ def evaluate_search_whole_game(
         )
 
         mcts: C.BatchedMctsEngine | None = None
+        crn_pool: C.CombatSearchPool | None = None
         if use_mcts:
             mc = C.MctsConfig()
             mc.c_puct = float(scfg.c_puct)
@@ -961,6 +1311,18 @@ def evaluate_search_whole_game(
             mc.max_forced_chain = int(scfg.max_forced_chain)
             mc.robust_q_norm = bool(scfg.robust_q_norm)
             mcts = C.BatchedMctsEngine(mc)
+        elif use_crn:
+            max_w = max(1, int(scfg.normal_worlds), int(scfg.hard_worlds))
+            top_k = max(2, int(scfg.rollout_top_k))
+            d_max = max(1, int(scfg.rollout_depth))
+            bw = max(1, int(scfg.rollout_beam_width))
+            max_nodes = 1 + top_k * max_w * (1 + bw * max(0, d_max - 1)) + 8
+            crn_pool = C.CombatSearchPool(
+                local_slots,
+                max_nodes=max_nodes,
+                max_worlds=max_w,
+                max_forced_chain=int(scfg.max_forced_chain),
+            )
 
         rng = np.random.default_rng(local_seed + 99991 + rank * 100003)
         next_seed = local_seed + local_slots
@@ -1048,7 +1410,7 @@ def evaluate_search_whole_game(
                     nl = int(n_legal_np[k])
                     actions[sid] = int(legal_ids_np[k, int(prior_choice[k])]) if nl > 0 else 0
 
-                if use_mcts and mcts is not None and multi.any():
+                if (use_mcts or use_crn) and multi.any():
                     is_boss = cb_obs["player_flt"][:, 18] > 0.5
                     is_elite = cb_obs["player_flt"][:, 19] > 0.5
                     top1_p = pr_np.max(axis=-1)
@@ -1058,18 +1420,20 @@ def evaluate_search_whole_game(
                     for k in range(B_c):
                         if not multi[k]:
                             continue
+                        if scfg.exclude_dome_mcts and ensemble.slot_has_dome[c_slots[k]]:
+                            continue
                         critical = bool(
                             (scfg.force_boss_elite and (is_boss[k] or is_elite[k]))
                             or (scfg.low_v_thresh > 0.0 and float(rv_np[k]) <= scfg.low_v_thresh)
                             or (float(top1_p[k]) < scfg.hard_prob)
                         )
-                        if critical and scfg.hard_worlds > 0 and scfg.hard_sims > 0:
+                        if critical and scfg.hard_worlds > 0 and (use_crn or scfg.hard_sims > 0):
                             worlds[k] = scfg.hard_worlds
                             sims[k] = scfg.hard_sims
                             stats["combat_hard_roots"] += 1
                         elif (not critical) and float(top1_p[k]) >= scfg.skip_prob:
                             continue
-                        elif scfg.normal_worlds > 0 and scfg.normal_sims > 0:
+                        elif scfg.normal_worlds > 0 and (use_crn or scfg.normal_sims > 0):
                             worlds[k] = scfg.normal_worlds
                             sims[k] = scfg.normal_sims
 
@@ -1077,33 +1441,52 @@ def evaluate_search_whole_game(
                     if len(search_idx) > 0:
                         stats["combat_searched_roots"] += len(search_idx)
                         sub_slots = c_slots[search_idx]
-                        sub_prior = {
-                            "probs": prior_out["probs"][search_idx],
-                            "value": prior_out["value"][search_idx],
-                        }
-                        sf_np, q_np, n_np, mstats = run_teacher_mcts(
-                            env, mcts, ensemble, sub_slots, sub_prior,
-                            worlds[search_idx], sims[search_idx],
-                            int(rng.integers(1, 2**62)), use_bf16,
-                            overlap=scfg.mcts_overlap,
-                        )
-                        stats["mcts_mid_evals"] += mstats["mid_evals"]
-                        stats["mcts_exit_evals"] += mstats["exit_evals"]
-
-                        for si, k in enumerate(search_idx):
-                            nl = int(n_legal_np[k])
-                            chosen_slot = select_mcts_action(
-                                n_legal=nl,
-                                log_prior=lp_np[k],
-                                root_v=float(rv_np[k]),
-                                q_mean=q_np[si],
-                                visits=n_np[si],
-                                feats=sf_np[si],
-                                cfg=scfg,
+                        if use_mcts and mcts is not None:
+                            sub_prior = {
+                                "probs": prior_out["probs"][search_idx],
+                                "value": prior_out["value"][search_idx],
+                            }
+                            sf_np, q_np, n_np, mstats = run_teacher_mcts(
+                                env, mcts, ensemble, sub_slots, sub_prior,
+                                worlds[search_idx], sims[search_idx],
+                                int(rng.integers(1, 2**62)), use_bf16,
+                                overlap=scfg.mcts_overlap,
+                                exact_heart_exit_val=scfg.exact_heart_exit_val,
                             )
-                            if chosen_slot != int(prior_choice[k]):
-                                stats["combat_flips"] += 1
-                            actions[c_slots[k]] = int(legal_ids_np[k, chosen_slot])
+                            stats["mcts_mid_evals"] += mstats["mid_evals"]
+                            stats["mcts_exit_evals"] += mstats["exit_evals"]
+
+                            for si, k in enumerate(search_idx):
+                                nl = int(n_legal_np[k])
+                                chosen_slot = select_mcts_action(
+                                    n_legal=nl,
+                                    log_prior=lp_np[k],
+                                    root_v=float(rv_np[k]),
+                                    q_mean=q_np[si],
+                                    visits=n_np[si],
+                                    feats=sf_np[si],
+                                    cfg=scfg,
+                                )
+                                if chosen_slot != int(prior_choice[k]):
+                                    stats["combat_flips"] += 1
+                                actions[c_slots[k]] = int(legal_ids_np[k, chosen_slot])
+                        elif use_crn and crn_pool is not None:
+                            sub_prior = {
+                                "log_probs": prior_out["log_probs"][search_idx],
+                                "probs": prior_out["probs"][search_idx],
+                                "value": prior_out["value"][search_idx],
+                            }
+                            chosen_crn, mstats = run_crn_beam_rollout(
+                                env, crn_pool, ensemble, sub_slots, n_legal_np[search_idx],
+                                sub_prior, worlds[search_idx], rng, use_bf16, scfg,
+                            )
+                            stats["mcts_mid_evals"] += mstats["mid_evals"]
+                            stats["mcts_exit_evals"] += mstats["exit_evals"]
+                            for si, k in enumerate(search_idx):
+                                cs = int(chosen_crn[si])
+                                if cs != int(prior_choice[k]):
+                                    stats["combat_flips"] += 1
+                                actions[c_slots[k]] = int(legal_ids_np[k, cs])
 
             _, dones, truncs, _, _ = env.step_all(actions, False)
             finished_slots = np.nonzero(((dones != 0) | (truncs != 0)) & active_mask)[0]
@@ -1276,7 +1659,12 @@ def main() -> None:
     p.add_argument("--num-threads", type=int, default=16)
     p.add_argument("--no-bf16", action="store_true")
 
-    # Combat MCTS args
+    # Combat search args
+    p.add_argument("--search-engine", default="mcts", choices=["mcts", "crn_rollout"])
+    p.add_argument("--rollout-top-k", type=int, default=6)
+    p.add_argument("--rollout-depth", type=int, default=6)
+    p.add_argument("--rollout-beam-width", type=int, default=1)
+    p.add_argument("--rollout-min-prior", type=float, default=0.005)
     p.add_argument("--normal-worlds", type=int, default=0)
     p.add_argument("--normal-sims", type=int, default=0)
     p.add_argument("--hard-worlds", type=int, default=0)
@@ -1304,7 +1692,7 @@ def main() -> None:
     p.add_argument("--upper-worlds", type=int, default=4)
     p.add_argument("--upper-det-worlds", type=int, default=1)
     p.add_argument("--upper-beta", type=float, default=25.0)
-    p.add_argument("--upper-screens", type=str, default="all")
+    p.add_argument("--upper-screens", type=str, default="det")
     p.add_argument("--upper-max-legal", type=int, default=24)
     p.add_argument("--upper-min-gap-skip", type=float, default=0.995)
 
@@ -1334,6 +1722,11 @@ def main() -> None:
             calibrator=cal,
         )
         scfg = SearchPolicyConfig(
+            search_engine=args.search_engine,
+            rollout_top_k=args.rollout_top_k,
+            rollout_depth=args.rollout_depth,
+            rollout_beam_width=args.rollout_beam_width,
+            rollout_min_prior=args.rollout_min_prior,
             normal_worlds=args.normal_worlds,
             normal_sims=args.normal_sims,
             hard_worlds=args.hard_worlds,

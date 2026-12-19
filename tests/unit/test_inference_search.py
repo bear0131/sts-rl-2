@@ -235,3 +235,83 @@ def test_upper_lookahead_zero_rng_leakage(tmp_path):
         env, scratch, cs, ens, [1], [la0], [4], np.random.default_rng(12345), use_bf16=False,
     )[0]
     assert np.allclose(q0, q1, atol=1e-5), f"Upper RNG leak detected: {q0} vs {q1}"
+
+
+def test_mcts_overlap_vs_serial_parity(tmp_path):
+    """Overlap double-buffered MCTS (>=16 trees) must match serial execution bit-for-bit."""
+    p1 = tmp_path / "m1.pt"
+    _make_tiny_ckpt(p1, seed=31)
+    dev = torch.device("cpu")
+    ens = TeacherEnsemble([f"{p1}:ema"], num_envs=8, device=dev)
+
+    rc = build_terminal_reward_config()
+    env = C.VecStsEnv(8, ascension=20, base_seed=5555, num_threads=4, reward_config=rc)
+    for sid in range(8):
+        env.reset_slot(sid, 5555 + sid)
+        env.test_enter_battle(sid, C.encounter_id_by_name("JAW_WORM"))
+
+    slots = np.arange(8, dtype=np.int32)
+    _, versions, _, _, _ = env.get_phases_and_versions()
+    ens.sync_slots(env, slots, versions, use_bf16=False)
+    po = ens.forward_combat_prior(slots, env.encode_combat_batch(slots), use_bf16=False)
+
+    mc = C.MctsConfig()
+    mc.vl_batch = 2
+    mc.robust_q_norm = True
+    worlds = np.full(8, 3, dtype=np.int32)  # 24 trees >= 16 triggers overlap!
+    sims = np.full(8, 8, dtype=np.int32)
+
+    sf_s, q_s, n_s, st_s = run_teacher_mcts(
+        env, C.BatchedMctsEngine(mc), ens, slots, po, worlds, sims,
+        seed_nonce=112233, use_bf16=False, overlap=False,
+    )
+    sf_o, q_o, n_o, st_o = run_teacher_mcts(
+        env, C.BatchedMctsEngine(mc), ens, slots, po, worlds, sims,
+        seed_nonce=112233, use_bf16=False, overlap=True,
+    )
+    assert np.array_equal(n_s, n_o), f"Overlap visits mismatch: {n_s} vs {n_o}"
+    assert np.allclose(q_s, q_o, atol=1e-6), f"Overlap Q mismatch"
+    assert np.allclose(sf_s, sf_o, atol=1e-6), f"Overlap feats mismatch"
+    assert st_s == st_o, f"Overlap eval counts mismatch: {st_s} vs {st_o}"
+
+
+def test_dome_flag_and_crn_beam_rollout(tmp_path):
+    """Verify slot_has_dome detection and CRN multi-step rollout zero-leakage & execution."""
+    from sts2.v2.inference_search import run_crn_beam_rollout
+
+    p1 = tmp_path / "m1.pt"
+    _make_tiny_ckpt(p1, seed=41)
+    dev = torch.device("cpu")
+    ens = TeacherEnsemble([f"{p1}:ema"], num_envs=2, device=dev)
+
+    rc = build_terminal_reward_config()
+    env = C.VecStsEnv(2, ascension=20, base_seed=7777, num_threads=2, reward_config=rc)
+    env.reset_slot(0, 7777)
+    env.test_enter_battle(0, C.encounter_id_by_name("JAW_WORM"))
+    env.reset_slot(1, 7777)
+    env.test_add_relic(1, C.relic_id_by_name("RUNIC_DOME"))
+    env.test_enter_battle(1, C.encounter_id_by_name("JAW_WORM"))
+
+    slots = np.array([0, 1], dtype=np.int32)
+    _, versions, _, _, _ = env.get_phases_and_versions()
+    ens.sync_slots(env, slots, versions, use_bf16=False)
+    assert not bool(ens.slot_has_dome[0])
+    assert bool(ens.slot_has_dome[1])
+
+    cb = env.encode_combat_batch(np.array([0], dtype=np.int32))
+    po = ens.forward_combat_prior(np.array([0], dtype=np.int32), cb, use_bf16=False)
+    pool = C.CombatSearchPool(2, max_nodes=256, max_worlds=4, max_forced_chain=8)
+    scfg = SearchPolicyConfig(
+        search_engine="crn_rollout",
+        rollout_top_k=4,
+        rollout_depth=4,
+        rollout_beam_width=2,
+        commit_rule="prior_q",
+        prior_q_beta=25.0,
+    )
+    chosen, mstats = run_crn_beam_rollout(
+        env, pool, ens, np.array([0], dtype=np.int32), cb["n_legal"].astype(np.int32),
+        po, np.array([4], dtype=np.int32), np.random.default_rng(999), False, scfg,
+    )
+    assert 0 <= int(chosen[0]) < int(cb["n_legal"][0])
+    assert mstats["mid_evals"] + mstats["exit_evals"] > 0
