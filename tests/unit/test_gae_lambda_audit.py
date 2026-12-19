@@ -10,6 +10,7 @@ from tools.gae_lambda_audit import (
     PHASE_EXIT_ANCHOR,
     PHASE_UPPER,
     analyze_fixed_model_targets,
+    apply_terminal_mix_rewards,
     compute_chunked_episode_targets,
     compute_exact_mc_returns,
 )
@@ -140,6 +141,39 @@ class TestGaeLambdaAudit(unittest.TestCase):
                         next_phases=np.array([phases[-1]], dtype=np.int8),
                     )
                     np.testing.assert_allclose(tgt[:-1], ref_tgt[:, 0], atol=1e-5)
+
+    def test_apply_terminal_mix_rewards(self) -> None:
+        raw_win = np.array([0.0, 0.02, 0.25, 0.75, 1.5, 0.5, 4.0], dtype=np.float64)
+        raw_loss = np.array([0.0, 0.02, 0.25, 0.0], dtype=np.float64)
+        np.testing.assert_allclose(
+            apply_terminal_mix_rewards(raw_win, heart_bonus=4.0, terminal_mix=0.0), raw_win
+        )
+        np.testing.assert_allclose(
+            apply_terminal_mix_rewards(raw_win, heart_bonus=4.0, terminal_mix=1.0),
+            np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0]),
+        )
+        np.testing.assert_allclose(
+            apply_terminal_mix_rewards(raw_loss, heart_bonus=4.0, terminal_mix=1.0),
+            np.zeros_like(raw_loss),
+        )
+        np.testing.assert_allclose(
+            apply_terminal_mix_rewards(raw_win, heart_bonus=4.0, terminal_mix=0.5),
+            np.array([0.0, 0.01, 0.125, 0.375, 0.75, 0.25, 4.0]),
+        )
+        try:
+            from sts2.v2.config import get_reward_preset
+            from sts2.v2.outcome import ramp_rewards
+        except Exception:
+            return
+        rs = get_reward_preset("ad_ladder_v1")
+        for raw in (raw_win, raw_loss):
+            done = np.zeros(len(raw), dtype=bool)
+            done[-1] = True
+            trunc = np.zeros(len(raw), dtype=bool)
+            for mix in (0.0, 0.35, 1.0):
+                got = apply_terminal_mix_rewards(raw, heart_bonus=float(rs.heart_bonus), terminal_mix=mix)
+                ref, _, _ = ramp_rewards(raw.astype(np.float32), done, trunc, rs, mix)
+                np.testing.assert_allclose(got, ref, atol=1e-6)
 
 
 if __name__ == "__main__":

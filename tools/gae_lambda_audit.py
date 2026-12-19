@@ -49,6 +49,28 @@ def compute_exact_mc_returns(rewards: np.ndarray) -> np.ndarray:
     return np.cumsum(r[::-1], dtype=np.float64)[::-1].copy()
 
 
+def apply_terminal_mix_rewards(
+    raw_rewards: np.ndarray,
+    *,
+    heart_bonus: float,
+    terminal_mix: float,
+) -> np.ndarray:
+    """Match sts2.v2.outcome.ramp_rewards for a single complete non-truncated episode."""
+    raw = np.asarray(raw_rewards, dtype=np.float64)
+    if raw.ndim != 1:
+        raise ValueError(f"Expected 1D rewards, got shape {raw.shape}")
+    if not (0.0 <= float(terminal_mix) <= 1.0):
+        raise ValueError(f"terminal_mix must be in [0, 1], got {terminal_mix}")
+    if raw.size == 0 or terminal_mix == 0.0:
+        return raw.copy()
+    end = np.zeros_like(raw, dtype=np.float64)
+    if float(raw[-1]) >= float(heart_bonus):
+        end[-1] = float(heart_bonus)
+    if terminal_mix == 1.0:
+        return end
+    return end + (1.0 - float(terminal_mix)) * (raw - end)
+
+
 def _dual_clock_chunk_targets(
     phases: np.ndarray,
     rewards: np.ndarray,
@@ -403,6 +425,7 @@ def _collect_complete_episodes(
     stochastic: bool,
     sample_seed: int,
     device: Any,
+    terminal_mix: float = 0.0,
 ) -> list[dict[str, Any]]:
     import torch
     import sts_v2_native as C
@@ -441,7 +464,7 @@ def _collect_complete_episodes(
         with torch.no_grad():
             while bool(active.any()):
                 phases, versions, _, acts, floors = env.get_phases_and_versions()
-                actions = np.zeros(b_size, dtype=np.int32)
+                actions = np.full(b_size, -1, dtype=np.int32)
                 v_step = np.zeros(b_size, dtype=np.float32)
                 multi_step = np.zeros(b_size, dtype=bool)
 
@@ -531,17 +554,21 @@ def _collect_complete_episodes(
                     ep_won[i] = by_seed[s]
 
         for i in range(b_size):
-            rw_np = np.asarray(ep_rewards[i], dtype=np.float64)
+            raw_rw_np = np.asarray(ep_rewards[i], dtype=np.float64)
+            train_rw_np = apply_terminal_mix_rewards(
+                raw_rw_np, heart_bonus=float(base_rs.heart_bonus), terminal_mix=float(terminal_mix)
+            )
             episodes.append({
                 "seed": int(seeds[i]),
                 "actions": np.asarray(ep_actions[i], dtype=np.int32),
-                "rewards": rw_np,
+                "raw_rewards": raw_rw_np,
+                "rewards": train_rw_np,
                 "phases": np.asarray(ep_phases[i], dtype=np.int8),
                 "acts": np.asarray(ep_acts[i], dtype=np.int8),
                 "floors": np.asarray(ep_floors[i], dtype=np.int8),
                 "multi_choice": np.asarray(ep_multi[i], dtype=bool),
                 "v_pred": np.asarray(ep_vpred[i], dtype=np.float32),
-                "mc_returns": compute_exact_mc_returns(rw_np),
+                "mc_returns": compute_exact_mc_returns(train_rw_np),
                 "won": bool(ep_won[i]),
                 "end_floor": int(ep_end_floor[i]),
             })
@@ -615,7 +642,7 @@ def _replay_evaluate_episodes(
                         )
                         v_step[e_slots] = ev_val.float().cpu().numpy()
 
-                actions = np.zeros(b_size, dtype=np.int32)
+                actions = np.full(b_size, -1, dtype=np.int32)
                 for i in act_idx.tolist():
                     t = step_idx[i]
                     expected_ph = int(batch[i]["phases"][t])
@@ -630,7 +657,8 @@ def _replay_evaluate_episodes(
                 rews, dones, truncs, _, _ = env.step_all(actions, False)
                 for i in act_idx.tolist():
                     t = step_idx[i]
-                    exp_rew = float(batch[i]["rewards"][t])
+                    raw_arr = batch[i].get("raw_rewards", batch[i]["rewards"])
+                    exp_rew = float(raw_arr[t])
                     if abs(float(rews[i]) - exp_rew) > 1e-4:
                         raise RuntimeError(
                             f"Replay reward mismatch on seed {batch[i]['seed']} step {t}: "
@@ -655,12 +683,14 @@ def cmd_collect(args: argparse.Namespace) -> None:
 
     device = torch.device(args.device if torch.cuda.is_available() and args.device.startswith("cuda") else "cpu")
     t0 = time.perf_counter()
-    teacher, mcfg, _ = _load_teacher(args.ckpt, args.head, device)
+    teacher, mcfg, ck = _load_teacher(args.ckpt, args.head, device)
+    terminal_mix = float(ck.get("terminal_mix", 0.0)) if args.terminal_mix is None else float(args.terminal_mix)
     episodes = _collect_complete_episodes(
         teacher, mcfg,
         games=args.games, eval_seed=args.eval_seed, num_envs=args.num_envs,
         num_threads=args.num_threads, reward_preset=args.reward_preset,
         stochastic=not args.greedy, sample_seed=args.sample_seed, device=device,
+        terminal_mix=terminal_mix,
     )
     t_col = time.perf_counter() - t0
     part_a = analyze_fixed_model_targets(episodes, horizon=args.horizon, offset_seed=args.offset_seed)
@@ -668,6 +698,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
     part_a["head"] = args.head
     part_a["eval_seed"] = args.eval_seed
     part_a["stochastic"] = not args.greedy
+    part_a["terminal_mix"] = terminal_mix
     part_a["collect_s"] = round(t_col, 2)
 
     out_pt = Path(args.out_traj)
@@ -679,6 +710,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "games": args.games,
         "stochastic": not args.greedy,
         "sample_seed": args.sample_seed,
+        "terminal_mix": terminal_mix,
         "horizon": args.horizon,
         "offset_seed": args.offset_seed,
         "episodes": episodes,
@@ -763,6 +795,7 @@ def cmd_eval_model(args: argparse.Namespace) -> None:
                 games=len(episodes), eval_seed=int(blob["eval_seed"]), num_envs=args.num_envs,
                 num_threads=args.num_threads, reward_preset=args.reward_preset,
                 stochastic=bool(blob["stochastic"]), sample_seed=int(blob["sample_seed"]), device=device,
+                terminal_mix=float(blob.get("terminal_mix", 0.0)),
             )
             own_part = analyze_fixed_model_targets(own_eps, horizon=horizon, offset_seed=offset_seed)
             head_out["onpolicy_s"] = round(time.perf_counter() - t1, 2)
@@ -802,6 +835,7 @@ def main() -> None:
     c.add_argument("--num-envs", type=int, default=128)
     c.add_argument("--num-threads", type=int, default=16)
     c.add_argument("--reward-preset", default="ad_ladder_v1")
+    c.add_argument("--terminal-mix", type=float, default=None, help="Override checkpoint terminal_mix (default: read from ckpt)")
     c.add_argument("--horizon", type=int, default=256)
     c.add_argument("--offset-seed", type=int, default=20261219)
     c.add_argument("--device", default="cuda:0")
