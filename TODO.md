@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-c55b2b18-0bcd-4639-ac4d-5df7b7ccc123** · [只用 CPU 继续格挡预测研究，勿干扰正在运行的大规模对照](worklog/2026-12-20.md#user-c55b2b18-0bcd-4639-ac4d-5df7b7ccc123)
+
+> 远端在做大规模实验，你让他用 cpu 继续做这个研究
+
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
