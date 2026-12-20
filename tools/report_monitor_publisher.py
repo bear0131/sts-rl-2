@@ -56,6 +56,17 @@ _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]
 # Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_simfix_harvest_mid0 / simfix_lr14_mid15 / simfix_lr14 / lr35_warm / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
     {
+        "run_id": "autoresearch_astra_v2_notrans_18m_b128",
+        "source_run_id": "astra_v2_notrans_18m_b128",
+        "directory": "/root/autoresearch_runs/astra_v2_notrans_18m_b128",
+        "label": "北京 astra_v2_notrans_18m_b128 [USER-202563b0全量无转移对照·Stage1·0→126M·tr=0] 17.9M (随机初始化R1·sim_audit_20261219·128e×128h·mb=2048·16upd/r·LR 1.1e-4/2.2e-4·ent=0.012·mid=0%·ema=0.9997·R1–1920)",
+        "short_name": "北京 astra_v2_notrans [无转移对照·Stage1]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
+    {
         "run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_simfix_harvest_mid0",
         "source_run_id": "astra_v2_18m_b1024_ent004_mb128k_simfix_harvest_mid0",
         "parent_run_id": "autoresearch_astra_v2_18m_b1024_ent004_mb128k_simfix_lr14_mid15",
