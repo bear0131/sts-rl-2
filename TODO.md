@@ -2,6 +2,10 @@
 
 ## 待 agy 回复
 
+**USER-370bb1bc-ef28-4dec-a3e0-28388622bee5** · [agy 请补跑 R2 的 B 组，单独测输入投影改用 Muon 的贡献](worklog/2026-12-21.md#user-370bb1bc-ef28-4dec-a3e0-28388622bee5)
+
+> 那你让 agy 补一下 B 组的对照，保持其他条件不变，看看输入投影换成 Muon 到底贡献了多少
+
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
