@@ -31,7 +31,7 @@ if str(ROOT) not in sys.path:
 
 from tools.monitor_catalog import build_inventory_catalog
 from tools.stage2_inventories import inventory_means, read_checkpoint_inventories
-from tools.stage2_monitor import project, read_remote
+from tools.stage2_monitor import project, read_remote, sampling_rows
 from tools.token_monitor import dashboard_html
 
 BJT = timezone(timedelta(hours=8))
@@ -1504,7 +1504,7 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
     rows: list[dict] = []
     completed = 0
     heart_wins_total = 0
-    prev_gs: int | None = None
+    previous = None
     last_row_steps = step_size
     for rd in sorted_rds:
         n = int(rd["round"])
@@ -1521,25 +1521,8 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
         gs = rd.get("global_timesteps")
         if type(gs) is int and gs > 0:
             row["global_timesteps"] = gs
-        round_horizon = rd.get("rollout_horizon")
-        if (
-            isinstance(round_horizon, (int, float))
-            and not isinstance(round_horizon, bool)
-            and round_horizon > 0
-            and isinstance(world, int)
-            and world > 0
-            and isinstance(num_envs, int)
-            and num_envs > 0
-        ):
-            row_steps: int | None = int(world) * int(num_envs) * int(round_horizon)
-        elif type(gs) is int and prev_gs is not None and gs > prev_gs:
-            row_steps = gs - prev_gs
-        elif type(gs) is int and n == 1 and gs > 0:
-            row_steps = gs
-        else:
-            row_steps = last_row_steps
-        if type(gs) is int and gs > 0:
-            prev_gs = gs
+        row_steps = sampling_rows(rd, previous, world, num_envs, last_row_steps)
+        previous = rd
         if row_steps is not None:
             last_row_steps = row_steps
             row["v2/sampling_rows"] = row_steps
@@ -1663,7 +1646,7 @@ def project_experiment_archive(data: dict, *, checked_at: float) -> dict:
         "training_start_bjt": start_bjt,
         "monitor_kind": "v2",
         "ascension": 20,
-        "iteration_steps": step_size,
+        "iteration_steps": last_row_steps,
         "rollout_mode": "fixed_steps",
         "branch_round": branch_round,
         "branch_step": 0,

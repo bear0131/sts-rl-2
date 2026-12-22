@@ -284,6 +284,23 @@ def console_round(line):
     return point
 
 
+def sampling_rows(point, previous, world, num_envs, fallback):
+    """Prefer consecutive recorded counters. A single config can span a live resize."""
+    n, total = point.get("round"), point.get("global_timesteps")
+    if type(n) is int and type(total) is int and total > 0:
+        if n == 1:
+            return total
+        if previous is not None and previous.get("round") == n - 1:
+            last = previous.get("global_timesteps")
+            if type(last) is int and 0 < last < total:
+                return total - last
+    horizon = point.get("rollout_horizon")
+    if (type(horizon) in (int, float) and horizon > 0 and
+            type(world) is int and world > 0 and type(num_envs) is int and num_envs > 0):
+        return world * num_envs * int(horizon)
+    return fallback
+
+
 def project(ref, data):
     history = data["history"]
     args = history["args"]
@@ -343,20 +360,8 @@ def project(ref, data):
         truncated += int(point["ep_tr"])
         opt_updates_total += int(point["n_steps"])
         duration = point["col_s"] + point["upd_s"]
-        round_horizon = point.get("rollout_horizon")
         raw_gs = point.get("global_timesteps")
-        if (
-            isinstance(round_horizon, (int, float))
-            and not isinstance(round_horizon, bool)
-            and round_horizon > 0
-        ):
-            row_steps = int(world) * int(args["num_envs"]) * int(round_horizon)
-        elif raw_gs is not None and prev_g_steps is not None and int(raw_gs) > prev_g_steps:
-            row_steps = int(raw_gs) - prev_g_steps
-        elif raw_gs is not None and n == 1 and int(raw_gs) > 0:
-            row_steps = int(raw_gs)
-        else:
-            row_steps = last_row_steps
+        row_steps = sampling_rows(point, samples.get(n - 1), world, args["num_envs"], last_row_steps)
         if raw_gs is not None:
             g_steps = int(raw_gs)
         elif prev_g_steps is not None:

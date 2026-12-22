@@ -643,6 +643,31 @@ class TestReportMonitorPublisher(unittest.TestCase):
         self.assertFalse(by_id["stopped_tiny"]["rows_deferred"])
         self.assertEqual(len(by_id["stopped_tiny"]["rows"]), 3)
 
+    def test_fresh_and_stale_num_envs_leave_adjacent_counters_authoritative(self):
+        from tools.report_monitor_publisher import project_experiment_archive
+        from tools.stage2_monitor import project
+
+        ref = dict(run_id="stage2_resize", label="Astra", ascension=20)
+        pt = dict(ep_n=100, ep_hw=0, ep_a1=0, ep_a2=0, ep_a3=0, ep_tr=0, ep_fl=20.0,
+                  col_s=2.0, upd_s=6.0, n_steps=16)
+        rows = [dict(pt, round=i, rollout_horizon=h, global_timesteps=g)
+                for i, (h, g) in enumerate([(128, 65536), (128, 131072), (256, 393216)], 1)]
+        for width in (128, 256):
+            cfg = dict(num_envs=width, horizon=width, world_size=4, out_dir="stage2_resize", w_max=0)
+            live = project(ref, dict(history=dict(args=cfg, world_size=4, rounds=rows[:2], evals=[]),
+                                     journal=rows[2:], tail=[], active=[], saved=2))
+            archive = project_experiment_archive(dict(run_id=ref["run_id"], config=cfg, rounds=rows),
+                                                 checked_at=0)
+            for result in (live, archive):
+                self.assertEqual(result["iteration_steps"], 262144)
+                for r, size in zip(result["rows"], (65536, 65536, 262144), strict=True):
+                    self.assertEqual(r["v2/sampling_rows"], size)
+                    self.assertEqual(r["v2/stage2_sps"], size / 8)
+                    self.assertEqual(r["v2/stage2_collect_sps"], size / 2)
+        gap = project_experiment_archive(dict(run_id=ref["run_id"], config=cfg, rounds=rows[::2]),
+                                         checked_at=0)
+        self.assertEqual(gap["rows"][1]["v2/sampling_rows"], 262144)
+
     def test_stage2_monitor_variable_horizon_uses_per_round_steps_for_sps(self):
         from tools.stage2_monitor import project
 
