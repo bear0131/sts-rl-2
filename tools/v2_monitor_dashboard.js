@@ -255,7 +255,7 @@ function focusMonitor(payload) {
   const picker = document.getElementById('monitor-run');
   const params = new URL(location.href).searchParams;
   const requested = params.get('compare') || params.get('run');
-  const focus = live.find(run => run.run_id === requested)
+  const focus = live.find(run => run.run_id === requested || run.run_aliases?.includes(requested))
     || live.find(run => run.run_id === payload.default_monitor_run) || main;
   picker.parentElement.hidden = live.length < 2;
   const signature = JSON.stringify(live.map(run => [run.run_id, run.label, run.shortName, run.start, run.run_id===newestRunId]));
@@ -280,7 +280,7 @@ function focusMonitor(payload) {
   let comparisonRuns = focus === main ? peers : [main, ...peers.filter(run => run !== focus)];
   if (focus.rows?.at(-1)?.['v2/stage2']) {
     const jointIronclad = /^autoresearch_ironclad_v\d+_pred91_cf$/.test(focus.run_id);
-    const defaultPeer = jointIronclad ? 'autoresearch_astra_v2_18m_b256' : null;
+    const defaultPeer = focus.default_peer || (jointIronclad ? 'autoresearch_astra_v2_18m_b256' : null);
     comparisonRuns = comparisonRuns.map(run => ({...run, default_visible: Boolean(defaultPeer && run.run_id === defaultPeer)}));
     if (defaultPeer && !params.get('axis') && !window.__wsUserPickedAxis && $('axis')?.querySelector('option[value="steps"]')) {
       $('axis').value = 'steps';

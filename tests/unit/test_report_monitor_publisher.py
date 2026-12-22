@@ -22,6 +22,15 @@ from tools.report_monitor_publisher import (
 
 
 class TestReportMonitorPublisher(unittest.TestCase):
+    def test_alias_in_previous_cache_is_not_a_second_run(self):
+        old = dict(run_id="old", training_start_bjt="2026-12-24", rows=[{}])
+        named = dict(run_id="named", run_aliases=["old"], default_peer="baseline", rows=[{}])
+        data = build_public_bundle([old, named, dict(run_id="baseline", rows=[])])
+        self.assertEqual(data["default_monitor_run"], "named")
+        self.assertEqual(data["run_aliases"], ["old"])
+        self.assertEqual(data["default_peer"], "baseline")
+        self.assertEqual([r["run_id"] for r in data["comparisons"]], ["baseline"])
+
     def test_select_default_run_prefers_latest_running_over_stopped(self) -> None:
         runs = [
             {
@@ -473,6 +482,19 @@ class TestReportMonitorPublisher(unittest.TestCase):
         self.assertEqual(inv["global_step"], 1038090240)
         self.assertEqual(projected["rows"][1]["v2/inventory_slots"], 1)
         self.assertEqual(projected["rows"][1]["v2/inventory_floor"], 35.0)
+
+        # The rolling symlink can advance between the curve and inventory SSH calls.
+        spec["rolling_latest"] = True
+        fake_inv.update(round=496, global_step=1038352384)
+        fake_proc.stdout = gzip.compress(json.dumps(fake_inv).encode())
+        with mock.patch("tools.report_monitor_publisher.subprocess.run", return_value=fake_proc) as call:
+            other = fetch_beijing_inventory(spec, projected, max_rows=32)
+        self.assertIn(b"'latest'", call.call_args.kwargs["input"])
+        self.assertEqual((other["rollout_round"], other["global_step"]), (496, 1038352384))
+        fake_inv.pop("global_step")
+        fake_proc.stdout = gzip.compress(json.dumps(fake_inv).encode())
+        with mock.patch("tools.report_monitor_publisher.subprocess.run", return_value=fake_proc):
+            self.assertIsNone(fetch_beijing_inventory(spec, projected, max_rows=32))
 
     def test_fetch_beijing_inventory_preserves_completed_rows_and_accurate_counts(self) -> None:
         from unittest import mock

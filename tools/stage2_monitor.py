@@ -14,7 +14,7 @@ else:
     from token_trajectories import rank_ssh
 
 
-def read_remote(directory, expected_inode=None):
+def read_remote(directory, expected_inode=None, *, rolling_latest=False):
     """Runs with the standard library on the host containing all DDP ranks."""
     from pathlib import Path
     import json
@@ -174,8 +174,14 @@ def read_remote(directory, expected_inode=None):
                         gpu[str(rank)] = dict(gpu=index, util_pct=int(util), used_mib=int(used), total_mib=int(total))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-    manifest = run / "latest_committed.json"
-    if manifest.exists():
+    manifest = (run / "latest" if rolling_latest else run) / "latest_committed.json"
+    if rolling_latest:
+        # Compact joint snapshots have no in-flight games. Only count a published generation.
+        try:
+            saved = int(json.loads(manifest.read_bytes())["round"])
+        except FileNotFoundError:
+            saved = 0
+    elif manifest.exists():
         saved = json.loads(manifest.read_bytes())["round"]
     else:
         ckpt_rounds = []

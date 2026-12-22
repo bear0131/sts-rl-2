@@ -30,7 +30,7 @@ const workspace = (() => {
   function saveUrl() {
     const url = new URL(location.href);
     for (const [key,value,defaultValue] of [
-      ['axis',$('axis').value,'absolute'], ['range',$('range').value,'0'],
+      ['axis',$('axis').value,params.has('axis') || window.__wsUserPickedAxis ? null : 'absolute'], ['range',$('range').value,'0'],
       ['group',group,'overview'], ['q',$('panel-query').value,'']
     ]) {
       if (value === defaultValue) url.searchParams.delete(key);

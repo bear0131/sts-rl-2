@@ -53,14 +53,29 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (ironclad_v50_pred91_cf primary vs astra_v2_18m_b128->b256 continuous mainline + historical comparisons)
+# Default Beijing Stage 2 runs (ironclad_pred91cf_w0p003_u16_20261223 primary vs astra_v2_18m_b128->b256 continuous mainline + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_ironclad_pred91cf_w0p003_u16_20261223",
+        "run_aliases": ["autoresearch_ironclad_v51_pred91_cf"],
+        "default_peer": "autoresearch_astra_v2_18m_b256",
+        "rolling_latest": True,
+        # Keep the immutable output path of the active trainer for /proc and history checks.
+        "source_run_id": "ironclad_v51_pred91_cf",
+        "directory": "/root/autoresearch_runs/ironclad_v51_pred91_cf",
+        "label": "北京铁甲战士 · 91 项预测与反事实 · 2026-12-23（25.03M，权重 0.003，每轮 16 更，一楼开局）",
+        "short_name": "北京铁甲战士 91+CF · 0.003 · 16 更 · 2026-12-23",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_ironclad_v50_pred91_cf",
         "source_run_id": "ironclad_v50_pred91_cf",
         "directory": "/root/autoresearch_runs/ironclad_v50_pred91_cf",
-        "label": "北京 ironclad_v50_pred91_cf [现役主线·1楼起mid=0%·91项零预览+未打出手牌100%反事实·sim_audit_20261219] 17.9M (512e×128h·前480轮64upd/r后16upd/r·pred91=0.30+cf=1.0)",
-        "short_name": "北京 v50_pred91_cf [现役·mid=0%]",
+        "label": "北京 ironclad_v50_pred91_cf [停训留档 R2806·1楼起 mid=0%·91项零预览+未出牌反事实·sim_audit_20261219] 25.03M (512e×128h·前480轮64upd/r后16upd/r·pred91=0.30+cf=1.0)",
+        "short_name": "北京 v50_pred91_cf [停训 R2806]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
@@ -995,7 +1010,7 @@ def _detect_start_epoch_remote(host_alias: str, ssh_config: Path, python_bin: st
         "        out[d] = None\n"
         "        continue\n"
         "    cands = []\n"
-        "    for name in ('stage2_r010.pt', 'stage2_r020.pt', 'rounds.jsonl', 'train.log', 'history.json'):\n"
+        "    for name in ('launch_manifest.json', 'stage2_r010.pt', 'stage2_r020.pt', 'rounds.jsonl', 'train.log', 'history.json'):\n"
         "        f = p / name\n"
         "        if f.is_file():\n"
         "            st = f.stat()\n"
@@ -1025,7 +1040,7 @@ def fetch_beijing_run(
     src = inspect.getsource(read_remote)
     script = (
         f"{src}\nimport gzip, json, sys\n"
-        f"data = read_remote({run_spec['directory']!r})\n"
+        f"data = read_remote({run_spec['directory']!r}, rolling_latest={bool(run_spec.get('rolling_latest'))})\n"
         "sys.stdout.buffer.write(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), 1))\n"
     )
     proc = subprocess.run(
@@ -1054,6 +1069,9 @@ def fetch_beijing_run(
         "checked_at": checked_at,
     }
     projected["training_activity"] = activity
+    for key in ("run_aliases", "default_peer"):
+        if key in run_spec:
+            projected[key] = run_spec[key]
     projected["training_short_name"] = run_spec.get("short_name") or run_spec["label"]
     if start_bjt:
         projected["training_start_bjt"] = start_bjt
@@ -1115,8 +1133,10 @@ def fetch_beijing_inventory(
         (r for r in rows_list if int(r.get("rollout_round") or 0) == saved),
         None,
     )
-    use_rolling = False
-    if saved <= 0 or saved_row is None:
+    use_rolling = bool(run_spec.get("rolling_latest"))
+    if use_rolling and (not ranks or not rows_list):
+        return None
+    if not use_rolling and (saved <= 0 or saved_row is None):
         if not allow_latest_rolling or not ranks or not rows_list:
             return None
         use_rolling = True
@@ -1127,6 +1147,7 @@ def fetch_beijing_inventory(
     if use_rolling:
         read_expr = (
             "from pathlib import Path as _P\n"
+            "import torch; torch.set_num_threads(1)\n"
             "import re as _re\n"
             f"_latest = (_P({run_spec['directory']!r}) / 'latest').resolve()\n"
             "if not _latest.is_dir(): raise FileNotFoundError('latest rolling dir missing')\n"
@@ -1137,6 +1158,10 @@ def fetch_beijing_inventory(
             "    _common = _rs if _common is None else (_common & _rs)\n"
             "if not _common: raise FileNotFoundError('no common rolling round')\n"
             f"data = read_checkpoint_inventories(str(_latest), max(_common), {world})\n"
+            "_row_path = _latest / 'rounds.jsonl'\n"
+            "if _row_path.is_file():\n"
+            "    _row = json.loads(_row_path.read_bytes().splitlines()[-1])\n"
+            "    if _row['round'] == data['round']: data['global_step'] = _row['global_timesteps']\n"
         )
     else:
         read_expr = f"data = read_checkpoint_inventories({run_spec['directory']!r}, {saved}, {world})\n"
@@ -1164,11 +1189,16 @@ def fetch_beijing_inventory(
     if saved_row is None or int(saved_row.get("rollout_round") or 0) != snap_round:
         saved_row = next(
             (r for r in rows_list if int(r.get("rollout_round") or 0) == snap_round),
-            rows_list[-1],
+            None,
         )
+    if saved_row is None and not data.get("global_step"):
+        return None
+    if saved_row is not None and data.get("global_step", saved_row["global_timesteps"]) != saved_row["global_timesteps"]:
+        raise ValueError("rolling snapshot and curve refer to different steps")
     all_rows = data["rows"]
     means = inventory_means(all_rows)
-    saved_row.update({"v2/inventory_" + k: v for k, v in means.items()})
+    if saved_row is not None:
+        saved_row.update({"v2/inventory_" + k: v for k, v in means.items()})
     sampled = _sample_inventory_rows(all_rows, max_rows)
     total_terminal = sum(1 for r in all_rows if r.get("terminal"))
     total_live = len(all_rows) - total_terminal
@@ -1181,7 +1211,7 @@ def fetch_beijing_inventory(
             "run_id": projected["run_id"],
             "label": f"A{projected['ascension']} · {projected['label']}",
             "rollout_round": snap_round,
-            "global_step": saved_row["global_timesteps"],
+            "global_step": saved_row["global_timesteps"] if saved_row is not None else data["global_step"],
             "captured_at": data["captured_at"],
             "updated_at": now,
             "present_ranks": list(range(world)),
@@ -2297,7 +2327,11 @@ def build_public_bundle(
     """Assemble the top-level 8773-compatible curves payload from projected runs."""
     inventories = inventories or {}
     enriched = []
+    # History may still contain a previous public ID during a live rename.
+    replaced = {alias for run in runs for alias in run.get("run_aliases", [])}
     for run in runs:
+        if run["run_id"] in replaced:
+            continue
         copy = dict(run)
         copy["inventory_available"] = copy["run_id"] in inventories
         enriched.append(copy)

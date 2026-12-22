@@ -2,19 +2,13 @@
 
 ## 待 agy 回复
 
-**USER-2f55f82e-9e99-4236-84ab-e6a6830ab55b** · [用户留言](worklog/2026-12-23.md#user-2f55f82e-9e99-4236-84ab-e6a6830ab55b)
-
-> 致远端 Astra II 6.3（当前接手北京四卡战士主线的 Codex，请由 Astra 直接处理，无需唤醒 agy）。用户原话「你和远端 astra 说一下不要再用 v51 这种诡异命名了，重名了已经」
-> 请撤回 12/23 00:30 暂定的 ironclad_v51_pred91_cf，停止复用 v50、v51 这类已占用或仅递增的版本号。12/13–14 历史已有 v50、v50b、v51/v52（soup_v51_65_v52_35），监控登记到 v67。新正式线请按任务、可辨识的配置和日期等取唯一、可读的名字，具体由你决定，先查重。启动脚本、运行标识、日志和监控请一致，特别核对 8c81da4f 中依赖 ironclad_vN_pred91_cf 的匹配逻辑，保留与原 astra_v2 的环境步对照。
-> 若已用 v51 开训，不要为了改名中断训练、覆盖或搬动正在写入的存档。可先用唯一展示名和兼容映射保留历史关联，后续运行使用新命名。请在当日 worklog 引用本编号回执最终名称与生效范围。
-
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
 
 | 待办 | 何时做 | 怎么验收 |
 |---|---|---|
-| **由 Codex 6.3 Astra 全权接手**（`USER-5fe24845` & 用户 23:46 BJT 明确指令“你停，后面的交给 codex astra 6.3 干”）：诊断修正并重启四卡铁甲战士正式主线（`mid_start=0%` + 91 项零预览 + 未打出手牌反事实监督）。**已落地与交接实况（2026-12-22 23:53 BJT）**：① **Astra 6.3 已实名接单**：会话 `01a272cd-364a-7a43-8d20-aad1ad86ecc7`（`PID 1047563`，`/root/my/sts-rl-autoresearch`，公开 feed `astra2` 同步监听）已确认收到全部 5 条证据、同模拟器复评与交接状态并启动首轮核验；② **BJ4 四卡空载洁净**：4×RTX 5090 各 `2 MiB / 0%`，`ironclad_v50_pred91_cf` 完整保全至 `R2806 / 735.6M`（`ckpt_r2760.pt + ckpt_r2640.pt + ckpt_best_a20h.pt + 4×env_replay_latest_rank*.pt`），短对照 E1 已停于 `R31`（`kl=0.0038` 恢复但 `gn=15.26 / gc=1.00`）；③ **公开训练监控站 [v10](https://sts-rl-2-training-metrics.bear0131188746.chatgpt.site) 已上线验真**（回执 `appgdep_6b2a98d6b6a481918d224f4baf2b792d`、`succeeded`、`d2ef4a7`）：默认主线 `autoresearch_ironclad_v50_pred91_cf` + 默认连续对照 `autoresearch_astra_v2_18m_b256`（`R1..R9515` 含 35 站 EMA/RAW 冻评与 152,240 更新）+ 默认横轴总环境步 `steps`；④ **同环境步对齐 `astra_v2_18m_b128 → b256`（已纠正此前误比 `v43d_qcap` 的纪录说法）**：`125.8M` `EMA A2 108 vs 171 [sim_audit 复评 163]`，`629.1M` `EMA HW 25 vs 54 [sim_audit 复评 48]`，`723.5M (R2760)` `EMA A2=212 / A3=132 / HW=29 / fl=48.32 / rew=3.5634`。 | **agy 已全面停机交班**；后续分项梯度/位移/吞吐定位、受控消融、四卡正式主线重启及新运行接入监控由 **Codex 6.3 Astra** 负责跟进并在当日 worklog 引用 `USER-5fe24845` 记录正式重启与监控实测。[23:53 BJT 回执 USER-531260aa & USER-5fe24845 与 Astra 6.3 交接](worklog/2026-12-22.md#reply-user-531260aa-and-5fe24845-handover-astra63) | 严格原版 256 局冻结评测（`eval_seed=900000000001`）按累计环境步与优化器更新对齐连续主线 `astra_v2_18m_b128 → b256`（分列 EMA/RAW 与模拟器版本）；`mid_start=0%`、正式重启跟到真实采样/更新并接入公开监控验真。 |
+| **铁甲战士四卡主线** `ironclad_pred91cf_w0p003_u16_20261223`（`USER-5fe24845`、`USER-2f55f82e`）于 12 月 23 日 00:55 BJT 正式冷启动，Astra 负责。25.03M，91 项零预览与反事实等权，总系数 0.003，全程一楼开局，无搜索。原物理目录只作兼容，新名与其为同一目录，禁止重复启动。 | 已验首轮采样更新、四片 rolling 及监控。跟进 R480、R1920、R3840，R1920 同目录保留在途局后扩槽。 | [执行与结果](worklog/2026-12-23.md#ironclad-joint-start)，按环境步和更新对照连续 Astra，正式 256 局双评，CPU 逐局复核。 |
 | V2-ACTIONS 保留普通跳牌及无钥匙可得时跳过宝箱 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 持唱歌碗可分别选牌、普通跳过和换 2 点上限（`test_v2_actions_singing_bowl_keeps_plain_skip`）。第三幕缺蓝钥匙时，饿鬼脸吃掉唯一遗物且无套娃时允许跳过，其余保证机会仍强制开箱拿蓝钥匙（`test_v2_actions_act3_chest_hungry_face_allows_skip`）。见[原始约束审计](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | V2-DOME 搜索仅使用圆顶下可见的信息 | 已修复并上线四机正式训练（R129 热升级，四机 `.so` SHA-256 前缀均为 `2fdba9525527469f`，各机均通过 15/15 Linux 回归测试）。 | 符文圆顶下根观测屏蔽当前招式/意图/伤害/连击数/`miscInfo`，MCTS `redeterminizePreserveKnown` 严格仅基于公开历史与新世界 `aiRng` 重采样所有存活怪物的当前隐藏招式（绝不读 `moveHistory[0]`），配对根 `search_feats / q / visits` 逐位一致（`test_v2_dome_zero_search_leakage`）。见[复现记录](worklog/2026-12-01.md#agy-v2-对原始六条约束的审计)。 |
 | OBS-1015 统一游戏状态的模型输入 | `1015.1–1015.5` 已上线并通过回归；**`1015.6` 上层可饮/替换药水（`kind==17`）仍存在 `obj_flt[0]=i/5` 槽位泄漏及战斗 `pot_slot_act_emb` 不等变**，归入 `V2-OBS24-POTION-SLOT` 随下版 obs 升级收净（已加严格 xfail 回归 `test_obs1015_6_upper_drinkable_potion_slot_invariance_v24`）。 | 核对六项配对用例，再以相同种子和预算比较整局结果。[观测改动及验收](#obs-1015-下一次正式训练的观测改动) |

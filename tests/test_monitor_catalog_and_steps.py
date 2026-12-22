@@ -195,7 +195,15 @@ for (const v of ["v50","v51"]) {
     focusMonitor(payload);
     assert.equal(axis.value,"absolute");
 }
+const named = {...run("autoresearch_ironclad_pred91cf_w0p003_u16_20261223"),
+               run_aliases:["autoresearch_ironclad_v51_pred91_cf"], default_peer:old.run_id};
+location.href='https://example.test/?run='+named.run_aliases[0];
+focusMonitor({...run("other"), comparisons:[old,named]});
+assert.equal(comparisonContext.run_id,named.run_id);
+assert.equal(axis.value,"steps");
+assert.deepEqual(comparisonContext.comparisons.filter(x=>x.default_visible).map(x=>x.run_id),[old.run_id]);
 location.href='https://example.test/';
+axis.value='absolute';
 focusMonitor({...run("unrelated"), comparisons:[old]});
 assert.equal(axis.value,"absolute");
 assert.equal(comparisonContext.comparisons[0].default_visible,false);

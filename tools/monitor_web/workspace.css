@@ -46,6 +46,8 @@ body.workspace-page,body.inventory-page {
 .ws-main {min-width:0;padding:24px clamp(16px,2.4vw,38px) 36px}
 .ws-heading,.ws-charts-head,.ws-tools,.ws-charts-head>div:first-child {display:flex;gap:12px;align-items:center}
 .ws-heading,.ws-charts-head {justify-content:space-between;flex-wrap:wrap}
+.ws-heading>div:first-child {min-width:0;max-width:100%}
+#workspace-title {overflow-wrap:anywhere;white-space:normal}
 .ws-heading h1,.inventory-intro h1 {margin:0;font-size:clamp(19px,2vw,27px);font-weight:650;line-height:1.35;letter-spacing:-.025em}
 #run-slot p {font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--ws-secondary);margin:5px 0 0;overflow-wrap:anywhere}
 #status-slot {max-width:100%}

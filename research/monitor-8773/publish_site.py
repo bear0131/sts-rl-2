@@ -235,6 +235,10 @@ def refresh(*, live=False, changed_inventories=None):
             raise RuntimeError("No current training rows")
         if not run.get("rows"):
             continue
+        # Display metadata belongs to the publisher even between archive refreshes.
+        if spec.get("label"):
+            run["label"] = spec["label"]
+            run["training_short_name"] = spec.get("short_name") or spec["label"]
         inv = inventories.get(rid)
         saved = min((r.get("saved_round", 0) for r in run["ranks"]), default=0)
         if inv and saved > 0 and inv["rollout_round"] > saved:

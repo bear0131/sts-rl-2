@@ -50,6 +50,13 @@ class Stage2MonitorTest(unittest.TestCase):
             history["rounds"].append(fresh)
             (run/"history.json").write_text(json.dumps(history))
             verify(project(ref, read_remote(run))["rows"])
+            (run / "ckpt_r0007.pt").touch()
+            self.assertEqual(read_remote(run)["saved"], 7)
+            self.assertEqual(read_remote(run, rolling_latest=True)["saved"], 0)
+            (run / "generation").mkdir()
+            (run / "generation/latest_committed.json").write_text('{"round":12,"world_size":4}')
+            (run / "latest").symlink_to("generation")
+            self.assertEqual(read_remote(run, rolling_latest=True)["saved"], 12)
 
     def test_reused_output_name_before_and_after_first_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
