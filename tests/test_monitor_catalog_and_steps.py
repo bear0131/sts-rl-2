@@ -170,6 +170,38 @@ assert.equal(evalHit.ev, 0.25);
 """
         subprocess.run(["node"], input=script.encode("utf-8"), check=True)
 
+    def test_ironclad_joint_focus_pairs_continuous_baseline_and_honors_axis(self):
+        js = (ROOT / "tools/v2_monitor_dashboard.js").read_text()
+        focus = js[js.index("function focusMonitor("):js.index("function renderSelectedRuns(")]
+        script = focus + """
+const assert = require("node:assert/strict");
+const picker = {parentElement:{}, dataset:{}, replaceChildren(){}};
+const document = {getElementById: () => picker};
+const axis = {value:'absolute', querySelector: () => true};
+const $ = () => axis, window = {}, location = {href:'https://example.test/'};
+const trainingIdentity = x=>x, hydrateRunCurves = x=>x, compactRunName = x=>x.run_id;
+const updateChronology = () => {}, renderSelectedRuns = () => {}, newestRunId = null;
+function Option() {}
+const run = run_id => ({run_id, monitor_kind:"v2", rows:[{"v2/stage2":1}]});
+const old = run("autoresearch_astra_v2_18m_b256");
+for (const v of ["v50","v51"]) {
+    const main = run("autoresearch_ironclad_"+v+"_pred91_cf");
+    const payload = {...main, comparisons:[old,run("side")]};
+    axis.value='absolute'; location.href='https://example.test/';
+    focusMonitor(payload);
+    assert.equal(axis.value,"steps");
+    assert.deepEqual(comparisonContext.comparisons.filter(x=>x.default_visible).map(x=>x.run_id),[old.run_id]);
+    axis.value='absolute'; location.href+='?axis=absolute';
+    focusMonitor(payload);
+    assert.equal(axis.value,"absolute");
+}
+location.href='https://example.test/';
+focusMonitor({...run("unrelated"), comparisons:[old]});
+assert.equal(axis.value,"absolute");
+assert.equal(comparisonContext.comparisons[0].default_visible,false);
+"""
+        subprocess.run(["node"], input=script.encode(), check=True)
+
     def test_dashboard_html_injects_steps_option_and_is_idempotent(self):
         tpl = ROOT / "runs/local/training-metrics-site/.sites-checkout/templates/training.html"
         if not tpl.is_file():

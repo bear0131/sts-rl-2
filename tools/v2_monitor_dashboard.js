@@ -279,7 +279,8 @@ function focusMonitor(payload) {
   };
   let comparisonRuns = focus === main ? peers : [main, ...peers.filter(run => run !== focus)];
   if (focus.rows?.at(-1)?.['v2/stage2']) {
-    const defaultPeer = focus.run_id === 'autoresearch_ironclad_v50_pred91_cf' ? 'autoresearch_astra_v2_18m_b256' : null;
+    const jointIronclad = /^autoresearch_ironclad_v\d+_pred91_cf$/.test(focus.run_id);
+    const defaultPeer = jointIronclad ? 'autoresearch_astra_v2_18m_b256' : null;
     comparisonRuns = comparisonRuns.map(run => ({...run, default_visible: Boolean(defaultPeer && run.run_id === defaultPeer)}));
     if (defaultPeer && !params.get('axis') && !window.__wsUserPickedAxis && $('axis')?.querySelector('option[value="steps"]')) {
       $('axis').value = 'steps';
