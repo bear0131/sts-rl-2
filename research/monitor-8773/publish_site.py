@@ -125,6 +125,49 @@ def upload(endpoint, run_id, raw, access):
         if res.status != 204:
             raise RuntimeError(f"Unexpected upload response {res.status}")
 
+def reconcile_rolling_snapshots(inventories):
+    """Run under the writer lock after the slow, unlocked remote collection."""
+    for spec in monitor.DEFAULT_BEIJING_RUNS:
+        rid = spec["run_id"]
+        if not spec.get("rolling_latest") or rid not in inventories:
+            continue
+        file = HISTORY / "rolling-means" / (rid + ".json")
+        pending = json.loads(file.read_bytes()) if file.is_file() else {}
+        best = inventories[rid]
+        for directory in (STATE, HISTORY):
+            p = directory / "trajectories" / (rid + ".json")
+            if not p.is_file():
+                continue
+            other = json.loads(p.read_bytes())
+            if other["run_id"] != rid:
+                raise ValueError("inventory belongs to a different run")
+            if (other["rollout_round"], other.get("captured_at", 0)) > (
+                    best["rollout_round"], best.get("captured_at", 0)):
+                best = other
+        # Retain the all-slot means of a late result even when the public
+        # trajectory itself has moved forward. Never average the 128-row sample.
+        for snapshot in (inventories[rid], best):
+            if snapshot.get("slot_means"):
+                pending[str(snapshot["rollout_round"])] = [snapshot["global_step"], snapshot["slot_means"]]
+        if pending:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(pending, allow_nan=False, separators=(",", ":")))
+            tmp.replace(file)
+        inventories[rid] = best
+
+
+def attach_rolling_means(run):
+    file = HISTORY / "rolling-means" / (run["run_id"] + ".json")
+    if not file.is_file():
+        return
+    means = json.loads(file.read_bytes())
+    for row in run["rows"]:
+        sample = means.get(str(row["rollout_round"]))
+        if sample and sample[0] == row["global_timesteps"]:
+            row.update({"v2/inventory_" + key: value for key, value in sample[1].items()})
+
+
 def upload_inventories(inventories, access, *, force=False):
     # A local snapshot may exist after a failed PUT. Only acknowledge HTTP 204.
     path = HISTORY / "uploaded.json"
@@ -276,6 +319,8 @@ def refresh(*, live=False, changed_inventories=None):
                     {**inv, "catalog": build_inventory_catalog(inv.get("rows") or [], inv.get("catalog"))}
                 )
             available[rid] = inv
+        if spec.get("rolling_latest"):
+            attach_rolling_means(run)
         if run is old:
             projected.append(run)
             continue
@@ -372,6 +417,7 @@ def main():
     if args.live:
         if live_changed_invs:
             with cache_lock(exclusive=True):
+                reconcile_rolling_snapshots(live_changed_invs)
                 upload_inventories(live_changed_invs, access)
                 for rid, inv in live_changed_invs.items():
                     write_trajectory_atomic(STATE, rid, inv)
@@ -380,6 +426,7 @@ def main():
         raw = write_live_curves_atomic(STATE, slim_curves)
     else:
         with cache_lock(exclusive=True):
+            reconcile_rolling_snapshots(inventories)
             upload_inventories(inventories, access, force=args.existing)
             uploaded_rc = upload_run_curves(run_curves, access, force=args.existing)
             if args.history:

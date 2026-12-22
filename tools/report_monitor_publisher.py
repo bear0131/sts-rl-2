@@ -1219,6 +1219,9 @@ def fetch_beijing_inventory(
             "complete": True,
             "last_complete_round": snap_round,
             "total_snapshot_slots": len(all_rows),
+            # All live slots, before trajectory sampling. A rolling generation
+            # can advance beyond the last published curve during collection.
+            **({"slot_means": means} if use_rolling else {}),
             "total_live_slots": total_live,
             "total_terminal_slots": total_terminal,
             "rows": sampled,

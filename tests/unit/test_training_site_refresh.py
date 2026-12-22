@@ -158,6 +158,30 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(by_ep["/api/monitor/curves"]["rows"][-1]["rollout_round"], 12)
         self.assertEqual(len(by_ep["/api/monitor/run-curves/parent"]["rows"]), 30)
 
+    def test_slow_inventory_does_not_overwrite_newer_or_lose_pending_means(self):
+        def snap(r):
+            return dict(run_id="current", rollout_round=r, global_step=64*r,
+                        slot_means=dict(floor=10+r, slots=512), rows=[dict(floor=0)])
+        newest = snap(8)
+        site.write_trajectory_atomic(site.STATE, "current", newest)
+        old = dict(current=snap(7))
+        with patch.object(monitor, "DEFAULT_BEIJING_RUNS", (dict(run_id="current", rolling_latest=True),)):
+            with site.cache_lock(exclusive=True):
+                site.reconcile_rolling_snapshots(old)
+        self.assertEqual(old["current"], newest)
+        missing = run("current", 6, True)
+        site.attach_rolling_means(missing)
+        self.assertNotIn("v2/inventory_floor", missing["rows"][0])
+        later = run("current", 7, True)
+        later["rows"].extend(run("current", 8)["rows"])
+        site.attach_rolling_means(later)
+        self.assertEqual([r["v2/inventory_floor"] for r in later["rows"]], [17, 18])
+        self.assertEqual(later["rows"][0]["v2/inventory_slots"], 512)
+        wrong = run("current", 7)
+        wrong["rows"][0]["global_timesteps"] += 1
+        site.attach_rolling_means(wrong)
+        self.assertNotIn("v2/inventory_slots", wrong["rows"][0])
+
     def test_failed_put_is_retried_and_same_round_corrections_are_sent(self):
         with patch.object(site, "upload", side_effect=[OSError(), None, None]) as upload:
             with self.assertRaises(OSError):
