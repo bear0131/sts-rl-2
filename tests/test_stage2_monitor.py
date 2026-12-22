@@ -405,10 +405,12 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
                 "round": 1, "global_timesteps": 262144, "col_s": 2.5, "upd_s": 7.5, "n_steps": 64,
                 "ep_n": 100, "ep_fl": 28.5, "ep_reward_mean": 1.05, "ep_a1": 80, "ep_a2": 10, "ep_a3": 0,
                 "ep_hw": 0, "ep_tr": 0, "grad_norm": 7.5, "adam_grad_norm": 6.4, "muon_grad_norm": 3.8,
-                "grad_clip_frac": 1.0, "pred91_loss": 0.8, "pred91_blk_acc": 0.9, "pred91_hp_acc": 0.8,
-                "pred91_cf_loss": 0.7, "pred91_cf_blk_acc": 0.92, "pred91_cf_thp_acc": 0.75,
+                "grad_clip_frac": 1.0, "pred91_loss": 0.8, "pred91_blk_acc": 0.0, "pred91_hp_acc": 0.8,
+                "pred91_cf_loss": 0.7, "pred91_cf_blk_acc": 100.0, "pred91_cf_thp_acc": None,
             }
-            r2 = dict(r1, round=2, global_timesteps=524288, n_steps=64)
+            r2 = dict(r1, round=2, global_timesteps=524288, n_steps=64,
+                      pred91_blk_acc=62.4534, pred91_hp_acc=29.7653, pred91_cf_blk_acc=63.6171,
+                      pred91_cf_thp_acc=25.8075, pred91_cf_ep0_blk_acc=1.0, pred91_cf_ep0_thp_acc=75.0)
             (run / "rounds.jsonl").write_text(json.dumps(r1) + "\n" + json.dumps(r2) + "\n")
             (run / "train.log").write_text(
                 "[Wave-WMT Stage2 v2 From-Scratch | world=4 obs_v23 pflt=228 meta=20]\n"
@@ -427,7 +429,18 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
             self.assertAlmostEqual(row2["v2/eval_ema_act2_clears_rate"], 13 / 256)
             self.assertAlmostEqual(row2["v2/eval_ema_floor"], 28.58)
             self.assertAlmostEqual(row2["v2/stage2_grad_clip_frac"], 1.0)
-            self.assertAlmostEqual(row2["v2/stage2_pred91_cf_blk_acc"], 0.92)
+            # The journal uses percentage points even for a rate below one percent.
+            row1 = proj["rows"][0]
+            self.assertEqual(row1["v2/stage2_pred91_blk_acc"], 0.0)
+            self.assertAlmostEqual(row1["v2/stage2_pred91_hp_acc"], 0.008)
+            self.assertEqual(row1["v2/stage2_pred91_cf_blk_acc"], 1.0)
+            self.assertIsNone(row1.get("v2/stage2_pred91_cf_thp_acc"))
+            self.assertNotIn("v2/stage2_pred91_cf_ep0_blk_acc", row1)
+            self.assertAlmostEqual(row2["v2/stage2_pred91_loss"], 0.8)
+            for key, ratio in (("blk_acc", 0.624534), ("hp_acc", 0.297653),
+                               ("cf_blk_acc", 0.636171), ("cf_thp_acc", 0.258075),
+                               ("cf_ep0_blk_acc", 0.01), ("cf_ep0_thp_acc", 0.75)):
+                self.assertAlmostEqual(row2["v2/stage2_pred91_" + key], ratio)
 
             # On the first joint eval the trainer writes just the eval index.
             index = {k: v for k, v in raw["history"].items() if k != "rounds"}
@@ -440,3 +453,4 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
             self.assertEqual(rows[1]["v2/eval_ema_floor"], 28.578125)
             self.assertEqual(rows[1]["global_timesteps"], 524288)
             self.assertAlmostEqual(rows[1]["v2/stage2_pred91_cf_loss"], 0.7)
+            self.assertAlmostEqual(rows[1]["v2/stage2_pred91_cf_blk_acc"], 0.636171)

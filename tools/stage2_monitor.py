@@ -424,9 +424,7 @@ def project(ref, data):
                     "max_grad_norm_step", "max_adam_grad_norm_step", "max_muon_grad_norm_step",
                     "adam_grad_norm", "muon_grad_norm", "grad_clip_frac",
                     "kl_u", "kl_c", "clip_u", "clip_c",
-                    "pred91_loss", "pred91_blk_acc", "pred91_hp_acc",
-                    "pred91_cf_loss", "pred91_cf_blk_acc", "pred91_cf_thp_acc",
-                    "pred91_cf_ep0_blk_acc", "pred91_cf_ep0_thp_acc",
+                    "pred91_loss", "pred91_cf_loss",
                     "max_u_adv_norm", "max_c_adv_norm",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
@@ -434,6 +432,11 @@ def project(ref, data):
                     "c_pref_s", "c_u_s", "c_c_s", "c_e_s", "eta", "nodes", "pct_zero", "w_qft", "s_adv", "c_dist"):
             if key in point:
                 row["v2/stage2_" + key] = point[key]
+        # Pred91 journals store percentages (0..100). Percentage charts expect ratios.
+        for key in ("pred91_blk_acc", "pred91_hp_acc", "pred91_cf_blk_acc", "pred91_cf_thp_acc",
+                    "pred91_cf_ep0_blk_acc", "pred91_cf_ep0_thp_acc"):
+            if point.get(key) is not None:
+                row["v2/stage2_" + key] = point[key] / 100.0
         if has_dist_cal:
             for key in ("dist_cal_version", "dist_cal_rows", "dist_cal_hw_row_cnt", "dist_cal_hw_row_frac",
                         "dist_cal_tgt_hw_mass", "dist_cal_pred_hw_mass", "dist_cal_tgt_mid_mass", "dist_cal_pred_mid_mass",
