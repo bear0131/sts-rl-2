@@ -186,16 +186,21 @@ const workspace = (() => {
     const statusText = activityLabels[status] || '待确认';
     const last = state.rows?.at(-1);
     const round = last?.rollout_round;
+    const latestEmaEval = state.rows?.findLast(r => r['v2/eval_ema_games'] > 0);
     const latestEval = state.rows?.findLast(r => r['v2/eval_games'] > 0);
-    const evalHw = latestEval && Number.isFinite(latestEval['v2/eval_heart_wins_rate'])
-      ? '冻结碎心 ' + (100 * latestEval['v2/eval_heart_wins_rate']).toFixed(1) + '% (R' + latestEval.rollout_round + ')'
-      : null;
+    const evalHw = latestEmaEval && Number.isFinite(latestEmaEval['v2/eval_ema_heart_wins_rate'])
+      ? 'EMA碎心 ' + (100 * latestEmaEval['v2/eval_ema_heart_wins_rate']).toFixed(1) + '% (R' + latestEmaEval.rollout_round + ')'
+      : latestEval && Number.isFinite(latestEval['v2/eval_heart_wins_rate'])
+        ? '冻结碎心 ' + (100 * latestEval['v2/eval_heart_wins_rate']).toFixed(1) + '% (R' + latestEval.rollout_round + ')'
+        : null;
     const trainHw = last && Number.isFinite(last.training_win_rate)
       ? '训练碎心 ' + (100 * last.training_win_rate).toFixed(1) + '%'
       : '暂无碎心';
-    const act2 = latestEval && Number.isFinite(latestEval['v2/eval_act2_clears_rate'])
-      ? ' · A2 ' + (100 * latestEval['v2/eval_act2_clears_rate']).toFixed(1) + '%'
-      : '';
+    const act2 = latestEmaEval && Number.isFinite(latestEmaEval['v2/eval_ema_act2_clears_rate'])
+      ? ' · A2 ' + (100 * latestEmaEval['v2/eval_ema_act2_clears_rate']).toFixed(1) + '%'
+      : latestEval && Number.isFinite(latestEval['v2/eval_act2_clears_rate'])
+        ? ' · A2 ' + (100 * latestEval['v2/eval_act2_clears_rate']).toFixed(1) + '%'
+        : '';
     hero.dataset.activity = status;
     hero.querySelector('.ws-mh-name').textContent = state.shortName || state.label || state.run_id;
     hero.querySelector('.ws-mh-status span').textContent = statusText;
@@ -417,7 +422,7 @@ const workspace = (() => {
     if(act) { act.node.style.order=cards[0].node.style.order; cards[0].node.after(act.node); }
     for (const id of ['axis','range']) {
       if ([...$(id).options].some(o=>o.value===params.get(id))) $(id).value=params.get(id);
-      $(id).addEventListener('change',saveUrl);
+      $(id).addEventListener('change',()=>{ if (id==='axis') window.__wsUserPickedAxis=true; saveUrl(); });
     }
     $('group-mobile').onchange=e=>changeGroup(e.target.value);
     $('panel-query').value=params.get('q')||'';

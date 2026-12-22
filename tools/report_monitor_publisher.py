@@ -53,8 +53,19 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (agy/6.3-v2 autoresearch astra_v2_18m_b1024_ent004_mb128k_simfix_harvest_mid0 / simfix_lr14_mid15 / simfix_lr14 / lr35_warm / lr10_mid15 / lr10 / lr25 / ent004 / b512 / b256 / b128 + historical comparisons)
+# Default Beijing Stage 2 runs (ironclad_v50_pred91_cf primary vs astra_v2_18m_b128->b256 continuous mainline + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_ironclad_v50_pred91_cf",
+        "source_run_id": "ironclad_v50_pred91_cf",
+        "directory": "/root/autoresearch_runs/ironclad_v50_pred91_cf",
+        "label": "北京 ironclad_v50_pred91_cf [现役主线·1楼起mid=0%·91项零预览+未打出手牌100%反事实·sim_audit_20261219] 17.9M (512e×128h·前480轮64upd/r后16upd/r·pred91=0.30+cf=1.0)",
+        "short_name": "北京 v50_pred91_cf [现役·mid=0%]",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_astra_v2_notrans_18m_b256",
         "source_run_id": "astra_v2_notrans_18m_b256",
@@ -2029,7 +2040,7 @@ def stitch_branch_lineage(
     by_id: dict[str, dict] = {str(r["run_id"]): r for r in runs if r.get("run_id")}
     resolved: dict[str, dict] = {}
     visiting: set[str] = set()
-    _CUM_KEYS = ("v2/completed_total", "v2/heart_wins_total", "v2/truncated_total")
+    _CUM_KEYS = ("v2/completed_total", "v2/heart_wins_total", "v2/truncated_total", "v2/optimizer_updates_total")
 
     def _resolve(rid: str) -> dict:
         if rid in resolved:
@@ -2124,6 +2135,7 @@ def compact_row_values(row: dict) -> dict:
 def _is_special_eval_or_inv_row(row: dict) -> bool:
     return bool(
         (row.get("v2/eval_games") or 0) > 0
+        or (row.get("v2/eval_ema_games") or 0) > 0
         or (row.get("v2/eval_search_games") or 0) > 0
         or (row.get("v2/eval_adaptive_games") or 0) > 0
         or (row.get("v2/inventory_slots") or 0) > 0

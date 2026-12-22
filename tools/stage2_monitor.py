@@ -62,21 +62,90 @@ def read_remote(directory, expected_inode=None):
     log = (run / "train.log").read_text(errors="replace")
     if history is None:
         banner = re.search(r"From-Scratch \| world=(\d+) obs_v(\d+)", log)
+        if startup is None and banner:
+            launch_file = run / "launch.sh"
+            launch_txt = launch_file.read_text(errors="replace") if launch_file.is_file() else ""
+            m_ne = re.search(r"--num-envs[=\s]+(\d+)", launch_txt)
+            m_hz = re.search(r"--horizon[=\s]+(\d+)", launch_txt)
+            m_wm = re.search(r"--w-max[=\s]+(\d+)", launch_txt)
+            if m_ne and m_hz:
+                startup = {
+                    "num_envs": int(m_ne[1]),
+                    "horizon": int(m_hz[1]),
+                    "w_max": int(m_wm[1]) if m_wm else 0,
+                    "world_size": int(banner[1]),
+                }
         if startup is None or not banner or startup["world_size"] != int(banner[1]):
             raise ValueError("Waiting for Stage 2 launch metadata or the first checkpoint")
         history = dict(world_size=startup.pop("world_size"), obs_version=int(banner[2]),
                        args=dict(startup, out_dir=str(run)), rounds=[], evals=[])
     last = history["rounds"][-1]["round"] if history["rounds"] else 0
     console = {}
+    log_evals = {}
     resumed_at = None
+    pat_eval_ns = re.compile(
+        r"\[EVAL R(\d+) NO-SEARCH\] A1=(\d+)/(\d+) \([^)]+\) A2=(\d+) A3=(\d+) HW=(\d+) "
+        r"fl=([-+\d.]+) p50=([-+\d.]+) rew=([-+\d.]+)(?: \(([\d.]+)s\))?"
+    )
+    pat_eval_ema = re.compile(
+        r"\[EVAL R(\d+) EMA\((\d+)\)\s*\] A1=(\d+)/(\d+) \([^)]+\) A2=(\d+) A3=(\d+) HW=(\d+) "
+        r"fl=([-+\d.]+) p50=([-+\d.]+) rew=([-+\d.]+)"
+    )
     for line in log.splitlines():
         resume = re.search(r"\bstart_round=(\d+)\b", line)
         if resume:
             resumed_at = int(resume[1])
             console = {n: text for n, text in console.items() if n < resumed_at}
+            log_evals = {n: ev for n, ev in log_evals.items() if n < resumed_at}
         match = re.match(r"^\[R(\d+)\]", line)
         if match:
             console[int(match[1])] = line
+            continue
+        m_ns = pat_eval_ns.search(line)
+        if m_ns:
+            rn = int(m_ns[1])
+            entry = log_evals.setdefault(rn, {"round": rn})
+            ns_dict = {
+                "games": int(m_ns[3]),
+                "act1_clears": int(m_ns[2]),
+                "act2_clears": int(m_ns[4]),
+                "act3_clears": int(m_ns[5]),
+                "heart_wins": int(m_ns[6]),
+                "avg_floor": float(m_ns[7]),
+                "floor_p50": float(m_ns[8]),
+                "avg_reward": float(m_ns[9]),
+            }
+            if m_ns[10] is not None:
+                ns_dict["wall_s"] = float(m_ns[10])
+            entry["no_search"] = ns_dict
+            continue
+        m_em = pat_eval_ema.search(line)
+        if m_em:
+            rn = int(m_em[1])
+            entry = log_evals.setdefault(rn, {"round": rn})
+            entry["no_search_ema"] = {
+                "ema_updates": int(m_em[2]),
+                "games": int(m_em[4]),
+                "act1_clears": int(m_em[3]),
+                "act2_clears": int(m_em[5]),
+                "act3_clears": int(m_em[6]),
+                "heart_wins": int(m_em[7]),
+                "avg_floor": float(m_em[8]),
+                "floor_p50": float(m_em[9]),
+                "avg_reward": float(m_em[10]),
+            }
+    if log_evals:
+        existing_evals = {e["round"]: e for e in history.get("evals", ()) if isinstance(e, dict) and "round" in e}
+        for rn, ev in sorted(log_evals.items()):
+            cur = existing_evals.get(rn)
+            if cur is None:
+                existing_evals[rn] = ev
+            else:
+                if "no_search" not in cur and "no_search" in ev:
+                    cur["no_search"] = ev["no_search"]
+                if "no_search_ema" not in cur and "no_search_ema" in ev:
+                    cur["no_search_ema"] = ev["no_search_ema"]
+        history["evals"] = [existing_evals[k] for k in sorted(existing_evals)]
     tail = [line for n, line in console.items() if n > last]
     profiles = [line for n, line in console.items() if n <= last and "| prof:" in line]
     journal = {}
@@ -106,7 +175,16 @@ def read_remote(directory, expected_inode=None):
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     manifest = run / "latest_committed.json"
-    saved = json.loads(manifest.read_bytes())["round"] if manifest.exists() else 0
+    if manifest.exists():
+        saved = json.loads(manifest.read_bytes())["round"]
+    else:
+        ckpt_rounds = []
+        for pat in ("ckpt_r*.pt", "stage2_r*.pt"):
+            for cp in run.glob(pat):
+                mc = re.search(r"_r(\d+)\.pt$", cp.name)
+                if mc:
+                    ckpt_rounds.append(int(mc[1]))
+        saved = max(ckpt_rounds) if ckpt_rounds else 0
     if run.stat().st_ino != inode:
         raise ValueError("Stage 2 training directory changed during collection")
     return dict(history=history, tail=tail, profiles=profiles, journal=list(journal.values()),
@@ -238,9 +316,9 @@ def project(ref, data):
             # The new attempt printed a different round than the journal entry from before resume.
             samples[n] = point
             precise_rounds.discard(n)
-    evals = {e["round"]: e for e in history["evals"] if "no_search" in e}
+    evals = {e["round"]: e for e in history["evals"] if "no_search" in e or "no_search_ema" in e}
     rows = []
-    completed = heart_wins = truncated = 0
+    completed = heart_wins = truncated = opt_updates_total = 0
     first_round = None
     prev_g_steps = None
     last_row_steps = steps
@@ -253,6 +331,7 @@ def project(ref, data):
         completed += games
         heart_wins += wins
         truncated += int(point["ep_tr"])
+        opt_updates_total += int(point["n_steps"])
         duration = point["col_s"] + point["upd_s"]
         round_horizon = point.get("rollout_horizon")
         raw_gs = point.get("global_timesteps")
@@ -284,6 +363,7 @@ def project(ref, data):
                     "v2/sampling_rows": row_steps, "v2/stage2_sps": row_steps / duration if duration else None,
                     "v2/heart_win_rate": row["training_win_rate"], "v2/completed_total": completed,
                     "v2/heart_wins_total": heart_wins, "v2/truncated_total": truncated,
+                    "v2/optimizer_updates_total": opt_updates_total,
                     "v2/stage2_collect_sps": row_steps / point["col_s"] if point["col_s"] else None})
         if "ep_reward_sum" in point and games:
             row["v2/mean_return"] = point["ep_reward_sum"] / games
@@ -327,6 +407,11 @@ def project(ref, data):
                     "dist_mean_mae",
                     "mid_ep_hw", "total_ep_hw", "mid_row_frac", "pool_a2", "pool_a3", "pool_a4",
                     "max_grad_norm_step", "max_adam_grad_norm_step", "max_muon_grad_norm_step",
+                    "adam_grad_norm", "muon_grad_norm", "grad_clip_frac",
+                    "kl_u", "kl_c", "clip_u", "clip_c",
+                    "pred91_loss", "pred91_blk_acc", "pred91_hp_acc",
+                    "pred91_cf_loss", "pred91_cf_blk_acc", "pred91_cf_thp_acc",
+                    "pred91_cf_ep0_blk_acc", "pred91_cf_ep0_thp_acc",
                     "max_u_adv_norm", "max_c_adv_norm",
                     "ent_u", "ent_c", "ent_coef", "grad_norm", "lr", "approx_kl", "clip_frac",
                     "u_pg", "c_pg", "u_vf", "c_vf", "e_vf", "val_mae", "val_bias", "shaping_scale",
@@ -371,20 +456,35 @@ def project(ref, data):
                 and args.get("lr_teacher") and args.get("muon_lr") is not None and "lr" in point):
             row["v2/stage2_muon_lr"] = point["lr"] * args["muon_lr"] / args["lr_teacher"]
         if n in evals:
-            ev = evals[n]["no_search"]
             for ema_key in ("a2_ema", "a3_ema", "hw_ema"):
                 if evals[n].get(ema_key) is not None:
                     row["v2/eval_" + ema_key] = evals[n][ema_key]
-            total = ev["games"]
-            row["v2/eval_games"] = total
-            for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
-                row["v2/eval_" + key] = ev[key]
-                row["v2/eval_" + key + "_rate"] = ev[key] / total if total else None
-            row["v2/eval_floor"] = ev["avg_floor"]
-            row["v2/eval_return"] = ev["avg_reward"]
-            for key in ("floor_p50", "wall_s", "avg_nodes", "avg_worlds", "pct_zero", "flip_pct"):
-                if key in ev:
+            ev = evals[n].get("no_search")
+            if isinstance(ev, dict) and ev.get("games"):
+                total = ev["games"]
+                row["v2/eval_games"] = total
+                for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
                     row["v2/eval_" + key] = ev[key]
+                    row["v2/eval_" + key + "_rate"] = ev[key] / total if total else None
+                row["v2/eval_floor"] = ev["avg_floor"]
+                row["v2/eval_return"] = ev["avg_reward"]
+                for key in ("floor_p50", "wall_s", "avg_nodes", "avg_worlds", "pct_zero", "flip_pct"):
+                    if key in ev:
+                        row["v2/eval_" + key] = ev[key]
+            ev_ema = evals[n].get("no_search_ema")
+            if isinstance(ev_ema, dict) and ev_ema.get("games"):
+                total_e = ev_ema["games"]
+                row["v2/eval_ema_games"] = total_e
+                for key in ("act1_clears", "act2_clears", "act3_clears", "heart_wins"):
+                    if key in ev_ema:
+                        row["v2/eval_ema_" + key] = ev_ema[key]
+                        row["v2/eval_ema_" + key + "_rate"] = ev_ema[key] / total_e if total_e else None
+                if "avg_floor" in ev_ema:
+                    row["v2/eval_ema_floor"] = ev_ema["avg_floor"]
+                if "floor_p50" in ev_ema:
+                    row["v2/eval_ema_floor_p50"] = ev_ema["floor_p50"]
+                if "avg_reward" in ev_ema:
+                    row["v2/eval_ema_return"] = ev_ema["avg_reward"]
             if evals[n].get("shaping_scale") is not None:
                 row["v2/eval_shaping_scale"] = evals[n]["shaping_scale"]
         rows.append(row)

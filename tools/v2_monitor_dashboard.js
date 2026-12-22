@@ -1,7 +1,10 @@
 // Injected into the 8773 chart template before the chart elements are created.
 specs.splice(2, 0,
-  ['冻结评测 · 各幕通关率与碎心率', ['v2/eval_act1_clears_rate', 'v2/eval_act2_clears_rate', 'v2/eval_act3_clears_rate', 'v2/eval_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
-  ['冻结评测 · 楼层', ['v2/eval_floor','v2/eval_floor_p50'], ['平均','中位数'], false],
+  ['冻结评测 (EMA) · 各幕通关率与碎心率', ['v2/eval_ema_act1_clears_rate', 'v2/eval_ema_act2_clears_rate', 'v2/eval_ema_act3_clears_rate', 'v2/eval_ema_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
+  ['冻结评测 (EMA) · 楼层', ['v2/eval_ema_floor','v2/eval_ema_floor_p50'], ['平均','中位数'], false],
+  ['冻结评测 (EMA) · 每局回报', ['v2/eval_ema_return'], ['EMA 零搜索'], false],
+  ['冻结评测 (RAW) · 各幕通关率与碎心率', ['v2/eval_act1_clears_rate', 'v2/eval_act2_clears_rate', 'v2/eval_act3_clears_rate', 'v2/eval_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
+  ['冻结评测 (RAW) · 楼层', ['v2/eval_floor','v2/eval_floor_p50'], ['平均','中位数'], false],
   ['训练 · 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
   ['训练 · 本轮碎心次数（1楼起 vs 中途池 vs 合计）', ['v2/stage2_total_ep_hw', 'training_wins', 'v2/stage2_mid_ep_hw'], ['合计碎心', '1楼起完整局', '中途池'], false],
   ['累计结束局数', ['v2/completed_total'], ['含截断局'], false],
@@ -47,12 +50,14 @@ specs.splice(2, 0,
   ['GMAC SR(λ) 分布均值与标量 GAE 误差', ['v2/stage2_dist_mean_mae'], ['|E[p_SR] - G_GAE|'], false],
   ['纯 PPO 价值解释方差（原始线性空间）', ['v2/stage2_ev_u', 'v2/stage2_ev_c', 'v2/stage2_ev_e'], ['上层', '战斗', '战斗出口'], false],
   ['纯 PPO 优势归一化尺度（L1 EMA vs L2）', ['v2/stage2_u_adv_scale', 'v2/stage2_c_adv_scale', 'v2/stage2_u_adv_std', 'v2/stage2_c_adv_std'], ['上层 L1 EMA', '战斗 L1 EMA', '上层 L2 std', '战斗 L2 std'], false],
-  ['纯 PPO 更新', ['v2/stage2_approx_kl', 'v2/stage2_clip_frac'], ['近似 KL', '裁剪比例'], false],
+  ['纯 PPO 更新', ['v2/stage2_approx_kl', 'v2/stage2_clip_frac', 'v2/stage2_kl_u', 'v2/stage2_kl_c', 'v2/stage2_clip_u', 'v2/stage2_clip_c'], ['近似 KL', '裁剪比例', '上层 KL', '战斗 KL', '上层裁剪', '战斗裁剪'], false],
   ['纯 PPO 价值损失', ['v2/stage2_u_vf', 'v2/stage2_c_vf', 'v2/stage2_e_vf'], ['上层', '战斗', '战斗出口'], false],
   ['纯 PPO 策略损失', ['v2/stage2_u_pg', 'v2/stage2_c_pg'], ['上层','战斗'], false],
   ['估值误差', ['v2/stage2_val_mae','v2/stage2_val_bias'], ['平均绝对误差','平均偏差'], false],
   ['策略熵系数', ['v2/stage2_ent_coef'], ['训练系数'], false],
-  ['纯 PPO 梯度范数', ['v2/stage2_grad_norm'], ['教师'], false],
+  ['纯 PPO 梯度范数与裁剪', ['v2/stage2_grad_norm', 'v2/stage2_adam_grad_norm', 'v2/stage2_muon_grad_norm', 'v2/stage2_grad_clip_frac'], ['总范数', 'Adam', 'Muon', '裁剪触发率'], false],
+  ['91 项战斗预测与未打出手牌反事实 · 精确率', ['v2/stage2_pred91_blk_acc', 'v2/stage2_pred91_hp_acc', 'v2/stage2_pred91_cf_blk_acc', 'v2/stage2_pred91_cf_thp_acc'], ['执行格挡', '执行血量', '未打出手牌格挡', '未打出手牌目标血'], true],
+  ['91 项战斗预测与未打出手牌反事实 · Loss', ['v2/stage2_pred91_loss', 'v2/stage2_pred91_cf_loss'], ['执行动作 Loss', '未打出手牌 CF Loss'], false],
   ['纯 PPO 学习率', ['v2/stage2_lr','v2/stage2_muon_lr'], ['AdamW','Muon'], false],
   ['Wave-WMT 控制器损失与熵', ['v2/wmt_pg_loss', 'v2/wmt_vf_loss', 'v2/wmt_qf_loss', 'v2/wmt_ent'], ['策略(per-root)', '价值(per-wave)', 'Q_tree', '策略熵'], false],
   ['Wave-WMT 搜索树统计', ['v2/wmt_nodes', 'v2/wmt_waves', 'v2/wmt_pct_zero', 'v2/wmt_flip_pct'], ['平均节点', '平均波次', '零搜索率(%)', '改判率(%)'], false],
@@ -98,6 +103,8 @@ if (typeof plot === 'function') {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_search_games'] > 0)}));
     } else if (spec[1][0].startsWith('v2/eval_adaptive_')) {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_adaptive_games'] > 0)}));
+    } else if (spec[1][0].startsWith('v2/eval_ema_')) {
+      sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_ema_games'] > 0)}));
     } else if (spec[1][0].startsWith('v2/eval_')) {
       sets = sets.map(run => ({...run, rows: run.rows.filter(row => row['v2/eval_games'] > 0)}));
     } else if (spec[1][0] === 'v2/stage2_dist_cal_hw_row_frac' || spec[1][0] === 'v2/stage2_hw_row_frac') {
@@ -272,7 +279,11 @@ function focusMonitor(payload) {
   };
   let comparisonRuns = focus === main ? peers : [main, ...peers.filter(run => run !== focus)];
   if (focus.rows?.at(-1)?.['v2/stage2']) {
-    comparisonRuns = comparisonRuns.map(run => ({...run, default_visible: false}));
+    const defaultPeer = focus.run_id === 'autoresearch_ironclad_v50_pred91_cf' ? 'autoresearch_astra_v2_18m_b256' : null;
+    comparisonRuns = comparisonRuns.map(run => ({...run, default_visible: Boolean(defaultPeer && run.run_id === defaultPeer)}));
+    if (defaultPeer && !params.get('axis') && !window.__wsUserPickedAxis && $('axis')?.querySelector('option[value="steps"]')) {
+      $('axis').value = 'steps';
+    }
   }
   comparisonContext = {...focus, comparisons: comparisonRuns};
   renderSelectedRuns();

@@ -383,3 +383,41 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
             self.assertIn("已按幕次/剩余奖励校准 · 仅入选行条件均值", rendered)
             self.assertIn("旧口径入选 ", rendered)
             self.assertIn("已校准入选 ", rendered)
+            self.assertIn("冻结评测 (EMA) · 各幕通关率与碎心率", rendered)
+
+    def test_read_remote_without_history_json_parses_log_evals_and_ckpts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "ironclad_v50_pred91_cf"
+            run.mkdir()
+            (run / "launch.sh").write_text(
+                "exec python -m sts2.v2.wmt_stage2 --num-envs 512 --horizon 128 --w-max 0\n"
+            )
+            (run / "ckpt_r120.pt").write_bytes(b"")
+            (run / "ckpt_r240.pt").write_bytes(b"")
+            r1 = {
+                "round": 1, "global_timesteps": 262144, "col_s": 2.5, "upd_s": 7.5, "n_steps": 64,
+                "ep_n": 100, "ep_fl": 28.5, "ep_reward_mean": 1.05, "ep_a1": 80, "ep_a2": 10, "ep_a3": 0,
+                "ep_hw": 0, "ep_tr": 0, "grad_norm": 7.5, "adam_grad_norm": 6.4, "muon_grad_norm": 3.8,
+                "grad_clip_frac": 1.0, "pred91_loss": 0.8, "pred91_blk_acc": 0.9, "pred91_hp_acc": 0.8,
+                "pred91_cf_loss": 0.7, "pred91_cf_blk_acc": 0.92, "pred91_cf_thp_acc": 0.75,
+            }
+            r2 = dict(r1, round=2, global_timesteps=524288, n_steps=64)
+            (run / "rounds.jsonl").write_text(json.dumps(r1) + "\n" + json.dumps(r2) + "\n")
+            (run / "train.log").write_text(
+                "[Wave-WMT Stage2 v2 From-Scratch | world=4 obs_v23 pflt=228 meta=20]\n"
+                "  >>> [EVAL R2 NO-SEARCH] A1=219/256 (85.5%) A2=21 A3=0 HW=0 fl=28.64 p50=33 rew=1.0341 (6.6s)\n"
+                "  >>> [EVAL R2 EMA(128) ] A1=220/256 (85.9%) A2=13 A3=0 HW=0 fl=28.58 p50=33 rew=1.0264 (dfl=-0.06 drew=-0.0077, 6.1s)\n"
+            )
+            raw = read_remote(str(run))
+            self.assertEqual(raw["saved"], 240)
+            proj = project({"run_id": "autoresearch_ironclad_v50_pred91_cf", "source_run_id": "ironclad_v50_pred91_cf", "label": "v50", "ascension": 20}, raw)
+            self.assertEqual(len(proj["rows"]), 2)
+            row2 = proj["rows"][1]
+            self.assertEqual(row2["v2/optimizer_updates_total"], 128)
+            self.assertEqual(row2["v2/eval_games"], 256)
+            self.assertAlmostEqual(row2["v2/eval_act2_clears_rate"], 21 / 256)
+            self.assertEqual(row2["v2/eval_ema_games"], 256)
+            self.assertAlmostEqual(row2["v2/eval_ema_act2_clears_rate"], 13 / 256)
+            self.assertAlmostEqual(row2["v2/eval_ema_floor"], 28.58)
+            self.assertAlmostEqual(row2["v2/stage2_grad_clip_frac"], 1.0)
+            self.assertAlmostEqual(row2["v2/stage2_pred91_cf_blk_acc"], 0.92)

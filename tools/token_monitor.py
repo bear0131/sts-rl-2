@@ -211,7 +211,7 @@ def workspace_html(html):
             ),
             (
                 "tip.textContent=`${$('axis').value==='relative'?'分支后':'累计'}第 ${closest.x} 轮\\n`+visible.map(run=>{const row=run.rows.find(r=>run.x(r)===closest.x);return run.label+(run.label.includes(' → ')&&row?' · 本轮进阶 '+(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')",
-                "tip.textContent=(bySteps?`总训练环境步 ${formatEnvSteps(closest.x,0)}（${Math.round(closest.x).toLocaleString('zh-CN')}）\\n`:`${axisMode==='relative'?'分支后':'累计'}第 ${closest.x} 轮\\n`)+visible.map(run=>{const row=nearestRowAtX(run,closest.x,xmax-xmin,bySteps,keys);const stepNote=bySteps&&row?(' · 第 '+row.rollout_round+' 轮'+(run.x(row)!==closest.x?' ('+formatEnvSteps(run.x(row),0)+')':'')):'';return run.label+stepNote+(run.label.includes(' → ')&&row?' · 本轮进阶 '+(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')",
+                "tip.textContent=(bySteps?`总训练环境步 ${formatEnvSteps(closest.x,0)}（${Math.round(closest.x).toLocaleString('zh-CN')}）\\n`:`${axisMode==='relative'?'分支后':'累计'}第 ${closest.x} 轮\\n`)+visible.map(run=>{const row=nearestRowAtX(run,closest.x,xmax-xmin,bySteps,keys);const updNote=row&&finite(row['v2/optimizer_updates_total'])?(' · 更新 '+Math.round(row['v2/optimizer_updates_total']).toLocaleString('zh-CN')):'';const stepNote=bySteps&&row?(' · 第 '+row.rollout_round+' 轮'+(run.x(row)!==closest.x?' ('+formatEnvSteps(run.x(row),0)+')':'')+updNote):updNote;return run.label+stepNote+(run.label.includes(' → ')&&row?' · 本轮进阶 '+(Number.isInteger(row.ascension)?'A'+row.ascension:'未记录'):'')",
             ),
         ]
         for before, after in step_rewrites:
