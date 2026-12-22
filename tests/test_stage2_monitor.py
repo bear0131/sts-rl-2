@@ -428,3 +428,15 @@ plot(2,[current],spec); assert.equal(draws,2); assert.equal(legend.textContent,'
             self.assertAlmostEqual(row2["v2/eval_ema_floor"], 28.58)
             self.assertAlmostEqual(row2["v2/stage2_grad_clip_frac"], 1.0)
             self.assertAlmostEqual(row2["v2/stage2_pred91_cf_blk_acc"], 0.92)
+
+            # On the first joint eval the trainer writes just the eval index.
+            index = {k: v for k, v in raw["history"].items() if k != "rounds"}
+            index["evals"][0]["no_search_ema"]["avg_floor"] = 28.578125
+            (run / "history.json").write_text(json.dumps(index))
+            reloaded = read_remote(run)
+            rows = project(dict(run_id="new_name", source_run_id=run.name, label="joint", ascension=20),
+                           reloaded)["rows"]
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[1]["v2/eval_ema_floor"], 28.578125)
+            self.assertEqual(rows[1]["global_timesteps"], 524288)
+            self.assertAlmostEqual(rows[1]["v2/stage2_pred91_cf_loss"], 0.7)

@@ -79,6 +79,10 @@ def read_remote(directory, expected_inode=None, *, rolling_latest=False):
             raise ValueError("Waiting for Stage 2 launch metadata or the first checkpoint")
         history = dict(world_size=startup.pop("world_size"), obs_version=int(banner[2]),
                        args=dict(startup, out_dir=str(run)), rounds=[], evals=[])
+    # Joint learners keep the full journal in rounds.jsonl and write a
+    # lightweight history index at the first scheduled evaluation.
+    if "rounds" not in history and (run / "rounds.jsonl").is_file():
+        history["rounds"] = []
     last = history["rounds"][-1]["round"] if history["rounds"] else 0
     console = {}
     log_evals = {}
