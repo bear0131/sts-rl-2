@@ -1,4 +1,5 @@
 """Check live/history separation with the same on-disk format as the systemd timers."""
+import fcntl
 import importlib.util
 import json
 from pathlib import Path
@@ -43,6 +44,34 @@ class SiteTests(unittest.TestCase):
             [run("current", 2), run("parent", 1), run("archived", 3)], self.inv)
         self.cache["rows"][0]["v2/eval_games"] = 256
         monitor.write_bundle_atomic(site.STATE, self.cache, self.inv)
+
+    def test_only_slow_history_poll_allows_concurrent_live_refresh(self):
+        def busy():
+            with (site.HISTORY.parent / ".publish-peak.lock").open("a+") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                return False
+
+        original = monitor.stitch_branch_lineage
+        def stitch(*args):
+            self.assertTrue(busy())
+            return original(*args)
+
+        for mode in ("--history", "--live"):
+            def poll(spec, **kwargs):
+                self.assertEqual(busy(), mode == "--live")
+                return run(spec["run_id"], 2 if spec["run_id"] == "current" else 1)
+
+            with patch.object(monitor, "fetch_beijing_run", side_effect=poll) as fetch, \
+                 patch.object(monitor, "fetch_beijing_inventory", return_value=None), \
+                 patch.object(monitor, "load_archived_runs", return_value=[]), \
+                 patch.object(monitor, "stitch_branch_lineage", side_effect=stitch) as merge, \
+                 patch.object(site, "upload"), patch("sys.argv", ["publish", mode]):
+                site.main()
+                self.assertTrue(fetch.called and merge.called)
+            self.assertFalse(busy())
 
     def test_live_only_polls_primary_and_preserves_cached_lineage(self):
         # When primary inventory already matches saved_round, live poll skips inventory SSH.

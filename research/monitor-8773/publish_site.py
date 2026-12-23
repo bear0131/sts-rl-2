@@ -227,7 +227,7 @@ def _strip_stitched_prefixes(runs: list[dict], specs: tuple[dict, ...]) -> list[
     return out
 
 
-def refresh(*, live=False, changed_inventories=None):
+def refresh(*, live=False, changed_inventories=None, peak_lock=None):
     specs = monitor.DEFAULT_BEIJING_RUNS
     with cache_lock(exclusive=False):
         root = HISTORY if (HISTORY / "curves.json").exists() else STATE
@@ -242,6 +242,10 @@ def refresh(*, live=False, changed_inventories=None):
                         break
     if live and not previous:
         raise RuntimeError("Run --history first to seed the comparison cache")
+    # History spends minutes polling remote runs. Only overlap this phase with
+    # live refreshes. Never wait for the peak lock while holding cache_lock.
+    if peak_lock is not None and not live:
+        fcntl.flock(peak_lock, fcntl.LOCK_UN)
     projected = []
     available = {}
     starts = {}
@@ -343,6 +347,8 @@ def refresh(*, live=False, changed_inventories=None):
         projected.extend(run for rid, run in previous.items() if rid not in known)
         available.update({rid: inv for rid, inv in inventories.items() if rid not in known})
     else:
+        if peak_lock is not None:
+            fcntl.flock(peak_lock, fcntl.LOCK_EX)
         projected = monitor.reconcile_live_and_archived(projected, monitor.load_archived_runs())
     projected = monitor.stitch_branch_lineage(projected, specs)
     catalog = monitor.load_history_catalog(available_runs=projected)
@@ -357,6 +363,15 @@ def main():
     modes.add_argument("--history", action="store_true", help="Refresh history and inventories without publishing curves")
     modes.add_argument("--live", action="store_true", help="Refresh current runs against cached history")
     args = parser.parse_args()
+    # Serialize large JSON loads and lineage expansion through final writes.
+    # Closing this independent lock also releases it on failure.
+    HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    with (HISTORY.parent / ".publish-peak.lock").open("a+") as peak_lock:
+        fcntl.flock(peak_lock, fcntl.LOCK_EX)
+        publish(args, peak_lock)
+
+
+def publish(args, peak_lock):
     start = time.monotonic()
     access = json.loads(ACCESS.read_text())
     if args.existing:
@@ -409,7 +424,7 @@ def main():
                 )
     else:
         live_changed_invs = {} if args.live else None
-        curves, inventories = refresh(live=args.live, changed_inventories=live_changed_invs)
+        curves, inventories = refresh(live=args.live, changed_inventories=live_changed_invs, peak_lock=peak_lock)
     collected = time.monotonic()
     slim_curves, run_curves = monitor.split_public_curves_bundle(curves)
     raw = None
@@ -436,7 +451,10 @@ def main():
                     *curves.get("comparisons", []),
                 ]
                 unstitched = _strip_stitched_prefixes(cache_runs, monitor.DEFAULT_BEIJING_RUNS)
-                cache_bundle = monitor.build_public_bundle(unstitched, inventories, history_catalog=curves.get("history_catalog"))
+                catalog = curves.get("history_catalog")
+                del cache_runs, curves
+                cache_bundle = monitor.build_public_bundle(unstitched, inventories, history_catalog=catalog)
+                del unstitched
                 monitor.write_bundle_atomic(HISTORY, cache_bundle, inventories)
                 write_run_curves_atomic(STATE, run_curves)
             else:
