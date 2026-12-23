@@ -75,6 +75,27 @@
       "cf_g1_mae": 0.175702,
       "cf_r7_hits": 4190,
       "cf_r7_mae": 0.106907
+    },
+    {
+      "round": 3889,
+      "steps": 641990656,
+      "games": 64,
+      "n": 9653,
+      "fnp": 257,
+      "barricade": 76,
+      "raw_hits": 6580,
+      "raw_mae": 0.937069,
+      "ema_hits": 6767,
+      "ema_mae": 0.893821,
+      "g1_hits": 9243,
+      "g1_mae": 0.190825,
+      "cf_n": 7885,
+      "cf_raw_hits": 4935,
+      "cf_raw_mae": 0.608049,
+      "cf_ema_hits": 5236,
+      "cf_ema_mae": 0.561075,
+      "cf_g1_hits": 7653,
+      "cf_g1_mae": 0.128601
     }
   ],
   "transfer": [
