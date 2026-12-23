@@ -195,9 +195,23 @@ def read_remote(directory, expected_inode=None, *, rolling_latest=False):
                 if mc:
                     ckpt_rounds.append(int(mc[1]))
         saved = max(ckpt_rounds) if ckpt_rounds else 0
+    iid_pred91 = {}
+    iid_file = run / "eval_iid_pred91.jsonl"
+    if iid_file.is_file():
+        with iid_file.open("rb") as stream:
+            for record in stream:
+                if not record.endswith(b"\n"):
+                    break
+                try:
+                    rec = json.loads(record)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and isinstance(rec.get("round"), int):
+                    iid_pred91[rec["round"]] = rec
     if run.stat().st_ino != inode:
         raise ValueError("Stage 2 training directory changed during collection")
     return dict(history=history, tail=tail, profiles=profiles, journal=list(journal.values()),
+                iid_pred91=list(iid_pred91.values()),
                 devices=gpu, active=sorted(active), saved=saved)
 
 
@@ -344,6 +358,10 @@ def project(ref, data):
             samples[n] = point
             precise_rounds.discard(n)
     evals = {e["round"]: e for e in history["evals"] if "no_search" in e or "no_search_ema" in e}
+    iid_by_round = {}
+    for rec in data.get("iid_pred91") or ():
+        if isinstance(rec, dict) and isinstance(rec.get("round"), int):
+            iid_by_round[rec["round"]] = rec
     rows = []
     completed = heart_wins = truncated = opt_updates_total = 0
     first_round = None
@@ -505,6 +523,48 @@ def project(ref, data):
                     row["v2/eval_ema_return"] = ev_ema["avg_reward"]
             if evals[n].get("shaping_scale") is not None:
                 row["v2/eval_shaping_scale"] = evals[n]["shaping_scale"]
+        iid = iid_by_round.get(n)
+        if isinstance(iid, dict):
+            iid_steps = iid.get("global_timesteps")
+            iid_games = iid.get("games")
+            if (isinstance(iid_steps, int) and not isinstance(iid_steps, bool)
+                    and iid_steps == row["global_timesteps"]
+                    and isinstance(iid_games, int) and not isinstance(iid_games, bool) and iid_games >= 1):
+                def _ok_metric(m):
+                    if not isinstance(m, dict):
+                        return False
+                    cnt, hits, mae = m.get("n"), m.get("hits"), m.get("mae")
+                    return (type(cnt) is int and cnt >= 1 and type(hits) is int and 0 <= hits <= cnt
+                            and type(mae) in (int, float) and math.isfinite(mae) and 0 <= mae < 100000)
+
+                wrote_any = False
+                for wt in ("raw", "ema"):
+                    sec = iid.get(wt)
+                    if not isinstance(sec, dict):
+                        continue
+                    for arm_key, pref in (("executed", ""), ("counterfactual", "cf_")):
+                        arm = sec.get(arm_key)
+                        if not isinstance(arm, dict):
+                            continue
+                        bm = arm.get("p_block")
+                        if _ok_metric(bm):
+                            if f"v2/rollout_block_{pref}n" not in row or row[f"v2/rollout_block_{pref}n"] == bm["n"]:
+                                row[f"v2/rollout_block_{pref}n"] = bm["n"]
+                                row[f"v2/rollout_block_{pref}{wt}_hits"] = bm["hits"]
+                                row[f"v2/rollout_block_{pref}{wt}_acc"] = bm["hits"] / bm["n"]
+                                row[f"v2/rollout_block_{pref}{wt}_mae"] = float(bm["mae"])
+                                wrote_any = True
+                        for tgt_key, short in (("p_hp", "php"), ("target_hp", "thp")):
+                            if arm_key == "counterfactual" and tgt_key == "p_hp":
+                                continue
+                            tm = arm.get(tgt_key)
+                            if _ok_metric(tm):
+                                if f"v2/rollout_pred91_{pref}{short}_n" not in row or row[f"v2/rollout_pred91_{pref}{short}_n"] == tm["n"]:
+                                    row[f"v2/rollout_pred91_{pref}{short}_n"] = tm["n"]
+                                    row[f"v2/rollout_pred91_{pref}{wt}_{short}_acc"] = tm["hits"] / tm["n"]
+                                    wrote_any = True
+                if wrote_any:
+                    row["v2/rollout_block_games"] = iid_games
         rows.append(row)
     branch_r = (first_round - 1) if (first_round is not None and first_round > 1) else 0
     first_row_steps = rows[0]["v2/sampling_rows"] if rows else steps

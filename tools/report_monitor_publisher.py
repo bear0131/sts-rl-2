@@ -1044,7 +1044,7 @@ def _detect_start_epoch_remote(host_alias: str, ssh_config: Path, python_bin: st
 
 
 def attach_block_samples(run: dict, samples: dict) -> None:
-    """Join CPU holdouts by exact run, round and global step, without filling gaps."""
+    """Join same-distribution (IID) independent rollout holdouts by exact run, round and global step."""
     if samples.get("run_id") != run.get("run_id") or not run.get("run_id"):
         return
     by_round = {r["rollout_round"]: r for r in run.get("rows", [])}
@@ -1052,44 +1052,31 @@ def attach_block_samples(run: dict, samples: dict) -> None:
         return type(x) is int and x >= lo
 
     def finite(x, hi=100000):
-        return type(x) in (float, int) and 0 <= x <= hi
+        return type(x) in (float, int) and math.isfinite(x) and 0 <= x <= hi
 
-    for group in ("rollout", "transfer"):
-        for item in samples.get(group, []):
-            row = by_round.get(item.get("round"))
-            if (row is None or not integer(item.get("steps"), 1)
-                    or row.get("global_timesteps") != item["steps"] or not integer(item.get("games"), 1)):
-                continue
-            tag = "v2/" + group + "_block_"
-            # No unchecked keys or opaque data from the archive reach the public response.
-            point = {tag + "games": item["games"]}
-            if group == "transfer":
-                for model in ("raw", "ema"):
-                    for name, high in (("acc", 1), ("mae", 100000)):
-                        k = model + "_" + name
-                        if finite(item.get(k), high):
-                            point[tag + k] = item[k]
-                if item["games"] == 32 and len(point) == 5:
-                    row.update(point)
-                continue
-            for prefix in ("", "cf_"):
-                n = item.get(prefix + "n")
-                if not integer(n, 1):
-                    break
-                point[tag + prefix + "n"] = n
-                for model in ("raw", "ema", "g1", "r7"):
-                    k = prefix + model + "_"
-                    h, e = item.get(k + "hits"), item.get(k + "mae")
-                    if integer(h) and h <= n and finite(e):
-                        point[tag + k + "hits"] = h
-                        point[tag + k + "acc"] = h / n
-                        point[tag + k + "mae"] = e
-            if not all(tag + key + "_acc" in point for key in ("raw", "ema", "cf_raw", "cf_ema")):
-                continue
-            for name in ("fnp", "barricade"):
-                if integer(item.get(name)) and item[name] <= item["n"]:
-                    point[tag + name + "_rate"] = item[name] / item["n"]
-            row.update(point)
+    for item in samples.get("rollout", []):
+        row = by_round.get(item.get("round"))
+        if (row is None or (row.get("v2/rollout_block_games") or 0) > 0
+                or not integer(item.get("steps"), 1)
+                or row.get("global_timesteps") != item["steps"] or not integer(item.get("games"), 1)):
+            continue
+        tag = "v2/rollout_block_"
+        point = {tag + "games": item["games"]}
+        for prefix in ("", "cf_"):
+            n = item.get(prefix + "n")
+            if not integer(n, 1):
+                break
+            point[tag + prefix + "n"] = n
+            for model in ("raw", "ema"):
+                k = prefix + model + "_"
+                h, e = item.get(k + "hits"), item.get(k + "mae")
+                if integer(h) and h <= n and finite(e):
+                    point[tag + k + "hits"] = h
+                    point[tag + k + "acc"] = h / n
+                    point[tag + k + "mae"] = e
+        if not all(tag + key + "_acc" in point for key in ("raw", "ema", "cf_raw", "cf_ema")):
+            continue
+        row.update(point)
 
 
 def fetch_beijing_run(
@@ -2223,7 +2210,6 @@ def _is_special_eval_or_inv_row(row: dict) -> bool:
         or (row.get("v2/eval_adaptive_games") or 0) > 0
         or (row.get("v2/inventory_slots") or 0) > 0
         or (row.get("v2/rollout_block_games") or 0) > 0
-        or (row.get("v2/transfer_block_games") or 0) > 0
     )
 
 

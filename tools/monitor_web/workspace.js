@@ -19,7 +19,7 @@ const workspace = (() => {
   const navLink = () => document.querySelector('header a[href^="/trajectories"]');
 
   function category([title, keys]) {
-    if (['v2/rollout_block_', 'v2/transfer_block_', 'v2/stage2_pred91_'].some(key=>keys[0].startsWith(key))) return 'prediction';
+    if (['v2/rollout_block_', 'v2/rollout_pred91_', 'v2/stage2_pred91_'].some(key=>keys[0].startsWith(key))) return 'prediction';
     if (keys[0].startsWith('v2/eval_')) return 'eval';
     if (keys[0].startsWith('v2/inventory_')) return 'inventory';
     if (/耗时|速度|吞吐量|显存|用时|运行保护|实战动作与采样行/.test(title)) return 'system';
@@ -97,11 +97,13 @@ const workspace = (() => {
     if (group==='prediction' && visible) {
       const latest = state.rows.findLast(r=>r['v2/rollout_block_games'] > 0);
       if (latest) {
-        const field = name => latest['v2/rollout_block_'+name].toLocaleString('zh-CN');
-        hint = 'R'+latest.rollout_round+' · RAW 按训练策略独立采样 '+field('games')+' 局（CPU FP32）。格挡变化 '+field('n')+
-          ' 行，RAW 命中 '+field('raw_hits')+'，EMA 命中 '+field('ema_hits')+'。未打手牌另计 '+field('cf_n')+' 行。';
+        const f = name => latest['v2/rollout_block_'+name].toLocaleString('zh-CN');
+        const pct = name => Number.isFinite(latest['v2/rollout_block_'+name]) ? (100*latest['v2/rollout_block_'+name]).toFixed(2)+'%' : '—';
+        hint = '独立测试准确率（同分布新局）· R'+latest.rollout_round+'：冻结当前训练采样策略跑 '+f('games')+' 局未见新局（FP32，变化样本口径）。执行动作格挡变化 '+f('n')+
+          ' 行（RAW '+f('raw_hits')+'/'+f('n')+'='+pct('raw_acc')+' · EMA '+f('ema_hits')+'/'+f('n')+'='+pct('ema_acc')+'）；未打出手牌反事实格挡变化 '+f('cf_n')+
+          ' 行（RAW '+f('cf_raw_hits')+'/'+f('cf_n')+'='+pct('cf_raw_acc')+' · EMA '+f('cf_ema_hits')+'/'+f('cf_n')+'='+pct('cf_ema_acc')+'）。与下方「训练时准确率（训练批）」严格分列。';
       } else {
-        hint = '当前训练尚无独立新局记录。训练批和跨策略测试分别展示。';
+        hint = '独立测试准确率（同分布新局）：当前所选训练尚未测出同分布新局结果（未测），严禁用训练批或旧线数据代替。下方仅展示「训练时准确率（训练批）」。';
       }
     }
     $('section-note').textContent = !queryActive() ? hint : '';

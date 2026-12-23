@@ -8,7 +8,7 @@ specs.splice(2, 0,
   ['训练 · 每局回报', ['v2/mean_return'], ['本轮全部结束局的平均累计奖励'], false],
   ['训练 · 本轮碎心次数（1楼起 vs 中途池 vs 合计）', ['v2/stage2_total_ep_hw', 'training_wins', 'v2/stage2_mid_ep_hw'], ['合计碎心', '1楼起完整局', '中途池'], false],
   ['累计结束局数', ['v2/completed_total'], ['含截断局'], false],
-  ['冻结评测 · 每局回报', ['v2/eval_return'], ['零搜索'], false],
+  ['冻结评测 (RAW) · 每局回报', ['v2/eval_return'], ['RAW 零搜索'], false],
   ['冻结评测（带搜索 / WMT）· 各幕通关率与碎心率', ['v2/eval_search_act1_clears_rate', 'v2/eval_search_act2_clears_rate', 'v2/eval_search_act3_clears_rate', 'v2/eval_search_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
   ['冻结评测（带搜索 / WMT）· 楼层与回报', ['v2/eval_search_floor', 'v2/eval_search_return'], ['平均楼层', '每局回报'], false],
   ['冻结评测（自适应搜索）· 各幕通关率与碎心率', ['v2/eval_adaptive_act1_clears_rate', 'v2/eval_adaptive_act2_clears_rate', 'v2/eval_adaptive_act3_clears_rate', 'v2/eval_adaptive_heart_wins_rate'], ['第一幕', '第二幕', '第三幕', '碎心'], true],
@@ -56,16 +56,14 @@ specs.splice(2, 0,
   ['估值误差', ['v2/stage2_val_mae','v2/stage2_val_bias'], ['平均绝对误差','平均偏差'], false],
   ['策略熵系数', ['v2/stage2_ent_coef'], ['训练系数'], false],
   ['纯 PPO 梯度范数与裁剪', ['v2/stage2_grad_norm', 'v2/stage2_adam_grad_norm', 'v2/stage2_muon_grad_norm', 'v2/stage2_grad_clip_frac'], ['总范数', 'Adam', 'Muon', '裁剪触发率'], false],
-  ['独立新局 · 执行动作格挡变化精确率', ['v2/rollout_block_raw_acc','v2/rollout_block_ema_acc','v2/rollout_block_g1_acc','v2/rollout_block_r7_acc'], ['RAW','EMA','纯预测 G1','纯预测 R7'], true],
-  ['独立新局 · 执行动作格挡变化 MAE', ['v2/rollout_block_raw_mae','v2/rollout_block_ema_mae','v2/rollout_block_g1_mae','v2/rollout_block_r7_mae'], ['RAW','EMA','纯预测 G1','纯预测 R7'], false],
-  ['独立新局 · 未打手牌反事实格挡变化精确率', ['v2/rollout_block_cf_raw_acc','v2/rollout_block_cf_ema_acc','v2/rollout_block_cf_g1_acc','v2/rollout_block_cf_r7_acc'], ['RAW','EMA','纯预测 G1','纯预测 R7'], true],
-  ['独立新局 · 未打手牌反事实格挡变化 MAE', ['v2/rollout_block_cf_raw_mae','v2/rollout_block_cf_ema_mae','v2/rollout_block_cf_g1_mae','v2/rollout_block_cf_r7_mae'], ['RAW','EMA','纯预测 G1','纯预测 R7'], false],
-  ['独立新局 · 格挡变化行数', ['v2/rollout_block_n','v2/rollout_block_cf_n'], ['执行动作','未打手牌反事实'], false],
-  ['独立新局 · 执行动作格挡变化行的状态占比', ['v2/rollout_block_fnp_rate','v2/rollout_block_barricade_rate'], ['无惧疼痛','壁垒'], true],
-  ['跨策略 · R16380 贪心 32 局格挡变化精确率', ['v2/transfer_block_raw_acc','v2/transfer_block_ema_acc'], ['RAW · BF16','EMA · BF16'], true],
-  ['跨策略 · R16380 贪心 32 局格挡变化 MAE', ['v2/transfer_block_raw_mae','v2/transfer_block_ema_mae'], ['RAW · BF16','EMA · BF16'], false],
-  ['训练批 · 91 项战斗预测与未打出手牌反事实 · 精确率', ['v2/stage2_pred91_blk_acc', 'v2/stage2_pred91_hp_acc', 'v2/stage2_pred91_cf_blk_acc', 'v2/stage2_pred91_cf_thp_acc'], ['执行格挡', '执行血量', '未打出手牌格挡', '未打出手牌目标血'], true],
-  ['训练批 · 91 项战斗预测与未打出手牌反事实 · Loss', ['v2/stage2_pred91_loss', 'v2/stage2_pred91_cf_loss'], ['执行动作 Loss', '未打出手牌 CF Loss'], false],
+  ['独立测试准确率（同分布新局）· 执行动作格挡变化', ['v2/rollout_block_raw_acc','v2/rollout_block_ema_acc'], ['RAW · 同分布新局','EMA · 同分布新局'], true],
+  ['独立测试准确率（同分布新局）· 未打出手牌反事实格挡变化', ['v2/rollout_block_cf_raw_acc','v2/rollout_block_cf_ema_acc'], ['RAW · 同分布新局','EMA · 同分布新局'], true],
+  ['独立测试准确率（同分布新局）· 血量与目标血变化（执行 vs 未打出手牌）', ['v2/rollout_pred91_raw_php_acc','v2/rollout_pred91_ema_php_acc','v2/rollout_pred91_raw_thp_acc','v2/rollout_pred91_ema_thp_acc','v2/rollout_pred91_cf_raw_thp_acc','v2/rollout_pred91_cf_ema_thp_acc'], ['RAW 执行血量','EMA 执行血量','RAW 执行目标血','EMA 执行目标血','RAW 未出牌目标血','EMA 未出牌目标血'], true],
+  ['独立测试误差（同分布新局）· 格挡变化 MAE（执行 vs 未打出手牌）', ['v2/rollout_block_raw_mae','v2/rollout_block_ema_mae','v2/rollout_block_cf_raw_mae','v2/rollout_block_cf_ema_mae'], ['RAW 执行动作','EMA 执行动作','RAW 未打出手牌','EMA 未打出手牌'], false],
+  ['独立测试样本量（同分布新局）· 格挡变化行数', ['v2/rollout_block_n','v2/rollout_block_cf_n'], ['执行动作变化行','未打出手牌变化行'], false],
+  ['训练时准确率（训练批）· 执行动作变化样本', ['v2/stage2_pred91_blk_acc', 'v2/stage2_pred91_hp_acc'], ['执行格挡变化（训练批）', '执行血量变化（训练批）'], true],
+  ['训练时准确率（训练批）· 未打出手牌反事实变化样本', ['v2/stage2_pred91_cf_blk_acc', 'v2/stage2_pred91_cf_thp_acc'], ['未打出手牌格挡变化（训练批）', '未打出手牌目标血变化（训练批）'], true],
+  ['训练时损失（训练批）· 91 项执行动作 vs 未打出手牌反事实 Loss', ['v2/stage2_pred91_loss', 'v2/stage2_pred91_cf_loss'], ['执行动作 Loss（训练批）', '未打出手牌 CF Loss（训练批）'], false],
   ['纯 PPO 学习率', ['v2/stage2_lr','v2/stage2_muon_lr'], ['AdamW','Muon'], false],
   ['Wave-WMT 控制器损失与熵', ['v2/wmt_pg_loss', 'v2/wmt_vf_loss', 'v2/wmt_qf_loss', 'v2/wmt_ent'], ['策略(per-root)', '价值(per-wave)', 'Q_tree', '策略熵'], false],
   ['Wave-WMT 搜索树统计', ['v2/wmt_nodes', 'v2/wmt_waves', 'v2/wmt_pct_zero', 'v2/wmt_flip_pct'], ['平均节点', '平均波次', '零搜索率(%)', '改判率(%)'], false],
@@ -105,7 +103,7 @@ if (typeof plot === 'function') {
     if (spec[1][0] === 'rollout_sec') {
       sets = sets.filter(run => !run.rows.some(row => row['v2/stage2']));
     }
-    if (spec[1][0].startsWith('v2/rollout_block_') || spec[1][0].startsWith('v2/transfer_block_')) {
+    if (spec[1][0].startsWith('v2/rollout_block_') || spec[1][0].startsWith('v2/rollout_pred91_')) {
       sets = sets.map(run => ({...run, rows:run.rows.filter(row=>spec[1].some(k=>Number.isFinite(row[k])))}));
     } else if (spec[1][0].startsWith('v2/inventory_')) {
       sets = sets.map(run => ({...run, rows:run.rows.filter(row => row['v2/inventory_slots'] > 0)}));
@@ -143,6 +141,11 @@ if (typeof plot === 'function') {
         svg.previousElementSibling.textContent = message;
         return;
       }
+    }
+    if (i >= 0 && !sets.some(run => run.rows.some(row => spec[1].some(k => Number.isFinite(row[k]))))) {
+      const emptySvg = document.getElementById('chart' + i);
+      if (emptySvg?.parentElement) emptySvg.parentElement.hidden = true;
+      return;
     }
     return plotTrainingRows(i, sets, spec);
   };
