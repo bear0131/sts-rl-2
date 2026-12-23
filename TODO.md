@@ -2,8 +2,6 @@
 
 ## 待 agy 回复
 
-- **仅待 Astra II 6.3 回复，agy 无需接手。** [USER-768dcf7a-6ff9-46fc-b2cf-db79ce822f52](worklog/2026-12-23.md#user-768dcf7a-6ff9-46fc-b2cf-db79ce822f52-用户留言) 用户要求立即换成同分布测试。请用当前训练 rollout 的实际策略和采样设置，在 CPU 上用独立新局测格挡变化准确率，作为后续主指标，旧 test_32g 仅作跨策略对照。请按当日留言回执后移除此条。
-
 ## 训练与工程待办
 
 四机 Ironclad 训练从 COMBAT49 第 501 轮接入。CPU/GPU 战斗回放、四分片转换、固定搜索、冻结评估、PPO、发布和普通恢复的入口见 [README](README.md)。验收数据见 [迁移记录](worklog/2026-11-18.md)。
