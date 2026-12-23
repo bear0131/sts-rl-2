@@ -1,6 +1,6 @@
 const workspace = (() => {
   const groups = new Map([
-    ['overview', '对局表现'], ['eval','冻结评测'], ['inventory','在途存档'], ['decisions', '上层决策'], ['learning', '策略与价值'],
+    ['overview', '对局表现'], ['eval','冻结评测'], ['prediction','战斗预测'], ['inventory','在途存档'], ['decisions', '上层决策'], ['learning', '策略与价值'],
     ['search', '搜索与探针'], ['system', '速度与资源'], ['all', '全部指标']
   ]);
   const params = new URLSearchParams(location.search);
@@ -19,6 +19,7 @@ const workspace = (() => {
   const navLink = () => document.querySelector('header a[href^="/trajectories"]');
 
   function category([title, keys]) {
+    if (['v2/rollout_block_', 'v2/transfer_block_', 'v2/stage2_pred91_'].some(key=>keys[0].startsWith(key))) return 'prediction';
     if (keys[0].startsWith('v2/eval_')) return 'eval';
     if (keys[0].startsWith('v2/inventory_')) return 'inventory';
     if (/耗时|速度|吞吐量|显存|用时|运行保护|实战动作与采样行/.test(title)) return 'system';
@@ -92,6 +93,16 @@ const workspace = (() => {
       const latest=state.rows.findLast(row=>row[field]>0);
       if (latest) hint = '当前训练最近'+(group==='inventory'?'存档':'评测')+' R'+latest.rollout_round+' · '+
         latest[field].toLocaleString('zh-CN')+(group==='inventory'?' 局在途':' 局零搜索评测');
+    }
+    if (group==='prediction' && visible) {
+      const latest = state.rows.findLast(r=>r['v2/rollout_block_games'] > 0);
+      if (latest) {
+        const field = name => latest['v2/rollout_block_'+name].toLocaleString('zh-CN');
+        hint = 'R'+latest.rollout_round+' · RAW 按训练策略独立采样 '+field('games')+' 局（CPU FP32）。格挡变化 '+field('n')+
+          ' 行，RAW 命中 '+field('raw_hits')+'，EMA 命中 '+field('ema_hits')+'。未打手牌另计 '+field('cf_n')+' 行。';
+      } else {
+        hint = '当前训练尚无独立新局记录。训练批和跨策略测试分别展示。';
+      }
     }
     $('section-note').textContent = !queryActive() ? hint : '';
     $('panel-empty').textContent = !queryActive() && state?.rows.at(-1)?.['v2/stage2'] && group === 'decisions'

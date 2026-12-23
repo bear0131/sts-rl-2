@@ -60,6 +60,7 @@ DEFAULT_BEIJING_RUNS = (
         "run_aliases": ["autoresearch_ironclad_v51_pred91_cf"],
         "default_peer": "autoresearch_astra_v2_18m_b256",
         "rolling_latest": True,
+        "block_samples": True,
         # Keep the immutable output path of the active trainer for /proc and history checks.
         "source_run_id": "ironclad_v51_pred91_cf",
         "directory": "/root/autoresearch_runs/ironclad_v51_pred91_cf",
@@ -1029,6 +1030,55 @@ def _detect_start_epoch_remote(host_alias: str, ssh_config: Path, python_bin: st
     return json.loads(proc.stdout)
 
 
+def attach_block_samples(run: dict, samples: dict) -> None:
+    """Join CPU holdouts by exact run, round and global step, without filling gaps."""
+    if samples.get("run_id") != run.get("run_id") or not run.get("run_id"):
+        return
+    by_round = {r["rollout_round"]: r for r in run.get("rows", [])}
+    def integer(x, lo=0):
+        return type(x) is int and x >= lo
+
+    def finite(x, hi=100000):
+        return type(x) in (float, int) and 0 <= x <= hi
+
+    for group in ("rollout", "transfer"):
+        for item in samples.get(group, []):
+            row = by_round.get(item.get("round"))
+            if (row is None or not integer(item.get("steps"), 1)
+                    or row.get("global_timesteps") != item["steps"] or not integer(item.get("games"), 1)):
+                continue
+            tag = "v2/" + group + "_block_"
+            # No unchecked keys or opaque data from the archive reach the public response.
+            point = {tag + "games": item["games"]}
+            if group == "transfer":
+                for model in ("raw", "ema"):
+                    for name, high in (("acc", 1), ("mae", 100000)):
+                        k = model + "_" + name
+                        if finite(item.get(k), high):
+                            point[tag + k] = item[k]
+                if item["games"] == 32 and len(point) == 5:
+                    row.update(point)
+                continue
+            for prefix in ("", "cf_"):
+                n = item.get(prefix + "n")
+                if not integer(n, 1):
+                    break
+                point[tag + prefix + "n"] = n
+                for model in ("raw", "ema", "g1", "r7"):
+                    k = prefix + model + "_"
+                    h, e = item.get(k + "hits"), item.get(k + "mae")
+                    if integer(h) and h <= n and finite(e):
+                        point[tag + k + "hits"] = h
+                        point[tag + k + "acc"] = h / n
+                        point[tag + k + "mae"] = e
+            if not all(tag + key + "_acc" in point for key in ("raw", "ema", "cf_raw", "cf_ema")):
+                continue
+            for name in ("fnp", "barricade"):
+                if integer(item.get(name)) and item[name] <= item["n"]:
+                    point[tag + name + "_rate"] = item[name] / item["n"]
+            row.update(point)
+
+
 def fetch_beijing_run(
     run_spec: dict,
     *,
@@ -1061,6 +1111,10 @@ def fetch_beijing_run(
     if "source_run_id" in run_spec:
         ref["source_run_id"] = run_spec["source_run_id"]
     projected = project(ref, raw)
+    if run_spec.get("block_samples"):
+        sample_file = Path(__file__).resolve().parents[1] / "research/monitor-8773/ironclad-block-samples.json"
+        if sample_file.is_file():
+            attach_block_samples(projected, json.loads(sample_file.read_text(encoding="utf8")))
     alive_flags = [bool(r.get("alive")) for r in projected.get("ranks", [])]
     is_running = bool(alive_flags) and any(alive_flags)
     activity = {
@@ -2155,6 +2209,8 @@ def _is_special_eval_or_inv_row(row: dict) -> bool:
         or (row.get("v2/eval_search_games") or 0) > 0
         or (row.get("v2/eval_adaptive_games") or 0) > 0
         or (row.get("v2/inventory_slots") or 0) > 0
+        or (row.get("v2/rollout_block_games") or 0) > 0
+        or (row.get("v2/transfer_block_games") or 0) > 0
     )
 
 
