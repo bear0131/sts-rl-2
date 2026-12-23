@@ -100,6 +100,31 @@
       "cf_g1_mae": 0.128601,
       "cf_r7_hits": 7709,
       "cf_r7_mae": 0.08957
+    },
+    {
+      "round": 4080,
+      "steps": 692060160,
+      "games": 32,
+      "n": 4827,
+      "fnp": 216,
+      "barricade": 47,
+      "raw_hits": 3385,
+      "raw_mae": 0.800766,
+      "ema_hits": 3587,
+      "ema_mae": 0.743938,
+      "g1_hits": 4686,
+      "g1_mae": 0.132553,
+      "r7_hits": 4710,
+      "r7_mae": 0.140552,
+      "cf_n": 3716,
+      "cf_raw_hits": 2369,
+      "cf_raw_mae": 0.703816,
+      "cf_ema_hits": 2588,
+      "cf_ema_mae": 0.634624,
+      "cf_g1_hits": 3602,
+      "cf_g1_mae": 0.140691,
+      "cf_r7_hits": 3633,
+      "cf_r7_mae": 0.080209
     }
   ],
   "transfer": [
@@ -255,6 +280,15 @@
       "raw_mae": 3.804,
       "ema_acc": 0.4238,
       "ema_mae": 3.808
+    },
+    {
+      "round": 4080,
+      "steps": 692060160,
+      "games": 32,
+      "raw_acc": 0.4046,
+      "raw_mae": 3.74,
+      "ema_acc": 0.4184,
+      "ema_mae": 3.671
     }
   ]
 }
