@@ -200,11 +200,10 @@ def read_previous(root):
     return {run["run_id"]: run for run in runs}, inv
 
 def _strip_stitched_prefixes(runs: list[dict], specs: tuple[dict, ...]) -> list[dict]:
-    """Store un-stitched per-run rows in history-cache to eliminate quadratic multi-hop duplication on disk."""
+    """Replace entries in the owned list as we un-stitch them, releasing each expanded run."""
     parent_map = {str(s["run_id"]): str(s["parent_run_id"]) for s in specs if s.get("run_id") and s.get("parent_run_id")}
     present_ids = {str(r.get("run_id") or "") for r in runs}
-    out = []
-    for run in runs:
+    for i, run in enumerate(runs):
         rid = str(run.get("run_id") or "")
         br = int(run.get("branch_round") or 0)
         rows = run.get("rows") or []
@@ -221,10 +220,10 @@ def _strip_stitched_prefixes(runs: list[dict], specs: tuple[dict, ...]) -> list[
                             nr[ck] = max(0, int(nr[ck]) - int(base_row[ck]))
                 own.append(nr)
             if own:
-                out.append({**run, "rows": own})
+                runs[i] = {**run, "rows": own}
                 continue
-        out.append({**run, "rows": [monitor.compact_row_values(r) for r in rows]})
-    return out
+        runs[i] = {**run, "rows": [monitor.compact_row_values(r) for r in rows]}
+    return runs
 
 
 def refresh(*, live=False, changed_inventories=None, peak_lock=None):
@@ -350,9 +349,10 @@ def refresh(*, live=False, changed_inventories=None, peak_lock=None):
         if peak_lock is not None:
             fcntl.flock(peak_lock, fcntl.LOCK_EX)
         projected = monitor.reconcile_live_and_archived(projected, monitor.load_archived_runs())
+    del previous
     projected = monitor.stitch_branch_lineage(projected, specs)
     catalog = monitor.load_history_catalog(available_runs=projected)
-    curves = monitor.build_public_bundle(projected, available, history_catalog=catalog)
+    curves = monitor.build_public_bundle(projected, available, history_catalog=catalog, consume_rows=True)
     return curves, available
 
 
@@ -426,7 +426,7 @@ def publish(args, peak_lock):
         live_changed_invs = {} if args.live else None
         curves, inventories = refresh(live=args.live, changed_inventories=live_changed_invs, peak_lock=peak_lock)
     collected = time.monotonic()
-    slim_curves, run_curves = monitor.split_public_curves_bundle(curves)
+    slim_curves, run_curves = monitor.split_public_curves_bundle(curves, retain_run_curves=not args.live)
     raw = None
     uploaded_rc = 0
     if args.live:
@@ -450,11 +450,11 @@ def publish(args, peak_lock):
                     {k: v for k, v in curves.items() if k not in ("comparisons", "history_catalog", "default_monitor_run")},
                     *curves.get("comparisons", []),
                 ]
-                unstitched = _strip_stitched_prefixes(cache_runs, monitor.DEFAULT_BEIJING_RUNS)
                 catalog = curves.get("history_catalog")
-                del cache_runs, curves
-                cache_bundle = monitor.build_public_bundle(unstitched, inventories, history_catalog=catalog)
-                del unstitched
+                del curves
+                _strip_stitched_prefixes(cache_runs, monitor.DEFAULT_BEIJING_RUNS)
+                cache_bundle = monitor.build_public_bundle(cache_runs, inventories, history_catalog=catalog, consume_rows=True)
+                del cache_runs
                 monitor.write_bundle_atomic(HISTORY, cache_bundle, inventories)
                 write_run_curves_atomic(STATE, run_curves)
             else:

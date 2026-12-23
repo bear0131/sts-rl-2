@@ -2295,6 +2295,7 @@ def split_public_curves_bundle(
     max_dense: int = 480,
     tail_full: int = 120,
     defer_threshold: int = 8,
+    retain_run_curves: bool = True,
 ) -> tuple[dict, dict[str, dict]]:
     """Build a slim primary-first curves index plus per-run compacted curve payloads.
 
@@ -2317,15 +2318,16 @@ def split_public_curves_bundle(
             allow_nan=False,
         ).encode("utf-8")
         rows_rev = hashlib.sha256(stable_bytes).hexdigest()[:12]
-        run_curves[rid] = {
-            "run_id": rid,
-            "updated_at": updated_at,
-            "branch_round": br,
-            "branch_step": int(run.get("branch_step") or 0),
-            "row_count": len(orig_rows),
-            "rows_rev": rows_rev,
-            "rows": compacted,
-        }
+        if retain_run_curves:
+            run_curves[rid] = {
+                "run_id": rid,
+                "updated_at": updated_at,
+                "branch_round": br,
+                "branch_step": int(run.get("branch_step") or 0),
+                "row_count": len(orig_rows),
+                "rows_rev": rows_rev,
+                "rows": compacted,
+            }
         out = {k: v for k, v in run.items() if k not in ("rows", "comparisons")}
         out["row_count"] = len(orig_rows)
         out["rows_rev"] = rows_rev
@@ -2365,8 +2367,14 @@ def build_public_bundle(
     runs: list[dict],
     inventories: dict[str, dict] | None = None,
     history_catalog: list[dict] | None = None,
+    *,
+    consume_rows: bool = False,
 ) -> dict:
-    """Assemble the top-level 8773-compatible curves payload from projected runs."""
+    """Assemble the top-level 8773-compatible curves payload from projected runs.
+
+    A publisher owning the input can replace rows as it sanitizes them,
+    avoiding a second full copy of every expanded experiment.
+    """
     inventories = inventories or {}
     enriched = []
     # History may still contain a previous public ID during a live rename.
@@ -2387,7 +2395,23 @@ def build_public_bundle(
     if history_catalog is not None:
         payload["history_catalog"] = history_catalog
     payload["updated_at"] = time.time()
-    return sanitize_public_payload(payload)
+    if not consume_rows:
+        return sanitize_public_payload(payload)
+    # The top-level dicts are shallow copies. Preserve key order and apply
+    # the same sanitizer to every value, including non-row metadata.
+    all_runs = [payload, *comparisons]
+    owned = []
+    for i, run in enumerate(all_runs):
+        if isinstance(run.get("rows"), list):
+            owned.append((i, run["rows"]))
+            run["rows"] = None
+    public = sanitize_public_payload(payload)
+    clean_runs = [public, *public["comparisons"]]
+    for i, rows in owned:
+        for j, row in enumerate(rows):
+            rows[j] = sanitize_public_payload(row)
+        clean_runs[i]["rows"] = rows
+    return public
 
 
 def collect_live_bundle(
@@ -2444,7 +2468,10 @@ def write_bundle_atomic(out_dir: Path, curves: dict, inventories: dict[str, dict
 
     def _atomic_write(path: Path, data: dict) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        # Stream the large history snapshot. Escaped Unicode also keeps
+        # Python's JSON input buffer at one byte per character on reload.
+        with tmp.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         os.replace(tmp, path)
 
     for run_id, inv in inventories.items():

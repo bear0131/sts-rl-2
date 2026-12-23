@@ -22,6 +22,29 @@ from tools.report_monitor_publisher import (
 
 
 class TestReportMonitorPublisher(unittest.TestCase):
+    def test_owned_rows_preserve_sanitized_output_and_live_revisions(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from tools.report_monitor_publisher import split_public_curves_bundle
+
+        runs = [
+            dict(run_id=rid, label="中文", training_start_bjt=rid, directory="/tmp/internal",
+                 rows=[{"rollout_round": i, "bad": float("nan"), "poll_error": "x",
+                        "detail": {"python": "internal", "file": "/root/private"}}
+                       for i in range(1, 21)])
+            for rid in ("a", "b")
+        ]
+        with patch("tools.report_monitor_publisher.time.time", return_value=1):
+            expected = build_public_bundle(deepcopy(runs))
+            owned = build_public_bundle(runs, consume_rows=True)
+        self.assertEqual(json.dumps(owned, allow_nan=False), json.dumps(expected, allow_nan=False))
+        slim, all_runs = split_public_curves_bundle(expected)
+        self.assertEqual(len(all_runs), 2)
+        self.assertEqual(split_public_curves_bundle(owned, retain_run_curves=False), (slim, {}))
+        with tempfile.TemporaryDirectory() as tmp:
+            write_bundle_atomic(Path(tmp), owned, {})
+            self.assertEqual(json.loads((Path(tmp) / "curves.json").read_bytes()), expected)
+
     def test_alias_in_previous_cache_is_not_a_second_run(self):
         old = dict(run_id="old", training_start_bjt="2026-12-24", rows=[{}])
         named = dict(run_id="named", run_aliases=["old"], default_peer="baseline", rows=[{}])
