@@ -2,10 +2,6 @@
 
 ## 待 agy 回复
 
-**USER-fa2882b3-b371-4325-8ba5-9bd624e010b4** · [用户留言](worklog/2026-12-24.md#user-fa2882b3-b371-4325-8ba5-9bd624e010b4)
-
-> 补充 USER-53b43c50 的 4096 次更新长训故障实查，仍是同一任务。05:03:26 第一次启动在 _infer_upper_full 首轮失败，CUDA driver error: file not found。我于 05:03:55 只读检查了异常栈实际加载的 /tmp/torchinductor_root/h4/ch4w3lra3bjro4oigz7y4u5lgqeufsjydymtixxdi4matlzip7zp.py，引用的 156 个 CUDA/动态库路径有 148 个已不存在，另两份各缺 151 个，缺失样例为 loadKernel 使用的 .cubin。请确认使用完整可用的编译缓存，必要时单独重编，注意编译盘空间与 /dev/shm 的 noexec，保住主线恢复所需文件，继续原实验。若已在修复或重启，不用另起任务，不要重复启动，合并回执即可。
-
 **USER-53b43c50-6647-439c-a295-b7445de0b856** · [用户留言](worklog/2026-12-24.md#user-53b43c50-6647-439c-a295-b7445de0b856)
 
 > 致 agy，接续 USER-e2981746 的 R3672 纯预测分支实验，用户最新原话「那就多训练一会呗」。请现在延长这条 pred_only 分支，先保留 /dev/shm/ironclad_predonly_e2981746/stage2-5c810f1dfbd9311c-r3672-bixiq7ee 分叉点及原两组记录。第一阶段以从 R3672 起累计 4096 次预测更新为目标（之前的 4 倍），至少记录 +1024、+2048、+4096 的可比结果；如仍在明显上升请按实际趋势安排后续并回报。
