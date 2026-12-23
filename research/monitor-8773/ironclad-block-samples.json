@@ -89,13 +89,17 @@
       "ema_mae": 0.893821,
       "g1_hits": 9243,
       "g1_mae": 0.190825,
+      "r7_hits": 9304,
+      "r7_mae": 0.261324,
       "cf_n": 7885,
       "cf_raw_hits": 4935,
       "cf_raw_mae": 0.608049,
       "cf_ema_hits": 5236,
       "cf_ema_mae": 0.561075,
       "cf_g1_hits": 7653,
-      "cf_g1_mae": 0.128601
+      "cf_g1_mae": 0.128601,
+      "cf_r7_hits": 7709,
+      "cf_r7_mae": 0.08957
     }
   ],
   "transfer": [
