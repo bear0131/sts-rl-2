@@ -53,19 +53,32 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _ABS_PATH_RE = re.compile(r"(?:/root|/home|/Users|/opt|/etc|/var|/tmp)/[^\s'\",;)}\]]+")
 _SSH_CMD_RE = re.compile(r"(?i)\b(?:ssh(?:pass)?|scp|sftp)\s+[^\n]*(?:@|\s-[piF]\s)")
 
-# Default Beijing Stage 2 runs (ironclad_pred91cf_w0p003_u16_20261223 primary vs astra_v2_18m_b128->b256 continuous mainline + historical comparisons)
+# Default Beijing Stage 2 runs (ironclad_pred91cf_w0p034_u16_20261223 primary vs ironclad_pred91cf_w0p003_u16_20261223 & astra_v2_18m_b128->b256 continuous mainline + historical comparisons)
 DEFAULT_BEIJING_RUNS = (
+    {
+        "run_id": "autoresearch_ironclad_pred91cf_w0p034_u16_20261223",
+        "default_peer": "autoresearch_ironclad_pred91cf_w0p003_u16_20261223",
+        "rolling_latest": True,
+        "source_run_id": "ironclad_pred91cf_w0p034_u16_20261223",
+        "directory": "/root/autoresearch_runs/ironclad_pred91cf_w0p034_u16_20261223",
+        "label": "北京铁甲战士 · 91 项预测与反事实 · 2026-12-23（25.03M，权重 0.034，每轮 16 更，一楼开局）",
+        "short_name": "北京铁甲战士 91+CF · 0.034 · 16 更 · 2026-12-23",
+        "ascension": 20,
+        "python": "/root/miniconda3/bin/python",
+        "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
+        "native_preload": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+    },
     {
         "run_id": "autoresearch_ironclad_pred91cf_w0p003_u16_20261223",
         "run_aliases": ["autoresearch_ironclad_v51_pred91_cf"],
         "default_peer": "autoresearch_astra_v2_18m_b256",
         "rolling_latest": True,
         "block_samples": True,
-        # Keep the immutable output path of the active trainer for /proc and history checks.
+        # Keep the immutable output path of the preserved 0.003 control run for /proc and history checks.
         "source_run_id": "ironclad_v51_pred91_cf",
         "directory": "/root/autoresearch_runs/ironclad_v51_pred91_cf",
-        "label": "北京铁甲战士 · 91 项预测与反事实 · 2026-12-23（25.03M，权重 0.003，每轮 16 更，一楼开局）",
-        "short_name": "北京铁甲战士 91+CF · 0.003 · 16 更 · 2026-12-23",
+        "label": "北京铁甲战士 · 91 项预测与反事实 · 2026-12-23（25.03M，权重 0.003 对照，停训保全 R6304 / 1.275B）",
+        "short_name": "北京铁甲战士 91+CF · 0.003 [对照 R6304]",
         "ascension": 20,
         "python": "/root/miniconda3/bin/python",
         "native_dir": "/root/autoresearch_runs/astra_v2_wave2_lib/sim_audit_20261219",
