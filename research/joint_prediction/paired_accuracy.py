@@ -4,7 +4,10 @@ One panel NPZ contains first_seed, games, truncations and {ex,cf}_{cur,nxt,mask,
 game_id}. Each model supplies one NPZ per panel/arm with pred [rows,fields],
 names [fields], panel_sha, model_sha and arm. Name files <panel stem>_<arm>_
 <model>_<precision>.npz. SHA-256 is over the original unmodified panel file.
-Only the observed current value is used to select changed rows for reporting.
+Changed rows compare rounded current and next values under their validity mask.
+The default requires an exact rounded integer. With a tolerance the bound is
+inclusive, applied after rounding to nearest (ties to even), or before rounding
+the prediction with --raw-error. MAE and bias always use original predictions.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 
-def count_games(cur, nxt, mask, game_id, games, names, a, b):
+def count_games(cur, nxt, mask, game_id, games, names, a, b, *, tolerance=0, raw_error=False):
     """Per-game sufficient statistics for paired micro accuracies and error."""
     if (not isinstance(games, (int, np.integer)) or games <= 0
             or cur.shape != (len(game_id), len(names)) or len(set(names)) != len(names)
@@ -30,7 +33,14 @@ def count_games(cur, nxt, mask, game_id, games, names, a, b):
     c, y = np.rint(cur), np.rint(nxt)
     changed = mask & (c != y)
     same = mask & ~changed
-    aa, bb = np.rint(a) == y, np.rint(b) == y
+    if not np.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("Tolerance must be finite and nonnegative")
+
+    def correct(p):
+        estimate = p.astype(np.float64) if raw_error else np.rint(p)
+        return np.abs(estimate - y) <= tolerance
+
+    aa, bb = correct(a), correct(b)
     ae, be = a.astype(np.float64) - nxt, b.astype(np.float64) - nxt
     arrays = (aa, bb, aa & ~bb, bb & ~aa, np.abs(ae), np.abs(be), ae, be)
     out = {}
@@ -48,16 +58,19 @@ def count_games(cur, nxt, mask, game_id, games, names, a, b):
     add("changed", changed)
     add("unchanged", same)
     for j, name in enumerate(names):
+        add("all/" + name, mask[:, j], j)
         add("changed/" + name, changed[:, j], j)
         add("unchanged/" + name, same[:, j], j)
     idx = {k: i for i, k in enumerate(names)}
-    j = idx["p_block"]
     df = (c[:, idx["p_dex"]] != 0) | (c[:, idx["p_frail"]] > 0)
-    add("changed/block_dex_or_frail", changed[:, j] & df, j)
+    slot_ids = [idx[f"e{k}_hp"] for k in range(5)]
+    alive = (c[:, slot_ids] > 0).sum(axis=1)
     j = idx["sum_enemy_hp"]
-    alive = (c[:, [idx[f"e{k}_hp"] for k in range(5)]] > 0).sum(axis=1)
     high = (alive == 1) & (c[:, j] >= 200)
-    for k, valid in [("changed", changed), ("unchanged", same)]:
+    for k, valid in [("all", mask), ("changed", changed), ("unchanged", same)]:
+        add(k + "/block_dex_or_frail", valid[:, idx["p_block"]] & df, idx["p_block"])
+        add(k + "/single", valid[:, j] & (alive == 1), j)
+        out[k + "/enemy_slots"] = sum(out[k + "/" + names[cid]] for cid in slot_ids)
         add(k + "/single_ge200", valid[:, j] & high, j)
         add(k + "/single_lt200", valid[:, j] & (alive == 1) & ~high, j)
         add(k + "/multiple", valid[:, j] & (alive > 1), j)
@@ -90,7 +103,7 @@ def summarize(counts, draws=5000, seed=1225):
     return out
 
 
-def compare(paths, arm, old, new, model, precision):
+def compare(paths, arm, old, new, model, precision, *, tolerance=0, raw_error=False):
     results, ids, panels, seeds = [], None, [], set()
     for p in paths:
         with p.open("rb") as f:
@@ -118,12 +131,12 @@ def compare(paths, arm, old, new, model, precision):
         if layouts[0] != layouts[1] or (ids is not None and ids != (hashes, layouts[0])):
             raise ValueError("Weights or field layout changed within a comparison")
         ids = hashes, layouts[0]
-        results.append(count_games(*args, n, layouts[0], *pair))
+        results.append(count_games(*args, n, layouts[0], *pair, tolerance=tolerance, raw_error=raw_error))
     if not results:
         raise ValueError("Missing panels")
     by_game = {k: np.concatenate([r[k] for r in results]) for k in results[0]}
     return dict(arm=arm, model=model, precision=precision, model_sha=ids[0],
-                panels=panels, metrics=summarize(by_game))
+                panels=panels, tolerance=tolerance, raw_error=raw_error, metrics=summarize(by_game))
 
 
 if __name__ == "__main__":
@@ -134,6 +147,9 @@ if __name__ == "__main__":
     ap.add_argument("--model", choices=["raw", "ema"], required=True)
     ap.add_argument("--precision", default="fp32")
     ap.add_argument("--arm", choices=["ex", "cf"], required=True)
+    ap.add_argument("--tolerance", type=float, default=0, help="Inclusive error bound, in target units")
+    ap.add_argument("--raw-error", action="store_true", help="Do not round the forecast before comparison")
     args = ap.parse_args()
-    report = compare(args.panels, args.arm, args.old, args.new, args.model, args.precision)
+    report = compare(args.panels, args.arm, args.old, args.new, args.model, args.precision,
+                     tolerance=args.tolerance, raw_error=args.raw_error)
     print(json.dumps(report, allow_nan=False))
