@@ -17,7 +17,7 @@ from prediction_panel import digest, load, read_raw, select, unpack_panel
 
 
 PRECISIONS = ("fp32", "bf16", "enemy_fp32", "enemy_bf16")
-TRUNK_PRECISIONS = ("trunk_bf16", "trunk_bf16_fp32_residual")
+TRUNK_PRECISIONS = ("trunk_bf16", "trunk_bf16_fp32_residual", "trunk_fp16")
 OUTPUT_ROUNDING = ("round_gate_out", "round_enemy_out", "round_numeric_out", "round_projected_out")
 RESIDUAL_ROUNDING = tuple(f"round_l{i}" for i in range(9)) + ("round_each_residual",)
 INPUT_ROUNDING = {"round_linear": ("lin_path",), "round_gate": ("fc13",),
@@ -171,16 +171,20 @@ def residual_rounding(model, key):
 
 
 @contextmanager
-def trunk_precision(model, keep_residual):
-    """Run only the two eight-block stacks under BF16 AMP.
+def trunk_precision(model, keep_residual, *, fp16=False):
+    """Run only the two eight-block stacks under low-precision AMP.
 
     The prefix K/V leave the wrapper as FP32 values of already rounded data.
     Decision blocks cast those K/V to the type of the current keys/values.
     The residual variant keeps the main stream and its two norms in FP32.
-    Q/K normalization, attention, and both MLP projections still use BF16.
+    Its Q/K normalization, attention and MLPs still use BF16. FP16 is a
+    separate inference-only check of the effect of mantissa precision.
     """
     import torch
 
+    if keep_residual and fp16:
+        raise ValueError("The deployed FP32 residual stream forces BF16 operands")
+    dtype = torch.float16 if fp16 else torch.bfloat16
     stacks = ("_prefix_stack", "_decision_stack")
     if (len(model.blocks) != 8 or model.training
             or any(key in model.__dict__ for key in stacks)
@@ -194,14 +198,14 @@ def trunk_precision(model, keep_residual):
         def run(x, *args, **kwargs):
             if x.dtype != torch.float32 or not x.is_cuda or torch.is_autocast_enabled("cuda"):
                 raise ValueError("Expected FP32 CUDA inputs outside autocast")
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                out = original(x if keep_residual else x.bfloat16(), *args, **kwargs)
+            with torch.autocast("cuda", dtype=dtype):
+                out = original(x if keep_residual else x.to(dtype), *args, **kwargs)
             if not isinstance(out, tuple):
                 raise ValueError("Expected prefix K/V or decision readout and residual")
             if prefix:
-                if len(out) != 17 or any(v.dtype != torch.bfloat16 for v in out[1:]):
-                    raise ValueError("Expected sixteen BF16 K/V tensors")
-            elif len(out) != 2 or out[1].dtype != (torch.float32 if keep_residual else torch.bfloat16):
+                if len(out) != 17 or any(v.dtype != dtype for v in out[1:]):
+                    raise ValueError(f"Expected sixteen {dtype} K/V tensors")
+            elif len(out) != 2 or out[1].dtype != (torch.float32 if keep_residual else dtype):
                 raise ValueError("Unexpected decision residual precision")
             return tuple(v.float() if v is not None else None for v in out)
         return run
@@ -229,7 +233,8 @@ def precision(model, key):
     """Isolate enemy projection precision, or just round selected operands."""
     import torch
     if key in TRUNK_PRECISIONS:
-        with precision(model, "fp32") as mixed, trunk_precision(model, key.endswith("_residual")):
+        with precision(model, "fp32") as mixed, trunk_precision(
+                model, key.endswith("_residual"), fp16=key == "trunk_fp16"):
             yield mixed
         return
     if key in RESIDUAL_ROUNDING:
@@ -295,12 +300,24 @@ def precision(model, key):
 
 
 def summarize(pred, down, target):
+    """Compare two independently rounded answers and their continuous response.
+
+    The edited input has no simulated target. Only the original estimate can
+    be scored against its label. A correct rounded response need not imply a
+    continuous difference near one (or vice versa).
+    """
     diff = pred.astype(np.float64) - down
+    distance = np.abs(diff - 1)
+    rounded = np.rint(pred) - np.rint(down) == 1
+    near = (diff >= 0.9) & (diff <= 1.1)
     err = pred.astype(np.float64) - target
     return dict(n=len(pred), natural_exact=float((np.rint(pred) == target).mean()),
                 natural_mae=float(np.abs(err).mean()), mean_response=float(diff.mean()),
-                sd_response=float(diff.std()), response_mae=float(np.abs(diff-1).mean()),
-                rounded_one=float((np.rint(pred) - np.rint(down) == 1).mean()))
+                sd_response=float(diff.std()), response_mae=float(distance.mean()),
+                response_p95_abs_error=float(np.quantile(distance, 0.95)),
+                response_within_0_1=float(near.mean()), rounded_one=float(rounded.mean()),
+                rounded_one_outside_0_1=int((rounded & ~near).sum()),
+                rounded_miss_within_0_1=int((~rounded & near).sum()))
 
 
 def run(checkpoint, panels, output, arm, cap, methods):

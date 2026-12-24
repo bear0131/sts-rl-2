@@ -79,6 +79,21 @@ class HealthResponseTests(unittest.TestCase):
         self.assertEqual(r["rounded_one"], 1.)
         self.assertAlmostEqual(r["mean_response"], 1.)
 
+    def test_round_each_estimate_before_subtracting(self):
+        # Both pairs were observed on the held-out R11040 HP panel.
+        a = np.array([503.5703125, 927.4995727539062])
+        b = np.array([503.43524169921875, 926.5022583007812])
+        r = hr.summarize(a, b, np.array([504., 927.]))
+        self.assertEqual(r["natural_exact"], 1.)
+        self.assertEqual(r["rounded_one"], 0.5)
+        self.assertEqual(r["response_within_0_1"], 0.5)
+        self.assertEqual(r["rounded_one_outside_0_1"], 1)
+        self.assertEqual(r["rounded_miss_within_0_1"], 1)
+        self.assertAlmostEqual(r["response_mae"], 1. - (a - b).mean())
+        r = hr.summarize(np.array([4.5, 5.5]), np.array([3.5, 4.5]), np.array([4., 6.]))
+        self.assertEqual(r["rounded_one"], 0.)
+        self.assertEqual(r["response_within_0_1"], 1.)
+
     def test_hp_and_other_columns_are_complementary(self):
         x = torch.linspace(1.003, 3.001, 2 * 189).view(1, 2, 189)
         before = x.clone()
