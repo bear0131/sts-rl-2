@@ -72,6 +72,30 @@ def verify_modules(*models):
     return count
 
 
+def verify_training_state(models, optimizers):
+    """Check master weights, gradients and optimizer tensors at timing boundaries.
+
+    Double-precision scalar statistics are permissible outside trainable state.
+    """
+    def state(item):
+        if isinstance(item, torch.Tensor):
+            if item.is_complex() or (item.is_floating_point() and item.dtype != torch.float32):
+                raise RuntimeError(f"Expected FP32 training state, got {item.dtype}")
+        elif isinstance(item, (tuple, list, dict)):
+            for entry in item.values() if isinstance(item, dict) else item:
+                state(entry)
+
+    verify_modules(*models)
+    for model in models:
+        if model is not None:
+            for param in model.parameters():
+                state(param)
+                state(param.grad)
+    for optimizer in optimizers:
+        if optimizer is not None:
+            state(optimizer.state)
+
+
 @contextmanager
 def no_autocast():
     """Guard the context entry since dispatch can temporarily mask autocast."""

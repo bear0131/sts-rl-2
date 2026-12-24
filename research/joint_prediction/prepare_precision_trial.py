@@ -52,13 +52,36 @@ def numeric_only(code):
 ''' + code[end:]
 
 
-def strict_trainer(code):
+def strict_trainer(code, *, timed=False):
+    """Keep the numerical contract fixed. Timings omit per-op and layer hooks."""
     code = replace(code, '    use_bf16 = device.type == "cuda"',
                    '''    use_bf16 = False
     if (args.pred_sub_mode != "joint_pred91" or args.compile_train or args.compile_infer
             or args.rollout_graphs != "off" or not args.resume_dir
             or not os.path.basename(args.out_dir).startswith("strict")):
         raise ValueError("Expected an isolated uncompiled joint trial with graphs off")''')
+    if timed:
+        code = replace(code, 'os.path.basename(args.out_dir).startswith("strict")',
+                       'os.path.basename(args.out_dir).startswith("timed")')
+        code = replace(code, "        for r in range(start_round, args.rounds + 1):",
+                       '''        for r in range(start_round, args.rounds + 1):
+            if r == start_round:
+                _fp32_guard.verify_training_state(
+                    (teacher, actor_for_rollout, critic, ref_teacher, ctrl), (opt_adam, opt_muon))
+                print(f"[timed-fp32] initial rank={rank} round={r}", flush=True)''')
+        code = replace(code, "            if finish_now or hot_stop_now:\n",
+                       '''            if finish_now or hot_stop_now or r == args.rounds:
+                _fp32_guard.verify_training_state(
+                    (teacher, actor_for_rollout, critic, ref_teacher, ctrl), (opt_adam, opt_muon))
+                print(f"[timed-fp32] final rank={rank} round={r}", flush=True)
+            if finish_now or hot_stop_now:
+''')
+        return replace(code, 'if __name__ == "__main__":\n    main()',
+                       '''if __name__ == "__main__":
+    from . import fp32_guard as _fp32_guard
+    _fp32_guard.setup()
+    with _fp32_guard.no_autocast():
+        main()''')
     code = replace(code, "        for r in range(start_round, args.rounds + 1):",
                    '''        for r in range(start_round, args.rounds + 1):
             _fp32_guard.verify_modules(teacher, actor_for_rollout, critic, ref_teacher, ctrl)
@@ -92,8 +115,8 @@ def strict_trainer(code):
         main()''')
 
 
-def strict_sources(src, trainer):
-    result = {TRAINER: strict_trainer(trainer)}
+def strict_sources(src, trainer, *, timed=False):
+    result = {TRAINER: strict_trainer(trainer, timed=timed)}
     result[NUMERIC] = replace(replace(src[NUMERIC], "_use_fp32_res = not joint_mode",
                                       "_use_fp32_res = True"),
                               "_m.use_bf16_gemm = bool(joint_mode)", "_m.use_bf16_gemm = False")
@@ -114,8 +137,8 @@ def generate(mode, src, trainer):
             raise ValueError(f"Unexpected release for {key}")
     if mode == "numeric":
         result = {NUMERIC: numeric_only(src[NUMERIC])}
-    elif mode == "strict":
-        result = strict_sources(src, trainer)
+    elif mode in ("strict", "timed"):
+        result = strict_sources(src, trainer, timed=mode == "timed")
     elif mode == "reference":
         result = {}
     else:
@@ -142,6 +165,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source", type=Path)
     ap.add_argument("destination", type=Path)
-    ap.add_argument("mode", choices=("numeric", "strict", "reference"))
+    ap.add_argument("mode", choices=("numeric", "strict", "reference", "timed"))
     args = ap.parse_args()
     build(args.source, args.destination, args.mode)

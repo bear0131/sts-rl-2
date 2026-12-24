@@ -35,6 +35,21 @@ class PrecisionGuardTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.check(dict(buf=[high, low]), "history")
 
+    def test_timed_state_rejects_double_weights_and_moments(self):
+        layer = torch.nn.Linear(3, 4)
+        opt = torch.optim.AdamW(layer.parameters())
+        layer(torch.ones(2, 3)).sum().backward()
+        opt.step()
+        with patch.object(guard, "check_math"):
+            guard.verify_training_state([layer, None], [opt, None])
+            before = opt.state[layer.weight]["exp_avg"]
+            opt.state[layer.weight]["exp_avg"] = before.double()
+            with self.assertRaisesRegex(RuntimeError, "FP32 training"):
+                guard.verify_training_state([layer], [opt])
+            opt.state[layer.weight]["exp_avg"] = before
+            with self.assertRaisesRegex(RuntimeError, "FP32 training"):
+                guard.verify_training_state([layer.double()], [opt])
+
     def test_setup_guards_and_buffers(self):
         with patch.dict(os.environ, {"STS2_MUON_TF32": "1"}):
             with self.assertRaises(ValueError):
@@ -81,6 +96,24 @@ class ReleaseTests(unittest.TestCase):
         for node in dots:
             self.assertTrue(any(kw.arg == "input_precision" and isinstance(kw.value, ast.Name)
                                 and kw.value.id == "DOT_PREC" for kw in node.keywords))
+
+    def test_timing_disables_only_instrumentation(self):
+        timed = trial.generate("timed", self.code, self.trainer)
+        audited = trial.generate("strict", self.code, self.trainer)
+        self.assertEqual(set(timed), set(audited))
+        for path in set(timed) - {trial.TRAINER}:
+            self.assertEqual(timed[path], audited[path])
+        code = timed[trial.TRAINER]
+        self.assertIn('os.path.basename(args.out_dir).startswith("timed")', code)
+        self.assertIn("use_bf16 = False", code)
+        self.assertIn("_fp32_guard.setup()", code)
+        self.assertIn("with _fp32_guard.no_autocast():", code)
+        self.assertEqual(code.count("_fp32_guard.verify_training_state("), 2)
+        self.assertIn("if finish_now or hot_stop_now or r == args.rounds:", code)
+        self.assertIn("if finish_now or hot_stop_now:\n                if is_main:", code)
+        self.assertNotIn("_fp32_guard.Audit(", code)
+        self.assertNotIn("_fp32_guard.ModelCoverage", code)
+        self.assertNotIn("precision_audit.jsonl", code)
 
     def test_reject_drift(self):
         with self.assertRaises(ValueError):
