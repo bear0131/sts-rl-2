@@ -144,3 +144,37 @@ def matched_summary(folders, start, group):
                         mean_step=float(np.mean(steps)) if steps else None,
                         cos_n=len(cos), mean_cos=float(np.mean(cos)) if cos else None))
     return dict(first=matched[0], last=matched[-1], group=group, arms=res)
+
+
+def motion_parts(rows, start, first, last):
+    """Compute path length and signed cross terms from exact squared norms.
+
+    Use one chord from the common anchor to 'first'. All subsequent rows must be
+    consecutive, real round steps. Forward projection and shrinkage of the
+    distance to the anchor are distinct. Neither tests per-coordinate reversals.
+    """
+    seq = [row for row in rows if first <= row["r"] <= last]
+    if not start < first < last or [r["r"] for r in seq] != list(range(first, last + 1)):
+        raise ValueError("Need an unbroken overlapping interval after the anchor")
+    if any(r["previous"] != r["r"] - 1 or r["step"] is None for r in seq[1:]):
+        raise ValueError("Missing single-round step")
+    lengths = [seq[0]["norm"]] + [r["step"] for r in seq[1:]]
+    if not all(math.isfinite(v) and v >= 0 for v in lengths + [r["norm"] for r in seq]):
+        raise ValueError("Invalid distance")
+    back = inward = 0
+    for a, b in zip(seq, seq[1:]):
+        x, y, s = a["norm"], b["norm"], b["step"]
+        tol = 2e-6 * max(x, y, s)
+        if abs(x-y) > s+tol or s > x+y+tol:
+            raise ValueError("Inconsistent step and displacement")
+        back += int(y < x-tol)
+        # 2 <theta_t - theta_0, d_t> from polarization, d_t is one round.
+        inward += int(y*y-x*x-s*s < -tol*(x+y+s))
+    distance = seq[-1]["norm"]
+    total = math.fsum(lengths)
+    squares = math.fsum(s*s for s in lengths)
+    return dict(first=first, last=last, rounds=last-first, chord_rounds=first-start,
+                path=total, net=distance, sum_squares=squares,
+                twice_sum_pair_dots=distance*distance-squares,
+                net_over_path=distance/total if total else None,
+                closer_rounds=back, inward_rounds=inward)

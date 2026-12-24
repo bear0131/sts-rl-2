@@ -58,6 +58,32 @@ class PathChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No changes"):
             wp.common_pca(self.folders, 10, "prediction")
 
+    def test_motion_parts(self):
+        rows = wp.exact_rows(self.folders[0], 10)
+        parts = wp.motion_parts(rows, 10, 12, 14)
+        self.assertEqual((parts["rounds"], parts["chord_rounds"]), (2, 2))
+        self.assertEqual(parts["net_over_path"], 1)
+        self.assertEqual(parts["twice_sum_pair_dots"], 10)
+        self.assertEqual(parts["closer_rounds"], 0)
+        with self.assertRaises(ValueError):
+            wp.motion_parts(rows[::2], 10, 12, 14)
+
+    def test_turns_can_cancel_without_retreat(self):
+        # First move (2, 0), then (-1, 2), then (0, -2).
+        rows = [dict(r=1, previous=0, norm=2, step=2),
+                dict(r=2, previous=1, norm=np.sqrt(5.), step=np.sqrt(5.)),
+                dict(r=3, previous=2, norm=1, step=2)]
+        partial = wp.motion_parts(rows, 0, 1, 2)
+        self.assertEqual(partial["closer_rounds"], 0)
+        self.assertEqual(partial["inward_rounds"], 1)
+        self.assertAlmostEqual(partial["twice_sum_pair_dots"], -4)
+        end = wp.motion_parts(rows, 0, 1, 3)
+        self.assertEqual(end["closer_rounds"], 1)
+        self.assertAlmostEqual(end["twice_sum_pair_dots"], -12)
+        rows[2]["step"] = 10
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            wp.motion_parts(rows, 0, 1, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
