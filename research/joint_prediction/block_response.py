@@ -7,13 +7,12 @@ integer rule is only a diagnostic reference for a single direct block grant.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 
-from prediction_panel import digest, load, unpack_panel
+from prediction_panel import digest, load, read_raw, select, unpack_panel
 
 
 def grant(base, dex):
@@ -37,13 +36,6 @@ def indices(ds, defend):
     if not np.isin(base[use], (5, 8)).all():
         raise ValueError("Expected base 5 or 8 on Defend_R")
     return play[use], base[use]
-
-
-def select(ds, idx):
-    unique, inv = np.unique(ds["pref_idx"][idx], return_inverse=True)
-    return dict(n_rows=len(idx), pref_idx=inv, act_idx=ds["act_idx"][idx],
-                prefixes={k: v[unique] for k, v in ds["prefixes"].items()},
-                obs={k: v[idx] for k, v in ds["obs"].items()})
 
 
 def extract(path, arm, defend, names):
@@ -162,27 +154,6 @@ def summary(data):
             r["contrast_ci95"] = np.percentile(draws / (w @ np.bincount(inv)), [2.5, 97.5]).tolist()
         result[name] = r
     return result
-
-
-def read_raw(path):
-    """Support trusted compact checkpoints and locally copied committed rank 0."""
-    import torch
-    state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
-    if "args" not in state:
-        folder = path.parent.parent
-        proof = json.loads((folder / "rolling_integrity.json").read_bytes())
-        manifest = (folder / "launch_manifest.json").read_bytes()
-        if (path.parent.name != "rank0" or state["round"] != proof["round"]
-                or digest(path) != next(r["sha256"] for r in proof["ranks"] if r["rank"] == 0)
-                or hashlib.sha256(manifest).hexdigest() != proof["context"]["launch_manifest.json"]):
-            raise ValueError("Rolling checkpoint mismatch")
-        opts = json.loads(manifest)["argv"]
-        enc, head = "res_swiglu_ms_fres", "fp32_swiglu_res"
-        if not {"--pred-sub-mode=joint_pred91", "--sparse-final", f"--pred91-enc-mode={enc}",
-                f"--pred91-head-mode={head}"}.issubset(opts):
-            raise ValueError("Unsupported rolling model layout")
-        state["args"] = dict(pred91_enc_mode=enc, pred91_head_mode=head, sparse_final=True)
-    return state
 
 
 def run(ck, panels, output, device, defend):
