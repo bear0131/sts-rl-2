@@ -115,6 +115,51 @@ class HealthResponseTests(unittest.TestCase):
             with hr.precision(model, "round_numeric_out"):
                 pass
 
+    def test_only_round_requested_combat_residual(self):
+        from types import SimpleNamespace
+
+        class Block(torch.nn.Module):
+            def forward_varlen(self, x, meta):
+                return x + 0.0025
+
+        model = torch.nn.Module()
+        model.blocks = torch.nn.ModuleList(Block() for _ in range(8))
+        model.enemy_proj = torch.nn.Linear(1, 1)
+        model.blocks[0].use_bf16_gemm = True
+        original = torch.tensor([1.004])
+
+        def run(combat):
+            current = original
+            for block in model.blocks:
+                current = block.forward_varlen(current, SimpleNamespace(has_prefix=combat))
+            return current
+
+        before = run(True)
+        for which in (0, 1, 4, 8, None):
+            key = "round_each_residual" if which is None else f"round_l{which}"
+            expected = original
+            for i in range(9):
+                if i:
+                    expected = expected + .0025
+                if which is None or which == i:
+                    expected = expected.bfloat16().float()
+            with hr.precision(model, key) as mixed:
+                self.assertFalse(mixed)
+                self.assertFalse(model.blocks[0].use_bf16_gemm)
+                self.assertTrue(torch.equal(run(True), expected))
+                self.assertTrue(torch.equal(run(False), before))
+            self.assertTrue(model.blocks[0].use_bf16_gemm)
+            self.assertTrue(torch.equal(run(True), before))
+            self.assertTrue(all("forward_varlen" not in b.__dict__ for b in model.blocks))
+
+        with self.assertRaisesRegex(RuntimeError, "Did not observe"):
+            with hr.precision(model, "round_l4"):
+                run(False)
+        with self.assertRaisesRegex(ValueError, "FP32"):
+            with hr.precision(model, "round_l0"):
+                model.blocks[0].forward_varlen(original.half(), SimpleNamespace(has_prefix=True))
+        self.assertTrue(torch.equal(run(True), before))
+
     def test_precision_is_restored_on_exception(self):
         model = torch.nn.Module()
         proj = model.enemy_proj = torch.nn.Module()

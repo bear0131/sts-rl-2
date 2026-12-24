@@ -124,7 +124,10 @@ class ModelCoverage:
         selected.update(name + "." + field for name in names
                         for field in ("fc13", "fc2", "lin_path", "fourier_fc1", "fourier_fc2"))
         selected.update(f"blocks.{i}.{key}" for i in range(8) for key in ("qkv", "proj", "w13", "w2"))
-        selected.update(("pred91_head", "value_head", "combat_prior_head", "upper_policy_head"))
+        # HLGaussHead.forward_logits is invoked directly. A hook on the
+        # parent module never runs, so cover the two called layers instead.
+        selected.update(("pred91_head", "value_head.fc1", "value_head.fc2",
+                         "combat_prior_head", "upper_policy_head"))
         for name in sorted(selected):
             module = model.get_submodule(name)
             self.handles.append(module.register_forward_hook(self.hook(name)))

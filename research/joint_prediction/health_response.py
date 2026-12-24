@@ -18,6 +18,7 @@ from prediction_panel import digest, load, read_raw, select, unpack_panel
 
 PRECISIONS = ("fp32", "bf16", "enemy_fp32", "enemy_bf16")
 OUTPUT_ROUNDING = ("round_gate_out", "round_enemy_out", "round_numeric_out", "round_projected_out")
+RESIDUAL_ROUNDING = tuple(f"round_l{i}" for i in range(9)) + ("round_each_residual",)
 INPUT_ROUNDING = {"round_linear": ("lin_path",), "round_gate": ("fc13",),
                   "round_fourier": ("fourier_fc1",),
                   "round_all": ("lin_path", "fc13", "fourier_fc1"),
@@ -120,9 +121,62 @@ def edit(ef, slot, hp, logs, decrement):
 
 
 @contextmanager
+def residual_rounding(model, key):
+    """Round the packed combat residual, leaving the prefix and model weights intact.
+
+    L0 is after the numeric, ID, role, slot and target features have been
+    combined. L1-L8 are after each complete decision block. The cumulative
+    test rounds L0-L8. All round trips immediately return to float32.
+    """
+    import torch
+    if key not in RESIDUAL_ROUNDING or len(model.blocks) != 8:
+        raise ValueError("Expected a supported eight-layer decision stack")
+    selected = set(range(9)) if key == "round_each_residual" else {int(key[7:])}
+    seen = set()
+    installed = []
+
+    def quantize(tensor, index):
+        if not isinstance(tensor, torch.Tensor) or tensor.dtype != torch.float32:
+            raise ValueError("Expected unfused FP32 residuals")
+        seen.add(index)
+        return tensor.bfloat16().float()
+
+    def wrap(original, layer):
+        def run(x, meta, *args, **kwargs):
+            if not meta.has_prefix:
+                return original(x, meta, *args, **kwargs)
+            if kwargs.get("defer_ffn_res") or kwargs.get("pre_res") is not None:
+                raise ValueError("Fused residual path is not supported")
+            if layer == 1 and 0 in selected:
+                x = quantize(x, 0)
+            y = original(x, meta, *args, **kwargs)
+            return quantize(y, layer) if layer in selected else y
+        return run
+
+    try:
+        for i, block in enumerate(model.blocks, 1):
+            if i not in selected and not (i == 1 and 0 in selected):
+                continue
+            if "forward_varlen" in block.__dict__:
+                raise ValueError("Expected unwrapped blocks")
+            block.forward_varlen = wrap(block.forward_varlen, i)
+            installed.append(block)
+        yield
+        if selected != seen:
+            raise RuntimeError("Did not observe all requested combat boundaries")
+    finally:
+        for block in installed:
+            del block.forward_varlen
+
+
+@contextmanager
 def precision(model, key):
     """Isolate enemy projection precision, or just round selected operands."""
     import torch
+    if key in RESIDUAL_ROUNDING:
+        with precision(model, "fp32") as mixed, residual_rounding(model, key):
+            yield mixed
+        return
     if key not in (*PRECISIONS, *INPUT_ROUNDING, *OUTPUT_ROUNDING):
         raise ValueError(key)
     mixed = key in ("bf16", "enemy_fp32")
@@ -259,7 +313,7 @@ if __name__ == "__main__":
     ap.add_argument("panels", nargs="+", type=Path)
     ap.add_argument("--arm", default="ex", choices=("ex", "cf"))
     ap.add_argument("--cap", type=int, default=256, help="Rows per panel, HP band and change status")
-    ap.add_argument("--methods", nargs="+", choices=(*PRECISIONS, *INPUT_ROUNDING, *OUTPUT_ROUNDING), default=PRECISIONS)
+    ap.add_argument("--methods", nargs="+", choices=(*PRECISIONS, *INPUT_ROUNDING, *OUTPUT_ROUNDING, *RESIDUAL_ROUNDING), default=PRECISIONS)
     args = ap.parse_args()
     torch.set_num_threads(4)
     torch.set_float32_matmul_precision("highest")

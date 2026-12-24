@@ -5,6 +5,8 @@ game_id}. Each model supplies one NPZ per panel/arm with pred [rows,fields],
 names [fields], panel_sha, model_sha and arm. Name files <panel stem>_<arm>_
 <model>_<precision>.npz. SHA-256 is over the original unmodified panel file.
 Changed rows compare rounded current and next values under their validity mask.
+The two model runs may explicitly name different inference precisions. Use
+--same-weights to isolate inference and reject any model hash difference.
 The default requires an exact rounded integer. With a tolerance the bound is
 inclusive, applied after rounding to nearest (ties to even), or before rounding
 the prediction with --raw-error. MAE and bias always use original predictions.
@@ -103,7 +105,11 @@ def summarize(counts, draws=5000, seed=1225):
     return out
 
 
-def compare(paths, arm, old, new, model, precision, *, tolerance=0, raw_error=False):
+def compare(paths, arm, old, new, model, precision, *, tolerance=0, raw_error=False,
+            new_precision=None, same_weights=False):
+    modes = (precision, precision if new_precision is None else new_precision)
+    if not all(isinstance(mode, str) and mode and mode.replace("_", "").isalnum() for mode in modes):
+        raise ValueError("Invalid inference precision")
     results, ids, panels, seeds = [], None, [], set()
     for p in paths:
         with p.open("rb") as f:
@@ -119,23 +125,26 @@ def compare(paths, arm, old, new, model, precision, *, tolerance=0, raw_error=Fa
             panels.append(dict(panel_sha=sha, first_seed=start, games=n))
             args = [d[f"{arm}_{s}"] for s in ("cur", "nxt", "mask", "game_id")]
         pair, hashes, layouts = [], [], []
-        for folder in (old, new):
-            path = folder / f"{p.stem}_{arm}_{model}_{precision}.npz"
+        for folder, mode in zip((old, new), modes):
+            path = folder / f"{p.stem}_{arm}_{model}_{mode}.npz"
             with np.load(path, allow_pickle=False) as pred:
                 if (str(pred["panel_sha"]) != sha or str(pred["arm"]) != arm
-                        or str(pred["model"]) != model or str(pred["precision"]) != precision):
+                        or str(pred["model"]) != model or str(pred["precision"]) != mode):
                     raise ValueError(f"Unpaired predictions for {p}")
                 hashes.append(str(pred["model_sha"]))
                 layouts.append(pred["names"].tolist())
                 pair.append(pred["pred"])
         if layouts[0] != layouts[1] or (ids is not None and ids != (hashes, layouts[0])):
             raise ValueError("Weights or field layout changed within a comparison")
+        if same_weights and (not hashes[0] or hashes[0] != hashes[1]):
+            raise ValueError("Expected identical model weights")
         ids = hashes, layouts[0]
         results.append(count_games(*args, n, layouts[0], *pair, tolerance=tolerance, raw_error=raw_error))
     if not results:
         raise ValueError("Missing panels")
     by_game = {k: np.concatenate([r[k] for r in results]) for k in results[0]}
-    return dict(arm=arm, model=model, precision=precision, model_sha=ids[0],
+    return dict(arm=arm, model=model, precision=precision if modes[0] == modes[1] else None,
+                inference_precisions=list(modes), model_sha=ids[0],
                 panels=panels, tolerance=tolerance, raw_error=raw_error, metrics=summarize(by_game))
 
 
@@ -146,10 +155,13 @@ if __name__ == "__main__":
     ap.add_argument("panels", nargs="+", type=Path)
     ap.add_argument("--model", choices=["raw", "ema"], required=True)
     ap.add_argument("--precision", default="fp32")
+    ap.add_argument("--new-precision", help="New checkpoint inference mode, defaults to --precision")
+    ap.add_argument("--same-weights", action="store_true", help="Require equal checkpoint hashes")
     ap.add_argument("--arm", choices=["ex", "cf"], required=True)
     ap.add_argument("--tolerance", type=float, default=0, help="Inclusive error bound, in target units")
     ap.add_argument("--raw-error", action="store_true", help="Do not round the forecast before comparison")
     args = ap.parse_args()
     report = compare(args.panels, args.arm, args.old, args.new, args.model, args.precision,
-                     tolerance=args.tolerance, raw_error=args.raw_error)
+                     tolerance=args.tolerance, raw_error=args.raw_error,
+                     new_precision=args.new_precision, same_weights=args.same_weights)
     print(json.dumps(report, allow_nan=False))
