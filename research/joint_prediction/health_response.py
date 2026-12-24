@@ -17,6 +17,7 @@ from prediction_panel import digest, load, read_raw, select, unpack_panel
 
 
 PRECISIONS = ("fp32", "bf16", "enemy_fp32", "enemy_bf16")
+TRUNK_PRECISIONS = ("trunk_bf16", "trunk_bf16_fp32_residual")
 OUTPUT_ROUNDING = ("round_gate_out", "round_enemy_out", "round_numeric_out", "round_projected_out")
 RESIDUAL_ROUNDING = tuple(f"round_l{i}" for i in range(9)) + ("round_each_residual",)
 INPUT_ROUNDING = {"round_linear": ("lin_path",), "round_gate": ("fc13",),
@@ -170,9 +171,67 @@ def residual_rounding(model, key):
 
 
 @contextmanager
+def trunk_precision(model, keep_residual):
+    """Run only the two eight-block stacks under BF16 AMP.
+
+    The prefix K/V leave the wrapper as FP32 values of already rounded data.
+    Decision blocks cast those K/V to the type of the current keys/values.
+    The residual variant keeps the main stream and its two norms in FP32.
+    Q/K normalization, attention, and both MLP projections still use BF16.
+    """
+    import torch
+
+    stacks = ("_prefix_stack", "_decision_stack")
+    if (len(model.blocks) != 8 or model.training
+            or any(key in model.__dict__ for key in stacks)
+            or any(getattr(model, key, None) is not None for key in
+                   ("_compiled_varlen_combat_blocks", "_compiled_varlen_prefix_blocks"))):
+        raise ValueError("Expected an unwrapped eager eight-layer evaluation model")
+    flags = [(b, b.fp32_res_stream, b._infer_fwd_rms384) for b in model.blocks]
+    outer = model.fp32_res_stream
+
+    def wrap(original, prefix):
+        def run(x, *args, **kwargs):
+            if x.dtype != torch.float32 or not x.is_cuda or torch.is_autocast_enabled("cuda"):
+                raise ValueError("Expected FP32 CUDA inputs outside autocast")
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                out = original(x if keep_residual else x.bfloat16(), *args, **kwargs)
+            if not isinstance(out, tuple):
+                raise ValueError("Expected prefix K/V or decision readout and residual")
+            if prefix:
+                if len(out) != 17 or any(v.dtype != torch.bfloat16 for v in out[1:]):
+                    raise ValueError("Expected sixteen BF16 K/V tensors")
+            elif len(out) != 2 or out[1].dtype != (torch.float32 if keep_residual else torch.bfloat16):
+                raise ValueError("Unexpected decision residual precision")
+            return tuple(v.float() if v is not None else None for v in out)
+        return run
+
+    try:
+        model.fp32_res_stream = True
+        for b, _, _ in flags:
+            b.fp32_res_stream = keep_residual
+            b._infer_fwd_rms384 = False
+        for key in stacks:
+            setattr(model, key, wrap(getattr(model, key), key == "_prefix_stack"))
+        yield
+    finally:
+        for key in stacks:
+            if key in model.__dict__:
+                delattr(model, key)
+        for b, before, fused in flags:
+            b.fp32_res_stream = before
+            b._infer_fwd_rms384 = fused
+        model.fp32_res_stream = outer
+
+
+@contextmanager
 def precision(model, key):
     """Isolate enemy projection precision, or just round selected operands."""
     import torch
+    if key in TRUNK_PRECISIONS:
+        with precision(model, "fp32") as mixed, trunk_precision(model, key.endswith("_residual")):
+            yield mixed
+        return
     if key in RESIDUAL_ROUNDING:
         with precision(model, "fp32") as mixed, residual_rounding(model, key):
             yield mixed
@@ -313,7 +372,7 @@ if __name__ == "__main__":
     ap.add_argument("panels", nargs="+", type=Path)
     ap.add_argument("--arm", default="ex", choices=("ex", "cf"))
     ap.add_argument("--cap", type=int, default=256, help="Rows per panel, HP band and change status")
-    ap.add_argument("--methods", nargs="+", choices=(*PRECISIONS, *INPUT_ROUNDING, *OUTPUT_ROUNDING, *RESIDUAL_ROUNDING), default=PRECISIONS)
+    ap.add_argument("--methods", nargs="+", choices=(*PRECISIONS, *TRUNK_PRECISIONS, *INPUT_ROUNDING, *OUTPUT_ROUNDING, *RESIDUAL_ROUNDING), default=PRECISIONS)
     args = ap.parse_args()
     torch.set_num_threads(4)
     torch.set_float32_matmul_precision("highest")
