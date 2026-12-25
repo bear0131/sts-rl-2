@@ -58,7 +58,7 @@ python action_accuracy.py panel_pred/M11040 panel/games{0,1,2,3}.npz --modes bf 
 ```
 
 - `all_valid` 对每个存在有效监督的动作计一次。所有有效字段都在取整后答对才算命中。`changed` 仅要求有效且变化的字段全部答对。没有变化项的动作不进入该分母。被屏蔽字段一律排除。
-- `enemy_hp_changed` 在 5 个敌人槽、目标和总生命的变化项上计一次，`other_changed` 只检查其他变化字段。两组动作可以重叠，分子不能直接相加。`high_single_all_changed` 选当前只有一个活敌人、至少 200 血且总血变动的动作，检查该动作所有变化项。`high_single_hp_within_one` 只看总血，允许预测取整后相差一滴。
+- `enemy_hp_changed` 在 5 个敌人槽、目标和总生命的变化项上计一次，`other_changed` 只检查其他变化字段。两组动作可以重叠，分子不能直接相加。`high_single_all_changed` 选当前只有一个活敌人、至少 200 血且总血变动的动作，检查该动作所有变化项。`remaining_all_changed` 覆盖其余含变化项的动作，与前者互斥，两者计数之和须等于 `changed`。`high_single_hp_within_one` 只看总血，允许预测取整后相差一滴。
 - `combined` 把同局已打和未打牌的动作计数先相加，再按整局配对重采样 5000 次，种子 1225。每条动作记录计一次，同一局面存在多个候选时会有多条记录。区间不代表实战策略胜率。
 
 ### 对照报告入口
@@ -71,3 +71,11 @@ python macro_contrast.py "$A/rounds.jsonl" "$B/rounds.jsonl" \
 ```
 
 `primary_thresholds_passed` 只检查两项统计门槛。采用前仍需人工核对留出局数、分片完整性、退出状态、关键切片、资源与实际训练设置。脚本不触发切换。
+
+### 同批种子的整局阶段诊断
+
+`paired_hearts.py` 消费 CPU 无搜索整局的逐种子回执。用于独立诊断从哪一幕开始出现差距。在线训练按自身分布采样，正常 256 局无搜索评测另计。只对完整种子集合的累计过幕率和最终胜率报配对差值。各侧的条件胜率分别除以各自上一关通过局数，不能拿不同通过者当完全配对的样本。
+
+- 每个回执是 JSON 对象。记录 `device=cpu`、`precision=fp32`、`readout=raw`、`checkpoint` 原始检查点 SHA-256、`native_sha256`、`engine_sha256`、`round`、`initial_seed` 和 `eval`。最后一项由部署版 `evaluate_stage2_whole_game` 使用 `return_episodes=True, w_max=0, use_bf16=False` 输出。仅存每局动作序列的 SHA-256 到 `trace_sha256` 供对照，摘要的输入为 `json.dumps(actions, separators=(',', ':')).encode()`。
+- 每个检查点使用相同的原生模拟器、规则、CPU 推理设置与全套种子。核对第一层开局、截断、幕间次序、汇总计数、搜索节点和种子覆盖。只要一边缺局便不作配对。按种子重采样 10,000 次，种子 1225。在两组都进入第四幕的子集额外给出各自的胜局数，不能解读为同一副牌进第四幕。
+- 用 `python paired_hearts.py --a heart_A_*.json --b heart_B_*.json` 比较两组。只提供 `--a` 可汇总单独一个检查点。`recorded_steps` 为逐局动作序列长度合计，不能代替训练环境步或含反事实采样的模拟器 transition 数。

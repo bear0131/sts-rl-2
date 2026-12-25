@@ -54,6 +54,11 @@ class ActionAccuracyTests(unittest.TestCase):
         self.assertEqual(stats["high_single_hp_within_one"]["hits"], [2, 2])
         self.assertEqual(stats["high_single_all_changed"]["hits"], [0, 1])
         self.assertNotIn("ci95_pp", stats["high_single_all_changed"])
+        self.assertEqual(stats["remaining_all_changed"]["hits"], [1, 0])
+        counts = self.count()
+        np.testing.assert_array_equal(
+            counts["changed"],
+            counts["remaining_all_changed"] + counts["high_single_all_changed"])
         self.assertEqual(stats["changed"]["ci95_pp"], [-100, 50])
 
     def test_invalid_action_layout(self):

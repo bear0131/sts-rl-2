@@ -54,6 +54,7 @@ def count_actions(cur, nxt, mask, game_id, games, names, old, new):
     count("high_single_hp_exact", high, da[:, t] == 0, db[:, t] == 0)
     count("high_single_hp_within_one", high, da[:, t] <= 1, db[:, t] <= 1)
     subset("high_single_all_changed", changed & high[:, None])
+    subset("remaining_all_changed", changed & ~high[:, None])
     return table
 
 
