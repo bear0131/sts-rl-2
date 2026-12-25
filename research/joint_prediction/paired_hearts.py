@@ -36,7 +36,15 @@ def collect(shards):
             raise ValueError("Unexpected gameplay or precision settings")
         signature = dict(rules=rules, native=_digest(part["native_sha256"]),
                          engine=_digest(part["engine_sha256"]), checkpoint=_digest(part["checkpoint"]),
-                         round=part["round"])
+                         round=part["round"],
+                         upper_checkpoint=_digest(part.get("upper_checkpoint", part["checkpoint"])),
+                         upper_round=part.get("upper_round", part["round"]))
+        if (("upper_checkpoint" in part) != ("upper_round" in part)
+                or any(type(signature[k]) is not int or signature[k] < 1
+                       for k in ("round", "upper_round"))
+                or (signature["checkpoint"] == signature["upper_checkpoint"]
+                    and signature["round"] != signature["upper_round"])):
+            raise ValueError("Incomplete or inconsistent policy provenance")
         if meta is not None and meta != signature:
             raise ValueError("Mixed evaluation shards")
         meta = signature
@@ -88,7 +96,8 @@ def compare(a, b, *, draws=10000, seed=1225):
     """Paired *unconditional* differences in reaching each milestone, B minus A."""
     x, left = collect(a)
     y, right = collect(b)
-    if (left.keys() != right.keys() or x["checkpoint"] == y["checkpoint"]
+    if (left.keys() != right.keys()
+            or all(x[k] == y[k] for k in ("checkpoint", "upper_checkpoint"))
             or any(x[k] != y[k] for k in ("engine", "native", "rules"))):
         raise ValueError("Unpaired or incompatible evaluation")
     ids = sorted(left)

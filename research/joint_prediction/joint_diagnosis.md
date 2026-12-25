@@ -79,3 +79,16 @@ python macro_contrast.py "$A/rounds.jsonl" "$B/rounds.jsonl" \
 - 每个回执是 JSON 对象。记录 `device=cpu`、`precision=fp32`、`readout=raw`、`checkpoint` 原始检查点 SHA-256、`native_sha256`、`engine_sha256`、`round`、`initial_seed` 和 `eval`。最后一项由部署版 `evaluate_stage2_whole_game` 使用 `return_episodes=True, w_max=0, use_bf16=False` 输出。仅存每局动作序列的 SHA-256 到 `trace_sha256` 供对照，摘要的输入为 `json.dumps(actions, separators=(',', ':')).encode()`。
 - 每个检查点使用相同的原生模拟器、规则、CPU 推理设置与全套种子。核对第一层开局、截断、幕间次序、汇总计数、搜索节点和种子覆盖。只要一边缺局便不作配对。按种子重采样 10,000 次，种子 1225。在两组都进入第四幕的子集额外给出各自的胜局数，不能解读为同一副牌进第四幕。
 - 用 `python paired_hearts.py --a heart_A_*.json --b heart_B_*.json` 比较两组。只提供 `--a` 可汇总单独一个检查点。`recorded_steps` 为逐局动作序列长度合计，不能代替训练环境步或含反事实采样的模拟器 transition 数。
+
+### 交叉评测上层和战斗决策
+
+`stage_cross.StagePair` 给 `evaluate_stage2_whole_game` 提供两个分别处于评测状态的模型，限无搜索。沿用 `upper_eval.eval_cross_play` 的职责划分，所有上层画面由同一模型直接选择合法动作，所有战斗决策和战斗前缀由另一模型编码，二者只通过环境衔接。使用逐局评测入口可与 `paired_hearts.py` 的已有整局基准逐动作核对。更换任一方前先校验同模型两侧的试跑与单模型回执完全相同。
+
+逐局回执里的 `checkpoint` 和 `round` 标明战斗方。交叉搭配时必须另有 `upper_checkpoint` 和 `upper_round`，标明上层模型及轮数。同一模型两侧相同轮数可省略第二组字段。限制为相同的基础战斗观察，必须在相同规则、模拟器、推理设置和种子下取得四组完整记录。N 为新模型，O 为历史参照，第一位为上层。示例命令如下。
+
+```sh
+python stage_cross.py --nn heart_base_*.json --on heart_swap_ON_*.json \
+    --no heart_swap_NO_*.json --oo heart_swap_OO_*.json
+```
+
+在同一批种子上，分别看两种战斗搭配下把上层从 N 换成 O 的胜率差，以及两种上层搭配下把战斗方从 N 换成 O 的胜率差。对两个搭档等权平均，两项之和为 OO 与 NN 之差。交互项为 OO−ON−NO+NN。分幕比率一律以全部种子为分母。按游戏种子同时抽四种结局求区间，默认 10,000 次、种子 1225。它能描述替换整套策略的效果，不能推断参数改动或训练配方的独立贡献。
