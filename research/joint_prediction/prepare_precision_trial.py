@@ -148,13 +148,25 @@ def generate(mode, src, trainer):
     return result
 
 
-def build(source, dest, mode):
+def build(source, dest, mode, *, frozen=None):
+    if frozen is not None and (frozen not in ("eager", "infer", "joint") or mode == "strict"):
+        raise ValueError("Frozen timing accepts timed, reference or numeric")
     source = source.resolve(strict=True)
     if dest.exists() or dest.is_symlink() or source in dest.resolve().parents:
         raise ValueError("Use a separate new directory")
     prepare_lr(source, dest)
     src = {key: (dest / key).read_bytes().decode() for key in PIN}
-    for name, code in generate(mode, src, (dest / TRAINER).read_bytes().decode()).items():
+    trainer = (dest / TRAINER).read_bytes().decode()
+    files = generate(mode, src, trainer)
+    if frozen is not None:
+        from frozen_timing import GRAPH_PINS, fp32_graph_sources, freeze
+        fp32, joint = mode == "timed", frozen in ("joint", "infer")
+        files[TRAINER] = freeze(files.get(TRAINER, trainer), fp32=fp32, joint=joint,
+                                infer_only=frozen == "infer", numeric=mode == "numeric")
+        if fp32 and joint:
+            files.update(fp32_graph_sources({key: (dest / key).read_bytes().decode() for key in GRAPH_PINS}))
+    for name, code in files.items():
+        compile(code, name, "exec")
         path = dest / name
         if path.is_symlink() or not path.resolve().is_relative_to(dest.resolve()):
             raise ValueError(f"Source outside trial: {path}")
@@ -166,5 +178,7 @@ if __name__ == "__main__":
     ap.add_argument("source", type=Path)
     ap.add_argument("destination", type=Path)
     ap.add_argument("mode", choices=("numeric", "strict", "reference", "timed"))
+    ap.add_argument("--frozen", choices=("eager", "infer", "joint"),
+                    help="Six batches, no optimizer or checkpoint writes. See frozen_timing.py.")
     args = ap.parse_args()
-    build(args.source, args.destination, args.mode)
+    build(args.source, args.destination, args.mode, frozen=args.frozen)
